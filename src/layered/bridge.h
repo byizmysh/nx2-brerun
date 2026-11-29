@@ -1,0 +1,57 @@
+#ifndef IZ_LAYERED_BRIDGE_H
+#define IZ_LAYERED_BRIDGE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "upstream/lfs_run.h"
+
+enum { IZ_DONOR_AUTO, IZ_DONOR_CURRENT, IZ_DONOR_RANDOM, IZ_DONOR_TITLE };
+enum { IZ_LAYERED_AUTO, IZ_LAYERED_DIRECT, IZ_LAYERED_ENABLED };
+
+typedef struct {
+    uint64_t title, save, journal, bytes;
+    int kind, aspace;
+    char name[128], version[32];
+} IzLayeredMetadata;
+
+typedef struct {
+    uint64_t title, bytes;
+    char name[128];
+} IzLayeredArchiveEntry;
+
+typedef struct {
+    bool running, finished;
+    uint64_t done, total;
+    char stage[128], error[384];
+} IzLayeredProgress;
+
+typedef struct {
+    uint64_t donor;
+    unsigned mode, method, slot, self_slot;
+    bool whole, ask, self, ngc;
+} IzLayeredSettings;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
+bool iz_layered_archive(const char *path);
+int iz_layered_archive_games(const char *path, const char *keys, IzLayeredArchiveEntry *titles, size_t capacity,
+                            char *error, size_t error_size);
+bool iz_layered_can_unpack(const char *path, bool nup, uint64_t *bytes, char *error, size_t error_size);
+bool iz_layered_unpack(const char *path, const char *destination, const char *keys, bool nup, uint64_t selected_title,
+                       char *error, size_t error_size);
+void iz_layered_poll(IzLayeredProgress *progress);
+void iz_layered_cancel(void);
+void iz_layered_clear(void);
+void iz_layered_stop(void);
+bool iz_layered_settings_read(const char *directory, IzLayeredSettings *settings);
+bool iz_layered_settings_write(const char *directory, const IzLayeredSettings *settings);
+uint64_t iz_layered_slot_size(const char *path);
+#ifdef __cplusplus
+}
+#endif
+
+#endif

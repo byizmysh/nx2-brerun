@@ -116,3 +116,62 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
     }
     return IZ_SAVE_BACKUP_ERROR;
 }
+
+IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count) {
+    struct stat st;
+    if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+    if (!count || !S_ISDIR(st.st_mode) || !lstat(slot, &st) || errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
+    char stage[PATH_SIZE];
+    const int n = snprintf(stage, sizeof(stage), "%s.import-pending", slot);
+    if (n < 0 || n >= (int)sizeof(stage) || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
+    unsigned char *buffer = malloc(BUFFER_SIZE);
+    bool copied = buffer != NULL, has_files = false;
+    for (size_t i = 0; copied && i < count; ++i) {
+        char user[PATH_SIZE];
+        copied = join(user, stage, users[i]) && !mkdir(user, 0777) &&
+                 walk(source, user, buffer, MAX_DEPTH, &has_files);
+    }
+    free(buffer);
+    if (copied && has_files && lstat(slot, &st) && errno == ENOENT && !rename(stage, slot))
+        return IZ_SAVE_BACKUP_DONE;
+    if (walk(stage, NULL, NULL, MAX_DEPTH, NULL)) rmdir(stage);
+    return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+}
+
+#ifdef IZ_HAS_SWITCH1
+bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
+    char leaf[sizeof("nsz-0000000000000000")];
+    title &= ~UINT64_C(0xfff);
+    if (!title) return false;
+    snprintf(leaf, sizeof(leaf), "nsz-%016llx", (unsigned long long)title);
+    if (!iz_sibling_path(self, leaf, out, capacity)) return false;
+
+    struct stat st;
+    if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
+    if (errno != ENOENT) return false;
+
+    /* Copy old standalone Switch data once. The old installation can still use it. */
+    char legacy[sizeof("sdmc:/iz2s/modules/nx-brerun/") + sizeof(leaf) - 1];
+    snprintf(legacy, sizeof(legacy), "sdmc:/iz2s/modules/nx-brerun/%s", leaf);
+    if (lstat(legacy, &st)) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) return false;
+
+    char stage[PATH_SIZE], pending[sizeof(".migrate-nsz-0000000000000000-999")];
+    for (unsigned i = 0; i < 1000; ++i) {
+        snprintf(pending, sizeof(pending), ".migrate-%s-%u", leaf, i);
+        if (!iz_sibling_path(self, pending, stage, sizeof(stage))) return false;
+        if (mkdir(stage, 0777)) {
+            if (errno == EEXIST) continue;
+            return false;
+        }
+        unsigned char *buffer = malloc(BUFFER_SIZE);
+        bool has_files = false;
+        const bool copied = buffer && walk(legacy, stage, buffer, MAX_DEPTH, &has_files);
+        free(buffer);
+        if (copied && lstat(out, &st) && errno == ENOENT && !rename(stage, out)) return true;
+        if (walk(stage, NULL, NULL, MAX_DEPTH, NULL)) rmdir(stage);
+        return !lstat(out, &st) && S_ISDIR(st.st_mode);
+    }
+    return false;
+}
+#endif

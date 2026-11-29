@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <switch.h>
+#include "layered/session.h"
 #endif
 #include "font.h"
 
@@ -35,23 +36,25 @@ enum {
     BG = 0x0d1421, PANEL = 0x131d30, CARD = 0x1b2940, CONTROL = 0x242e42,
     OUTLINE = 0x34445c, TEXT = 0xf4f7fc, MUTED = 0xb1bed1, TEAL = 0x8ce8d7,
     GOLD = 0xffce88, ALERT_BG = 0x392435, ALERT_INK = 0xffc5d7,
-    DELETE_EDGE = 0xd46375, DELETE_TEXT = 0xff96a5
+    DELETE_EDGE = 0xd46375, DELETE_TEXT = 0xff96a5,
+    SWITCH1_BG = 0x4a3040, SWITCH1_INK = 0xffb7bd,
+    SWITCH2_BG = 0x233b57, SWITCH2_INK = 0xb3dcff, FORMAT_BG = 0x182438
 };
 enum { BODY_TEXT = 1, TITLE_TEXT = 2, FOOTER_TEXT = 3 };
 typedef enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES } View;
 typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANSFER,
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_LAUNCH_ERROR,
-               DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG } Dialog;
-enum { GAME_OPTION_SAVES, GAME_OPTION_SETTINGS, GAME_OPTION_BACKUP, GAME_OPTION_DIAGNOSTICS,
+               DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED } Dialog;
+enum { GAME_OPTION_SAVES, GAME_OPTION_SETTINGS, GAME_OPTION_BACKUP, GAME_OPTION_DIAGNOSTICS, GAME_OPTION_LAUNCH,
        GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
 enum { GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_LANGUAGE, GAME_SETTING_NATIVE_NVN, GAME_SETTING_DLC,
        GAME_SETTING_RESET };
 enum { LANGUAGE_COLUMNS = 2 };
-enum { DIAG_IMAGE, DIAG_GAME_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_COUNT, DIAG_LOG_ROWS = 18 };
+enum { DIAG_IMAGE, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_COUNT, DIAG_LOG_ROWS = 18 };
 
 static const char *const diagnostic_labels[DIAG_COUNT] = {
-    "Check game files", "Game log", "Crash report", "Launch errors for all games"
+    "Check game files", "Game log", "LayeredFS log", "Crash report", "Launch errors for all games"
 };
 
 static const char sd_root[] = "sdmc:/";
@@ -59,6 +62,7 @@ extern const unsigned char iz_brand[], iz_brand_end[];
 extern const unsigned char iz_brand_compact[], iz_brand_compact_end[];
 
 typedef IzLibraryEntry Entry;
+typedef struct { size_t entry; bool marked; } Duplicate;
 typedef struct {
     char name[512];
     uint64_t key;
@@ -101,7 +105,14 @@ typedef struct {
     bool diagnostic_ok;
     char diagnostic_host[104], diagnostic_memory[128];
     IzDiagnosticLog log;
+    char log_path[512], log_export_folder[512], log_export_name[IZ_LOG_EXPORT_NAME_CAP];
     size_t log_first, log_column;
+#ifndef IZ_PREVIEW
+    IzLayeredSession layered;
+    bool layered_exit;
+    Duplicate *duplicates;
+    size_t duplicate_count, duplicate_cursor, duplicate_marked;
+#endif
 } Browser;
 
 static size_t page_size(const Browser *b) {
@@ -122,8 +133,11 @@ static bool library_game(const Browser *b) {
 }
 
 static bool game_option_available(const Entry *game, unsigned option) {
+    if (game->switch1) return option == GAME_OPTION_SETTINGS;
+    if (option == GAME_OPTION_LAUNCH) return !game->incomplete && (game->nup || game->loose || game->archive);
+    if (option == GAME_OPTION_DIAGNOSTICS && game->layered_only) return game->title_id != 0;
     if (option == GAME_OPTION_DIAGNOSTICS) return game->loose || game->nup || game->incomplete;
-    return option == GAME_OPTION_DELETE_IMAGE ? game->loose || game->nup : game->title_id != 0;
+    return option == GAME_OPTION_DELETE_IMAGE ? (game->loose && !game->layered_only) || game->nup : game->title_id != 0;
 }
 
 static bool settings_dirty(const Browser *b) {
@@ -271,12 +285,12 @@ static void package_icon(int x, int y, unsigned color, unsigned background) {
     rect(x + 7, y + 23, 12, 3, background);
 }
 
-#ifndef IZ_PREVIEW
 static bool has_extension(const char *name, const char *extension) {
     const char *dot = strrchr(name, '.');
     return dot && !strcasecmp(dot, extension);
 }
 
+#ifndef IZ_PREVIEW
 static bool has_nup_name(const char *name, bool first_part) {
     if (has_extension(name, ".nup")) return true;
     const char *suffix = strrchr(name, '.');
@@ -423,7 +437,27 @@ static void draw_footer(const Browser *b) {
     rect(64, 982, 1792, 1, OUTLINE);
     if (b->dialog == DIALOG_SAVE_BACKUP && b->backup_queued) return;
     const int launcher = 1856 - shortcut_width("+", "Launcher");
-    shortcut(launcher, "+", "Launcher");
+    if (b->dialog != DIALOG_LAYERED) shortcut(launcher, "+", "Launcher");
+#ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_LAYERED) {
+        const IzLayeredScreen screen = b->layered.screen;
+        int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel unpacking" : "Back");
+        if (screen != IZ_LFS_EXTRACTING && screen != IZ_LFS_START && screen != IZ_LFS_DELETE_DUPLICATES)
+            next = shortcut(next, "A", screen == IZ_LFS_DUPLICATES ? "Mark" : "Select");
+        if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_CHOOSE_ARCHIVE || screen == IZ_LFS_CHOOSE_DONOR) next = shortcut(next, "D-pad", "Choose");
+        if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS) next = shortcut(next, "X", "Save settings");
+        if (screen == IZ_LFS_SETTINGS) next = shortcut(next, "L", "Library defaults");
+        if (screen == IZ_LFS_DEFAULTS) next = shortcut(next, "Y", "Check duplicates");
+        if (screen == IZ_LFS_DUPLICATES) {
+            next = shortcut(next, "D-pad", "Choose");
+            next = shortcut(next, "X", "Review marked");
+        }
+        if (screen == IZ_LFS_DELETE_DUPLICATES) next = shortcut(next, "X", "Delete marked");
+        if (screen == IZ_LFS_CONFIRM_SAVE) next = shortcut(next, "Y", "Enlarge…");
+        if (screen == IZ_LFS_REMOVE_SOURCE) shortcut(next, "X", "Delete original");
+        return;
+    }
+#endif
     if (b->dialog == DIALOG_TRANSFER) {
         int next = shortcut(64, "B", "Hide");
         if (b->transfer_status == IZ_TRANSFER_RECEIVING) next = shortcut(next, "X", "Pause transfer");
@@ -439,7 +473,8 @@ static void draw_footer(const Browser *b) {
     if (b->dialog == DIALOG_GAME_LOG) {
         int next = shortcut(64, "B", "Back");
         next = shortcut(next, "D-pad", "Scroll");
-        shortcut(next, "L/R", "Page");
+        next = shortcut(next, "L/R", "Page");
+        shortcut(next, "X", "Export log");
         return;
     }
     if (b->dialog == DIALOG_LAUNCH_ERROR || b->dialog == DIALOG_SAVE_BACKUP) {
@@ -514,17 +549,26 @@ static void game_menu_row(int y, const char *label, const char *detail, bool act
     text(544, y + 30, detail, danger ? ALERT_INK : MUTED, background, FOOTER_TEXT, 824);
 }
 
+#ifndef IZ_PREVIEW
+#include "layered/draw.inc"
+#endif
+
 static void draw_game_options(const Browser *b, const Entry *current) {
-    const char *labels[] = {"Saved data", "Game settings", "Back up saved data", "Diagnostics",
+    const char *labels[] = {"Saved data", "Game settings", "Back up saved data", "Diagnostics", "Launch settings",
         "Delete game image", "Delete saved data"};
     const char *details[] = {"Open this game's save files", "Memory, language, graphics and add-on content",
         "Copy this game's saves to a dated folder on the SD card",
         "Check the image and read launch and crash logs",
+        "Choose LayeredFS or direct launch, the donor and the save slot",
         current->loose ? "Remove the game's RomFS image from the SD card" : "Remove the NUP from the SD card",
         "Clear all saves for this game"};
+    if (current->switch1) {
+        labels[GAME_OPTION_SETTINGS] = "Open NX BreRun r129";
+        details[GAME_OPTION_SETTINGS] = "Nintendo Switch settings, saves, shader tools and diagnostics";
+    }
     text(524, 294, "Game options", TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
-    int y = 427;
+    int y = 419;
     for (unsigned i = 0; i < GAME_OPTION_COUNT; ++i) {
         if (!game_option_available(current, i)) continue;
         game_menu_row(y, labels[i], details[i], i == b->game_option, i >= GAME_OPTION_DELETE_IMAGE);
@@ -670,10 +714,19 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
             text(x, 307 + 30 * (int)shown, row, TEXT, PANEL, FOOTER_TEXT, width);
             line = *end ? end + 1 : end;
         }
-        char location[128];
-        snprintf(location, sizeof(location), "Lines %zu-%zu of %zu%s", b->log_first + 1, b->log_first + shown,
-                 b->log.lines, b->log.cropped ? "  /  Showing the end of the file" : "");
-        text(x, 882, location, MUTED, PANEL, FOOTER_TEXT, width);
+        if (b->log_export_name[0]) {
+            char location[544];
+            snprintf(location, sizeof(location), "Saved to SD:%s/", b->log_export_folder + sizeof("sdmc:") - 1);
+            text(x, 869, location, TEAL, PANEL, FOOTER_TEXT, width);
+            text(x, 903, b->log_export_name, TEXT, PANEL, FOOTER_TEXT, width);
+        } else {
+            char location[128];
+            snprintf(location, sizeof(location), "Lines %zu-%zu of %zu%s", b->log_first + 1, b->log_first + shown,
+                     b->log.lines, b->log.cropped ? "  /  Showing the end of the file" : "");
+            text(x, 869, location, MUTED, PANEL, FOOTER_TEXT, width);
+            if (b->diagnostic_status)
+                text(x, 903, b->diagnostic_status, ALERT_INK, PANEL, FOOTER_TEXT, width);
+        }
         return;
     }
 
@@ -686,13 +739,19 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
         text(x + 26, y + 13, diagnostic_labels[i], active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
     }
     if (b->diagnostic_status)
-        text(x, 629, b->diagnostic_status, b->diagnostic_ok ? TEAL : ALERT_INK, PANEL, BODY_TEXT, width);
+        text(x, 672, b->diagnostic_status, b->diagnostic_ok ? TEAL : ALERT_INK, PANEL, BODY_TEXT, width);
     rect(x, 738, width, 1, OUTLINE);
     text(x, 776, b->diagnostic_host, TEXT, PANEL, BODY_TEXT, width);
     text(x, 824, b->diagnostic_memory, MUTED, PANEL, BODY_TEXT, width);
 }
 
 static void draw_dialog(const Browser *b, const Entry *current) {
+#ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_LAYERED) {
+        draw_layered(b);
+        return;
+    }
+#endif
     if (b->dialog == DIALOG_LAUNCH_ERROR) {
         draw_launch_error(&b->launch_error);
         return;
@@ -813,6 +872,9 @@ static void draw_dialog(const Browser *b, const Entry *current) {
 
 static const char *entry_type(const Entry *entry) {
     if (entry->directory) return "Folder";
+    if (entry->switch1) return "Switch 1 / NSZ";
+    if (entry->archive) return has_extension(entry->name, ".xci") ? "XCI" : "NSP";
+    if (entry->layered_only) return "LayeredFS";
     if (entry->loose) return entry->needs_exefs ? "RomFS" : "ExeFS + RomFS";
     if (entry->incomplete) return "Incomplete NUP";
     if (entry->nup) return entry->split ? "Split NUP" : "NUP";
@@ -847,17 +909,34 @@ static unsigned tile_color(const Entry *entry) {
     return colors[seed % (sizeof(colors) / sizeof(*colors))];
 }
 
+static void draw_tile_badge(int x, int y, const char *label, int width, unsigned ink, unsigned background) {
+    const int label_width = text_width(label, FOOTER_TEXT);
+    rounded_panel(x, y, width, 35, 17, background, background);
+    text(x + (width - label_width) / 2, y + 3, label, ink, background, FOOTER_TEXT, label_width + 2);
+}
+
+static void draw_tile_badges(const Entry *entry, int x, int y) {
+    enum { INSET = 15, PLATFORM_WIDTH = 124, FORMAT_WIDTH = 100 };
+    const unsigned prefix = (unsigned)(entry->title_id >> 56);
+    const bool switch2 = entry->nup || entry->switch2_edition || prefix == 4;
+    const bool switch1 = !switch2 && (entry->switch1 || prefix == 1);
+    const char *platform = switch2 ? "Switch 2" : switch1 ? "Switch 1" : "Unknown";
+    const char *format = entry->switch1 ? "NSZ" : entry->nup ? "NUP" :
+        entry->archive ? entry_type(entry) : entry->layered_only ? "LFS" : "RomFS";
+    draw_tile_badge(x + INSET, y, platform, PLATFORM_WIDTH,
+                    switch2 ? SWITCH2_INK : switch1 ? SWITCH1_INK : MUTED,
+                    switch2 ? SWITCH2_BG : switch1 ? SWITCH1_BG : FORMAT_BG);
+    draw_tile_badge(x + TILE_WIDTH - INSET - FORMAT_WIDTH, y, format, FORMAT_WIDTH,
+                    entry->needs_exefs || entry->incomplete ? GOLD : TEAL, FORMAT_BG);
+}
+
 static void draw_tile(const Browser *b, const Entry *entry, int x, int y, bool active) {
     const int edge = active ? 3 : 1;
     const unsigned outer = active ? TEAL : OUTLINE;
     rounded_panel(x, y, TILE_WIDTH, TILE_HEIGHT, 21, outer, outer);
     rounded_panel(x + edge, y + edge, TILE_WIDTH - 2 * edge, TILE_HEIGHT - 2 * edge,
                   21 - edge, tile_color(entry), 0x141b2e);
-    const char *kind = entry_type(entry);
-    const int kind_width = text_width(kind, FOOTER_TEXT);
-    rounded_panel(x + 15, y + 16, kind_width + 22, 35, 10, 0x182438, 0x182438);
-    text(x + 26, y + 22, kind, entry->needs_exefs || entry->incomplete ? GOLD : TEAL,
-         CARD, FOOTER_TEXT, kind_width + 2);
+    draw_tile_badges(entry, x, y + 16);
     artwork(b, entry, x + 13, y + 65, TILE_WIDTH - 26, 242);
     rect(x + 16, y + 326, TILE_WIDTH - 32, 1, active ? TEAL : OUTLINE);
     wrapped_title(x + 15, y + 341, display_name(entry), BODY_TEXT, TILE_WIDTH - 30);
@@ -999,7 +1078,7 @@ static void draw(const Browser *b) {
             text(1830 - shown, 828, version, MUTED, PANEL, FOOTER_TEXT, shown);
         }
         const char *detail = current->name;
-        if (current->needs_exefs) detail = "Original ExeFS is missing";
+        if (current->needs_exefs) detail = current->switch1 ? "First launch prepares the NSZ" : "Original ExeFS is missing";
         if (current->incomplete) detail = "Check the transfer and split parts";
         text(1289, 874, detail, warning ? GOLD : MUTED, PANEL, BODY_TEXT, 537);
     }
@@ -1027,17 +1106,17 @@ static bool join_path(char dst[512], const char *path, const char *name) {
     return length > 0 && length < 512;
 }
 
-static void read_loose_title(const char *folder, char title[128]) {
-    char path[544], text[128];
-    const int length = snprintf(path, sizeof(path), "%s/title.txt", folder);
+static void read_game_text(const char *folder, const char *filename, char *text, size_t capacity) {
+    char path[544];
+    const int length = snprintf(path, sizeof(path), "%s/%s", folder, filename);
     if (length < 0 || (size_t)length >= sizeof(path)) return;
     FILE *file = fopen(path, "rb");
     if (!file) return;
-    const size_t bytes = fread(text, 1, sizeof(text), file);
+    const size_t bytes = fread(text, 1, capacity - 1, file);
     fclose(file);
     size_t count = 0;
     while (count < bytes && (unsigned char)text[count] >= 32 && text[count] != 127) ++count;
-    if (count && count < sizeof(text)) memcpy(title, text, count);
+    text[count] = 0;
 }
 
 static const char *const loose_art[] = {"/cover.png", "/cover.jpg", "/icon.jpg", "/icon.png", NULL};
@@ -1066,7 +1145,7 @@ static void set_art_key(Entry *entry, const char *source) {
         return;
     }
     entry->art_key = 0;
-    const char *const *names = entry->loose ? loose_art : nup_art;
+    const char *const *names = entry->loose || entry->switch1 ? loose_art : nup_art;
     for (size_t i = 0; names[i]; ++i) {
         char path[544];
         snprintf(path, sizeof(path), "%s%s", source, names[i]);
@@ -1079,7 +1158,17 @@ static void set_art_key(Entry *entry, const char *source) {
 }
 
 static bool read_game_cover(const Entry *entry, const char *source, Cover *cover) {
-
+    char imported[512];
+    if (entry->switch1) {
+#ifndef IZ_PREVIEW
+        uint64_t title;
+        if (!iz_switch1_import(source, imported, &title)) return false;
+        source = imported;
+#else
+        (void)imported;
+        return false;
+#endif
+    }
     if (entry->cover_size && entry->cover_size <= COVER_BYTES_LIMIT) {
         void *data = malloc(entry->cover_size);
         const bool loaded = data &&
@@ -1088,7 +1177,7 @@ static bool read_game_cover(const Entry *entry, const char *source, Cover *cover
         free(data);
         if (loaded) return true;
     }
-    const char *const *names = entry->loose ? loose_art : nup_art;
+    const char *const *names = entry->loose || entry->switch1 ? loose_art : nup_art;
     for (size_t i = 0; names[i]; ++i) {
         char path[544];
         snprintf(path, sizeof(path), "%s%s", source, names[i]);
@@ -1098,7 +1187,7 @@ static bool read_game_cover(const Entry *entry, const char *source, Cover *cover
 }
 
 static bool load_cover(Browser *b, const Entry *entry, bool cached_only) {
-    if ((!entry->nup && !entry->loose) || find_cover(b, entry)) return false;
+    if ((!entry->nup && !entry->loose && !entry->switch1) || find_cover(b, entry)) return false;
     const bool library = b->view == VIEW_LIBRARY;
     Cover image = {0};
     bool loaded = library && iz_library_cover_read(b->cache_dir, entry->art_key, &image);
@@ -1129,12 +1218,12 @@ static void warm_next_cover(Browser *b) {
 static bool load_next_cover(Browser *b) {
     if (!b->count || b->view == VIEW_SAVES) return false;
     const Entry *selected = &b->items[b->selected];
-    if ((selected->nup || selected->loose) && !find_cover(b, selected)) return load_cover(b, selected, false);
+    if ((selected->nup || selected->loose || selected->switch1) && !find_cover(b, selected)) return load_cover(b, selected, false);
     if (b->view != VIEW_LIBRARY) return false;
     const size_t first = (size_t)b->scroll / TILE_STRIDE * GAME_COLUMNS;
     for (size_t i = first; i < b->count && i < first + (GAME_ROWS + 1) * GAME_COLUMNS; ++i) {
         const Entry *entry = &b->items[i];
-        if ((entry->nup || entry->loose) && !find_cover(b, entry)) return load_cover(b, entry, false);
+        if ((entry->nup || entry->loose || entry->switch1) && !find_cover(b, entry)) return load_cover(b, entry, false);
     }
     return false;
 }
@@ -1245,18 +1334,23 @@ static bool same_game(const Entry *x, const Entry *y) {
         !strcmp(x->display_version, y->display_version) && x->package_version == y->package_version &&
         x->cover_offset == y->cover_offset && x->cover_size == y->cover_size && x->source_key == y->source_key &&
         x->art_key == y->art_key && x->nup == y->nup && x->loose == y->loose && x->split == y->split &&
-        x->needs_exefs == y->needs_exefs && x->incomplete == y->incomplete;
+        x->needs_exefs == y->needs_exefs && x->incomplete == y->incomplete &&
+        x->archive == y->archive && x->layered_only == y->layered_only && x->switch1 == y->switch1 &&
+        x->switch2_edition == y->switch2_edition;
 }
 
 static void load_library_cache(Browser *b) {
     Entry *entries;
     size_t count;
     if (!iz_library_cache_read(b->cache_dir, &entries, &count, &b->cache_generation)) return;
+    const size_t visible = iz_library_filter_switch1(entries, count);
+    if (visible != count) iz_library_cache_write(b->cache_dir, entries, visible, &b->cache_generation);
     free(b->items);
     b->items = entries;
-    b->count = b->capacity = count;
+    b->capacity = count;
+    b->count = visible;
     b->selected = b->first = b->library_column = 0;
-    if (!count) return;
+    if (!visible) return;
     if (b->restore_game) {
         const Entry *entry = find_game(b->items, b->count, b->return_game);
         if (entry) {
@@ -1271,12 +1365,37 @@ static void load_library_cache(Browser *b) {
     for (size_t i = first; i < b->count && i < first + GAME_PAGE; ++i) load_cover(b, &b->items[i], true);
 }
 
+static void merge_layered_cards(Browser *b, Scan *scan) {
+    static const char prepared[] = "nx2-brerun/games/";
+    size_t kept = 0;
+    for (size_t i = 0; i < b->scan_count; ++i) {
+        const Entry *game = &scan->games[i];
+        bool duplicate = false;
+        if (game->title_id && game->loose && !strncmp(game->name, prepared, sizeof(prepared) - 1)) {
+            const uint64_t title = game->title_id & ~UINT64_C(0xfff);
+            for (size_t j = 0; j < b->scan_count; ++j) {
+                const Entry *source = &scan->games[j];
+                if ((source->nup || source->archive) && !source->incomplete &&
+                    !strcmp(game->display_version, source->display_version) &&
+                    title == (source->title_id & ~UINT64_C(0xfff))) {
+                    duplicate = true;
+                    break;
+                }
+            }
+        }
+        if (!duplicate && kept++ != i) scan->games[kept - 1] = *game;
+    }
+    b->scan_count = kept;
+}
+
 static void scan_finish(Browser *b, Scan *scan) {
     const bool library = b->view == VIEW_LIBRARY;
     const bool have_path = (library && b->restore_game) || b->count;
     char path[sizeof(b->return_game)];
     if (have_path) strcpy(path, library && b->restore_game ? b->return_game : b->items[b->selected].name);
     if (library && (!b->count || (!scan->incomplete && !scan->no_memory))) {
+        b->scan_count = iz_library_filter_switch1(scan->games, b->scan_count);
+        merge_layered_cards(b, scan);
         if (b->scan_count) qsort(scan->games, b->scan_count, sizeof(*scan->games), entry_order);
         bool changed = b->count != b->scan_count || !b->cache_generation;
         for (size_t i = 0; !changed && i < b->count; ++i) changed = !same_game(&b->items[i], &scan->games[i]);
@@ -1321,6 +1440,16 @@ static void scan_finish(Browser *b, Scan *scan) {
     }
 }
 
+static uint64_t archive_tag(const char *name) {
+    for (const char *tag = strchr(name, '['); tag; tag = strchr(tag + 1, '[')) {
+        const char *end = strchr(tag + 1, ']');
+        if (!end || end - tag != 17 || strspn(tag + 1, "0123456789abcdefABCDEF") != 16) continue;
+        const uint64_t title = strtoull(tag + 1, NULL, 16);
+        if ((title >> 56) == 1 || (title >> 56) == 4) return title;
+    }
+    return 0;
+}
+
 static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     if (!memchr(row->name, 0, sizeof(row->name)) || !row->name[0]) return;
     const bool library = b->view == VIEW_LIBRARY, saves = b->view == VIEW_SAVES;
@@ -1341,12 +1470,43 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
         return;
     }
     if (directory && library) {
+        if (iz_library_switch1_import_dir(path + sizeof(sd_root) - 1)) return;
+        // An extracted tree is a single game. Its assets are never scanned as games.
+        IzLayeredMetadata metadata;
+        uint64_t direct_size, direct_id;
+        if (iz_layered_folder(path, &metadata) &&
+            (metadata.kind == 1 || metadata.kind == 4 || !iz_probe_loose(path, &direct_size, &direct_id))) {
+            Entry *item = new_entry(b, scan);
+            if (!item) return;
+            *item = (Entry){.bytes = metadata.bytes, .title_id = metadata.title, .loose = true,
+                .layered_only = true, .switch2_edition = metadata.kind == 3};
+            strcpy(item->name, path + sizeof(sd_root) - 1);
+            snprintf(item->title, sizeof(item->title), "%s", metadata.name);
+            snprintf(item->display_version, sizeof(item->display_version), "%.*s",
+                     (int)sizeof(item->display_version) - 1, metadata.version);
+            set_art_key(item, path);
+            return;
+        }
         if (!scan_queue(scan, path)) scan->incomplete = true;
         return;
     }
 
     const char *name = library ? path + sizeof(sd_root) - 1 : row->name;
     uint64_t size = row->file_size > 0 ? (uint64_t)row->file_size : 0;
+    if (!directory && size >= 16 && iz_switch1_source(path)) {
+        Entry *item = new_entry(b, scan);
+        if (!item) return;
+        *item = (Entry){.bytes = size, .switch1 = true};
+        strcpy(item->name, name);
+        char folder[512];
+        item->needs_exefs = !iz_switch1_import(path, folder, &item->title_id);
+        if (!item->needs_exefs) {
+            read_game_text(folder, "title.txt", item->title, sizeof(item->title));
+            read_game_text(folder, "version.txt", item->display_version, sizeof(item->display_version));
+            if (library) set_art_key(item, folder);
+        }
+        return;
+    }
     if (library && !scan->checked_romfs &&
         (!strcasecmp(row->name, "romfs.bin") || !strcasecmp(row->name, "romfs.bin.00"))) {
         scan->checked_romfs = true;
@@ -1355,8 +1515,11 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
             Entry *item = new_entry(b, scan);
             if (!item) return;
             *item = (Entry){.bytes = image_size, .title_id = title_id, .loose = true, .needs_exefs = !title_id};
+            IzLayeredMetadata metadata;
+            item->switch2_edition = (title_id >> 56) == 1 && iz_layered_folder(scan->path, &metadata) &&
+                metadata.kind == 3;
             strcpy(item->name, scan->path + sizeof(sd_root) - 1);
-            read_loose_title(scan->path, item->title);
+            read_game_text(scan->path, "title.txt", item->title, sizeof(item->title));
             set_art_key(item, scan->path);
             return;
         }
@@ -1381,15 +1544,27 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     const bool candidate = !directory && (size >= 128 || first_part);
     const bool nup = candidate && iz_probe_nup(path, &preview);
     const bool named_nup = !directory && has_nup_name(row->name, first_part);
-    if (library && !nup) return;
-    if (!library && !directory && !b->show_all && !nup && !named_nup) return;
+    const bool archive = !directory && size && iz_layered_archive(path);
+    const uint64_t tagged = archive ? archive_tag(row->name) : 0;
+    if (library && (!nup && !archive)) return;
+    if (library && archive && (tagged & 0xfff) == 0x800) return;
+    if (!library && !directory && !b->show_all && !nup && !named_nup && !archive) return;
     Entry *item = new_entry(b, scan);
     if (!item) return;
     *item = (Entry){.bytes = nup ? preview.size : size, .directory = directory,
         .nup = nup || named_nup, .split = nup ? preview.split : named_nup && first_part,
-        .incomplete = nup && preview.incomplete,
-        .title_id = nup ? preview.title_id : 0};
+        .incomplete = nup && preview.incomplete, .archive = archive, .layered_only = archive,
+        .title_id = nup ? preview.title_id : tagged};
     strcpy(item->name, name);
+    if (archive) {
+        if (library) set_art_key(item, path);
+        const char *label = row->name;
+        size_t n = strlen(label) - 4;
+        const char *tag = strchr(label, '[');
+        if (tag && tag > label) n = (size_t)(tag - label);
+        while (n && label[n - 1] == ' ') --n;
+        snprintf(item->title, sizeof(item->title), "%.*s", (int)n, label);
+    }
     if (nup) {
         memcpy(item->title, preview.title, sizeof(item->title));
         memcpy(item->display_version, preview.display_version, sizeof(item->display_version));
@@ -1800,7 +1975,7 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
                 case GAME_SETTING_NATIVE_NVN: b->settings.native_nvn = !b->settings.native_nvn; break;
                 case GAME_SETTING_DLC: b->settings.dlc_enabled = !b->settings.dlc_enabled; break;
                 case GAME_SETTING_RESET:
-                    b->settings = iz_default_game_settings();
+                    b->settings = iz_default_game_settings(game->title_id);
                     b->requested_room = b->settings.room;
                     break;
             }
@@ -1866,14 +2041,15 @@ static size_t last_log_page(const IzDiagnosticLog *log) {
 }
 
 static void open_diagnostic_log(Browser *b, const char *self, uint64_t title) {
-    char path[512];
+    char *path = b->log_path;
     const char *error = "Could not locate this log on the SD card.";
     bool found;
     if (b->diagnostic == DIAG_LAUNCH_LOG) {
-        found = iz_sibling_path(self, IZ_LAUNCH_LOG, path, sizeof(path));
+        found = iz_sibling_path(self, IZ_LAUNCH_LOG, path, sizeof(b->log_path));
     } else {
-        const char *filename = b->diagnostic == DIAG_CRASH ? "/crash.txt" : "/log.txt";
-        found = iz_game_data_path(self, title, path, sizeof(path) - strlen(filename));
+        const char *filename = b->diagnostic == DIAG_CRASH ? "/crash.txt" :
+            b->diagnostic == DIAG_LAYERED_LOG ? "/layered-log.txt" : "/log.txt";
+        found = iz_game_data_path(self, title, path, sizeof(b->log_path) - strlen(filename));
         if (found) strcat(path, filename);
     }
     if (!found || !iz_read_diagnostic_log(path, &b->log, &error)) {
@@ -1882,6 +2058,7 @@ static void open_diagnostic_log(Browser *b, const char *self, uint64_t title) {
         return;
     }
     b->diagnostic_status = NULL;
+    b->log_export_name[0] = '\0';
     b->log_first = last_log_page(&b->log);
     b->log_column = 0;
     b->dialog = DIALOG_GAME_LOG;
@@ -1893,6 +2070,7 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
         if (b->dialog == DIALOG_GAME_LOG) {
             free(b->log.text);
             b->log = (IzDiagnosticLog){0};
+            b->diagnostic_status = NULL;
             b->dialog = DIALOG_DIAGNOSTICS;
         } else b->dialog = DIALOG_OPTIONS;
         return true;
@@ -1900,6 +2078,17 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
     const bool up = keys & (HidNpadButton_Up | HidNpadButton_StickLUp);
     const bool down = keys & (HidNpadButton_Down | HidNpadButton_StickLDown);
     if (b->dialog == DIALOG_GAME_LOG) {
+        if (keys & HidNpadButton_X) {
+            const bool shared = b->diagnostic == DIAG_LAUNCH_LOG;
+            const char *title = shared ? IZ_NUP_TITLE : display_name(&b->items[b->selected]);
+            const char *kind = shared ? "Launch errors" : diagnostic_labels[b->diagnostic];
+            b->log_export_name[0] = '\0';
+            const bool saved = iz_sibling_path(self, IZ_LOG_EXPORT_DIRECTORY,
+                                              b->log_export_folder, sizeof(b->log_export_folder)) &&
+                iz_export_diagnostic_log(b->log_path, b->log_export_folder, title, kind, b->log_export_name);
+            b->diagnostic_status = saved ? NULL : "Could not export the log to the SD card.";
+            return true;
+        }
         const int step = up ? -1 : down ? 1 : keys & HidNpadButton_L ? -DIAG_LOG_ROWS :
             keys & HidNpadButton_R ? DIAG_LOG_ROWS : 0;
         const size_t last = last_log_page(&b->log);
@@ -1923,15 +2112,31 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
         if (b->diagnostic == DIAG_IMAGE) {
             char path[512];
             const char *error = "The path to this game image is too long.";
-            b->diagnostic_ok = join_path(path, sd_root, game->name) && iz_check_game_image(path, game->loose, &error);
-            b->diagnostic_status = b->diagnostic_ok ? (game->loose ?
-                "RomFS layout and ExeFS headers checked." : "NUP index, total size and executable entry checked.") : error;
+            IzLayeredMetadata lfs_metadata;
+            b->diagnostic_ok = join_path(path, sd_root, game->name) && (game->layered_only ?
+                iz_layered_folder(path, &lfs_metadata) && lfs_metadata.title : iz_check_game_image(path, game->loose, &error));
+            b->diagnostic_status = b->diagnostic_ok ? (game->layered_only ? "LayeredFS game folder and title ID checked." : game->loose ?
+                "RomFS layout and ExeFS headers checked." : "NUP index, total size and executable entry checked.") : game->layered_only ? "LayeredFS game folder or title ID is missing." : error;
         } else open_diagnostic_log(b, self, game->title_id);
     }
     return true;
 }
 
+#include "layered/input.inc"
+
+static bool start_switch1(Browser *b, const char *self, const char *path) {
+    IzLaunchError *error = &b->launch_error;
+    *error = (IzLaunchError){0};
+    if (path) snprintf(error->path, sizeof(error->path), "%s", path);
+    if (iz_queue_switch1(self, path, error)) return true;
+    iz_log_launch_error(self, error);
+    b->dialog = DIALOG_LAUNCH_ERROR;
+    return false;
+}
+
 static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
+    if (b->dialog == DIALOG_LAYERED)
+        return update_layered(b, self, keys);
     if (b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG)
         return update_diagnostics(b, self, keys);
     if (b->dialog == DIALOG_LAUNCH_ERROR) {
@@ -2002,11 +2207,18 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         const Entry *game = &b->items[b->selected];
         if (keys & HidNpadButton_A) {
             if (b->game_option == GAME_OPTION_SAVES) open_saves(b, scan, self);
-            else if (b->game_option == GAME_OPTION_SETTINGS) open_game_settings(b, self);
+            else if (b->game_option == GAME_OPTION_SETTINGS) {
+                if (game->switch1) b->exit_requested = start_switch1(b, self, NULL);
+                else open_game_settings(b, self);
+            }
             else if (b->game_option == GAME_OPTION_BACKUP) {
                 b->backup_queued = true;
                 b->dialog = DIALOG_SAVE_BACKUP;
             } else if (b->game_option == GAME_OPTION_DIAGNOSTICS) open_diagnostics(b);
+            else if (b->game_option == GAME_OPTION_LAUNCH) {
+                char path[512];
+                if (join_path(path, sd_root, game->name)) open_layered(b, self, path, game, true);
+            }
             else if (b->game_option == GAME_OPTION_DELETE_IMAGE) b->dialog = DIALOG_DELETE_IMAGE;
             else if (b->game_option == GAME_OPTION_DELETE_ALL_SAVES) b->dialog = DIALOG_DELETE_ALL_SAVES;
         } else {
@@ -2062,7 +2274,11 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
         strcpy(saves ? b->save_path : b->path, path);
         notice(b, NULL);
         scan_begin(b, scan);
-    } else if (entry->needs_exefs || entry->incomplete || entry->loose || entry->nup) {
+    } else if (!entry->incomplete && !entry->needs_exefs && (entry->loose || entry->nup || entry->archive)) {
+        open_layered(b, self, path, entry, false);
+    } else if (entry->switch1) {
+        return !start_switch1(b, self, path);
+    } else if (entry->needs_exefs || entry->incomplete) {
         IzLaunchError *error = &b->launch_error;
         *error = (IzLaunchError){.title = entry->title_id};
         strcpy(error->path, path);
@@ -2072,7 +2288,7 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
         } else if (entry->incomplete) {
             error->stage = "Open NUP";
             error->reason = NUP_INCOMPLETE_MESSAGE;
-        } else if (iz_queue_game(self, path, entry->title_id, error)) return false;
+        }
         iz_log_launch_error(self, error);
         b->dialog = DIALOG_LAUNCH_ERROR;
     } else notice(b, "Select a complete game dump to launch.");
@@ -2086,7 +2302,8 @@ static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
     } else if (keys & HidNpadButton_Y) {
         if (library_game(b)) {
             const Entry *game = &b->items[b->selected];
-            b->game_option = game->title_id ? GAME_OPTION_SAVES : GAME_OPTION_DELETE_IMAGE;
+            b->game_option = game->switch1 ? GAME_OPTION_SETTINGS : game->title_id ? GAME_OPTION_SAVES :
+                game->archive || game->layered_only ? GAME_OPTION_LAUNCH : GAME_OPTION_DELETE_IMAGE;
             b->dialog = DIALOG_OPTIONS;
         } else if (b->view == VIEW_SAVES && b->count) {
             b->dialog = DIALOG_DELETE;
@@ -2126,6 +2343,16 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         b.launch_error = *error;
         b.dialog = DIALOG_LAUNCH_ERROR;
     }
+    lfs_support(&b.layered.support);
+    if (b.layered.support.usable && lfs_in_place()) {
+        char restored[200];
+        if (lfs_put_back(restored, sizeof(restored)) < 0) {
+            b.layered.support.usable = 0;
+            snprintf(b.layered.support.why, sizeof(b.layered.support.why), "%s", restored);
+            notice(&b, restored);
+        }
+    }
+    iz_layered_log_support(self, &b.layered.support);
     pixels = malloc((size_t)WIDTH * HEIGHT * sizeof(*pixels));
     if (!pixels) return 1;
     Framebuffer fb;
@@ -2160,7 +2387,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         const u64 held = padGetButtons(&pad);
         const u64 pressed = menu_buttons(&controls_ready, held, padGetButtonsDown(&pad));
         u64 keys = repeat_grid(&b, &repeat, controls_ready, held, pressed);
-        if (keys == HidNpadButton_Plus && !(b.dialog == DIALOG_SAVE_BACKUP && b.backup_queued)) {
+        if (keys == HidNpadButton_Plus && b.dialog != DIALOG_LAYERED && !(b.dialog == DIALOG_SAVE_BACKUP && b.backup_queued)) {
             if (b.dialog != DIALOG_CONFIRM_SETTINGS) {
                 if (b.dialog < DIALOG_SETTINGS || b.dialog > DIALOG_LANGUAGE || !settings_dirty(&b)) break;
                 confirm_game_settings(&b, true);
@@ -2181,7 +2408,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             if (!start_transfer(&network, &b, self))
                 notice(&b, "Could not start Transfer. Check Wi-Fi and the SD card.");
             dirty = true;
-        } else if ((keys & HidNpadButton_ZL) && library_game(&b) && b.items[b.selected].title_id) {
+        } else if ((keys & HidNpadButton_ZL) && library_game(&b) && b.items[b.selected].title_id && !b.items[b.selected].switch1) {
             b.game_option = GAME_OPTION_SETTINGS;
             open_game_settings(&b, self);
             b.dialog = DIALOG_ROOM;
@@ -2227,14 +2454,20 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = true;
         }
     }
+    if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING) {
+        iz_layered_stop();
+        appletSetAutoSleepDisabled(false);
+    }
     stop_transfer(&network);
     scan_stop(&scan);
     clear_covers(&b);
     cover_clear(&b.brand);
     free(b.log.text);
+    free(b.duplicates);
     framebufferClose(&fb);
     free(b.items);
     free(pixels);
+    if (b.layered_exit) svcExitProcess();
     return 0;
 }
 #else
@@ -2245,7 +2478,9 @@ int main(int argc, char **argv) {
         {.name = "Games/Fast Fusion.nup", .title = "Fast Fusion", .title_id = 0x040041e0212ae000,
          .nup = true, .bytes = UINT64_C(3636134247)},
         {.name = "Games/the-legend-of-zelda-ocar", .title = "The Legend of Zelda Ocarina of Time",
-         .title_id = 0x04004860224dec000, .bytes = UINT64_C(26251385180), .loose = true}
+         .title_id = 0x04004860224dec00, .bytes = UINT64_C(26251385180), .loose = true},
+        {.name = "Games/Switch1/Castle Crashers.nsz", .title = "Castle Crashers",
+         .title_id = 0x010001300d14a000, .bytes = UINT64_C(191491209), .switch1 = true}
     };
     Browser browser = {.items = rows, .count = sizeof(rows) / sizeof(*rows), .view = VIEW_LIBRARY};
     read_brand(&browser, false);
