@@ -6,7 +6,7 @@ Homebrew launcher for Nintendo Switch 2 game backups in NUP format and compatibl
 
 BreRun shows both formats in one library on Switch 2. The direct loader reads NUP files from the SD card without creating a separate NRO or RomFS image for each game. Use dumps of games you own.
 
-NX2 BreRun is based on **nx2-relink** and **nx2-flow**, two projects by **Olmectron**. Some improvements to the runtime and NUP metadata handling build on **ptichalouf**’s contributions to nx2-flow 0.2.6. [nx2-relink](https://github.com/Olmectron/nx2-relink) · [nx2-flow](https://github.com/Olmectron/nx2-flow) · [Olmectron](https://github.com/Olmectron) · [nx2-flow 0.2.6](https://github.com/Olmectron/nx2-flow/releases/tag/v0.2.6)
+NX2 BreRun is based on **nx2-relink** and **nx2-flow**, two projects by **Olmectron**. Some improvements to the runtime and NUP metadata handling build on **ptichalouf**’s contributions to nx2-flow 0.2.6. [nx2-relink](https://github.com/Olmectron/nx2-relink) · [nx2-flow](https://github.com/Olmectron/nx2-flow)
 
 ## Install on Switch 2
 
