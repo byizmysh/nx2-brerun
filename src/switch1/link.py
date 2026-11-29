@@ -1,0 +1,154 @@
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+
+
+source, build, toolchain, shared_atlas = map(Path, sys.argv[1:])
+common = Path(__file__).resolve().parent.parent
+snapshot = build / "r129"
+shutil.copytree(source, snapshot, ignore=shutil.ignore_patterns("__pycache__", "dist", ".git"))
+
+
+def replace(path, old, new):
+    file = snapshot / path
+    text = file.read_text()
+    if text.count(old) != 1:
+        raise SystemExit(f"Unexpected NX BreRun r129 source in {path}")
+    file.write_text(text.replace(old, new))
+
+
+settings = (snapshot / "src/settings.c").read_text()
+data_path = settings[settings.index("bool iz_game_data_path("):settings.index("bool iz_game_save_path(")]
+replace("src/settings.c", data_path,
+        """extern bool iz_switch1_data_path(const char *, uint64_t, char *, size_t);
+
+bool iz_game_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
+    return iz_switch1_data_path(self, title, out, capacity);
+}
+
+""")
+replace("src/boot.c", '"The folder containing the " IZ_NUP_TITLE " NRO is too long."',
+        '"Could not prepare the Switch game data beside the NRO. Check free space and the data folder."')
+replace("src/library_cache.c", "/.library-cache", "/.switch1-library-cache")
+replace("src/settings.h", "bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);",
+        "bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);\n"
+        "bool iz_find_import_keys(const char *self, char *, size_t);")
+replace("src/browser.c", "    IzNszImport job;\n    Thread thread;",
+        "    IzNszImport job;\n    char keys_path[IZ_IMPORT_PATH_CAP];\n    Thread thread;")
+replace("src/browser.c", '        task->job.keys_path = "sdmc:/switch/prod.keys";',
+        """        if (!iz_find_import_keys(self, task->keys_path, sizeof(task->keys_path))) {
+            report->reason = "Could not find prod.keys. Put it beside nx2-brerun.nro or in SD:/switch/.";
+            b->dialog = DIALOG_LAUNCH_ERROR;
+            return true;
+        }
+        task->job.keys_path = task->keys_path;""")
+replace("src/nsz_import.c", "Your console's prod.keys file is missing or unreadable at SD:/switch/prod.keys.",
+        "Could not read prod.keys. Check the key file in the BreRun installation folder or in SD:/switch/.")
+replace("src/browser.c", "        b.launch_error = *error;\n        b.dialog = DIALOG_LAUNCH_ERROR;",
+        "        b.launch_error = *error;\n"
+        '        b.dialog = error->path[0] && error->stage && !strcmp(error->stage, "NSZ import")\n'
+        "            ? DIALOG_IMPORT : DIALOG_LAUNCH_ERROR;")
+replace("src/browser.c", "        text(524, 401, display_name(current), MUTED, PANEL, BODY_TEXT, 872);",
+        "        const char *name = strrchr(b->launch_error.path, '/');\n"
+        "        text(524, 401, name ? name + 1 : b->launch_error.path, MUTED, PANEL, BODY_TEXT, 872);")
+
+# Castle Crashers faults during the driver format-list query. ES 3.2
+# and KHR_texture_compression_astc_ldr each define the same 28 LDR formats.
+shutil.copyfile(common / "switch1/astc.inc", snapshot / "src/iz_astc_profile.inc")
+shutil.copyfile(common / "switch1/renderer.inc", snapshot / "src/iz_renderer.inc")
+shutil.copyfile(common / "switch1/shader_worker.inc", snapshot / "src/iz_shader_worker.inc")
+replace("src/nvn_native_shader.inc", "static u64 shader_key(const u8 *data, u32 size);",
+        'static u64 shader_key(const u8 *data, u32 size);\n#include "iz_shader_worker.inc"')
+replace("src/nvn_native_shader.inc", "rc = nxbr_maxwell_to_gles(snapshot, size, end, stage, source, error, error_size);",
+        "rc = compile_draw_on_host(snapshot, size, end, stage, source, error, error_size);")
+with (snapshot / "adapt_runtime.py").open("a") as adapter:
+    adapter.write(r'''
+replace("nvn2.c", "static u32 driver_astc_formats(void) {",
+        '#include "iz_astc_profile.inc"\nstatic u32 driver_astc_formats(void) {')
+replace("nvn2.c", "    const u32 astc_supported = ok ? driver_astc_formats() : 0;",
+        """    u32 astc_supported = 0;
+    if (ok && iz_castle_shaders) {
+        astc_supported = astc_formats_from_profile(extensions, (const char *)glGetString(GL_VERSION));
+        nx2_log("[nvn] Castle Crashers ASTC formats from the OpenGL ES profile: %x\\n", (u64)astc_supported);
+        nx2_log_flush();
+    } else if (ok) astc_supported = driver_astc_formats();""")
+
+nvn_source = (output / "nvn2.c").read_text()
+start = nvn_source.index("    display = eglGetDisplay(EGL_DEFAULT_DISPLAY);", nvn_source.index("static void h_start("))
+end = nvn_source.index("    gl_w = w, gl_h = h;", nvn_source.index("    const EGLBoolean ok = eglMakeCurrent(", start))
+replace("nvn2.c", nvn_source[start:end], """    EGLint major = 0, minor = 0, count = 0;
+    const EGLBoolean ok = create_renderer_window(w, h, &major, &minor, &count);
+    if (!ok) return false;
+    const EGLContext context = renderer_context;
+""")
+replace("nvn2.c", "static void h_start(int w, int h) {\n    if (started) return;\n    started = 1;",
+        '#include "iz_renderer.inc"\nstatic bool start_renderer(int w, int h) {')
+replace("nvn2.c", "glViewport(0, 0, w, h);\n        return;", "glViewport(0, 0, w, h);\n        return true;")
+replace("nvn2.c", "    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);\n}", "    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);\n    return true;\n}")
+replace("nvn2.c", "static void (*host_start)(int, int);", "static u64 (*host_start)(int, int);")
+replace("nvn2.c", "(void (*)(int, int))nx2_through_host(h_start)", "(u64 (*)(int, int))nx2_through_host(h_start)")
+replace("nvn2.c", "if (i) textures[i - 1].window = 1, pw =", "if (i) pw =")
+replace("nvn2.c", "    host_start(pw, ph);\n    return 1;", """    if (!host_start(pw, ph)) {
+        w->magic = w->count = w->active = 0;
+        return 0;
+    }
+    for (u32 k = 0; k < w->count; ++k)
+        if (w->tex[k]) textures[w->tex[k] - 1].window = 1;
+    return 1;""")
+
+# Sampler tables use the host allocator. The NVN entry points run with the
+# game's TLS, while the asynchronous queue already runs on a host thread.
+replace("nvn2.c", "static u64 sampler_pool_initialize(",
+        """static u64 (*host_sampler_table_create)(const Pool *, s64, int);
+static void (*host_sampler_table_end)(u64);
+
+static u64 sampler_pool_initialize(""")
+replace("nvn2.c", "const u64 token = sampler_table_create(memory, offset, count);",
+        "const u64 token = host_sampler_table_create(memory, offset, count);")
+replace("nvn2.c", "    if (!token) { *pool = (DescriptorPool){0}; return 0; }", """    if (!token) {
+        *pool = (DescriptorPool){0};
+        nx2_log("[nvn] could not create a sampler pool of %d descriptors at offset %x\\n", (s64)count, (u64)offset);
+        return 0;
+    }""")
+replace("nvn2.c", "    else sampler_table_end(token);", "    else host_sampler_table_end(token);")
+replace("nvn2.c", "        host_texture_ended = (void (*)(u32))nx2_through_host(texture_ended);", """        host_texture_ended = (void (*)(u32))nx2_through_host(texture_ended);
+        host_sampler_table_create = (u64 (*)(const Pool *, s64, int))nx2_through_host(sampler_table_create);
+        host_sampler_table_end = (void (*)(u64))nx2_through_host(sampler_table_end);""")
+replace("nvn2.c", "    if (!host_sync || !host_texture_write || !host_texture_ended) return NULL;",
+        """    if (!host_sync || !host_texture_write || !host_texture_ended ||
+        !host_sampler_table_create || !host_sampler_table_end) return NULL;""")
+''')
+
+# These independent readers and image helpers are byte-for-byte identical.
+for unit in ("nup", "nup_parts", "virtual_romfs", "zbic", "cover"):
+    for suffix in (".c", ".h"):
+        name = unit + suffix
+        if (snapshot / "src" / name).read_bytes() != (common / name).read_bytes():
+            raise SystemExit(f"The pinned runtime's shared source differs: {name}")
+    (snapshot / "src" / f"{unit}.c").unlink()
+
+font_source = snapshot / "src/font_atlas.s"
+font = font_source.read_text()
+font_source.write_text(font[font.index("    .section .rodata.iz_game_font"):])
+
+script = snapshot / "build.sh"
+if 'version=0.1.92-r129\n' not in script.read_text():
+    raise SystemExit("NX BreRun 0.1.92-r129 sources are required")
+replace("build.sh", '"$compiler" "${common[@]}" -g -o "$build/library.elf"',
+        'cmp "$atlas" "$IZ_SHARED_ATLAS"\n'
+        '"$DEVKITA64/bin/aarch64-none-elf-ld" -r -o "$output/r129.o" "${objects[@]}" "$build/native_shader_abi.o"\n'
+        'exit 0\n"$compiler" "${common[@]}" -g -o "$build/library.elf"')
+subprocess.run(["bash", script, "--release", build], check=True,
+               env={**os.environ, "IZ_SHARED_ATLAS": str(shared_atlas)})
+
+def tool(name):
+    return toolchain / "bin" / f"aarch64-none-elf-{name}"
+
+
+obj = build / "r129.o"
+symbols = subprocess.check_output([tool("nm"), "-g", "--defined-only", "-P", obj], text=True)
+mapping = build / "r129.symbols"
+mapping.write_text("".join(f"{name} r129_{name}\n" for name in (line.split()[0] for line in symbols.splitlines())))
+subprocess.run([tool("objcopy"), "--redefine-syms", mapping, obj], check=True)

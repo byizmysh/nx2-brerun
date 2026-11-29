@@ -10,11 +10,14 @@ typedef struct {
     char title[128], display_version[NUP_DISPLAY_VERSION_SIZE];
     uint64_t bytes, title_id, cover_offset, source_key, art_key;
     uint32_t cover_size, package_version;
-    bool directory, loose, needs_exefs, nup, split, incomplete;
+    bool directory, loose, needs_exefs, nup, split, incomplete, archive, layered_only, switch1;
+    bool switch2_edition;
 } IzLibraryEntry;
 
 extern const char *const iz_library_roots[];
 
+bool iz_library_switch1_import_dir(const char *relative_path);
+size_t iz_library_filter_switch1(IzLibraryEntry *, size_t count);
 bool iz_library_cache_open(const char *self, char path[512]);
 bool iz_library_cache_read(const char *, IzLibraryEntry **, size_t *, uint64_t *);
 bool iz_library_cache_write(const char *, const IzLibraryEntry *, size_t, uint64_t *);

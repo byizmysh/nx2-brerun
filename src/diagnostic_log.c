@@ -1,10 +1,14 @@
 #include "diagnostic_log.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
 
 enum { DIAGNOSTIC_LOG_LIMIT = 64 * 1024 };
 
@@ -63,5 +67,78 @@ fail:
     fclose(file);
     free(data);
     *error = reason;
+    return false;
+}
+
+static bool copy_log(const char *source, int fd) {
+    FILE *out = fdopen(fd, "wb");
+    if (!out) {
+        close(fd);
+        return false;
+    }
+    FILE *in = fopen(source, "rb");
+    bool ok = in != NULL;
+    unsigned char buffer[8192];
+    while (ok) {
+        const size_t count = fread(buffer, 1, sizeof(buffer), in);
+        ok = !ferror(in) && fwrite(buffer, 1, count, out) == count;
+        if (count < sizeof(buffer)) break;
+    }
+    if (in) fclose(in);
+    if (ok) ok = !fflush(out) && !fsync(fd);
+    if (fclose(out)) ok = false;
+    return ok;
+}
+
+bool iz_export_diagnostic_log(const char *source, const char *directory, const char *title,
+                              const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]) {
+    struct stat status;
+    if (mkdir(directory, 0777) &&
+        (errno != EEXIST || lstat(directory, &status) || !S_ISDIR(status.st_mode))) return false;
+
+    char safe_title[65];
+    size_t length = strnlen(title, sizeof(safe_title) - 1);
+    while (length && ((unsigned char)title[length] & 0xc0) == 0x80) --length;
+    for (size_t i = 0; i < length; ++i) {
+        const unsigned char c = (unsigned char)title[i];
+        safe_title[i] = c < 32 || c == 127 || strchr("<>:\"/\\|?*", c) ? '_' : (char)c;
+    }
+    while (length && (safe_title[length - 1] == ' ' || safe_title[length - 1] == '.')) --length;
+    safe_title[length] = '\0';
+
+    const time_t now = time(NULL);
+    struct tm utc;
+    char timestamp[24];
+    if (!gmtime_r(&now, &utc) || !strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H%M%SZ", &utc))
+        return false;
+    for (unsigned i = 1; i <= 999; ++i) {
+        char label[IZ_LOG_EXPORT_NAME_CAP], target[512], temp[512];
+        const int count = snprintf(label, sizeof(label), "%s - %s - %s-%03u.txt",
+                                   length ? safe_title : "Game", kind, timestamp, i);
+        if (count < 0 || count >= (int)sizeof(label)) return false;
+        const int final_size = snprintf(target, sizeof(target), "%s/%s", directory, label);
+        const int temp_size = snprintf(temp, sizeof(temp), "%s/.%s.tmp", directory, label);
+        if (final_size < 0 || final_size >= (int)sizeof(target) || temp_size < 0 || temp_size >= (int)sizeof(temp))
+            return false;
+        const int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) {
+            if (errno == EEXIST) continue;
+            return false;
+        }
+        /* An exclusive temporary name serializes exports to the same destination. */
+        const bool exists = !lstat(target, &status);
+        if (exists || errno != ENOENT) {
+            close(fd);
+            unlink(temp);
+            if (exists) continue;
+            return false;
+        }
+        if (copy_log(source, fd) && !rename(temp, target)) {
+            strcpy(name, label);
+            return true;
+        }
+        unlink(temp);
+        return false;
+    }
     return false;
 }

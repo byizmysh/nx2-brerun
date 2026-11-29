@@ -5,6 +5,8 @@ import sys
 
 upstream, output = map(Path, sys.argv[1:])
 shutil.copytree(upstream / "runtime", output)
+for file in (Path(__file__).resolve().parent / "src/runtime-upstream").iterdir():
+    shutil.copyfile(file, output / file.name)
 
 
 def replace(name, old, new):
@@ -47,6 +49,7 @@ replace("main.c", "const u64 keep = heap_given ? size : 512ull << 20, most = (u6
         "    const u64 most = (u64)NX2_GAME_MB << 20;")
 replace("main.c", "int main(int argc, char **argv) {",
         "void iz_restore_host_heap(void) { heap_back(); }\n\nint nx2_game_main(int argc, char **argv) {")
+replace("main.c", '#include "nx2.h"', '#include "nx2.h"\n#include "settings.h"')
 replace("main.c", "    nx2_log_start();",
         '    nx2_log_start();\n'
         '    nx2_log("[nx2] requested loader room: %u MiB\\n", (u64)iz_loader_room_mib());\n'
@@ -65,7 +68,14 @@ replace("main.c", """#ifndef NX2_GAME_APART_MB
             u64 most = (u64)NX2_GAME_MB << 20;""",
         """            const u64 slack = (u64)iz_memory.slack_mib << 20;
             const u64 apart = (u64)iz_memory.apart_mib << 20;
-            u64 most = (u64)iz_memory.heap_mib << 20;""")
+            u64 most = (u64)iz_memory.heap_mib << 20;
+            /* Sports Resort needs extra physical memory after the Joy-Con guide. */
+            if (iz_game_title_id == IZ_SPORTS_RESORT_TITLE_ID && iz_memory.heap_mib > 8448)
+                most = 8448ull << 20;
+            /* Ocarina's 2802 MiB layout leaves over 128 MiB above its fixed heaps at this cap. */
+            if (iz_game_title_id == IZ_OCARINA_TITLE_ID && iz_memory.apart_mib == 2802 &&
+                iz_memory.heap_mib > 8958)
+                most = 8958ull << 20;""")
 replace("main.c", "#ifdef NX2_GAME_REMOTE_MB", "")
 replace("main.c", "            {\n                u64 there = 0, held = 0;",
         "            if (iz_memory.remote_mib) {\n                u64 there = 0, held = 0;")
@@ -425,3 +435,106 @@ replace("svc.c",
         }""")
 replace("svc.c", '(u64)k, now >> 10, (total - used) >> 10);',
         '(u64)k, now >> 10, total > used ? (total - used) >> 10 : 0);')
+
+
+# Direct loader changes from nx2-flow 0.1.8. Keep the existing BreRun heap
+# policy on hosts with a nonzero system resource and the usual direct path.
+replace("nx2.h", "void nx2_heap_live(u64 base, u64 host, u64 most);",
+        """void nx2_heap_live(u64 base, u64 host, u64 most);
+void nx2_heap_pool(u64 mib);
+extern int nx2_vam;
+u64 nx2_vam_init(u64 base, u64 host, u64 mib);
+void *nx2_vam_override(const char *name);
+void *nx2_peek_override(const char *name);
+void nx2_hooks_install(void);
+void nx2_port_hooks(void) __attribute__((weak));""")
+replace("loader.c", "    for (unsigned k = 0; k < nx2_module_count; k++) relocate(k);",
+        "    for (unsigned k = 0; k < nx2_module_count; k++) relocate(k);\n    nx2_hooks_install();")
+replace("main.c", "    nx2_log_start();",
+        "    int use_vam_pool = 0;\n    nx2_log_start();")
+replace("main.c", "const u64 made_for = (u64)iz_memory.system_kib << 10;",
+        "const u64 made_for = (u64)iz_memory.system_kib << 10;\n                    use_vam_pool = !there && made_for;")
+replace("main.c", '            FILE *noplt = fopen(NX2_F("noplt"), "rb");',
+        """            FILE *vam = fopen(NX2_F("vam"), "rb");
+            unsigned pool_mib = 0;
+            if (vam) {
+                use_vam_pool = fscanf(vam, "%u", &pool_mib) != 1 || pool_mib != 0;
+                fclose(vam);
+            }
+            if (use_vam_pool) nx2_heap_pool(pool_mib);
+            FILE *noplt = fopen(NX2_F("noplt"), "rb");""")
+replace("gl2.c", "void *nx2_override(const char *name) {",
+        """void *nx2_override(const char *name) {
+    void *override = nx2_vam_override(name);
+    if (!override) override = nx2_peek_override(name);
+    if (override) return override;""")
+replace("svc.c", "void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }",
+        """void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }
+
+void nx2_heap_pool(u64 mib) {
+    if (!mib) mib = 1024;
+    mib = (mib + 1) & ~1ull;
+    if (!live_base || mib >= heap_max >> 20) {
+        nx2_log("[vam] requested pool does not fit the game's heap\\n");
+        return;
+    }
+    const u64 reserved = nx2_vam_init(live_base, live_host, mib);
+    live_host += reserved;
+    heap_max -= reserved;
+    if (reserved) nx2_log("[vam] %u MiB of game heap after reserving the pool\\n", heap_max >> 20);
+}""")
+replace("svc.c",
+        """            r[0] = 0, r[1] = (128ull << 20) + (type == 6 || type == 21 ? heap_max : 0);
+            return 1;""",
+        """            const bool total = type == 6 || type == 21;
+            u64 program = 128ull << 20;
+            if (nx2_vam) {
+                u64 bytes = 2ull << 20;
+                for (unsigned k = 0; k < nx2_module_count; ++k) bytes += nx2_modules[k].end;
+                bytes = (bytes + 0xfffff) & ~0xfffffull;
+                if (bytes < program) program = bytes;
+            }
+            r[0] = 0, r[1] = program + (total ? heap_max : nx2_vam ? heap_now : 0);
+            return 1;""")
+
+# Allocate the large control-data buffer only when that diagnostic runs.
+replace("control.c", "#include <stdio.h>", "#include <stdio.h>\n#include <stdlib.h>")
+replace("control.c", """    static union {
+        NsApplicationControlData d;
+        u8 room[0x4000 + (4u << 20)];
+    } all;
+#define data all.d""", """    typedef union {
+        NsApplicationControlData d;
+        u8 room[0x4000 + (4u << 20)];
+    } ControlBuffer;
+    ControlBuffer *all = aligned_alloc(0x1000, sizeof(ControlBuffer));
+    if (!all) {
+        nsExit();
+        nx2_log("[control] could not allocate the control-data buffer\\n");
+        nx2_log_flush();
+        return;
+    }
+#define data all->d""")
+control = output / "control.c"
+source = control.read_text().replace("sizeof all", "sizeof(ControlBuffer)")
+end = source.rindex("    nx2_log_flush();")
+control.write_text(source[:end] + "    free(all);\n" + source[end:])
+
+# This build's direct loader uses the game's native graphics. Switch 1
+# games follow the LayeredFS compatibility-mode path.
+replace("gl2.c", """        return nx2_audio_override(name);
+    }
+    static const struct {
+        const char *name;
+        void *fn;
+        int host;
+    } table[]""", """        return nx2_audio_override(name);
+    }
+#ifndef NX2_GAME_MB
+    static const struct {
+        const char *name;
+        void *fn;
+        int host;
+    } table[]""")
+replace("gl2.c", "    return nvn ? nvn : nx2_audio_override(name);",
+        "    return nvn ? nvn : nx2_audio_override(name);\n#else\n    return NULL;\n#endif")

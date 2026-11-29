@@ -31,6 +31,32 @@ bool iz_sibling_path(const char *self, const char *leaf, char *out, size_t capac
     return true;
 }
 
+static bool readable_key_file(const char *path) {
+    struct stat info;
+    if (stat(path, &info) || !S_ISREG(info.st_mode) || info.st_size <= 0) return false;
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    fclose(file);
+    return true;
+}
+
+bool iz_find_import_keys(const char *self, char *out, size_t capacity) {
+    static const char *const paths[] = {
+        "sdmc:/iz2s/modules/nx2-brerun/prod.keys",
+        "sdmc:/switch/nx2-brerun/prod.keys",
+        "sdmc:/switch/prod.keys",
+    };
+    if (iz_sibling_path(self, "prod.keys", out, capacity) && readable_key_file(out)) return true;
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        const size_t length = strlen(paths[i]);
+        if (length >= capacity || !readable_key_file(paths[i])) continue;
+        memcpy(out, paths[i], length + 1);
+        return true;
+    }
+    if (capacity) out[0] = '\0';
+    return false;
+}
+
 bool iz_game_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
     char folder[sizeof("nup-0000000000000000")];
     title &= ~UINT64_C(0xfff);
@@ -105,9 +131,8 @@ static unsigned read_number(FILE *file, const char *key, unsigned min, unsigned 
     return fallback;
 }
 
-static FILE *open_game_config(const char *self, uint64_t title) {
-    char folder[704], path[736];
-    if (!iz_game_data_path(self, title, folder, sizeof(folder))) return NULL;
+static FILE *open_config_folder(const char *folder) {
+    char path[736];
     snprintf(path, sizeof(path), "%s/loader.cfg", folder);
     FILE *file = fopen(path, "r");
     if (file || errno != ENOENT) return file;
@@ -115,15 +140,31 @@ static FILE *open_game_config(const char *self, uint64_t title) {
     return fopen(path, "r");
 }
 
+static FILE *open_game_config(const char *self, uint64_t title) {
+    char folder[704];
+    return iz_game_data_path(self, title, folder, sizeof(folder)) ? open_config_folder(folder) : NULL;
+}
+
 unsigned iz_game_room(const char *self, uint64_t title) {
     return read_number(open_game_config(self, title), "room", IZ_ROOM_DEFAULT_MIB,
                        IZ_ROOM_MAX_MIB, default_game_settings.room);
 }
 
+#ifdef IZ_HAS_SWITCH1
+unsigned iz_switch1_room(const char *self, uint64_t title) {
+    char folder[512];
+    title &= ~UINT64_C(0xfff);
+    /* Match the defaults used by the embedded Switch runtime. */
+    const unsigned fallback = title == UINT64_C(0x0100cd801ce5e000) ? 544 : IZ_ROOM_DEFAULT_MIB;
+    FILE *file = iz_switch1_data_path(self, title, folder, sizeof(folder)) ? open_config_folder(folder) : NULL;
+    return read_number(file, "room", IZ_ROOM_DEFAULT_MIB, IZ_ROOM_MAX_MIB, fallback);
+}
+#endif
+
 unsigned iz_game_exefs_budget(const char *self, uint64_t title) {
+    unsigned budget = iz_default_game_settings(title).exefs_budget;
     FILE *file = open_game_config(self, title);
-    if (!file) return default_game_settings.exefs_budget;
-    unsigned budget = default_game_settings.exefs_budget;
+    if (!file) return budget;
     char line[CONFIG_LINE];
     for (const char *value; (value = next_value(file, "exefs", line));) {
         unsigned mib;
@@ -195,7 +236,12 @@ IzGameLanguage iz_game_language(const char *self, uint64_t title) {
     return selected;
 }
 
-IzGameSettings iz_default_game_settings(void) { return default_game_settings; }
+IzGameSettings iz_default_game_settings(uint64_t title) {
+    IzGameSettings settings = default_game_settings;
+    if ((title & ~UINT64_C(0xfff)) == IZ_SPORTS_RESORT_TITLE_ID)
+        settings.exefs_budget = 184;
+    return settings;
+}
 
 IzGameSettings iz_load_game_settings(const char *self, uint64_t title) {
     return (IzGameSettings){

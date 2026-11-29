@@ -6,11 +6,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
-const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/nx2-brerun", NULL};
+const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/nx2-brerun",
+    "nx2-flow/games", "nx2-brerun/games", "nx2", NULL};
 
-enum { NUP = 1, LOOSE = 2, NEEDS_EXEFS = 4, SPLIT = 8, INCOMPLETE = 16, ALL_FLAGS = 31 };
+enum { NUP = 1, LOOSE = 2, NEEDS_EXEFS = 4, SPLIT = 8, INCOMPLETE = 16, ARCHIVE = 32, LAYERED_ONLY = 64,
+       SWITCH1 = 128, SWITCH2_EDITION = 256, ALL_FLAGS = 511 };
 typedef struct { char magic[8]; uint64_t generation, count; } IndexHeader;
 typedef struct {
     char name[512], title[128];
@@ -20,6 +23,37 @@ typedef struct {
     uint32_t package_version;
 } Record;
 typedef struct { char magic[8]; uint64_t key; uint32_t width, height; } ArtHeader;
+
+bool iz_library_switch1_import_dir(const char *relative_path) {
+    static const char root[] = "Games/Switch1/";
+    const char *suffix = strrchr(relative_path, '.');
+    return !strncasecmp(relative_path, root, sizeof(root) - 1) && suffix &&
+           !strchr(suffix, '/') && !strcasecmp(suffix, ".nxbrerun");
+}
+
+static bool has_switch1_card(const IzLibraryEntry *entries, size_t count, uint64_t title_id) {
+    const uint64_t base = title_id & ~UINT64_C(0xfff);
+    if (base >> 56 != 1) return false;
+    for (size_t i = 0; i < count; ++i) {
+        const IzLibraryEntry *entry = &entries[i];
+        if (entry->switch1 && !entry->needs_exefs && !entry->incomplete &&
+            (entry->title_id & ~UINT64_C(0xfff)) == base) return true;
+    }
+    return false;
+}
+
+size_t iz_library_filter_switch1(IzLibraryEntry *entries, size_t count) {
+    size_t kept = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const IzLibraryEntry *entry = &entries[i];
+        if (entry->loose && iz_library_switch1_import_dir(entry->name)) continue;
+        if ((entry->archive || entry->loose) && !entry->switch1 && has_switch1_card(entries, count, entry->title_id))
+            continue;
+        if (kept != i) entries[kept] = *entry;
+        ++kept;
+    }
+    return kept;
+}
 
 bool iz_library_cache_open(const char *self, char path[512]) {
     path[0] = 0;
@@ -70,14 +104,19 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
             !memchr(record.name, 0, sizeof(record.name)) || !memchr(record.title, 0, sizeof(record.title)) ||
             !memchr(record.display_version, 0, sizeof(record.display_version)) ||
             !game_path(record.name) || (record.flags & ~ALL_FLAGS) ||
-            !!(record.flags & NUP) == !!(record.flags & LOOSE) || !record.bytes) goto done;
+            ((record.flags & NUP) && (record.flags & (LOOSE | ARCHIVE | LAYERED_ONLY))) ||
+            ((record.flags & ARCHIVE) && (record.flags & LOOSE)) ||
+            ((record.flags & SWITCH1) && (record.flags & (NUP | LOOSE | SPLIT | INCOMPLETE | ARCHIVE | LAYERED_ONLY))) ||
+            !(record.flags & (NUP | LOOSE | ARCHIVE | SWITCH1)) || (!record.bytes && !(record.flags & LAYERED_ONLY))) goto done;
         list[i] = (IzLibraryEntry){.bytes = record.bytes, .title_id = record.title_id, .cover_offset = record.cover_offset,
             /* Show legacy cards immediately and refresh their metadata during the next scan. */
             .source_key = legacy && (record.flags & NUP) ? 0 : record.source_key,
             .art_key = record.art_key, .cover_size = record.cover_size,
             .package_version = record.package_version,
             .nup = record.flags & NUP, .loose = record.flags & LOOSE, .needs_exefs = record.flags & NEEDS_EXEFS,
-            .split = record.flags & SPLIT, .incomplete = record.flags & INCOMPLETE};
+            .split = record.flags & SPLIT, .incomplete = record.flags & INCOMPLETE,
+            .archive = record.flags & ARCHIVE, .layered_only = record.flags & LAYERED_ONLY,
+            .switch1 = record.flags & SWITCH1, .switch2_edition = record.flags & SWITCH2_EDITION};
         strcpy(list[i].name, record.name);
         strcpy(list[i].title, record.title);
         strcpy(list[i].display_version, record.display_version);
@@ -137,7 +176,9 @@ bool iz_library_cache_write(const char *dir, const IzLibraryEntry *entries, size
             .source_key = entry->source_key, .art_key = entry->art_key, .cover_size = entry->cover_size,
             .package_version = entry->package_version,
             .flags = (entry->nup ? NUP : 0) | (entry->loose ? LOOSE : 0) | (entry->needs_exefs ? NEEDS_EXEFS : 0) |
-                     (entry->split ? SPLIT : 0) | (entry->incomplete ? INCOMPLETE : 0)};
+                     (entry->split ? SPLIT : 0) | (entry->incomplete ? INCOMPLETE : 0) |
+                     (entry->archive ? ARCHIVE : 0) | (entry->layered_only ? LAYERED_ONLY : 0) |
+                     (entry->switch1 ? SWITCH1 : 0) | (entry->switch2_edition ? SWITCH2_EDITION : 0)};
         strcpy(record.name, entry->name);
         strcpy(record.title, entry->title);
         strcpy(record.display_version, entry->display_version);

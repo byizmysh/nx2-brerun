@@ -127,7 +127,7 @@ Select a game, open **Y → Game settings**, and toggle **Native NVN** to try ru
 
 ## Build from source on Linux
 
-These steps build the Switch 2 configuration from the default branch. The combined Switch 1 and Switch 2 release source is available at the [v0.7.5 tag](https://github.com/byizmysh/nx2-brerun/tree/v0.7.5).
+The commands below build the Switch 2-only variant. The [0.7.5 release](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.7.5) includes a build with experimental NSZ support.
 
 Install Bash, Python 3 with Pillow, GNU Make, and the [devkitPro toolchain with ounce-devkit](https://github.com/ouncebrew/ounce-devkit). The SDK directory must contain devkitA64, libounce, the Switch 2 EGL/GLES libraries, and the `nacptool` and `elf2nro` tools. Install Noto Sans Regular, Noto Sans Bold, and Noto Sans CJK Bold. The default font paths match Arch Linux. Use `IZ2S_REGULAR_FONT`, `IZ2S_UI_FONT`, and `IZ2S_CJK_FONT` for other paths.
 
@@ -157,7 +157,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. The release build writes `nx2-brerun-v0.7.0.nro` and `nx2-brerun-v0.7.0.zip` into `dist/`. Pass a directory as the next argument to change the destination. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files.
+Use a clean output directory. The release build writes `nx2-brerun-v0.7.5.nro` and `nx2-brerun-v0.7.5.zip` into `dist/`. Pass a directory as the next argument to change the destination. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files.
 
 ## Credits and notices
 

@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "boot.h"
 #include "nso.h"
@@ -26,7 +28,8 @@ IzGameMemory iz_memory;
 uint64_t iz_game_language_override;
 uint64_t iz_game_title_id;
 uint8_t iz_rom_program_index;
-char iz_game_display_version[NUP_DISPLAY_VERSION_SIZE];
+char iz_game_display_version[NUP_DISPLAY_VERSION_SIZE], iz_game_update_label[16];
+char iz_game_code_mods[FS_MAX_PATH];
 int iz_game_language_index = -1;
 bool iz_game_nvn_native;
 
@@ -45,7 +48,7 @@ static const char *const known_paths[] = {
     "refuse", "reports", "reports/list.bin", "rocount", "running",
     "said", "settings.cfg", "shaders.bin", "shaders.spv", "silentaudio",
     "skip", "slow", "stackwatch", "stderr.txt", "told", "trace", "traceat", "tracebt",
-    "tracein", "try", "vulkan"
+    "tracein", "try", "vulkan", "vam", "hooks.off"
 };
 static char paths[sizeof(known_paths) / sizeof(*known_paths)][FS_MAX_PATH];
 static Nup container;
@@ -83,6 +86,10 @@ static bool game_paths(const char *self, uint64_t id, const char **error) {
     strcat(iz_dir, "/");
     snprintf(iz_save_dir, sizeof(iz_save_dir), "%s" IZ_SAVE_SUFFIX, iz_home);
     iz_game_title_id = id & ~UINT64_C(0xfff);
+    const int code_path = snprintf(iz_game_code_mods, sizeof(iz_game_code_mods), "%smods/Code", iz_dir);
+    char hooks_off[FS_MAX_PATH];
+    if (code_path < 0 || code_path >= (int)sizeof(iz_game_code_mods) || snprintf(hooks_off, sizeof(hooks_off), "%shooks.off", iz_dir) >= (int)sizeof(hooks_off) ||
+        !access(hooks_off, F_OK)) iz_game_code_mods[0] = 0;
     iz_rom_program_index = (uint8_t)id;
     for (size_t i = 0; i < sizeof(known_paths) / sizeof(*known_paths); ++i)
         snprintf(paths[i], sizeof(paths[i]), "sdmc:%s/%s", iz_home, known_paths[i]);
@@ -327,6 +334,7 @@ bool iz_check_game_image(const char *path, bool loose, const char **error) {
 static void clear_game(void) {
     iz_rom_program_index = 0;
     memset(iz_game_display_version, 0, sizeof(iz_game_display_version));
+    iz_game_update_label[0] = iz_game_code_mods[0] = 0;
     iz_game_language_override = 0;
     iz_game_language_index = -1;
     iz_game_nvn_native = false;
@@ -491,6 +499,8 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     if ((uint8_t)code->id && (code->id & ~UINT64_C(0xfff)) == iz_game_title_id)
         iz_rom_program_index = (uint8_t)code->id;
     nup_display_version(&container, layers, layers_count, iz_game_display_version);
+    if (code->version >> 16)
+        snprintf(iz_game_update_label, sizeof(iz_game_update_label), "update %u", code->version >> 16);
     input.parts.read = read_game_part;
     nx2_whole = (int)nx2_module_count;
     return true;
@@ -585,7 +595,13 @@ bool iz_queue_game(const char *self, const char *path, uint64_t title, IzLaunchE
     return true;
 }
 
+#include "switch1/launch.inc"
+
 extern int nx2_game_main(int, char **);
+#ifdef IZ_HAS_SWITCH1
+extern unsigned iz_switch1_active;
+extern int r129_main(int argc, char **argv);
+#endif
 
 int main(int argc, char **argv) {
     const char *self = argc > 0 ? argv[0] : NULL;
@@ -593,6 +609,11 @@ int main(int argc, char **argv) {
         iz_restore_host_heap();
         return 1;
     }
+#ifdef IZ_HAS_SWITCH1
+    if (iz_switch1_active) {
+        return r129_main(argc > 1 && !strcmp(argv[1], "--switch1-menu") ? 1 : argc, argv);
+    }
+#endif
     IzLaunchError report = {.stage = "Launch request"};
     if (argc > 1) {
         if (!iz_decode_path(argv[1], report.path, sizeof(report.path))) {
