@@ -27,6 +27,7 @@ void lfs_support(LfsSupport* out);
 /// A game to start.
 typedef struct {
     const char* home;       // the game's own folder: exefs/ (or exefs.nsp) and romfs.bin (or romfs/), as the C library takes it
+    const char* romfs_source; // a whole RomFS in a verified Switch import, or NULL to use home
     const char* data;       // nx2-flow's folder of the game (sdmc:/nx2-flow/<id>): its log is written there
     const char* saves;      // the folder of its saves on the card, one folder per user in it
     const char* mods;       // a folder of files laid over the game's (moved in as romfs/), or NULL
@@ -48,6 +49,7 @@ typedef struct {
     uint64_t card_save;     // the game's saves on the card, the largest user's of any slot (bytes; 0: none): what its save size is
                             // taken from when nothing else tells it
     int ngc;                // the name filter's stand-in (the game folder's ngc-sdk.nso, nx2-layered's) put in as its sdk
+    uint64_t language;      // Optional SDK language override for a native Switch 1 launch.
     int svc_ok;             // the user was told the title doesn't allow services the game uses, and goes on
 } LfsGame;
 
@@ -86,6 +88,7 @@ int lfs_enlarge(char* msg, size_t size);
 int lfs_put_back(char* msg, size_t size);
 /// Whether a start's moves are still in place (the menu then puts them back before anything else).
 int lfs_in_place(void);
+int lfs_language_pending(void);
 
 /// The titles a game of this kind can run in place of, the game's own installed copy among them when `self` is set: their ids
 /// and names, at most `max`. -1 when the console's list of games can't be read.

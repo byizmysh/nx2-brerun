@@ -22,5 +22,6 @@ bool iz_nso_prepare(const Nup *, const NupFile *, const char *, uint64_t budget,
                     Nx2Module *, Nx2Image *,
                     const char **error, IzExefsFailure *);
 void iz_nso_close(Nx2Image *);
+bool iz_nso_lz4_decode(const void *encoded, size_t encoded_size, void *decoded, size_t size);
 
 #endif

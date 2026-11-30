@@ -1,5 +1,8 @@
+#include "switch1/archive_preview.h"
 #ifdef IZ_HAS_SWITCH1
+#include "nsz_import.h"
 extern bool r129_iz_nsz_cache_ready(const char *, char *, size_t, bool *);
+extern void r129_iz_nsz_import(void *);
 #endif
 
 bool iz_switch1_source(const char *path) {
@@ -12,10 +15,7 @@ bool iz_switch1_source(const char *path) {
     const char *part = path + sizeof(root) - 1;
     for (const char *slash; (slash = strchr(part, '/')); part = slash + 1)
         if (slash == part || *part == '.') return false;
-    const char *extension = strrchr(part, '.');
-    const size_t n = strlen(part);
-    return *part != '.' && extension && !strcasecmp(extension, ".nsz") &&
-           (n < 15 || strcasecmp(part + n - 15, ".nsz.update.nsz"));
+    return *part != '.' && iz_archive_first(part) && !iz_library_update_file(part);
 #endif
 }
 
@@ -32,6 +32,40 @@ bool iz_switch1_import(const char *path, char folder[512], uint64_t *title) {
     if (base >> 56 != 1 || !(npdm[0x0c] & 1)) return false;
     *title = base;
     return true;
+#endif
+}
+
+bool iz_switch1_update_file(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp) {
+#ifdef IZ_HAS_SWITCH1
+    IzSwitchArchive archive;
+    if (!strncmp(source, "sdmc:/", 6) && iz_archive_find_update(source, path) > 0 &&
+        iz_archive_open(&archive, path)) {
+        *bytes = iz_archive_size(&archive);
+        if (stamp) *stamp = archive.stamp;
+        return true;
+    }
+#else
+    (void)source;
+    (void)bytes;
+    (void)stamp;
+#endif
+    path[0] = 0;
+    return false;
+}
+
+bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out) {
+    *out = (IzSwitchArchivePreview){0};
+#ifdef IZ_HAS_SWITCH1
+    if (!*keys || strncmp(source, "sdmc:/", 6) || strlen(source) >= IZ_IMPORT_PATH_CAP) return false;
+    IzNszImport job = {.keys_path = keys, .preview = out, .preview_cover = cover};
+    strcpy(job.source, source);
+    r129_iz_nsz_import(&job);
+    return job.succeeded;
+#else
+    (void)source;
+    (void)keys;
+    (void)cover;
+    return false;
 #endif
 }
 
@@ -52,7 +86,7 @@ bool iz_queue_switch1(const char *self, const char *path, IzLaunchError *report)
     if (path) {
         char folder[512];
         if (!iz_switch1_source(path)) {
-            report->reason = "Select a base NSZ in Games/Switch1.";
+            report->reason = "Select a base NSZ, NSP or XCI in Games/Switch1.";
             return false;
         }
         iz_switch1_import(path, folder, &report->title);

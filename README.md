@@ -2,52 +2,40 @@
 
 <img src="assets/icon.png" width="176" alt="NX2 BreRun app icon">
 
-Homebrew launcher for Nintendo Switch 2 game backups in NUP format and compatible 64-bit Nintendo Switch game backups in NSZ format.
-
-BreRun shows both formats in one library on Switch 2. The direct loader reads NUP files from the SD card without creating a separate NRO or RomFS image for each game. Use dumps of games you own.
-
-NX2 BreRun is based on **nx2-relink** and **nx2-flow**, two projects by **Olmectron**. Some improvements to the runtime and NUP metadata handling build on **ptichalouf**’s contributions to nx2-flow 0.2.6. [nx2-relink](https://github.com/Olmectron/nx2-relink) · [nx2-flow](https://github.com/Olmectron/nx2-flow)
+Homebrew launcher for running Nintendo Switch 2 game backups in NUP format and Nintendo Switch game backups in NSZ, NSP, and XCI formats.
 
 ## Install on Switch 2
 
-Download [NX2 BreRun 0.7.5](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.7.5). The standalone NRO is also included in the IZ2S ZIP.
+Download [NX2 BreRun 0.8.14](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.14). The standalone NRO is also included in the IZ2S ZIP.
 
-### kaiHEN and Homebrew Menu
+Native launch of Switch 1 games requires an active LayeredFS session, available in [IZ2S](https://github.com/byizmysh/IZ2S-Platform) **0.4.0** or later or kaiHEN **20261128.1** or later.
 
-1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-v0.7.5.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
-3. Open **NX2 BreRun** in Homebrew Menu.
+If you last launched a game through LayeredFS, close the game and reopen BreRun to restore the donor before replacing the NRO.
 
-### IZ2S Launcher
+### [IZ2S](https://github.com/byizmysh/IZ2S-Platform) Launcher
 
 Use an IZ2S build that supports `nx2-brerun.nro` in the module folder.
 
-1. Extract `nx2-brerun-v0.7.5.zip` into the **root of the SD card**. The `iz2s/` directory from the archive goes at the top level of the card.
+1. Extract `nx2-brerun-v0.8.14.zip` into the **root of the SD card**. The `iz2s/` directory from the archive goes at the top level of the card.
 2. Check that the program is at `SD:/iz2s/modules/nx2-brerun/nx2-brerun.nro`.
 3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
 
 To install manually from the standalone NRO, create `SD:/iz2s/modules/nx2-brerun/` and copy the file there as `nx2-brerun.nro`.
 
+### kaiHEN and Homebrew Menu
+
+1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
+2. Copy `nx2-brerun-v0.8.14.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+3. Open **NX2 BreRun** in Homebrew Menu.
+
 ## Add games
-
-### Switch 1 NSZ
-
-Switch 1 support is experimental. The embedded NX BreRun runtime launches compatible 64-bit NSZ dumps in a supported Switch 2 homebrew session without LayeredFS. LayeredFS support is still in development.
-
-1. Place your console's `prod.keys` beside the `nx2-brerun.nro` you launch. BreRun also checks both standard installation folders above and `SD:/switch/prod.keys`. One copy is enough for Homebrew Menu and IZ2S.
-2. Put the base game `NAME.nsz` in `SD:/Games/Switch1/`. For an optional matching update, put `NAME.nsz.update.nsz` beside it.
-3. Open BreRun or press **X** to refresh the library, then press **A** on the **Switch 1 / NSZ** card. The first launch imports the game's files beside the NSZ and needs extra free space. Matching imports are reused on later launches.
-
-Switch 1 saves and logs are stored in `nsz-<title-id>/` beside the NRO you launch. Saves are in its `save/` subfolder.
-
-Many demanding games may still freeze or crash. The release notes list the six games the author successfully launched and tested at 60 FPS. [Switch 1 compatibility tests](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.7.5#switch-1-compatibility)
 
 ### Switch 2 NUP and unpacked games
 
-- Put `.nup` files in `SD:/Games/`, `SD:/nx2-relink/`, `SD:/iz2s/modules/nx2-brerun/`, or a subfolder of one of these directories. Keep consecutive parts of a split dump together and use the same naming pattern for every part. Supported examples include `game.nup.001`, `game.nup.aa`, `game.nup.part1`, `game.part1.nup`, `game.001.nup`, `game.nu0`, and `00`, `01` in a game folder.
+- In both Homebrew Menu and IZ2S, the library scans `SD:/Games/`, `SD:/nx2-relink/`, `SD:/iz2s/modules/nx2-brerun/`, `SD:/nx2-flow/games/`, `SD:/nx2-brerun/games/`, `SD:/nx2/`, `SD:/switch/nx2-brerun/`, and `SD:/switch/nx2-relink/`, including subfolders. You can share one NUP collection with nx2-flow in `SD:/nx2-flow/games/`. Keep consecutive parts of a split dump together and use the same naming pattern for every part. Supported examples include `game.nup.001`, `game.nup.aa`, `game.nup.part1`, `game.part1.nup`, `game.001.nup`, `game.nu0`, and `00`, `01` in a game folder.
 - When the archive header is readable and data is missing, the library marks the entry **Incomplete NUP** and shows a message to check the transfer and split parts.
 - A game folder can contain `romfs.bin` or `romfs.bin.00`, `romfs.bin.01`, and the remaining consecutive parts. To launch it, the same folder needs the original executable modules and `main.npdm` inside `exefs/`.
-- The scanner finds NUPs by their headers and skips `.nro` files. It displays the title and artwork embedded in the dump when available. Use a sibling `game.nup.jpg` or `game.nup.png` for a NUP without artwork. For an unpacked game folder, use `cover.jpg`, `cover.png`, `icon.jpg`, or `icon.png` and optionally `title.txt` for the display name.
+- The scanner finds NUPs by their headers and skips `.nro` files. It loads available artwork from NUP, NSZ, NSP, and XCI metadata before import and can use installed artwork for the same Title ID. Use a sibling `game.nup.jpg` or `game.nup.png` for a NUP without artwork. For an unpacked game folder, use `cover.jpg`, `cover.png`, `icon.jpg`, or `icon.png` and optionally `title.txt` for the display name.
 - The library shows the Title ID and display version from NUP metadata. It can read titles from both legacy and compressed NACP records. If the dump provides only a numeric package version, the library shows that number as a NUP version. The game receives the display version when one is present. An update-only NUP uses the base game's save folder, and a dump with missing package IDs can get its ID from `main.npdm`.
 - For both NUPs and unpacked games, NX2 BreRun creates `nup-<title-id>/` next to the NRO you launched. Logs are in that directory and saved data is in its `save/` subdirectory.
 - If a game fails during launch preparation, BreRun shows the failing step and any available details. ExeFS errors include the affected module, the applied limits, and the memory needed for the failing check. These reports are appended to `launch-errors.log` next to the NRO. For crashes after the runtime starts, check the game's `nup-<title-id>/log.txt` and `crash.txt` when present.
@@ -61,6 +49,18 @@ Many demanding games may still freeze or crash. The release notes list the six g
 To carry over a previous save, copy its `save/` folder into the matching `nup-<title-id>/` directory beside the NRO you use.
 
 Games that use CacheStorage keep it in `nup-<title-id>/cache/<index>/`, next to `save/`. The index is written as four hexadecimal digits, for example `cache/0000/`.
+
+### Switch 1 NSZ, NSP, and XCI
+
+BreRun launches compatible 64-bit Switch 1 games through LayeredFS. **Y → Compatibility mode (experimental)** opens the alternative Switch 1 loader.
+
+1. Place your console's `prod.keys` beside the `nx2-brerun.nro` you launch. BreRun also checks both standard installation folders above and `SD:/switch/prod.keys`. One copy is enough for Homebrew Menu and IZ2S.
+2. Put the base dump in `SD:/Games/Switch1/`. Name an adjacent update `Game.nsz.update.nsz`, `Game.nsp.update.nsp`, or `Game.xci.update.nsp` to match the base filename. On FAT32, use the 7-Zip method below to split the base or update and keep the original filename followed by `.001`, `.002`, and so on. The library shows one card for the base game. **Y → Game settings → Updates & add-ons** shows the attached update.
+3. Open BreRun or press **X** to refresh, then press **A** on the Switch 1 card. Choose an installed Switch 1 game as the donor on the first launch. BreRun prepares the game's files in a `.nxbrerun` folder beside the archive and reuses the matching import and donor on later launches. To change the donor, use **Y → LayeredFS settings → Donor** and save with **X**.
+
+BreRun checks the space allocated to the donor for both the save and its journal before launch. If the allocation is too small, use a different donor or confirm **Y → Enlarge** from the warning. BreRun backs up the donor's saves before increasing the allocation. After closing the game, reopen BreRun to restore the donor and write the game's saves back to its slot.
+
+Switch 1 saves and logs are stored in `nsz-<title-id>/` beside the NRO you launch. Compatibility mode uses `save/`, and LayeredFS uses `save-lfs-<slot>/`. Both appear in **Y → Saved data**. On FAT32, LayeredFS can use the Switch filesystem's concatenation format for a `romfs.bin` of 4 GiB or more when the session supports it.
 
 ### Split a large NUP for a FAT32 microSD card
 
@@ -113,7 +113,7 @@ Choose **Reset to defaults** to restore all settings for the selected game. Pres
 
 ## Game language
 
-Open **Language** in **Game settings**. Use the D-pad or left stick to highlight one of the 18 Switch 2 languages and press **A** to return to the settings list. **System** uses the console's current language. The game must include the chosen translation.
+Open **Language** in **Game settings**. Use the D-pad or left stick to highlight one of the 18 Switch 2 languages and press **A** to return to the settings list. **System** uses the console's current language, and **Global default** follows the launcher default. Press the right stick in the library to open **Global settings**. Switch 1 LayeredFS launches apply the chosen language when the game's SDK supports the override. The game must include the chosen translation.
 
 ## Add-on content
 
@@ -127,7 +127,7 @@ Select a game, open **Y → Game settings**, and toggle **Native NVN** to try ru
 
 ## Build from source on Linux
 
-The commands below build the Switch 2-only variant. The [0.7.5 release](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.7.5) includes a build with experimental NSZ support.
+The commands below build the Switch 2-only variant. The [0.8.14 release](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.14) includes the combined build with Switch 1 support.
 
 Install Bash, Python 3 with Pillow, GNU Make, and the [devkitPro toolchain with ounce-devkit](https://github.com/ouncebrew/ounce-devkit). The SDK directory must contain devkitA64, libounce, the Switch 2 EGL/GLES libraries, and the `nacptool` and `elf2nro` tools. Install Noto Sans Regular, Noto Sans Bold, and Noto Sans CJK Bold. The default font paths match Arch Linux. Use `IZ2S_REGULAR_FONT`, `IZ2S_UI_FONT`, and `IZ2S_CJK_FONT` for other paths.
 
@@ -157,7 +157,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. The release build writes `nx2-brerun-v0.7.5.nro` and `nx2-brerun-v0.7.5.zip` into `dist/`. Pass a directory as the next argument to change the destination. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files.
+Use a clean output directory. The release build writes a versioned NRO and ZIP into `dist/`. Pass a directory as the next argument to change the destination. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files.
 
 ## Credits and notices
 

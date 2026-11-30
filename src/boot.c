@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "boot.h"
+#include "library_cache.h"
 #include "nso.h"
 #include "nup_parts.h"
 #include "rom_io.h"

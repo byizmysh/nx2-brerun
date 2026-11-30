@@ -39,8 +39,15 @@ typedef enum {
     IZ_LANGUAGE_CHINESE_TRADITIONAL,
     IZ_LANGUAGE_POLISH,
     IZ_LANGUAGE_THAI,
+    IZ_LANGUAGE_DEFAULT,
     IZ_LANGUAGE_COUNT
 } IzGameLanguage;
+
+typedef struct {
+    IzGameLanguage language;
+    unsigned save_slot;
+    bool auto_clean;
+} IzLibrarySettings;
 
 typedef struct {
     unsigned room, exefs_budget;
@@ -52,8 +59,12 @@ bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);
 bool iz_find_import_keys(const char *self, char *, size_t);
 bool iz_game_data_path(const char *self, uint64_t title, char *, size_t);
 bool iz_game_save_path(const char *self, uint64_t title, char *, size_t);
-bool iz_save_child_path(const char *root, const char *parent, const char *name, char *, size_t);
+bool iz_save_child_path(const char *root, const char *parent, const char *name, bool layered, char *, size_t);
 unsigned iz_game_room(const char *self, uint64_t title);
+bool iz_switch1_data_location(const char *self, uint64_t title, char *, size_t);
+bool iz_switch1_layered_location(const char *self, uint64_t title, char *, size_t);
+bool iz_switch1_legacy_location(uint64_t title, char *, size_t);
+bool iz_switch1_save_source(const char *self, uint64_t title, char *, size_t);
 bool iz_switch1_data_path(const char *self, uint64_t title, char *, size_t);
 unsigned iz_switch1_room(const char *self, uint64_t title);
 unsigned iz_game_exefs_budget(const char *self, uint64_t title);
@@ -61,9 +72,12 @@ unsigned iz_room_for_exefs(unsigned room, unsigned budget);
 bool iz_game_dlc(const char *self, uint64_t title);
 bool iz_game_native_nvn(const char *self, uint64_t title);
 IzGameLanguage iz_game_language(const char *self, uint64_t title);
-IzGameSettings iz_default_game_settings(uint64_t title);
-IzGameSettings iz_load_game_settings(const char *self, uint64_t title);
-bool iz_save_game_settings(const char *self, uint64_t title, const IzGameSettings *);
+IzGameLanguage iz_switch1_game_language(const char *self, uint64_t title);
+IzGameSettings iz_default_game_settings(uint64_t title, bool switch1);
+IzGameSettings iz_load_game_settings(const char *self, uint64_t title, bool switch1);
+bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const IzGameSettings *);
+IzLibrarySettings iz_load_library_settings(void);
+bool iz_save_library_settings(const IzLibrarySettings *);
 const char *iz_game_language_label(IzGameLanguage);
 uint64_t iz_game_language_code(IzGameLanguage);
 int iz_game_application_language(IzGameLanguage);

@@ -13,6 +13,7 @@
 #include "lfs_core.h"
 #include "lfs_donor.h"
 #include "lfs_run.h"
+#include "../language.h"
 
 #include <strings.h>
 
@@ -99,8 +100,9 @@ void lfs_support(LfsSupport *o) {
 // in (empty: none), and whether the game's own files were a romfs/ folder.
 typedef struct {
     char home[256], slot[256], mods[256], patches[256];
+    char romfs_source[544];
     u64 folder, donor;
-    int kept, saves, romfs_dir;
+    int kept, saves, romfs_dir, locale_sdk;
 } FlowState;
 
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
@@ -112,7 +114,9 @@ static int state_write(const FlowState *s) {
     fprintf(f, "nx2-flow layered 1\nhome\t%s\nfolder\t%016llx\nkept\t%d\ndonor\t%016llx\nsaves\t%d\nslot\t%s\nmods\t%s\npatches\t%s\nromfs_dir\t%d\n",
             s->home, (unsigned long long)s->folder, s->kept, (unsigned long long)s->donor, s->saves, s->slot, s->mods, s->patches,
             s->romfs_dir);
-    const int failed = ferror(f);
+    if (s->locale_sdk) fputs("locale_sdk\t1\n", f);
+    if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
+    const int failed = ferror(f) || fflush(f) || fsync(fileno(f));
     if (fclose(f) || failed) return -1;
     if (exists(FLOW_STATE)) {
         remove(FLOW_STATE_PREVIOUS);
@@ -130,8 +134,9 @@ static int state_read(FlowState *s) {
     FILE *f = fopen(FLOW_STATE, "r");
     if (!f) f = fopen(FLOW_STATE_PREVIOUS, "r");
     if (!f) return 0;
-    char line[400];
+    char line[600];
     int got = 0;
+    bool valid = true;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char *v = strchr(line, '\t');
@@ -146,9 +151,20 @@ static int state_read(FlowState *s) {
         else if (!strcmp(line, "mods")) snprintf(s->mods, sizeof s->mods, "%s", v);
         else if (!strcmp(line, "patches")) snprintf(s->patches, sizeof s->patches, "%s", v);
         else if (!strcmp(line, "romfs_dir")) s->romfs_dir = atoi(v);
+        else if (!strcmp(line, "locale_sdk")) {
+            s->locale_sdk = !strcmp(v, "1");
+            valid = valid && s->locale_sdk;
+        } else if (!strcmp(line, "romfs_source")) {
+            const size_t len = strlen(v);
+            static const char root[] = "sdmc:/Games/Switch1/", leaf[] = ".nxbrerun/romfs.bin";
+            valid = valid && len < sizeof s->romfs_source && len >= sizeof root + sizeof leaf &&
+                !strncasecmp(v, root, sizeof root - 1) && !strcmp(v + len - sizeof leaf + 1, leaf) &&
+                !strpbrk(v + sizeof root - 1, "\\\t") && !strstr(v, "/../");
+            if (valid) memcpy(s->romfs_source, v, len + 1);
+        }
     }
     fclose(f);
-    return got == 3 ? 1 : -1;
+    return got == 3 && valid ? 1 : -1;
 }
 
 // A folder copied file by file on the card (the mods: copied in, never moved). `skip`: a folder of the first level left out.
@@ -223,10 +239,20 @@ static int flow_put_back(void) {
         }
     }
     snprintf(from, sizeof from, "%s/exefs", at);
+    if (s.locale_sdk && !iz_layered_restore_game_sdk(from)) {
+        say("  the original game language modules could not be restored in %s\n", from);
+        return -1;
+    }
     stand_in_out(from, s.home);  // (what the start added to the game's code, out first: the name filter's sdk, the srs mark)
     snprintf(to, sizeof to, "%s/exefs", s.home), move_back(from, to, &bad);
     snprintf(from, sizeof from, "%s/exefs.nsp", at), snprintf(to, sizeof to, "%s/exefs.nsp", s.home), move_back(from, to, &bad);
-    snprintf(from, sizeof from, "%s/romfs.bin", at), snprintf(to, sizeof to, "%s/romfs.bin", s.home), move_back(from, to, &bad);
+    snprintf(from, sizeof from, "%s/romfs.bin", at);
+    snprintf(to, sizeof to, "%s/romfs.bin", s.home);
+    const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
+    if (s.romfs_source[0] && exists(from) == exists(image_home)) {
+        say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
+        bad = 1;
+    } else move_back(from, image_home, &bad);
     snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
     if (exists(from) && exists(to)) remove(from);  // (an empty mark: the game's folder has one already)
     move_back(from, to, &bad);
@@ -255,7 +281,8 @@ int lfs_in_place(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_PREVIOUS
 
 int lfs_put_back(char *msg, size_t size) {
     msg[0] = 0;
-    if (!lfs_in_place()) return 0;
+    const bool language_ok = iz_layered_language_restore(msg, size);
+    if (!lfs_in_place()) return language_ok ? 0 : -1;
     mkdir("sdmc:/nx2-flow", 0777);
     log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
     say("putting back what an earlier start moved\n");
@@ -267,7 +294,7 @@ int lfs_put_back(char *msg, size_t size) {
                  "sdmc:/nx2-flow/layered-restore.txt says what is left.");
         return -1;
     }
-    return 0;
+    return language_ok ? 0 : -1;
 }
 
 // ---------------------------------------------------------------- the donor
@@ -526,7 +553,7 @@ static int move_in(u64 folder_id, FlowState *s) {
     snprintf(from, sizeof from, "%s/exefs/main", G->home), snprintf(to, sizeof to, "%s/exefs.nsp", G->home);
     const int code = exists(from) || exists(to);
     snprintf(from, sizeof from, "%s/romfs.bin", G->home), snprintf(to, sizeof to, "%s/romfs", G->home);
-    const int image = exists(from), loose = is_dir(to);
+    const int image = exists(G->romfs_source ? G->romfs_source : from), loose = is_dir(to);
     if (!code || (!image && !loose)) {
         say("the game's code or files aren't in %s (exefs/main or exefs.nsp; romfs.bin or romfs/)\n", G->home);
         return -1;
@@ -536,6 +563,10 @@ static int move_in(u64 folder_id, FlowState *s) {
     mkdir(CONTENTS, 0777);
     memset(s, 0, sizeof *s);
     snprintf(s->home, sizeof s->home, "%s", G->home);
+    if (G->romfs_source) {
+        const int n = snprintf(s->romfs_source, sizeof s->romfs_source, "%s", G->romfs_source);
+        if (n < 0 || n >= (int)sizeof s->romfs_source || !image) return -1;
+    }
     snprintf(s->slot, sizeof s->slot, "%s", G->saves);
     s->folder = folder_of(folder_id);
     s->romfs_dir = loose;
@@ -566,15 +597,18 @@ static int move_in(u64 folder_id, FlowState *s) {
     }
     static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
     for (int k = 0; k < 6; k++) {
-        snprintf(from, sizeof from, "%s/%s", G->home, parts[k]);
-        if (!exists(from)) continue;
+        char source[544];
+        snprintf(source, sizeof source, "%s/%s", G->home, parts[k]);
+        const char *part = G->romfs_source && !strcmp(parts[k], "romfs.bin") ? G->romfs_source : source;
+        if (!exists(part) && part == source) continue;
         snprintf(to, sizeof to, "%s/%s", at, parts[k]);
-        if (rename(from, to)) {
+        if (rename(part, to)) {
             say("the game's %s not moved to %s\n", parts[k], to);
             flow_put_back();
             return -1;
         }
     }
+    if (G->romfs_source) say("RomFS moved from its Switch import: %s\n", G->romfs_source);
     // (nx2-layered's: with Whole RomFS, the game's own system resource size for main.npdm, which the modified kaiHEN serves with
     // it (the title's otherwise): an empty main.npdm.srs.<8 hex> in the exefs folder, any earlier one taken out first. Put back
     // removes it (stand_in_out))
@@ -665,6 +699,10 @@ static char small_log[300];
 
 int lfs_enlarge(char *msg, size_t size) {
     msg[0] = 0;
+    if (lfs_in_place()) {
+        snprintf(msg, size, "Close the running game and reopen BreRun to restore the donor first.");
+        return -1;
+    }
     if (!small_donor) {
         snprintf(msg, size, "No title's save was found too small.");
         return -1;
@@ -673,6 +711,12 @@ int lfs_enlarge(char *msg, size_t size) {
     log_file = fopen(small_log, "a");
     static FsSaveDataInfo users[16];
     const int n = donor_saves(donor, users, 16);
+    if (n <= 0) {
+        snprintf(msg, size, n < 0 ? "The donor's saves could not be listed." :
+                 "The donor has no user save yet. Open the donor with the intended profile to create one first.");
+        if (log_file) fclose(log_file), log_file = NULL;
+        return -1;
+    }
     const u64 need = (small_need + 0x3fff) & ~0x3fffull, jneed = (small_journal + 0x3fff) & ~0x3fffull;
     char top[160];
     snprintf(top, sizeof top, SAVES_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
@@ -680,7 +724,7 @@ int lfs_enlarge(char *msg, size_t size) {
     strcat(top, "/before-enlarge");
     mkdir(top, 0777);
     appletBeginBlockingHomeButton(0);
-    int done = 0, bad = n < 0, already = 0;
+    int done = 0, bad = 0, already = 0;
     for (int k = 0; k < n; k++) {
         FsSaveDataExtraData x;
         memset(&x, 0, sizeof x);
@@ -831,6 +875,7 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
             goto end;
         }
     }
+    if (!iz_layered_language_restore(msg, size)) goto end;
     if (R_FAILED(nsInitialize())) {
         snprintf(msg, size, "The console's list of games can't be read: nothing was done.");
         goto end;
@@ -855,6 +900,8 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
     }
     char dname[256] = {0};
     name_of(donor, dname, sizeof dname);
+    if (g->language)
+        say("game language: requested %.8s\n", (const char *)&g->language);
     if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
     // a 32-bit game in place of a title whose kind can't be read (chosen by hand): asked twice before (nx2-layered's), since in
     // place of a 64-bit title the console closes the game with an error as it starts
@@ -880,8 +927,13 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
         goto end;
     }
     u64 sz = 0, jn = 0;
-    const int warn = is_self(donor) || g->warned ? 0 : save_warning(donor, &sz, &jn);
-    if (warn) {
+    const int warn = is_self(donor) ? 0 : save_warning(donor, &sz, &jn);
+    if (!is_self(donor))
+        say("save allocation (KiB): donor %llu data/%llu journal; game %llu data/%llu journal%s\n",
+            (unsigned long long)(sz >> 10), (unsigned long long)(jn >> 10),
+            (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10),
+            g->warned ? " (continued after warning)" : "");
+    if (warn && !g->warned) {
         char has_[96] = "";
         if (sz || jn) snprintf(has_, sizeof has_, " (%llu KB, journal %llu KB)", (unsigned long long)(sz >> 10), (unsigned long long)(jn >> 10));
         if (warn == 1) {
@@ -918,6 +970,35 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
         snprintf(msg, size, "The game couldn't be put in place: its code or files couldn't be moved (a romfs.bin of 4 GB or more needs an "
                  "exFAT card). Nothing was started.");
         goto end;
+    }
+    if (g->language) {
+        char exefs[320];
+        snprintf(exefs, sizeof exefs, CONTENTS "/%016llx/exefs", (unsigned long long)s.folder);
+        if (iz_layered_language_stage_clear(exefs)) {
+            s.locale_sdk = 1;
+            if (state_write(&s)) {
+                flow_put_back();
+                snprintf(msg, size, "Could not save the game language recovery journal.");
+                goto end;
+            }
+            bool saved_language;
+            const char *error = iz_layered_stage_game_language(exefs, g->title, g->language, &saved_language);
+            if (error) {
+                say("game language skipped: %s\n", error);
+                if (!iz_layered_restore_game_sdk(exefs)) {
+                    if (flow_put_back() < 0)
+                        snprintf(msg, size, "Could not restore the game modules. Reopen BreRun to finish recovery.");
+                    else snprintf(msg, size, "The language override failed and the original game files were restored.");
+                    goto end;
+                }
+                s.locale_sdk = 0;
+            } else {
+                say("game language: staged SDK%s for %.8s\n", saved_language ? " and saved-language readers" : "",
+                    (const char *)&g->language);
+            }
+        } else {
+            say("game language skipped: a previous override is still present in the prepared files\n");
+        }
     }
     if (slot) {
         s.donor = folder_of(donor);

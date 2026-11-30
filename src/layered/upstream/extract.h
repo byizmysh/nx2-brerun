@@ -34,6 +34,18 @@ struct Progress {
 /// when it can't even begin.
 bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std::string& error);
 
+/// Stage an existing Switch NSZ import for a native LayeredFS launch.
+bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
+                 const char* name, const char* replace, std::string& error);
+struct SwitchCopy {
+    std::string folder, name;
+    std::uint64_t title{};
+};
+bool PreviousSwitchCopy(const std::string& root, const char* keep, std::uint64_t keep_title, SwitchCopy& copy);
+bool RemoveSwitchCopy(const std::string& root, const std::string& folder);
+bool SwitchPinned(const std::string& root, std::uint64_t title);
+bool SetSwitchPinned(const std::string& root, std::uint64_t title, bool pinned);
+
 /// An NSP file's game, or a game card's dump's (XCI), unpacked the same way with the console's keys (`keys`: a prod.keys
 /// file), with its update's NSP over it when `update` isn't empty (an update on the same game card is taken by itself). `want`:
 /// which game, of a dump that has more than one (0: its largest).
@@ -56,6 +68,8 @@ void Clear();
 void Stop();
 
 /// Bytes free on the card the path is on; 0 when that can't be told.
+bool SwitchSize(const std::string& imported, std::uint64_t romfs_size, std::uint64_t& bytes);
+bool QueryFreeSpace(const std::string& path, std::uint64_t& bytes);
 std::uint64_t FreeSpace(const std::string& path);
 
 /// The size of the game folder a container makes (its program and its files), and whether the container can be unpacked at

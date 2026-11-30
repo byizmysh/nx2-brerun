@@ -9,6 +9,7 @@
 
 enum { IZ_DONOR_AUTO, IZ_DONOR_CURRENT, IZ_DONOR_RANDOM, IZ_DONOR_TITLE };
 enum { IZ_LAYERED_AUTO, IZ_LAYERED_DIRECT, IZ_LAYERED_ENABLED };
+#define IZ_SWITCH_STAGE_ROOT "sdmc:/nx2-brerun/native-switch"
 
 typedef struct {
     uint64_t title, save, journal, bytes;
@@ -20,6 +21,11 @@ typedef struct {
     uint64_t title, bytes;
     char name[128];
 } IzLayeredArchiveEntry;
+
+typedef struct {
+    uint64_t title, bytes;
+    char folder[34], name[128];
+} IzSwitchCopy;
 
 typedef struct {
     bool running, finished;
@@ -37,12 +43,21 @@ typedef struct {
 extern "C" {
 #endif
 bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
+bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLayeredMetadata *metadata);
+bool iz_layered_previous_switch(const char *keep, uint64_t keep_title, IzSwitchCopy *);
+bool iz_layered_replace_switch(const char *folder);
+bool iz_layered_switch_pinned(uint64_t title);
+bool iz_layered_set_switch_pinned(uint64_t title, bool pinned);
 bool iz_layered_archive(const char *path);
 int iz_layered_archive_games(const char *path, const char *keys, IzLayeredArchiveEntry *titles, size_t capacity,
                             char *error, size_t error_size);
+bool iz_layered_switch_size(const char *path, uint64_t romfs_size, uint64_t *bytes);
+bool iz_layered_free_space(uint64_t *bytes);
 bool iz_layered_can_unpack(const char *path, bool nup, uint64_t *bytes, char *error, size_t error_size);
 bool iz_layered_unpack(const char *path, const char *destination, const char *keys, bool nup, uint64_t selected_title,
                        char *error, size_t error_size);
+bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
+                             const char *name, const char *replace, char *error, size_t error_size);
 void iz_layered_poll(IzLayeredProgress *progress);
 void iz_layered_cancel(void);
 void iz_layered_clear(void);

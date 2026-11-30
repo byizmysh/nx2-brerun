@@ -78,10 +78,12 @@ static bool save_component(const char *name, size_t length) {
     return !memchr(name, '/', length) && !memchr(name, '\\', length) && !memchr(name, ':', length);
 }
 
-bool iz_save_child_path(const char *root, const char *parent, const char *name, char *out, size_t capacity) {
+bool iz_save_child_path(const char *root, const char *parent, const char *name, bool layered, char *out, size_t capacity) {
     const size_t root_size = strlen(root);
-    if (root_size < sizeof("sdmc:" IZ_SAVE_SUFFIX) - 1 || strncmp(root, "sdmc:/", 6) ||
-        strcmp(root + root_size - sizeof(IZ_SAVE_SUFFIX) + 1, IZ_SAVE_SUFFIX) ||
+    const char *leaf = strrchr(root, '/');
+    if (!leaf || strncmp(root, "sdmc:/", 6) ||
+        (strcmp(leaf, IZ_SAVE_SUFFIX) && !(layered && (!strcmp(leaf, "/save-lfs") ||
+          (!strncmp(leaf, "/save-lfs-", 10) && leaf[10] >= '1' && leaf[10] <= '9' && !leaf[11])))) ||
         strncmp(parent, root, root_size) || (parent[root_size] && parent[root_size] != '/') ||
         !save_component(name, strlen(name))) return false;
     for (const char *part = parent + 6;;) {
@@ -97,7 +99,7 @@ bool iz_save_child_path(const char *root, const char *parent, const char *name, 
 enum { CONFIG_LINE = 128 };
 
 static const IzGameSettings default_game_settings = {
-    .room = IZ_ROOM_DEFAULT_MIB, .language = IZ_LANGUAGE_SYSTEM, .dlc_enabled = true,
+    .room = IZ_ROOM_DEFAULT_MIB, .language = IZ_LANGUAGE_DEFAULT, .dlc_enabled = true,
 };
 
 static char *next_value(FILE *file, const char *key, char line[CONFIG_LINE]) {
@@ -140,30 +142,39 @@ static FILE *open_config_folder(const char *folder) {
     return fopen(path, "r");
 }
 
-static FILE *open_game_config(const char *self, uint64_t title) {
+static bool config_data_path(const char *self, uint64_t title, bool switch1, char *out, size_t capacity) {
+#ifdef IZ_HAS_SWITCH1
+    if (switch1) return iz_switch1_data_location(self, title, out, capacity);
+#else
+    (void)switch1;
+#endif
+    return iz_game_data_path(self, title, out, capacity);
+}
+
+static FILE *open_game_config(const char *self, uint64_t title, bool switch1) {
     char folder[704];
-    return iz_game_data_path(self, title, folder, sizeof(folder)) ? open_config_folder(folder) : NULL;
+    if (!config_data_path(self, title, switch1, folder, sizeof(folder))) return NULL;
+    FILE *file = open_config_folder(folder);
+#ifdef IZ_HAS_SWITCH1
+    if (switch1 && !file && errno == ENOENT && iz_switch1_legacy_location(title, folder, sizeof folder))
+        file = open_config_folder(folder);
+#endif
+    return file;
 }
 
 unsigned iz_game_room(const char *self, uint64_t title) {
-    return read_number(open_game_config(self, title), "room", IZ_ROOM_DEFAULT_MIB,
+    return read_number(open_game_config(self, title, false), "room", IZ_ROOM_DEFAULT_MIB,
                        IZ_ROOM_MAX_MIB, default_game_settings.room);
 }
 
 #ifdef IZ_HAS_SWITCH1
 unsigned iz_switch1_room(const char *self, uint64_t title) {
-    char folder[512];
-    title &= ~UINT64_C(0xfff);
-    /* Match the defaults used by the embedded Switch runtime. */
-    const unsigned fallback = title == UINT64_C(0x0100cd801ce5e000) ? 544 : IZ_ROOM_DEFAULT_MIB;
-    FILE *file = iz_switch1_data_path(self, title, folder, sizeof(folder)) ? open_config_folder(folder) : NULL;
-    return read_number(file, "room", IZ_ROOM_DEFAULT_MIB, IZ_ROOM_MAX_MIB, fallback);
+    return read_number(open_game_config(self, title, true), "room", IZ_ROOM_DEFAULT_MIB,
+                       IZ_ROOM_MAX_MIB, iz_default_game_settings(title, true).room);
 }
 #endif
 
-unsigned iz_game_exefs_budget(const char *self, uint64_t title) {
-    unsigned budget = iz_default_game_settings(title).exefs_budget;
-    FILE *file = open_game_config(self, title);
+static unsigned read_exefs_budget(FILE *file, unsigned budget) {
     if (!file) return budget;
     char line[CONFIG_LINE];
     for (const char *value; (value = next_value(file, "exefs", line));) {
@@ -176,8 +187,11 @@ unsigned iz_game_exefs_budget(const char *self, uint64_t title) {
     return budget;
 }
 
-static bool read_game_toggle(const char *self, uint64_t title, const char *key, bool enabled) {
-    FILE *file = open_game_config(self, title);
+unsigned iz_game_exefs_budget(const char *self, uint64_t title) {
+    return read_exefs_budget(open_game_config(self, title, false), iz_default_game_settings(title, false).exefs_budget);
+}
+
+static bool read_game_toggle(FILE *file, const char *key, bool enabled) {
     if (!file) return enabled;
     char line[CONFIG_LINE];
     for (const char *value; (value = next_value(file, key, line));) {
@@ -189,11 +203,11 @@ static bool read_game_toggle(const char *self, uint64_t title, const char *key, 
 }
 
 bool iz_game_dlc(const char *self, uint64_t title) {
-    return read_game_toggle(self, title, "dlc", default_game_settings.dlc_enabled);
+    return read_game_toggle(open_game_config(self, title, false), "dlc", default_game_settings.dlc_enabled);
 }
 
 bool iz_game_native_nvn(const char *self, uint64_t title) {
-    return read_game_toggle(self, title, "nvnnative", default_game_settings.native_nvn);
+    return read_game_toggle(open_game_config(self, title, false), "nvnnative", default_game_settings.native_nvn);
 }
 
 /* The tag is returned by AM and SET. NS uses the separate NACP language index. */
@@ -221,36 +235,52 @@ static const struct {
     [IZ_LANGUAGE_CHINESE_TRADITIONAL] = {"zh-Hant", "Chinese (Traditional)", 13},
     [IZ_LANGUAGE_POLISH] = {"pl", "Polish", 16},
     [IZ_LANGUAGE_THAI] = {"th", "Thai", 17},
+    [IZ_LANGUAGE_DEFAULT] = {"default", "Global default", -1},
 };
 
-IzGameLanguage iz_game_language(const char *self, uint64_t title) {
-    FILE *file = open_game_config(self, title);
-    if (!file) return default_game_settings.language;
-    IzGameLanguage selected = default_game_settings.language;
+static IzGameLanguage read_language(FILE *file, IzGameLanguage selected, unsigned count) {
+    if (!file) return selected;
     char line[CONFIG_LINE];
     for (const char *value; (value = next_value(file, "language", line));) {
-        for (unsigned i = 0; i < IZ_LANGUAGE_COUNT; ++i)
+        for (unsigned i = 0; i < count; ++i)
             if (!strcmp(value, game_languages[i].tag)) { selected = (IzGameLanguage)i; break; }
     }
     fclose(file);
     return selected;
 }
 
-IzGameSettings iz_default_game_settings(uint64_t title) {
+static IzGameLanguage resolve_language(const char *self, uint64_t title, bool switch1) {
+    const IzGameLanguage selection = read_language(open_game_config(self, title, switch1),
+                                                   IZ_LANGUAGE_DEFAULT, IZ_LANGUAGE_COUNT);
+    return selection == IZ_LANGUAGE_DEFAULT ? iz_load_library_settings().language : selection;
+}
+
+IzGameLanguage iz_game_language(const char *self, uint64_t title) {
+    return resolve_language(self, title, false);
+}
+
+IzGameLanguage iz_switch1_game_language(const char *self, uint64_t title) {
+    return resolve_language(self, title, true);
+}
+
+IzGameSettings iz_default_game_settings(uint64_t title, bool switch1) {
     IzGameSettings settings = default_game_settings;
-    if ((title & ~UINT64_C(0xfff)) == IZ_SPORTS_RESORT_TITLE_ID)
+    const uint64_t base = title & ~UINT64_C(0xfff);
+    if (!switch1 && base == IZ_SPORTS_RESORT_TITLE_ID)
         settings.exefs_budget = 184;
+    if (switch1 && base == UINT64_C(0x0100cd801ce5e000)) settings.room = 544;
     return settings;
 }
 
-IzGameSettings iz_load_game_settings(const char *self, uint64_t title) {
-    return (IzGameSettings){
-        .room = iz_game_room(self, title),
-        .exefs_budget = iz_game_exefs_budget(self, title),
-        .language = iz_game_language(self, title),
-        .native_nvn = iz_game_native_nvn(self, title),
-        .dlc_enabled = iz_game_dlc(self, title),
-    };
+IzGameSettings iz_load_game_settings(const char *self, uint64_t title, bool switch1) {
+    IzGameSettings settings = iz_default_game_settings(title, switch1);
+    settings.room = read_number(open_game_config(self, title, switch1), "room",
+                                IZ_ROOM_DEFAULT_MIB, IZ_ROOM_MAX_MIB, settings.room);
+    settings.exefs_budget = read_exefs_budget(open_game_config(self, title, switch1), settings.exefs_budget);
+    settings.language = read_language(open_game_config(self, title, switch1), settings.language, IZ_LANGUAGE_COUNT);
+    settings.native_nvn = read_game_toggle(open_game_config(self, title, switch1), "nvnnative", settings.native_nvn);
+    if (!switch1) settings.dlc_enabled = iz_game_dlc(self, title);
+    return settings;
 }
 
 unsigned iz_room_for_exefs(unsigned room, unsigned budget) {
@@ -258,14 +288,30 @@ unsigned iz_room_for_exefs(unsigned room, unsigned budget) {
     return room < minimum ? minimum : room;
 }
 
-bool iz_save_game_settings(const char *self, uint64_t title, const IzGameSettings *settings) {
+static bool finish_config(const char *path, const char *previous, const char *temporary, bool active, bool ok) {
+    /* FAT does not replace the destination on rename. Readers can recover the old file between renames. */
+    if (ok && active) ok = (!unlink(previous) || errno == ENOENT) && !rename(path, previous);
+    if (ok && rename(temporary, path)) {
+        if (active) rename(previous, path);
+        ok = false;
+    }
+    unlink(ok ? previous : temporary);
+    return ok;
+}
+
+bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const IzGameSettings *settings) {
     const unsigned room = settings->room, budget = settings->exefs_budget;
     if (room < IZ_ROOM_DEFAULT_MIB || room > IZ_ROOM_MAX_MIB ||
         (budget && (budget < IZ_EXEFS_MIN_MIB || budget > room - IZ_ROOM_OVERHEAD_MIB)) ||
         (unsigned)settings->language >= IZ_LANGUAGE_COUNT) return false;
 
     char folder[704], path[736], previous[736], temporary[736];
-    if (!iz_game_data_path(self, title, folder, sizeof(folder))) return false;
+#ifdef IZ_HAS_SWITCH1
+    if (switch1) {
+        if (!iz_switch1_data_path(self, title, folder, sizeof folder)) return false;
+    } else
+#endif
+    if (!config_data_path(self, title, switch1, folder, sizeof folder)) return false;
     struct stat status;
     if (mkdir(folder, 0777) && (errno != EEXIST || stat(folder, &status) || !S_ISDIR(status.st_mode))) return false;
     snprintf(path, sizeof(path), "%s/loader.cfg", folder);
@@ -297,19 +343,38 @@ bool iz_save_game_settings(const char *self, uint64_t title, const IzGameSetting
                              settings->dlc_enabled ? "on" : "off") >= 0 && !fflush(file) && !fsync(fileno(file));
         if (fclose(file)) ok = false;
     }
-    /* FAT does not replace the destination on rename. Readers can recover the old file between renames. */
-    if (ok && active) ok = (!unlink(previous) || errno == ENOENT) && !rename(path, previous);
-    if (!ok) {
-        unlink(temporary);
+    return finish_config(path, previous, temporary, active, ok);
+}
+
+#define LIBRARY_SETTINGS "sdmc:/nx2-brerun/library.cfg"
+
+static FILE *open_library_settings(void) {
+    FILE *file = fopen(LIBRARY_SETTINGS, "r");
+    return file || errno != ENOENT ? file : fopen(LIBRARY_SETTINGS ".previous", "r");
+}
+
+IzLibrarySettings iz_load_library_settings(void) {
+    return (IzLibrarySettings){
+        .language = read_language(open_library_settings(), IZ_LANGUAGE_SYSTEM, IZ_LANGUAGE_DEFAULT),
+        .save_slot = read_number(open_library_settings(), "save_slot", 1, 9, 1),
+        .auto_clean = read_game_toggle(open_library_settings(), "auto_clean", true),
+    };
+}
+
+bool iz_save_library_settings(const IzLibrarySettings *settings) {
+    if ((unsigned)settings->language >= IZ_LANGUAGE_DEFAULT || settings->save_slot < 1 || settings->save_slot > 9)
         return false;
-    }
-    if (rename(temporary, path)) {
-        if (active) rename(previous, path);
-        unlink(temporary);
-        return false;
-    }
-    unlink(previous);
-    return true;
+    if (mkdir("sdmc:/nx2-brerun", 0777) && errno != EEXIST) return false;
+    struct stat st;
+    const bool active = stat(LIBRARY_SETTINGS, &st) == 0;
+    if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
+    FILE *file = fopen(LIBRARY_SETTINGS ".tmp", "w");
+    if (!file) return false;
+    bool ok = fprintf(file, "language=%s\nsave_slot=%u\nauto_clean=%s\n",
+                      game_languages[settings->language].tag, settings->save_slot,
+                      settings->auto_clean ? "on" : "off") > 0 && !fflush(file) && !fsync(fileno(file));
+    if (fclose(file)) ok = false;
+    return finish_config(LIBRARY_SETTINGS, LIBRARY_SETTINGS ".previous", LIBRARY_SETTINGS ".tmp", active, ok);
 }
 
 const char *iz_game_language_label(IzGameLanguage language) {
@@ -318,7 +383,7 @@ const char *iz_game_language_label(IzGameLanguage language) {
 }
 
 uint64_t iz_game_language_code(IzGameLanguage language) {
-    if (language == IZ_LANGUAGE_SYSTEM || (unsigned)language >= IZ_LANGUAGE_COUNT) return 0;
+    if (language == IZ_LANGUAGE_SYSTEM || (unsigned)language >= IZ_LANGUAGE_DEFAULT) return 0;
     const unsigned char *tag = (const unsigned char *)game_languages[language].tag;
     uint64_t code = 0;
     for (unsigned i = 0; tag[i]; ++i) code |= (uint64_t)tag[i] << (i * 8);

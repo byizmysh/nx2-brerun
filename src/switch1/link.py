@@ -9,6 +9,11 @@ source, build, toolchain, shared_atlas = map(Path, sys.argv[1:])
 common = Path(__file__).resolve().parent.parent
 snapshot = build / "r129"
 shutil.copytree(source, snapshot, ignore=shutil.ignore_patterns("__pycache__", "dist", ".git"))
+shutil.copyfile(common / "switch1/archive_preview.h", snapshot / "src/iz_switch_archive_preview.h")
+for header in ("switch_archive.h", "switch_archive_internal.h"):
+    shutil.copyfile(common / header, snapshot / "src" / header)
+subprocess.run(["patch", "--batch", "-p1", "-i", str(common / "switch1/archive-import.patch")],
+               cwd=snapshot, check=True)
 
 
 def replace(path, old, new):
@@ -31,6 +36,9 @@ bool iz_game_data_path(const char *self, uint64_t title, char *out, size_t capac
 """)
 replace("src/boot.c", '"The folder containing the " IZ_NUP_TITLE " NRO is too long."',
         '"Could not prepare the Switch game data beside the NRO. Check free space and the data folder."')
+replace("src/boot.c", "    const IzGameLanguage language = iz_game_language(self, id);",
+        "    extern IzGameLanguage iz_switch1_game_language(const char *, uint64_t);\n"
+        "    const IzGameLanguage language = iz_switch1_game_language(self, id);")
 replace("src/library_cache.c", "/.library-cache", "/.switch1-library-cache")
 replace("src/settings.h", "bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);",
         "bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);\n"
@@ -46,6 +54,27 @@ replace("src/browser.c", '        task->job.keys_path = "sdmc:/switch/prod.keys"
         task->job.keys_path = task->keys_path;""")
 replace("src/nsz_import.c", "Your console's prod.keys file is missing or unreadable at SD:/switch/prod.keys.",
         "Could not read prod.keys. Check the key file in the BreRun installation folder or in SD:/switch/.")
+replace("src/browser.c", '        text(524, 294, "Importing NSZ", TEXT, PANEL, TITLE_TEXT, 872);',
+        '        text(524, 294, "Importing Switch game", TEXT, PANEL, TITLE_TEXT, 872);')
+replace("src/browser.c", "#ifndef IZ_PREVIEW\nstatic bool has_extension(",
+        "#ifndef IZ_PREVIEW\nextern bool iz_library_update_file(const char *path);\n\nstatic bool has_extension(")
+replace("src/browser.c", '    const bool nsz = !directory && size >= 16 && has_extension(row->name, ".nsz") &&\n'
+        '        !has_extension(row->name, ".nsz.update.nsz");',
+        '    const bool nsz = !directory && size >= 16 && iz_switch_dump_extension(row->name) &&\n'
+        '        !iz_library_update_file(row->name);')
+replace("src/browser.c",
+        "    if (!iz_library_cache_read(b->cache_dir, &entries, &count, &b->cache_generation)) return;\n"
+        "    free(b->items);",
+        "    if (!iz_library_cache_read(b->cache_dir, &entries, &count, &b->cache_generation)) return;\n"
+        "    size_t kept = 0;\n"
+        "    for (size_t i = 0; i < count; ++i) {\n"
+        "        if (iz_library_update_file(entries[i].name)) continue;\n"
+        "        if (kept != i) entries[kept] = entries[i];\n"
+        "        ++kept;\n"
+        "    }\n"
+        "    if (kept != count) iz_library_cache_write(b->cache_dir, entries, kept, &b->cache_generation);\n"
+        "    count = kept;\n"
+        "    free(b->items);")
 replace("src/browser.c", "        b.launch_error = *error;\n        b.dialog = DIALOG_LAUNCH_ERROR;",
         "        b.launch_error = *error;\n"
         '        b.dialog = error->path[0] && error->stage && !strcmp(error->stage, "NSZ import")\n'

@@ -139,24 +139,55 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
 }
 
 #ifdef IZ_HAS_SWITCH1
-bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
+static const char legacy_nro[] = "sdmc:/iz2s/modules/nx-brerun/launcher.nro";
+
+bool iz_switch1_data_location(const char *self, uint64_t title, char *out, size_t capacity) {
     char leaf[sizeof("nsz-0000000000000000")];
     title &= ~UINT64_C(0xfff);
     if (!title) return false;
     snprintf(leaf, sizeof(leaf), "nsz-%016llx", (unsigned long long)title);
-    if (!iz_sibling_path(self, leaf, out, capacity)) return false;
+    return iz_sibling_path(self, leaf, out, capacity);
+}
+
+bool iz_switch1_legacy_location(uint64_t title, char *out, size_t capacity) {
+    return iz_switch1_data_location(legacy_nro, title, out, capacity);
+}
+
+bool iz_switch1_layered_location(const char *self, uint64_t title, char *out, size_t capacity) {
+    static const char suffix[] = "-layeredfs";
+    if (capacity < sizeof suffix || !iz_switch1_data_location(self, title, out, capacity - sizeof suffix + 1))
+        return false;
+    strcat(out, suffix);
+    return true;
+}
+
+bool iz_switch1_save_source(const char *self, uint64_t title, char *out, size_t capacity) {
+    if (capacity < sizeof(IZ_SAVE_SUFFIX) ||
+        !iz_switch1_data_location(self, title, out, capacity - sizeof(IZ_SAVE_SUFFIX) + 1)) return false;
+    strcat(out, IZ_SAVE_SUFFIX);
+    struct stat st;
+    if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
+    if (errno != ENOENT ||
+        !iz_switch1_legacy_location(title, out, capacity - sizeof(IZ_SAVE_SUFFIX) + 1)) return false;
+    strcat(out, IZ_SAVE_SUFFIX);
+    return true;
+}
+
+bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
+    if (!iz_switch1_data_location(self, title, out, capacity)) return false;
 
     struct stat st;
     if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
     if (errno != ENOENT) return false;
 
     /* Copy old standalone Switch data once. The old installation can still use it. */
-    char legacy[sizeof("sdmc:/iz2s/modules/nx-brerun/") + sizeof(leaf) - 1];
-    snprintf(legacy, sizeof(legacy), "sdmc:/iz2s/modules/nx-brerun/%s", leaf);
+    char legacy[PATH_SIZE];
+    if (!iz_switch1_legacy_location(title, legacy, sizeof legacy)) return false;
     if (lstat(legacy, &st)) return errno == ENOENT;
     if (!S_ISDIR(st.st_mode)) return false;
 
     char stage[PATH_SIZE], pending[sizeof(".migrate-nsz-0000000000000000-999")];
+    const char *leaf = strrchr(out, '/') + 1;
     for (unsigned i = 0; i < 1000; ++i) {
         snprintf(pending, sizeof(pending), ".migrate-%s-%u", leaf, i);
         if (!iz_sibling_path(self, pending, stage, sizeof(stage))) return false;

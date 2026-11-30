@@ -5,6 +5,8 @@
 #include "nup_parts.h"
 #include "save_backup.h"
 #include "settings.h"
+#include "switch_archive_internal.h"
+#include "switch1/archive_preview.h"
 #include "transfer.h"
 
 #include <ctype.h>
@@ -20,6 +22,7 @@
 
 #ifndef IZ_PREVIEW
 #include <arpa/inet.h>
+#include <stdatomic.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <switch.h>
@@ -45,12 +48,14 @@ typedef enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES } View;
 typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANSFER,
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_LAUNCH_ERROR,
-               DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED } Dialog;
+               DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
+               DIALOG_SWITCH_SAVES, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE, DIALOG_CONFIRM_GLOBAL } Dialog;
 enum { GAME_OPTION_SAVES, GAME_OPTION_SETTINGS, GAME_OPTION_BACKUP, GAME_OPTION_DIAGNOSTICS, GAME_OPTION_LAUNCH,
-       GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
+       GAME_OPTION_COMPATIBILITY, GAME_OPTION_COMPAT_TOOLS, GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
 enum { GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_LANGUAGE, GAME_SETTING_NATIVE_NVN, GAME_SETTING_DLC,
        GAME_SETTING_RESET };
-enum { LANGUAGE_COLUMNS = 2 };
+enum { GLOBAL_LANGUAGE, GLOBAL_AUTO_CLEAN, GLOBAL_SAVE_SLOT, GLOBAL_SETTING_COUNT };
+enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
 enum { DIAG_IMAGE, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_COUNT, DIAG_LOG_ROWS = 18 };
 
 static const char *const diagnostic_labels[DIAG_COUNT] = {
@@ -63,6 +68,24 @@ extern const unsigned char iz_brand_compact[], iz_brand_compact_end[];
 
 typedef IzLibraryEntry Entry;
 typedef struct { size_t entry; bool marked; } Duplicate;
+typedef struct { char path[512], label[64]; } SwitchSaveFolder;
+#ifndef IZ_PREVIEW
+typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_LAUNCH,
+               LAYERED_SAVE_SWITCH_SETTINGS } LayeredAction;
+typedef struct {
+    Thread thread;
+    atomic_bool finished;
+    const char *self;
+    LayeredAction action;
+    Dialog previous;
+    uint64_t started, ended;
+    unsigned seconds;
+    int result;
+    bool active, settings_only;
+    Entry entry;
+    char path[512];
+} LayeredWork;
+#endif
 typedef struct {
     char name[512];
     uint64_t key;
@@ -77,11 +100,20 @@ typedef struct {
     double scroll, scroll_from, scroll_to;
     uint64_t scroll_started;
     uint64_t cache_generation;
-    char cache_dir[512];
+    char cache_dir[512], switch_keys[512];
+    const char *self;
+    char switch_update_name[512];
+    uint64_t switch_update_bytes;
+    uint32_t switch_update_version;
+    bool switch_update_imported, switch_update_embedded;
     CoverSlot covers[GAME_PAGE * 2];
     Cover brand;
     char path[512], notice[200];
     char save_root[512], save_path[512], return_game[512], save_title[128];
+    SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
+    size_t switch_save_count, switch_save_cursor;
+    bool switch_saves_active;
+    View switch_save_return_view;
     bool show_all, scanning, restore_game, return_save_options;
     View view;
     Dialog dialog;
@@ -94,6 +126,8 @@ typedef struct {
     bool transfer_refresh;
     unsigned game_setting, requested_room;
     IzGameSettings settings, original_settings;
+    IzLibrarySettings global_settings, original_global_settings;
+    unsigned global_setting;
     Dialog settings_return;
     bool settings_discard, settings_error, settings_exit, exit_requested;
     IzLaunchError launch_error;
@@ -109,6 +143,7 @@ typedef struct {
     size_t log_first, log_column;
 #ifndef IZ_PREVIEW
     IzLayeredSession layered;
+    LayeredWork layered_work;
     bool layered_exit;
     Duplicate *duplicates;
     size_t duplicate_count, duplicate_cursor, duplicate_marked;
@@ -133,7 +168,9 @@ static bool library_game(const Browser *b) {
 }
 
 static bool game_option_available(const Entry *game, unsigned option) {
-    if (game->switch1) return option == GAME_OPTION_SETTINGS;
+    if (option == GAME_OPTION_COMPATIBILITY || option == GAME_OPTION_COMPAT_TOOLS) return game->switch1;
+    if (game->switch1) return ((option == GAME_OPTION_SETTINGS || option == GAME_OPTION_SAVES) && game->title_id) ||
+        option == GAME_OPTION_LAUNCH;
     if (option == GAME_OPTION_LAUNCH) return !game->incomplete && (game->nup || game->loose || game->archive);
     if (option == GAME_OPTION_DIAGNOSTICS && game->layered_only) return game->title_id != 0;
     if (option == GAME_OPTION_DIAGNOSTICS) return game->loose || game->nup || game->incomplete;
@@ -145,6 +182,12 @@ static bool settings_dirty(const Browser *b) {
     return now->room != before->room || now->exefs_budget != before->exefs_budget ||
            now->language != before->language || now->native_nvn != before->native_nvn ||
            now->dlc_enabled != before->dlc_enabled;
+}
+
+static bool global_settings_dirty(const Browser *b) {
+    const IzLibrarySettings *now = &b->global_settings, *saved = &b->original_global_settings;
+    return now->language != saved->language || now->auto_clean != saved->auto_clean ||
+           now->save_slot != saved->save_slot;
 }
 
 static unsigned min_room_for_settings(const Browser *b) {
@@ -435,18 +478,42 @@ static int shortcut(int x, const char *key, const char *label) {
 
 static void draw_footer(const Browser *b) {
     rect(64, 982, 1792, 1, OUTLINE);
+    if (b->dialog == DIALOG_LAYERED_WAIT) return;
     if (b->dialog == DIALOG_SAVE_BACKUP && b->backup_queued) return;
     const int launcher = 1856 - shortcut_width("+", "Launcher");
-    if (b->dialog != DIALOG_LAYERED) shortcut(launcher, "+", "Launcher");
+    if (b->dialog != DIALOG_LAYERED && b->dialog < DIALOG_SWITCH_SAVES) shortcut(launcher, "+", "Launcher");
+    if (b->dialog == DIALOG_SWITCH_CONTENT) {
+        shortcut(64, "B", "Back");
+        return;
+    }
+    if (b->dialog == DIALOG_SWITCH_SAVES) {
+        int next = shortcut(64, "B", "Back");
+        if (b->switch_save_count) {
+            next = shortcut(next, "A", "Open folder");
+            shortcut(next, "D-pad", "Choose");
+        }
+        return;
+    }
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_LAYERED) {
         const IzLayeredScreen screen = b->layered.screen;
-        int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel unpacking" : "Back");
-        if (screen != IZ_LFS_EXTRACTING && screen != IZ_LFS_START && screen != IZ_LFS_DELETE_DUPLICATES)
-            next = shortcut(next, "A", screen == IZ_LFS_DUPLICATES ? "Mark" : "Select");
-        if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_CHOOSE_ARCHIVE || screen == IZ_LFS_CHOOSE_DONOR) next = shortcut(next, "D-pad", "Choose");
+        const bool launch = b->layered.nsz && !b->layered.settings_only;
+        int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
+                            launch ? "Cancel launch" : "Back");
+        if (screen != IZ_LFS_EXTRACTING && screen != IZ_LFS_START && screen != IZ_LFS_DELETE_DUPLICATES) {
+            const char *action = screen == IZ_LFS_DUPLICATES ? "Mark" : "Select";
+            if (launch && screen == IZ_LFS_CHOOSE_DONOR) action = "Use donor";
+            if (launch && screen == IZ_LFS_EXTRACT) action = "Prepare game";
+            if (screen == IZ_LFS_CONFIRM_COPY) action = "Confirm";
+            if (screen == IZ_LFS_ENLARGE) action = "Enlarge";
+            if (launch && screen == IZ_LFS_MESSAGE) action = "OK";
+            if (launch && (screen == IZ_LFS_CONFIRM_SAVE || screen == IZ_LFS_CONFIRM_SERVICES)) action = "Continue";
+            next = shortcut(next, "A", action);
+        }
+        if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_CHOOSE_ARCHIVE ||
+            screen == IZ_LFS_CHOOSE_DONOR || screen == IZ_LFS_CONFIRM_COPY) next = shortcut(next, "D-pad", "Choose");
         if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS) next = shortcut(next, "X", "Save settings");
-        if (screen == IZ_LFS_SETTINGS) next = shortcut(next, "L", "Library defaults");
+        if (screen == IZ_LFS_SETTINGS && !b->layered.nsz) next = shortcut(next, "L", "Library defaults");
         if (screen == IZ_LFS_DEFAULTS) next = shortcut(next, "Y", "Check duplicates");
         if (screen == IZ_LFS_DUPLICATES) {
             next = shortcut(next, "D-pad", "Choose");
@@ -486,11 +553,14 @@ static void draw_footer(const Browser *b) {
             b->dialog == DIALOG_DELETE_ALL_SAVES;
         const bool reset = b->dialog == DIALOG_SETTINGS && b->game_setting == GAME_SETTING_RESET;
         const bool toggle = b->dialog == DIALOG_SETTINGS &&
-            (b->game_setting == GAME_SETTING_NATIVE_NVN || b->game_setting == GAME_SETTING_DLC);
+            (b->game_setting == GAME_SETTING_NATIVE_NVN ||
+             (b->game_setting == GAME_SETTING_DLC && b->count && b->items[b->selected].nup));
         const bool select = b->dialog == DIALOG_ROOM || b->dialog == DIALOG_EXEFS ||
-            b->dialog == DIALOG_LANGUAGE || b->dialog == DIALOG_CONFIRM_SETTINGS;
+            b->dialog == DIALOG_LANGUAGE || b->dialog == DIALOG_CONFIRM_SETTINGS ||
+            b->dialog == DIALOG_GLOBAL_LANGUAGE || b->dialog == DIALOG_CONFIRM_GLOBAL;
         const char *action = select ? "Select" :
-            confirm_delete ? "Delete" : reset ? "Reset" : toggle ? "Change" : "Open";
+            confirm_delete ? "Delete" : reset ? "Reset" :
+            toggle || (b->dialog == DIALOG_GLOBAL_SETTINGS && b->global_setting != GLOBAL_LANGUAGE) ? "Change" : "Open";
         int next = shortcut(64, "A", action);
         next = shortcut(next, "B", "Back");
         if (!confirm_delete) next = shortcut(next, "D-pad", "Choose");
@@ -498,6 +568,7 @@ static void draw_footer(const Browser *b) {
         return;
     }
     const bool library = b->view == VIEW_LIBRARY, saves = b->view == VIEW_SAVES;
+    const bool switch1_file = b->view == VIEW_FILES && b->count && b->items[b->selected].switch1;
     int next = 64;
     if (!saves || (b->count && b->items[b->selected].directory))
         next = shortcut(next, "A", library ? "Play" : "Open");
@@ -505,18 +576,21 @@ static void draw_footer(const Browser *b) {
     next = shortcut(next, "L/R", "Page");
     next = shortcut(next, "D-pad", "Move");
     next = shortcut(next, "X", "Refresh");
-    if (library_game(b)) next = shortcut(next, "Y", "Options");
-    if (b->view == VIEW_FILES) next = shortcut(next, "Y", "Filter");
-    if (saves && b->count) next = shortcut(next, "Y", "Delete");
+    if (library_game(b) || switch1_file) next = shortcut(next, "Y", "Options");
+    else if (b->view == VIEW_FILES) next = shortcut(next, "Y", "Filter");
+    if (saves && b->count && !b->switch_saves_active) next = shortcut(next, "Y", "Delete");
     if (!saves) {
         char label[36] = "Transfers";
         if (b->transfer_status == IZ_TRANSFER_RECEIVING && b->total)
             snprintf(label, sizeof(label), "Transfers %u%%", (unsigned)(100 * b->received / b->total));
-        shortcut(next, "ZR", label);
+        next = shortcut(next, "ZR", label);
     }
+    shortcut(next, "R Stick", "Settings");
 
-    const char *mode = library ? "Files" : "Games";
-    shortcut(launcher - 43 - shortcut_width("−", mode), "−", mode);
+    if (!saves || !b->switch_saves_active) {
+        const char *mode = library ? "Files" : "Games";
+        shortcut(launcher - 43 - shortcut_width("−", mode), "−", mode);
+    }
 }
 
 static const char *transfer_label(IzTransferStatus status) {
@@ -555,16 +629,19 @@ static void game_menu_row(int y, const char *label, const char *detail, bool act
 
 static void draw_game_options(const Browser *b, const Entry *current) {
     const char *labels[] = {"Saved data", "Game settings", "Back up saved data", "Diagnostics", "Launch settings",
-        "Delete game image", "Delete saved data"};
+        "Compatibility mode (experimental)", "NX BreRun tools", "Delete game image", "Delete saved data"};
     const char *details[] = {"Open this game's save files", "Memory, language, graphics and add-on content",
         "Copy this game's saves to a dated folder on the SD card",
         "Check the image and read launch and crash logs",
         "Choose LayeredFS or direct launch, the donor and the save slot",
+        "Launch this game with the NX BreRun runtime",
+        "Open compatibility-mode saves, shader tools and diagnostics",
         current->loose ? "Remove the game's RomFS image from the SD card" : "Remove the NUP from the SD card",
         "Clear all saves for this game"};
     if (current->switch1) {
-        labels[GAME_OPTION_SETTINGS] = "Open NX BreRun r129";
-        details[GAME_OPTION_SETTINGS] = "Nintendo Switch settings, saves, shader tools and diagnostics";
+        details[GAME_OPTION_SETTINGS] = "Language, launch options and attached updates";
+        labels[GAME_OPTION_LAUNCH] = "LayeredFS settings";
+        details[GAME_OPTION_LAUNCH] = "Save slot and advanced launch options";
     }
     text(524, 294, "Game options", TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
@@ -577,21 +654,29 @@ static void draw_game_options(const Browser *b, const Entry *current) {
 }
 
 static void draw_game_settings(const Browser *b, const Entry *current) {
-    char room[48], budget[48];
+    char room[48], budget[48], language[96];
     snprintf(room, sizeof(room), "%u MiB total reserve", b->settings.room);
     if (b->settings.exefs_budget)
         snprintf(budget, sizeof(budget), "%u MiB", b->settings.exefs_budget);
     else snprintf(budget, sizeof(budget), "Auto (%u MiB per module)", IZ_EXEFS_MIN_MIB);
+    if (b->settings.language == IZ_LANGUAGE_DEFAULT)
+        snprintf(language, sizeof language, "Global default (%s)",
+                 iz_game_language_label(b->original_global_settings.language));
+    else snprintf(language, sizeof language, "%s", iz_game_language_label(b->settings.language));
     const char *labels[] = {"Loader room", "ExeFS budget", "Language", "Native NVN", "Add-on content",
                             "Reset to defaults"};
-    const char *details[] = {room, budget, iz_game_language_label(b->settings.language),
+    const char *details[] = {room, budget, language,
         b->settings.native_nvn ? "On" : "Off", b->settings.dlc_enabled ? "On" : "Off",
         "Restore this game's default settings"};
+    if (current->switch1) {
+        labels[GAME_SETTING_DLC] = "Updates & add-ons";
+        details[GAME_SETTING_DLC] = "View the update associated with this game";
+    }
     text(524, 294, "Game settings", TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
     int y = 427;
     for (unsigned i = 0; i <= GAME_SETTING_RESET; ++i) {
-        if (i == GAME_SETTING_DLC && !current->nup) continue;
+        if (i == GAME_SETTING_DLC && !current->nup && !current->switch1) continue;
         game_menu_row(y, labels[i], details[i], i == b->game_setting, false);
         y += 63;
     }
@@ -620,13 +705,16 @@ static void draw_settings_confirmation(const Browser *b, const Entry *current) {
 }
 
 static void draw_language_picker(const Browser *b, const Entry *current) {
+    const bool global = b->dialog == DIALOG_GLOBAL_LANGUAGE;
+    const IzGameLanguage language = global ? b->global_settings.language : b->settings.language;
     rounded_panel(396, 158, 1128, 778, 24, PANEL, 0x111a2a);
-    text(444, 188, "Game language", TEXT, PANEL, TITLE_TEXT, 1032);
+    text(444, 188, global ? "Default game language" : "Game language", TEXT, PANEL, TITLE_TEXT, 1032);
     rect(444, 253, 1032, 1, OUTLINE);
-    text(444, 276, display_name(current), MUTED, PANEL, BODY_TEXT, 1032);
-    for (unsigned i = 0; i < IZ_LANGUAGE_COUNT; ++i) {
+    text(444, 276, global ? "Used by games set to Global default" : display_name(current),
+         MUTED, PANEL, BODY_TEXT, 1032);
+    for (unsigned i = 0; i < (global ? IZ_LANGUAGE_DEFAULT : IZ_LANGUAGE_COUNT); ++i) {
         const int x = 444 + 524 * (i % LANGUAGE_COLUMNS), y = 333 + 54 * (i / LANGUAGE_COLUMNS);
-        const bool selected = i == b->settings.language;
+        const bool selected = i == language;
         const unsigned background = selected ? 0x294357 : CARD;
         rounded_panel(x, y, 508, 44, 10, background, background);
         if (selected) rect(x, y + 7, 4, 30, TEAL);
@@ -634,6 +722,47 @@ static void draw_language_picker(const Browser *b, const Entry *current) {
              selected ? TEAL : TEXT, background, BODY_TEXT, 472);
     }
     text(444, 887, "Available translations depend on the game.", MUTED, PANEL, FOOTER_TEXT, 1032);
+}
+
+static void draw_global_settings(const Browser *b) {
+    rounded_panel(464, 234, 992, 447, 24, PANEL, 0x111a2a);
+    text(524, 276, b->dialog == DIALOG_CONFIRM_GLOBAL ? "Save global settings?" : "Global settings",
+         TEXT, PANEL, TITLE_TEXT, 872);
+    rect(524, 343, 872, 1, OUTLINE);
+    if (b->dialog == DIALOG_CONFIRM_GLOBAL) {
+        game_menu_row(389, "Save changes", "Apply to future launches", !b->settings_discard, false);
+        game_menu_row(452, "Discard changes", "Keep the saved settings", b->settings_discard, false);
+        if (b->settings_error)
+            text(524, 538, "Could not write settings to the SD card.", ALERT_INK, PANEL, FOOTER_TEXT, 872);
+        return;
+    }
+    const IzLibrarySettings *s = &b->global_settings;
+    char slot[64];
+    snprintf(slot, sizeof slot, "Slot %u for games without saved launch settings", s->save_slot);
+    game_menu_row(380, "Default game language", iz_game_language_label(s->language), b->global_setting == GLOBAL_LANGUAGE, false);
+    game_menu_row(443, "Prepared copy replacement",
+                  s->auto_clean ? "Ask before replacing a previous copy" : "Keep all prepared copies",
+                  b->global_setting == GLOBAL_AUTO_CLEAN, false);
+    game_menu_row(506, "Default LayeredFS save slot", slot, b->global_setting == GLOBAL_SAVE_SLOT, false);
+    if (global_settings_dirty(b)) text(524, 592, "Unsaved changes", GOLD, PANEL, FOOTER_TEXT, 872);
+}
+
+static void draw_switch_saves(const Browser *b) {
+    rounded_panel(464, 73, 992, 878, 24, PANEL, 0x111a2a);
+    text(524, 100, "Saved data", TEXT, PANEL, TITLE_TEXT, 872);
+    text(524, 172, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    if (!b->switch_save_count) {
+        text(524, 280, "No saved data on the SD card yet.", MUTED, PANEL, BODY_TEXT, 872);
+        return;
+    }
+    const size_t first = b->switch_save_cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;
+    for (size_t i = first; i < b->switch_save_count && i < first + SWITCH_SAVE_PAGE; ++i) {
+        const SwitchSaveFolder *slot = &b->switch_saves[i];
+        game_menu_row(244 + 64 * (i - first), slot->label, slot->path + 5, i == b->switch_save_cursor, false);
+    }
+    char page[48];
+    snprintf(page, sizeof page, "%zu / %zu", b->switch_save_cursor + 1, b->switch_save_count);
+    text(1396 - text_width(page, FOOTER_TEXT), 790, page, MUTED, PANEL, FOOTER_TEXT, 872);
 }
 
 static void draw_launch_error(const IzLaunchError *error) {
@@ -747,6 +876,10 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
 
 static void draw_dialog(const Browser *b, const Entry *current) {
 #ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_LAYERED_WAIT) {
+        draw_layered_wait(&b->layered_work);
+        return;
+    }
     if (b->dialog == DIALOG_LAYERED) {
         draw_layered(b);
         return;
@@ -756,12 +889,42 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         draw_launch_error(&b->launch_error);
         return;
     }
-    if (b->dialog == DIALOG_LANGUAGE) {
+    if (b->dialog == DIALOG_LANGUAGE || b->dialog == DIALOG_GLOBAL_LANGUAGE) {
         draw_language_picker(b, current);
+        return;
+    }
+    if (b->dialog == DIALOG_GLOBAL_SETTINGS || b->dialog == DIALOG_CONFIRM_GLOBAL) {
+        draw_global_settings(b);
+        return;
+    }
+    if (b->dialog == DIALOG_SWITCH_SAVES) {
+        draw_switch_saves(b);
         return;
     }
     if (b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG) {
         draw_diagnostics(b, current);
+        return;
+    }
+    if (b->dialog == DIALOG_SWITCH_CONTENT) {
+        rounded_panel(464, 251, 992, 385, 24, PANEL, 0x111a2a);
+        text(524, 294, "Updates & add-ons", TEXT, PANEL, TITLE_TEXT, 872);
+        rect(524, 367, 872, 1, OUTLINE);
+        text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
+        if (b->switch_update_name[0] || b->switch_update_embedded) {
+            const char *label = b->switch_update_embedded ? "Update included in the XCI" : "Attached update";
+            char detail[144], size[40] = "";
+            if (b->switch_update_bytes) bytes_label(size, sizeof size, b->switch_update_bytes);
+            const char *status = b->switch_update_imported ? "Applied to the current import" :
+                b->switch_update_version ? "Applied on the next import" : "Verified when the game is imported";
+            if (b->switch_update_version)
+                snprintf(detail, sizeof detail, "v%u  %s%s%s", b->switch_update_version, size, *size ? "  /  " : "", status);
+            else snprintf(detail, sizeof detail, "%s%s%s", size, *size ? "  /  " : "", status);
+            game_menu_row(432, label, detail, false, false);
+            if (b->switch_update_name[0])
+                text(525, 509, b->switch_update_name, MUTED, PANEL, FOOTER_TEXT, 870);
+        } else {
+            text(524, 448, "No update found for this game.", MUTED, PANEL, BODY_TEXT, 872);
+        }
         return;
     }
     int height = b->dialog == DIALOG_TRANSFER ? 580 : 495;
@@ -770,7 +933,7 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         for (unsigned i = 0; i < GAME_OPTION_COUNT; ++i)
             if (game_option_available(current, i)) height += 63;
     }
-    if (b->dialog == DIALOG_SETTINGS) height = current->nup ? 598 : 535;
+    if (b->dialog == DIALOG_SETTINGS) height = current->nup || current->switch1 ? 598 : 535;
     rounded_panel(464, 251, 992, height, 24, PANEL, 0x111a2a);
     rect(524, 367, 872, 1, OUTLINE);
     if (b->dialog == DIALOG_OPTIONS) {
@@ -870,10 +1033,17 @@ static void draw_dialog(const Browser *b, const Entry *current) {
     }
 }
 
+static const char *switch1_format(const Entry *entry) {
+    const IzArchiveKind kind = iz_archive_kind(entry->name, NULL);
+    if (kind == IZ_ARCHIVE_XCI) return "XCI";
+    if (kind == IZ_ARCHIVE_NSP) return "NSP";
+    return "NSZ";
+}
+
 static const char *entry_type(const Entry *entry) {
     if (entry->directory) return "Folder";
-    if (entry->switch1) return "Switch 1 / NSZ";
-    if (entry->archive) return has_extension(entry->name, ".xci") ? "XCI" : "NSP";
+    if (entry->switch1) return switch1_format(entry);
+    if (entry->archive) return switch1_format(entry);
     if (entry->layered_only) return "LayeredFS";
     if (entry->loose) return entry->needs_exefs ? "RomFS" : "ExeFS + RomFS";
     if (entry->incomplete) return "Incomplete NUP";
@@ -921,13 +1091,23 @@ static void draw_tile_badges(const Entry *entry, int x, int y) {
     const bool switch2 = entry->nup || entry->switch2_edition || prefix == 4;
     const bool switch1 = !switch2 && (entry->switch1 || prefix == 1);
     const char *platform = switch2 ? "Switch 2" : switch1 ? "Switch 1" : "Unknown";
-    const char *format = entry->switch1 ? "NSZ" : entry->nup ? "NUP" :
+    const char *format = entry->switch1 ? switch1_format(entry) : entry->nup ? "NUP" :
         entry->archive ? entry_type(entry) : entry->layered_only ? "LFS" : "RomFS";
     draw_tile_badge(x + INSET, y, platform, PLATFORM_WIDTH,
                     switch2 ? SWITCH2_INK : switch1 ? SWITCH1_INK : MUTED,
                     switch2 ? SWITCH2_BG : switch1 ? SWITCH1_BG : FORMAT_BG);
     draw_tile_badge(x + TILE_WIDTH - INSET - FORMAT_WIDTH, y, format, FORMAT_WIDTH,
                     entry->needs_exefs || entry->incomplete ? GOLD : TEAL, FORMAT_BG);
+}
+
+static const char *game_readiness(const Entry *entry) {
+    if (entry->incomplete || (entry->needs_exefs && !entry->switch1)) return "Incomplete";
+    if (entry->archive && !entry->layered_prepared) return "Import needed";
+    if (entry->switch1) {
+        if (entry->needs_exefs) return "Import needed";
+        if (!entry->layered_prepared) return "Prepare files";
+    }
+    return "Ready";
 }
 
 static void draw_tile(const Browser *b, const Entry *entry, int x, int y, bool active) {
@@ -943,7 +1123,9 @@ static void draw_tile(const Browser *b, const Entry *entry, int x, int y, bool a
     if (!entry->directory) {
         char size[40];
         bytes_label(size, sizeof(size), entry->bytes);
-        text(x + 15, y + 428, size, MUTED, CARD, FOOTER_TEXT, TILE_WIDTH - 30);
+        const char *status = game_readiness(entry);
+        text(x + 15, y + 402, status, strcmp(status, "Ready") ? GOLD : TEAL, CARD, FOOTER_TEXT, TILE_WIDTH - 30);
+        text(x + 15, y + 437, size, MUTED, CARD, FOOTER_TEXT, TILE_WIDTH - 30);
     }
 }
 
@@ -1078,7 +1260,8 @@ static void draw(const Browser *b) {
             text(1830 - shown, 828, version, MUTED, PANEL, FOOTER_TEXT, shown);
         }
         const char *detail = current->name;
-        if (current->needs_exefs) detail = current->switch1 ? "First launch prepares the NSZ" : "Original ExeFS is missing";
+        if (current->needs_exefs) detail = current->switch1 ? "First launch imports the game" : "Original ExeFS is missing";
+        else if (current->switch1 && !current->layered_prepared) detail = "LayeredFS files need preparation";
         if (current->incomplete) detail = "Check the transfer and split parts";
         text(1289, 874, detail, warning ? GOLD : MUTED, PANEL, BODY_TEXT, 537);
     }
@@ -1136,7 +1319,7 @@ static uint64_t source_key(FsFileSystem *sd, const char *path, uint64_t bytes) {
     return key ? key : 1;
 }
 
-static void set_art_key(Entry *entry, const char *source) {
+static void set_art_key(Entry *entry, const char *source, bool folder) {
     uint64_t key = hash_bytes(UINT64_C(14695981039346656037), entry->name, strlen(entry->name));
     if (entry->cover_size) {
         const uint64_t stamp[] = {entry->source_key, entry->bytes, entry->cover_offset, entry->cover_size};
@@ -1145,7 +1328,7 @@ static void set_art_key(Entry *entry, const char *source) {
         return;
     }
     entry->art_key = 0;
-    const char *const *names = entry->loose || entry->switch1 ? loose_art : nup_art;
+    const char *const *names = folder ? loose_art : nup_art;
     for (size_t i = 0; names[i]; ++i) {
         char path[544];
         snprintf(path, sizeof(path), "%s%s", source, names[i]);
@@ -1157,27 +1340,27 @@ static void set_art_key(Entry *entry, const char *source) {
     }
 }
 
-static bool read_game_cover(const Entry *entry, const char *source, Cover *cover) {
-    char imported[512];
-    if (entry->switch1) {
-#ifndef IZ_PREVIEW
-        uint64_t title;
-        if (!iz_switch1_import(source, imported, &title)) return false;
-        source = imported;
-#else
-        (void)imported;
-        return false;
-#endif
+static void set_archive_art_key(Entry *entry, FsFileSystem *sd, const char *source, uint64_t part_stamp) {
+    const uint64_t imported_art = entry->art_key;
+    set_art_key(entry, source, false);
+    char logical[512];
+    size_t length;
+    if (!entry->art_key && iz_archive_kind(source, &length) && source[length] && length < sizeof logical) {
+        memcpy(logical, source, length);
+        logical[length] = 0;
+        set_art_key(entry, logical, false);
     }
-    if (entry->cover_size && entry->cover_size <= COVER_BYTES_LIMIT) {
-        void *data = malloc(entry->cover_size);
-        const bool loaded = data &&
-            iz_read_nup_cover(source, entry->cover_offset, data, entry->cover_size) &&
-            cover_decode(cover, data, entry->cover_size);
-        free(data);
-        if (loaded) return true;
-    }
-    const char *const *names = entry->loose || entry->switch1 ? loose_art : nup_art;
+    char update[512];
+    uint64_t update_bytes = 0, update_key = 0;
+    iz_switch1_update_file(source, update, &update_bytes, &update_key);
+    const uint64_t stamp[] = {entry->bytes, part_stamp ? part_stamp : source_key(sd, source, entry->bytes), update_bytes,
+        update_key, imported_art, entry->art_key};
+    const uint64_t name_key = hash_bytes(UINT64_C(14695981039346656037), entry->name, strlen(entry->name));
+    const uint64_t key = hash_bytes(name_key, stamp, sizeof stamp);
+    entry->art_key = key ? key : 1;
+}
+
+static bool read_art_files(const char *source, const char *const *names, Cover *cover) {
     for (size_t i = 0; names[i]; ++i) {
         char path[544];
         snprintf(path, sizeof(path), "%s%s", source, names[i]);
@@ -1186,15 +1369,86 @@ static bool read_game_cover(const Entry *entry, const char *source, Cover *cover
     return false;
 }
 
+#ifndef IZ_PREVIEW
+static bool read_installed_cover(uint64_t title, Cover *cover) {
+    if (!title) return false;
+    const size_t capacity = sizeof(NacpStruct) + (4u << 20);
+    NsApplicationControlData *data = malloc(capacity);
+    if (!data) return false;
+    bool loaded = false;
+    if (R_SUCCEEDED(nsInitialize())) {
+        const NsApplicationControlSource source = NsApplicationControlSource_Storage;
+        const size_t offset = sizeof data->nacp;
+        uint64_t size = 0;
+        uint32_t unused = 0;
+        Result rc = nsGetApplicationControlData2(source, title, data, capacity, 0, 1, &size, &unused);
+        if (R_FAILED(rc) || size <= offset)
+            rc = nsGetApplicationControlData2(source, title, data, capacity, 0, 0, &size, &unused);
+        if (R_FAILED(rc) || size <= offset)
+            rc = nsGetApplicationControlData(source, title, data, capacity, &size);
+        if (R_SUCCEEDED(rc) && size > offset && size <= capacity)
+            loaded = cover_decode(cover, (const unsigned char *)data + offset, size - offset);
+        nsExit();
+    }
+    free(data);
+    return loaded;
+}
+#endif
+
+static bool read_game_cover(const Browser *b, const Entry *entry, const char *source, Cover *cover) {
+#ifndef IZ_PREVIEW
+    char imported[512];
+    if (entry->switch1) {
+        uint64_t title;
+        if (iz_switch1_import(source, imported, &title) && read_art_files(imported, loose_art, cover)) return true;
+    }
+#endif
+    if (entry->cover_size && entry->cover_size <= COVER_BYTES_LIMIT) {
+        void *data = malloc(entry->cover_size);
+        const bool loaded = data &&
+            iz_read_nup_cover(source, entry->cover_offset, data, entry->cover_size) &&
+            cover_decode(cover, data, entry->cover_size);
+        free(data);
+        if (loaded) return true;
+    }
+    if (read_art_files(source, entry->loose ? loose_art : nup_art, cover)) return true;
+#ifndef IZ_PREVIEW
+    uint64_t title = entry->title_id;
+    if (entry->switch1 || entry->archive) {
+        char logical[512];
+        size_t length;
+        if (iz_archive_kind(source, &length) && source[length] && length < sizeof logical) {
+            memcpy(logical, source, length);
+            logical[length] = 0;
+            if (read_art_files(logical, nup_art, cover)) return true;
+        }
+        IzSwitchArchivePreview info;
+        const bool loaded = iz_switch1_archive_preview(source, b->switch_keys, true, &info) &&
+            info.icon && info.icon_size <= COVER_BYTES_LIMIT && cover_decode(cover, info.icon, info.icon_size);
+        if (info.title) title = info.title;
+        free(info.icon);
+        if (loaded) return true;
+    }
+    return read_installed_cover(title, cover);
+#else
+    (void)b;
+    return false;
+#endif
+}
+
+static bool has_cover_source(const Entry *entry) {
+    return entry->nup || entry->loose || entry->switch1 || entry->archive;
+}
+
 static bool load_cover(Browser *b, const Entry *entry, bool cached_only) {
-    if ((!entry->nup && !entry->loose && !entry->switch1) || find_cover(b, entry)) return false;
+    if (!has_cover_source(entry) || find_cover(b, entry)) return false;
     const bool library = b->view == VIEW_LIBRARY;
     Cover image = {0};
     bool loaded = library && iz_library_cover_read(b->cache_dir, entry->art_key, &image);
     if (!loaded && cached_only) return false;
-    if (!loaded && (!library || entry->art_key)) {
+    if (!loaded && (!library || entry->art_key || entry->title_id)) {
         char source[512];
-        loaded = join_path(source, view_path(b), entry->name) && read_game_cover(entry, source, &image);
+        loaded = join_path(source, view_path(b), entry->name) && read_game_cover(b, entry, source, &image);
         if (loaded && library) iz_library_cover_write(b->cache_dir, entry->art_key, &image);
     }
     CoverSlot *slot = &b->covers[b->next_cover++ % (sizeof(b->covers) / sizeof(*b->covers))];
@@ -1210,7 +1464,7 @@ static void warm_next_cover(Browser *b) {
     if (!entry->art_key || find_cover(b, entry) || iz_library_cover_exists(b->cache_dir, entry->art_key)) return;
     Cover image = {0};
     char source[512];
-    if (join_path(source, sd_root, entry->name) && read_game_cover(entry, source, &image))
+    if (join_path(source, sd_root, entry->name) && read_game_cover(b, entry, source, &image))
         iz_library_cover_write(b->cache_dir, entry->art_key, &image);
     cover_clear(&image);
 }
@@ -1218,12 +1472,12 @@ static void warm_next_cover(Browser *b) {
 static bool load_next_cover(Browser *b) {
     if (!b->count || b->view == VIEW_SAVES) return false;
     const Entry *selected = &b->items[b->selected];
-    if ((selected->nup || selected->loose || selected->switch1) && !find_cover(b, selected)) return load_cover(b, selected, false);
+    if (has_cover_source(selected) && !find_cover(b, selected)) return load_cover(b, selected, false);
     if (b->view != VIEW_LIBRARY) return false;
     const size_t first = (size_t)b->scroll / TILE_STRIDE * GAME_COLUMNS;
     for (size_t i = first; i < b->count && i < first + (GAME_ROWS + 1) * GAME_COLUMNS; ++i) {
         const Entry *entry = &b->items[i];
-        if ((entry->nup || entry->loose || entry->switch1) && !find_cover(b, entry)) return load_cover(b, entry, false);
+        if (has_cover_source(entry) && !find_cover(b, entry)) return load_cover(b, entry, false);
     }
     return false;
 }
@@ -1289,6 +1543,11 @@ static bool scan_queue(Scan *scan, const char *path) {
 static void scan_begin(Browser *b, Scan *scan) {
     scan_stop(scan);
     b->scan_count = 0;
+    if (b->view == VIEW_LIBRARY) {
+        iz_find_import_keys(b->self, b->switch_keys, sizeof b->switch_keys);
+        for (size_t i = 0; i < sizeof b->covers / sizeof *b->covers; ++i)
+            if (!b->covers[i].image.pixels) b->covers[i].used = false;
+    }
     if (b->view != VIEW_LIBRARY) {
         clear_covers(b);
         b->count = b->selected = b->first = 0;
@@ -1335,6 +1594,7 @@ static bool same_game(const Entry *x, const Entry *y) {
         x->cover_offset == y->cover_offset && x->cover_size == y->cover_size && x->source_key == y->source_key &&
         x->art_key == y->art_key && x->nup == y->nup && x->loose == y->loose && x->split == y->split &&
         x->needs_exefs == y->needs_exefs && x->incomplete == y->incomplete &&
+        x->layered_prepared == y->layered_prepared &&
         x->archive == y->archive && x->layered_only == y->layered_only && x->switch1 == y->switch1 &&
         x->switch2_edition == y->switch2_edition;
 }
@@ -1390,9 +1650,10 @@ static void merge_layered_cards(Browser *b, Scan *scan) {
 
 static void scan_finish(Browser *b, Scan *scan) {
     const bool library = b->view == VIEW_LIBRARY;
-    const bool have_path = (library && b->restore_game) || b->count;
+    const bool restore = (library && b->restore_game) || b->return_save_options;
+    const bool have_path = restore || b->count;
     char path[sizeof(b->return_game)];
-    if (have_path) strcpy(path, library && b->restore_game ? b->return_game : b->items[b->selected].name);
+    if (have_path) strcpy(path, restore ? b->return_game : b->items[b->selected].name);
     if (library && (!b->count || (!scan->incomplete && !scan->no_memory))) {
         b->scan_count = iz_library_filter_switch1(scan->games, b->scan_count);
         merge_layered_cards(b, scan);
@@ -1432,22 +1693,9 @@ static void scan_finish(Browser *b, Scan *scan) {
     for (size_t i = 0; have_path && i < b->count; ++i)
         if (!strcmp(path, b->items[i].name)) { choice = i; break; }
     select_entry(b, choice);
-    if (library) {
-        b->library_column = choice % GAME_COLUMNS;
-        if (b->return_save_options && !strcmp(b->items[choice].name, b->return_game))
-            b->dialog = DIALOG_OPTIONS;
-        b->return_save_options = false;
-    }
-}
-
-static uint64_t archive_tag(const char *name) {
-    for (const char *tag = strchr(name, '['); tag; tag = strchr(tag + 1, '[')) {
-        const char *end = strchr(tag + 1, ']');
-        if (!end || end - tag != 17 || strspn(tag + 1, "0123456789abcdefABCDEF") != 16) continue;
-        const uint64_t title = strtoull(tag + 1, NULL, 16);
-        if ((title >> 56) == 1 || (title >> 56) == 4) return title;
-    }
-    return 0;
+    if (library) b->library_column = choice % GAME_COLUMNS;
+    if (b->return_save_options && !strcmp(b->items[choice].name, b->return_game)) b->dialog = DIALOG_OPTIONS;
+    b->return_save_options = false;
 }
 
 static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
@@ -1458,7 +1706,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     if (!directory && (row->type != FsDirEntryType_File || (!saves && has_extension(row->name, ".nro")))) return;
     char path[512];
     if (saves) {
-        if (!iz_save_child_path(b->save_root, scan->path, row->name, path, sizeof(path))) return;
+        if (!iz_save_child_path(b->save_root, scan->path, row->name, b->switch_saves_active, path, sizeof(path))) return;
         Entry *item = new_entry(b, scan);
         if (!item) return;
         *item = (Entry){.bytes = row->file_size > 0 ? (uint64_t)row->file_size : 0, .directory = directory};
@@ -1484,7 +1732,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
             snprintf(item->title, sizeof(item->title), "%s", metadata.name);
             snprintf(item->display_version, sizeof(item->display_version), "%.*s",
                      (int)sizeof(item->display_version) - 1, metadata.version);
-            set_art_key(item, path);
+            set_art_key(item, path, true);
             return;
         }
         if (!scan_queue(scan, path)) scan->incomplete = true;
@@ -1493,18 +1741,43 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
 
     const char *name = library ? path + sizeof(sd_root) - 1 : row->name;
     uint64_t size = row->file_size > 0 ? (uint64_t)row->file_size : 0;
-    if (!directory && size >= 16 && iz_switch1_source(path)) {
+    size_t archive_length = 0;
+    const bool archive_first = !directory && iz_archive_kind(row->name, &archive_length) && iz_archive_first(row->name);
+    const bool split_archive = archive_first && row->name[archive_length];
+    const bool archive = archive_first && size && iz_layered_archive(path);
+    const uint64_t tagged = !directory ? iz_library_archive_tag(row->name) : 0;
+    if (!directory && (library || !b->show_all) && iz_library_update_file(row->name)) return;
+    const bool switch1 = archive_first && size && (tagged >> 56) != 4 && !(tagged & 0xfff) && iz_switch1_source(path);
+    uint64_t part_stamp = 0;
+    bool archive_incomplete = false;
+    if ((switch1 || archive) && split_archive) {
+        IzSwitchArchive input;
+        if (iz_archive_open(&input, path)) {
+            size = iz_archive_size(&input);
+            part_stamp = input.stamp;
+        } else archive_incomplete = true;
+    }
+    if (switch1) {
         Entry *item = new_entry(b, scan);
         if (!item) return;
-        *item = (Entry){.bytes = size, .switch1 = true};
+        *item = (Entry){.bytes = size, .switch1 = true, .title_id = tagged,
+            .split = split_archive, .incomplete = archive_incomplete};
         strcpy(item->name, name);
+        const char *tag = strchr(row->name, '[');
+        size_t title_length = tag && tagged ? (size_t)(tag - row->name) : archive_length - 4;
+        while (title_length && row->name[title_length - 1] == ' ') --title_length;
+        snprintf(item->title, sizeof item->title, "%.*s", (int)title_length, row->name);
         char folder[512];
-        item->needs_exefs = !iz_switch1_import(path, folder, &item->title_id);
+        uint64_t imported_id;
+        item->needs_exefs = archive_incomplete || !iz_switch1_import(path, folder, &imported_id);
         if (!item->needs_exefs) {
+            item->title_id = imported_id;
+            if (library) item->layered_prepared = iz_layered_switch_ready(folder, imported_id);
             read_game_text(folder, "title.txt", item->title, sizeof(item->title));
             read_game_text(folder, "version.txt", item->display_version, sizeof(item->display_version));
-            if (library) set_art_key(item, folder);
+            if (library) set_art_key(item, folder, true);
         }
+        if (library) set_archive_art_key(item, scan->sd, path, part_stamp);
         return;
     }
     if (library && !scan->checked_romfs &&
@@ -1520,7 +1793,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
                 metadata.kind == 3;
             strcpy(item->name, scan->path + sizeof(sd_root) - 1);
             read_game_text(scan->path, "title.txt", item->title, sizeof(item->title));
-            set_art_key(item, scan->path);
+            set_art_key(item, scan->path, true);
             return;
         }
     }
@@ -1535,7 +1808,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
             Entry *item = new_entry(b, scan);
             if (item) {
                 *item = *cached;
-                set_art_key(item, path);
+                set_art_key(item, path, false);
             }
             return;
         }
@@ -1544,22 +1817,22 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     const bool candidate = !directory && (size >= 128 || first_part);
     const bool nup = candidate && iz_probe_nup(path, &preview);
     const bool named_nup = !directory && has_nup_name(row->name, first_part);
-    const bool archive = !directory && size && iz_layered_archive(path);
-    const uint64_t tagged = archive ? archive_tag(row->name) : 0;
     if (library && (!nup && !archive)) return;
-    if (library && archive && (tagged & 0xfff) == 0x800) return;
     if (!library && !directory && !b->show_all && !nup && !named_nup && !archive) return;
     Entry *item = new_entry(b, scan);
     if (!item) return;
     *item = (Entry){.bytes = nup ? preview.size : size, .directory = directory,
-        .nup = nup || named_nup, .split = nup ? preview.split : named_nup && first_part,
-        .incomplete = nup && preview.incomplete, .archive = archive, .layered_only = archive,
-        .title_id = nup ? preview.title_id : tagged};
+        .nup = nup || named_nup, .split = nup ? preview.split : (archive ? split_archive : named_nup && first_part),
+        .incomplete = nup ? preview.incomplete : archive_incomplete, .archive = archive && !nup, .layered_only = archive && !nup,
+        .title_id = nup ? preview.title_id : archive ? tagged : 0};
     strcpy(item->name, name);
     if (archive) {
-        if (library) set_art_key(item, path);
+        if (library) {
+            item->layered_prepared = iz_layered_extraction_ready(item->title_id);
+            set_archive_art_key(item, scan->sd, path, part_stamp);
+        }
         const char *label = row->name;
-        size_t n = strlen(label) - 4;
+        size_t n = archive_length - 4;
         const char *tag = strchr(label, '[');
         if (tag && tag > label) n = (size_t)(tag - label);
         while (n && label[n - 1] == ' ') --n;
@@ -1577,7 +1850,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
         item->cover_size = preview.cover_size;
         if (library) {
             item->source_key = key ? key : source_key(scan->sd, path, size);
-            set_art_key(item, path);
+            set_art_key(item, path, false);
         }
     }
 }
@@ -1818,28 +2091,69 @@ static void switch_view(Browser *b, Scan *scan, View view) {
     scan_begin(b, scan);
 }
 
+static bool add_switch_save_folder(Browser *b, const char *root, const char *leaf, const char *label) {
+    if (b->switch_save_count >= SWITCH_SAVE_FOLDERS) return false;
+    SwitchSaveFolder *entry = &b->switch_saves[b->switch_save_count];
+    struct stat st;
+    if (!join_path(entry->path, root, leaf) || lstat(entry->path, &st) || !S_ISDIR(st.st_mode)) return false;
+    snprintf(entry->label, sizeof entry->label, "%s", label);
+    ++b->switch_save_count;
+    return true;
+}
+
+static void add_layered_slots(Browser *b, const char *root, bool older) {
+    if (!root[0]) return;
+    for (unsigned slot = 1; slot <= 9; ++slot) {
+        char leaf[24], label[64];
+        snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
+        snprintf(label, sizeof label, "LayeredFS slot %u%s", slot, older ? " (earlier folder)" : "");
+        if (!add_switch_save_folder(b, root, leaf, label) && slot == 1)
+            add_switch_save_folder(b, root, "save-lfs", label);
+    }
+}
+
 static void open_saves(Browser *b, Scan *scan, const char *self) {
     const Entry *entry = &b->items[b->selected];
     b->dialog = DIALOG_NONE;
+    snprintf(b->save_title, sizeof(b->save_title), "%.127s", display_name(entry));
+#ifdef IZ_HAS_SWITCH1
+    if (entry->switch1) {
+        char direct[512] = {0}, layered[512] = {0}, legacy[512] = {0};
+        iz_switch1_data_location(self, entry->title_id, direct, sizeof direct);
+        iz_switch1_layered_location(self, entry->title_id, layered, sizeof layered);
+        iz_switch1_legacy_location(entry->title_id, legacy, sizeof legacy);
+        b->switch_save_count = b->switch_save_cursor = 0;
+        if ((!direct[0] || !add_switch_save_folder(b, direct, "save", "Compatibility mode")) && legacy[0])
+            add_switch_save_folder(b, legacy, "save", "Compatibility mode (earlier folder)");
+        add_layered_slots(b, layered, false);
+        add_layered_slots(b, direct, true);
+        add_layered_slots(b, legacy, true);
+        strcpy(b->return_game, entry->name);
+        b->switch_saves_active = true;
+        b->switch_save_return_view = b->view;
+        b->dialog = DIALOG_SWITCH_SAVES;
+        return;
+    }
+#endif
+    b->switch_saves_active = false;
     if (!iz_game_save_path(self, entry->title_id, b->save_root, sizeof(b->save_root))) {
         b->dialog = DIALOG_OPTIONS;
         notice(b, "Could not locate this game's saved data.");
         return;
     }
-    snprintf(b->save_title, sizeof(b->save_title), "%.127s", display_name(entry));
     strcpy(b->save_path, b->save_root);
     switch_view(b, scan, VIEW_SAVES);
 }
 
 static void delete_save(Browser *b, Scan *scan) {
     b->dialog = DIALOG_NONE;
-    if (b->view != VIEW_SAVES || !b->count) return;
+    if (b->view != VIEW_SAVES || b->switch_saves_active || !b->count) return;
     const Entry *entry = &b->items[b->selected];
     char target[512];
     FsDirEntryType type;
     scan_stop(scan);
     if (!scan->sd ||
-        !iz_save_child_path(b->save_root, b->save_path, entry->name, target, sizeof(target)) ||
+        !iz_save_child_path(b->save_root, b->save_path, entry->name, false, target, sizeof(target)) ||
         R_FAILED(fsFsGetEntryType(scan->sd, target + 5, &type)) ||
         type != (entry->directory ? FsDirEntryType_Dir : FsDirEntryType_File)) {
         notice(b, "The selected save entry is no longer available.");
@@ -1897,8 +2211,10 @@ static void delete_all_saves(Browser *b, const char *self) {
 }
 
 static void open_game_settings(Browser *b, const char *self) {
-    b->settings = iz_load_game_settings(self, b->items[b->selected].title_id);
+    const Entry *game = &b->items[b->selected];
+    b->settings = iz_load_game_settings(self, game->title_id, game->switch1);
     b->original_settings = b->settings;
+    b->original_global_settings = iz_load_library_settings();
     b->requested_room = b->settings.room;
     b->game_setting = GAME_SETTING_ROOM;
     b->dialog = DIALOG_SETTINGS;
@@ -1912,17 +2228,53 @@ static void confirm_game_settings(Browser *b, bool exit) {
     b->dialog = DIALOG_CONFIRM_SETTINGS;
 }
 
-static void edit_language(Browser *b, u64 keys) {
-    const unsigned language = b->settings.language;
+static void edit_language(IzGameLanguage *selected, unsigned count, u64 keys) {
+    const unsigned language = *selected;
     if ((keys & (HidNpadButton_Up | HidNpadButton_StickLUp)) && language >= LANGUAGE_COLUMNS)
-        b->settings.language -= LANGUAGE_COLUMNS;
-    else if ((keys & (HidNpadButton_Down | HidNpadButton_StickLDown)) && language + LANGUAGE_COLUMNS < IZ_LANGUAGE_COUNT)
-        b->settings.language += LANGUAGE_COLUMNS;
+        *selected -= LANGUAGE_COLUMNS;
+    else if ((keys & (HidNpadButton_Down | HidNpadButton_StickLDown)) && language + LANGUAGE_COLUMNS < count)
+        *selected += LANGUAGE_COLUMNS;
     else if ((keys & (HidNpadButton_Left | HidNpadButton_StickLLeft)) && language % LANGUAGE_COLUMNS)
-        --b->settings.language;
+        --*selected;
     else if ((keys & (HidNpadButton_Right | HidNpadButton_StickLRight)) &&
-             language % LANGUAGE_COLUMNS < LANGUAGE_COLUMNS - 1 && language + 1 < IZ_LANGUAGE_COUNT)
-        ++b->settings.language;
+             language % LANGUAGE_COLUMNS < LANGUAGE_COLUMNS - 1 && language + 1 < count)
+        ++*selected;
+}
+
+static void open_global_settings(Browser *b) {
+    b->global_settings = b->original_global_settings = iz_load_library_settings();
+    b->global_setting = GLOBAL_LANGUAGE;
+    b->dialog = DIALOG_GLOBAL_SETTINGS;
+}
+
+static void update_global_settings(Browser *b, u64 keys) {
+    const u64 up = HidNpadButton_Up | HidNpadButton_StickLUp;
+    const u64 down = HidNpadButton_Down | HidNpadButton_StickLDown;
+    const u64 left = HidNpadButton_Left | HidNpadButton_StickLLeft;
+    const u64 right = HidNpadButton_Right | HidNpadButton_StickLRight;
+    if (b->dialog == DIALOG_GLOBAL_LANGUAGE) {
+        if (keys & (HidNpadButton_A | HidNpadButton_B)) b->dialog = DIALOG_GLOBAL_SETTINGS;
+        else edit_language(&b->global_settings.language, IZ_LANGUAGE_DEFAULT, keys);
+    } else if (b->dialog == DIALOG_CONFIRM_GLOBAL) {
+        if (keys & HidNpadButton_B) b->dialog = DIALOG_GLOBAL_SETTINGS;
+        else if (keys & up) b->settings_discard = false;
+        else if (keys & down) b->settings_discard = true;
+        else if (keys & HidNpadButton_A) {
+            b->settings_error = !b->settings_discard && !iz_save_library_settings(&b->global_settings);
+            if (!b->settings_error) b->dialog = DIALOG_NONE;
+        }
+    } else if (keys & HidNpadButton_B) {
+        b->dialog = global_settings_dirty(b) ? DIALOG_CONFIRM_GLOBAL : DIALOG_NONE;
+        b->settings_discard = b->settings_error = false;
+    } else if ((keys & up) && b->global_setting > 0) --b->global_setting;
+    else if ((keys & down) && b->global_setting + 1 < GLOBAL_SETTING_COUNT) ++b->global_setting;
+    else if (b->global_setting == GLOBAL_LANGUAGE && (keys & HidNpadButton_A)) b->dialog = DIALOG_GLOBAL_LANGUAGE;
+    else if (b->global_setting == GLOBAL_AUTO_CLEAN && (keys & (HidNpadButton_A | left | right)))
+        b->global_settings.auto_clean = !b->global_settings.auto_clean;
+    else if (b->global_setting == GLOBAL_SAVE_SLOT && (keys & (left | right | HidNpadButton_A))) {
+        const unsigned step = keys & left ? 7 : 9;
+        b->global_settings.save_slot = (b->global_settings.save_slot + step) % 9 + 1;
+    }
 }
 
 static void edit_memory(Browser *b, u64 keys) {
@@ -1959,6 +2311,28 @@ static void edit_memory(Browser *b, u64 keys) {
     }
 }
 
+static void start_layered_work(Browser *b, const char *self, LayeredAction action);
+
+static void open_switch_content(Browser *b, const Entry *game) {
+    char source[512], update[512], imported[512];
+    IzSwitchArchivePreview info;
+    b->switch_update_name[0] = 0;
+    b->switch_update_bytes = b->switch_update_version = 0;
+    b->switch_update_imported = b->switch_update_embedded = false;
+    if (join_path(source, view_path(b), game->name)) {
+        if (iz_switch1_update_file(source, update, &b->switch_update_bytes, NULL))
+            snprintf(b->switch_update_name, sizeof b->switch_update_name, "%s", strrchr(update, '/') + 1);
+        if (iz_switch1_archive_preview(source, b->switch_keys, false, &info)) {
+            b->switch_update_version = info.update_version;
+            b->switch_update_embedded = info.embedded_update;
+        }
+        uint64_t title;
+        if (b->switch_update_name[0] || b->switch_update_embedded)
+            b->switch_update_imported = iz_switch1_import(source, imported, &title);
+    }
+    b->dialog = DIALOG_SWITCH_CONTENT;
+}
+
 static void update_game_settings(Browser *b, const char *self, u64 keys) {
     const u64 up = HidNpadButton_Up | HidNpadButton_StickLUp;
     const u64 down = HidNpadButton_Down | HidNpadButton_StickLDown;
@@ -1973,18 +2347,21 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
                 case GAME_SETTING_EXEFS: b->dialog = DIALOG_EXEFS; break;
                 case GAME_SETTING_LANGUAGE: b->dialog = DIALOG_LANGUAGE; break;
                 case GAME_SETTING_NATIVE_NVN: b->settings.native_nvn = !b->settings.native_nvn; break;
-                case GAME_SETTING_DLC: b->settings.dlc_enabled = !b->settings.dlc_enabled; break;
+                case GAME_SETTING_DLC:
+                    if (game->switch1) open_switch_content(b, game);
+                    else b->settings.dlc_enabled = !b->settings.dlc_enabled;
+                    break;
                 case GAME_SETTING_RESET:
-                    b->settings = iz_default_game_settings(game->title_id);
+                    b->settings = iz_default_game_settings(game->title_id, game->switch1);
                     b->requested_room = b->settings.room;
                     break;
             }
         } else if ((keys & up) && b->game_setting > GAME_SETTING_ROOM) {
             --b->game_setting;
-            if (!game->nup && b->game_setting == GAME_SETTING_DLC) --b->game_setting;
+            if (!game->nup && !game->switch1 && b->game_setting == GAME_SETTING_DLC) --b->game_setting;
         } else if ((keys & down) && b->game_setting < GAME_SETTING_RESET) {
             ++b->game_setting;
-            if (!game->nup && b->game_setting == GAME_SETTING_DLC) ++b->game_setting;
+            if (!game->nup && !game->switch1 && b->game_setting == GAME_SETTING_DLC) ++b->game_setting;
         }
         return;
     }
@@ -1994,7 +2371,12 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
         } else if (keys & HidNpadButton_A) {
             if (!b->settings_discard) {
                 if (min_room_for_settings(b) > b->settings.room) return;
-                b->settings_error = !iz_save_game_settings(self, game->title_id, &b->settings);
+                if (game->switch1) {
+                    b->layered_work.entry = *game;
+                    start_layered_work(b, self, LAYERED_SAVE_SWITCH_SETTINGS);
+                    return;
+                }
+                b->settings_error = !iz_save_game_settings(self, game->title_id, false, &b->settings);
                 if (b->settings_error) return;
             }
             b->exit_requested = b->settings_exit;
@@ -2007,7 +2389,7 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
         return;
     }
     if (keys & (HidNpadButton_A | HidNpadButton_B)) b->dialog = DIALOG_SETTINGS;
-    else if (b->dialog == DIALOG_LANGUAGE) edit_language(b, keys);
+    else if (b->dialog == DIALOG_LANGUAGE) edit_language(&b->settings.language, IZ_LANGUAGE_COUNT, keys);
     else edit_memory(b, keys);
 }
 
@@ -2135,6 +2517,8 @@ static bool start_switch1(Browser *b, const char *self, const char *path) {
 }
 
 static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
+    if (b->dialog == DIALOG_LAYERED_WAIT)
+        return update_layered_work(b, self);
     if (b->dialog == DIALOG_LAYERED)
         return update_layered(b, self, keys);
     if (b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG)
@@ -2183,6 +2567,33 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     }
 
     if (!keys) return false;
+    if (b->dialog == DIALOG_SWITCH_SAVES) {
+        if (keys & HidNpadButton_B) {
+            b->switch_saves_active = false;
+            if (b->count && !strcmp(b->items[b->selected].name, b->return_game)) b->dialog = DIALOG_OPTIONS;
+            else {
+                b->return_save_options = b->scanning;
+                b->dialog = DIALOG_NONE;
+            }
+        } else if ((keys & grid_up) && b->switch_save_cursor) --b->switch_save_cursor;
+        else if ((keys & grid_down) && b->switch_save_cursor + 1 < b->switch_save_count) ++b->switch_save_cursor;
+        else if ((keys & HidNpadButton_A) && b->switch_save_count) {
+            strcpy(b->save_root, b->switch_saves[b->switch_save_cursor].path);
+            strcpy(b->save_path, b->save_root);
+            b->dialog = DIALOG_NONE;
+            switch_view(b, scan, VIEW_SAVES);
+        }
+        return true;
+    }
+    if (b->dialog == DIALOG_SWITCH_CONTENT) {
+        if (!(keys & HidNpadButton_B)) return false;
+        b->dialog = DIALOG_SETTINGS;
+        return true;
+    }
+    if (b->dialog >= DIALOG_GLOBAL_SETTINGS) {
+        update_global_settings(b, keys);
+        return true;
+    }
     if (b->dialog >= DIALOG_SETTINGS && b->dialog <= DIALOG_CONFIRM_SETTINGS) {
         update_game_settings(b, self, keys);
         return true;
@@ -2207,17 +2618,18 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         const Entry *game = &b->items[b->selected];
         if (keys & HidNpadButton_A) {
             if (b->game_option == GAME_OPTION_SAVES) open_saves(b, scan, self);
-            else if (b->game_option == GAME_OPTION_SETTINGS) {
-                if (game->switch1) b->exit_requested = start_switch1(b, self, NULL);
-                else open_game_settings(b, self);
-            }
+            else if (b->game_option == GAME_OPTION_SETTINGS) open_game_settings(b, self);
+            else if (b->game_option == GAME_OPTION_COMPAT_TOOLS) b->exit_requested = start_switch1(b, self, NULL);
             else if (b->game_option == GAME_OPTION_BACKUP) {
                 b->backup_queued = true;
                 b->dialog = DIALOG_SAVE_BACKUP;
             } else if (b->game_option == GAME_OPTION_DIAGNOSTICS) open_diagnostics(b);
             else if (b->game_option == GAME_OPTION_LAUNCH) {
                 char path[512];
-                if (join_path(path, sd_root, game->name)) open_layered(b, self, path, game, true);
+                if (join_path(path, view_path(b), game->name)) open_layered(b, self, path, game, true);
+            } else if (b->game_option == GAME_OPTION_COMPATIBILITY) {
+                char path[512];
+                if (join_path(path, view_path(b), game->name)) b->exit_requested = start_switch1(b, self, path);
             }
             else if (b->game_option == GAME_OPTION_DELETE_IMAGE) b->dialog = DIALOG_DELETE_IMAGE;
             else if (b->game_option == GAME_OPTION_DELETE_ALL_SAVES) b->dialog = DIALOG_DELETE_ALL_SAVES;
@@ -2246,6 +2658,11 @@ static void back(Browser *b, Scan *scan) {
     const bool saves = b->view == VIEW_SAVES;
     char *path = saves ? b->save_path : b->path;
     if (!strcmp(path, saves ? b->save_root : sd_root)) {
+        if (saves && b->switch_saves_active) {
+            switch_view(b, scan, b->switch_save_return_view);
+            b->dialog = DIALOG_SWITCH_SAVES;
+            return;
+        }
         switch_view(b, scan, VIEW_LIBRARY);
         if (saves) {
             if (library_game(b) && !strcmp(b->items[b->selected].name, b->return_game))
@@ -2267,22 +2684,25 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
     const bool saves = b->view == VIEW_SAVES;
     if (saves && !entry->directory) return true;
     char path[512];
-    const bool joined = saves ? iz_save_child_path(b->save_root, b->save_path, entry->name, path, sizeof(path)) :
+    const bool joined = saves ? iz_save_child_path(b->save_root, b->save_path, entry->name,
+                                                  b->switch_saves_active, path, sizeof(path)) :
         join_path(path, view_path(b), entry->name);
     if (!joined) notice(b, "Could not open this path.");
     else if (entry->directory) {
         strcpy(saves ? b->save_path : b->path, path);
         notice(b, NULL);
         scan_begin(b, scan);
-    } else if (!entry->incomplete && !entry->needs_exefs && (entry->loose || entry->nup || entry->archive)) {
+    } else if (!entry->incomplete && (entry->switch1 || (!entry->needs_exefs &&
+               (entry->loose || entry->nup || entry->archive)))) {
         open_layered(b, self, path, entry, false);
-    } else if (entry->switch1) {
-        return !start_switch1(b, self, path);
     } else if (entry->needs_exefs || entry->incomplete) {
         IzLaunchError *error = &b->launch_error;
         *error = (IzLaunchError){.title = entry->title_id};
         strcpy(error->path, path);
-        if (entry->needs_exefs) {
+        if (entry->incomplete && (entry->switch1 || entry->archive)) {
+            error->stage = "Open Switch archive";
+            error->reason = "Keep all parts of the archive together and check their numbering.";
+        } else if (entry->needs_exefs) {
             error->stage = "ExeFS";
             error->reason = "This game needs its original files in the exefs folder.";
         } else if (entry->incomplete) {
@@ -2298,14 +2718,16 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
 static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
     if (keys & HidNpadButton_B) back(b, scan);
     else if (keys & HidNpadButton_Minus) {
-        switch_view(b, scan, b->view == VIEW_LIBRARY ? VIEW_FILES : VIEW_LIBRARY);
+        if (b->view != VIEW_SAVES || !b->switch_saves_active)
+            switch_view(b, scan, b->view == VIEW_LIBRARY ? VIEW_FILES : VIEW_LIBRARY);
     } else if (keys & HidNpadButton_Y) {
-        if (library_game(b)) {
+        if (library_game(b) || (b->view == VIEW_FILES && b->count && b->items[b->selected].switch1)) {
             const Entry *game = &b->items[b->selected];
-            b->game_option = game->switch1 ? GAME_OPTION_SETTINGS : game->title_id ? GAME_OPTION_SAVES :
+            if (game->switch1) b->game_option = game->title_id ? GAME_OPTION_SETTINGS : GAME_OPTION_LAUNCH;
+            else b->game_option = game->title_id ? GAME_OPTION_SAVES :
                 game->archive || game->layered_only ? GAME_OPTION_LAUNCH : GAME_OPTION_DELETE_IMAGE;
             b->dialog = DIALOG_OPTIONS;
-        } else if (b->view == VIEW_SAVES && b->count) {
+        } else if (b->view == VIEW_SAVES && b->count && !b->switch_saves_active) {
             b->dialog = DIALOG_DELETE;
         } else if (b->view == VIEW_FILES) {
             b->show_all = !b->show_all;
@@ -2338,20 +2760,12 @@ static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
 }
 
 int iz_browser(const char *self, const IzLaunchError *error) {
-    Browser b = {.path = "sdmc:/", .view = VIEW_LIBRARY};
+    Browser b = {.path = "sdmc:/", .view = VIEW_LIBRARY, .self = self};
     if (error) {
         b.launch_error = *error;
         b.dialog = DIALOG_LAUNCH_ERROR;
     }
     lfs_support(&b.layered.support);
-    if (b.layered.support.usable && lfs_in_place()) {
-        char restored[200];
-        if (lfs_put_back(restored, sizeof(restored)) < 0) {
-            b.layered.support.usable = 0;
-            snprintf(b.layered.support.why, sizeof(b.layered.support.why), "%s", restored);
-            notice(&b, restored);
-        }
-    }
     iz_layered_log_support(self, &b.layered.support);
     pixels = malloc((size_t)WIDTH * HEIGHT * sizeof(*pixels));
     if (!pixels) return 1;
@@ -2374,6 +2788,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         return (int)result;
     }
     read_brand(&b, width != WIDTH);
+    iz_find_import_keys(self, b.switch_keys, sizeof b.switch_keys);
     if (iz_library_cache_open(self, b.cache_dir)) load_library_cache(&b);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
@@ -2382,12 +2797,16 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     NetworkTransfer network = {0};
     GridRepeat repeat = {0};
     bool dirty = true, go = true, controls_ready = false, first_frame = true;
+    bool initial_scan = true;
+    if ((b.layered.support.usable && lfs_in_place()) || lfs_language_pending())
+        start_layered_work(&b, self, LAYERED_RESTORE);
     while (go && appletMainLoop()) {
         padUpdate(&pad);
         const u64 held = padGetButtons(&pad);
         const u64 pressed = menu_buttons(&controls_ready, held, padGetButtonsDown(&pad));
         u64 keys = repeat_grid(&b, &repeat, controls_ready, held, pressed);
-        if (keys == HidNpadButton_Plus && b.dialog != DIALOG_LAYERED && !(b.dialog == DIALOG_SAVE_BACKUP && b.backup_queued)) {
+        if (keys == HidNpadButton_Plus && b.dialog < DIALOG_LAYERED &&
+            !(b.dialog == DIALOG_SAVE_BACKUP && b.backup_queued)) {
             if (b.dialog != DIALOG_CONFIRM_SETTINGS) {
                 if (b.dialog < DIALOG_SETTINGS || b.dialog > DIALOG_LANGUAGE || !settings_dirty(&b)) break;
                 confirm_game_settings(&b, true);
@@ -2404,6 +2823,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         if (b.dialog != DIALOG_NONE) {
             if (update_dialog(&b, &scan, &network, self, keys)) dirty = true;
             if (b.exit_requested) break;
+        } else if (keys & HidNpadButton_StickR) {
+            open_global_settings(&b);
+            dirty = true;
         } else if ((keys & HidNpadButton_ZR) && b.view != VIEW_SAVES) {
             if (!start_transfer(&network, &b, self))
                 notice(&b, "Could not start Transfer. Check Wi-Fi and the SD card.");
@@ -2448,14 +2870,19 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             }
             dirty = false;
         } else if (go) svcSleepThread(16000000);
-        if (first_frame) {
-            first_frame = false;
+        first_frame = false;
+        if (initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {
+            initial_scan = false;
             scan_begin(&b, &scan);
             dirty = true;
         }
     }
+    if (b.layered_work.active) {
+        join_layered_work(&b.layered_work);
+        if (b.layered_work.action == LAYERED_LAUNCH && b.layered_work.result == 0) b.layered_exit = true;
+    }
     if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING) {
-        iz_layered_stop();
+        iz_layered_stop_unpack(&b.layered);
         appletSetAutoSleepDisabled(false);
     }
     stop_transfer(&network);

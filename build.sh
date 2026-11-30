@@ -5,7 +5,7 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.7.5
+version=0.8.14
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
 platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
@@ -58,7 +58,7 @@ if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
     export NXBR_MOVIE_FFMPEG="${NXBR_MOVIE_FFMPEG:-$sdk/portlibs/switch}"
     export IZ2S_ZSTD_INCLUDE="$zstd_include" IZ2S_ZSTD_LIB="$zstd_lib" IZ2S_STB_INCLUDE="$stb" IZ2S_PYTHON="$python"
     "$python" "$project/src/switch1/link.py" "$IZ_SWITCH1_SOURCE" "$build" "$sdk/devkitA64" "$atlas"
-    compile+=(-DIZ_HAS_SWITCH1)
+    compile+=(-DIZ_HAS_SWITCH1 -I"$build/r129/src")
     switch1_libs=("$build/r129.o" "$NXBR_NATIVE_SHADER_COMPILER" "$sdk/portlibs/switch/lib/liblz4.a"
         "-L$NXBR_MOVIE_FFMPEG/lib" -lavcodec -lswresample -lavutil -ldav1d -lz -pthread)
 fi
@@ -138,6 +138,7 @@ node "$project/package.cjs" "$platform" "$nro" "$iza" "$build/verify" "$version"
 
 cc -O2 -Wall -Wextra -DIZ_PREVIEW "${app_flags[@]}" -I"$build" -isystem "$stb" "$project/src/browser.c" \
     "$project/src/cover.c" "$project/src/settings.c" "$project/src/launch_error.c" \
+    "$project/src/switch_archive.c" "$project/src/nup_parts.c" "$project/src/nup.c" \
     "$project/src/font_atlas.s" -Wa,-I"$build" -lm -o "$build/preview"
 preview_args=()
 if [[ -n ${IZ2S_PREVIEW_COVERS:-} ]]; then

@@ -25,7 +25,7 @@ static bool lz4_length(const unsigned char **it, const unsigned char *end, size_
     return true;
 }
 
-static bool lz4_decode(const void *encoded, size_t encoded_size, void *decoded, size_t size) {
+bool iz_nso_lz4_decode(const void *encoded, size_t encoded_size, void *decoded, size_t size) {
     const unsigned char *it = encoded, *end = it + encoded_size;
     unsigned char *out = decoded;
     size_t at = 0;
@@ -178,7 +178,7 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
                 reason = "A ZBIC segment of an ExeFS module could not be decoded.";
                 goto fail;
             }
-        } else if (!lz4_decode(source + s.source, s.stored, bytes + s.offset, s.bytes)) goto fail;
+        } else if (!iz_nso_lz4_decode(source + s.source, s.stored, bytes + s.offset, s.bytes)) goto fail;
         if ((flags & (8u << k)) && nup->source.hash &&
             !nup->source.hash(bytes + s.offset, s.bytes, source + 160 + k * 32)) goto fail;
     }

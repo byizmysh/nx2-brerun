@@ -1,5 +1,10 @@
 #include "bridge.h"
+#include "switch_archive.h"
 #include "upstream/extract.h"
+
+extern "C" {
+#include "../settings.h"
+}
 
 #include <algorithm>
 #include <cerrno>
@@ -10,6 +15,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
@@ -47,7 +53,7 @@ bool nup_parts(const std::string& path, std::vector<Nup::Part>& parts) {
 }
 
 std::string title_update(const std::string& path, uint64_t title) {
-    if (!title || path.size() < 4 || strcasecmp(path.c_str() + path.size() - 4, ".nsp")) return {};
+    if (!title || iz_archive_kind(path.c_str(), nullptr) != IZ_ARCHIVE_NSP) return {};
     const std::string parent = path.substr(0, path.rfind('/') + 1);
     DIR* folder = opendir(parent.c_str());
     if (!folder) return {};
@@ -59,7 +65,7 @@ std::string title_update(const std::string& path, uint64_t title) {
         const std::string name = row->d_name;
         std::string normalized = name;
         for (char& ch : normalized) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (name.size() < 4 || strcasecmp(name.c_str() + name.size() - 4, ".nsp") ||
+        if (iz_archive_kind(name.c_str(), nullptr) != IZ_ARCHIVE_NSP || !iz_archive_first(name.c_str()) ||
             normalized.find(tag) == std::string::npos) continue;
         const std::string candidate = parent + name;
         if (candidate == path || !file_exists(candidate)) continue;
@@ -93,15 +99,17 @@ uint64_t tree_size(const std::string& root, unsigned depth) {
 
 }
 
-extern "C" bool iz_layered_folder(const char* path, IzLayeredMetadata* result) {
+extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_source, IzLayeredMetadata* result) {
     const std::string root(path);
-    const std::string image = root + "/romfs.bin";
+    const std::string local_image = root + "/romfs.bin";
+    const std::string image = romfs_source ? romfs_source : local_image;
     if (!file_exists(root + "/exefs/main") && !file_exists(root + "/exefs.nsp")) return false;
     if (!file_exists(image) && !directory_exists(root + "/romfs")) return false;
     *result = {};
     result->aspace = -1;
     struct stat st;
     if (!stat(image.c_str(), &st) && st.st_size > 0) result->bytes = st.st_size;
+    bool borrowed = false;
     if (FILE* info = std::fopen((root + "/info.txt").c_str(), "r")) {
         char line[512];
         while (std::fgets(line, sizeof(line), info)) {
@@ -116,9 +124,12 @@ extern "C" bool iz_layered_folder(const char* path, IzLayeredMetadata* result) {
             else if (!std::strcmp(line, "journal")) result->journal = std::strtoull(value, nullptr, 10);
             else if (!std::strcmp(line, "title")) std::snprintf(result->name, sizeof(result->name), "%s", value);
             else if (!std::strcmp(line, "version")) std::snprintf(result->version, sizeof(result->version), "%s", value);
+            else if (!std::strcmp(line, "borrow_romfs")) borrowed = !std::strcmp(value, "1");
         }
         std::fclose(info);
     }
+    if (borrowed != (romfs_source != nullptr) ||
+        (borrowed && (!result->bytes || file_exists(local_image)))) return false;
     if (!result->title) {
         if (FILE* info = std::fopen((root + "/direct.txt").c_str(), "r")) {
             unsigned long long id = 0, save = 0, journal = 0;
@@ -153,9 +164,37 @@ extern "C" bool iz_layered_folder(const char* path, IzLayeredMetadata* result) {
     return true;
 }
 
+extern "C" bool iz_layered_folder(const char* path, IzLayeredMetadata* result) {
+    return iz_layered_switch_folder(path, nullptr, result);
+}
+
+extern "C" bool iz_layered_previous_switch(const char* keep, uint64_t keep_title, IzSwitchCopy* result) {
+    *result = {};
+    Extract::SwitchCopy copy;
+    if (lfs_in_place() || !iz_load_library_settings().auto_clean ||
+        !Extract::PreviousSwitchCopy(IZ_SWITCH_STAGE_ROOT, keep, keep_title, copy)) return false;
+    result->title = copy.title;
+    result->bytes = tree_size(IZ_SWITCH_STAGE_ROOT "/" + copy.folder, 6);
+    std::snprintf(result->folder, sizeof result->folder, "%s", copy.folder.c_str());
+    std::snprintf(result->name, sizeof result->name, "%s", copy.name.c_str());
+    return true;
+}
+
+extern "C" bool iz_layered_replace_switch(const char* folder) {
+    return !lfs_in_place() && Extract::RemoveSwitchCopy(IZ_SWITCH_STAGE_ROOT, folder);
+}
+
+extern "C" bool iz_layered_switch_pinned(uint64_t title) {
+    return title && Extract::SwitchPinned(IZ_SWITCH_STAGE_ROOT, title);
+}
+
+extern "C" bool iz_layered_set_switch_pinned(uint64_t title, bool pinned) {
+    return Extract::SetSwitchPinned(IZ_SWITCH_STAGE_ROOT, title, pinned);
+}
+
 extern "C" bool iz_layered_archive(const char* path) {
-    const size_t n = std::strlen(path);
-    return n >= 4 && (!strcasecmp(path + n - 4, ".nsp") || !strcasecmp(path + n - 4, ".xci"));
+    const IzArchiveKind kind = iz_archive_kind(path, nullptr);
+    return (kind == IZ_ARCHIVE_NSP || kind == IZ_ARCHIVE_XCI) && iz_archive_first(path);
 }
 
 extern "C" int iz_layered_archive_games(const char* path, const char* keys, IzLayeredArchiveEntry* titles, size_t capacity,
@@ -179,16 +218,20 @@ extern "C" int iz_layered_archive_games(const char* path, const char* keys, IzLa
     return -1;
 }
 
+extern "C" bool iz_layered_switch_size(const char* path, uint64_t romfs_size, uint64_t* bytes) {
+    return Extract::SwitchSize(path, romfs_size, *bytes);
+}
+
+extern "C" bool iz_layered_free_space(uint64_t* bytes) {
+    return Extract::QueryFreeSpace("sdmc:/", *bytes);
+}
+
 extern "C" bool iz_layered_can_unpack(const char* path, bool nup, uint64_t* bytes, char* error, size_t error_size) {
     *bytes = 0;
     if (!nup) return true;
     std::vector<Nup::Part> parts;
     std::string reason = "Could not read the NUP parts.";
-    if (nup_parts(path, parts) && Extract::NupSize(parts, *bytes, reason)) {
-        const uint64_t space = Extract::FreeSpace("sdmc:/");
-        if (!space || space >= *bytes) return true;
-        reason = "There is not enough space to keep both the NUP and the extracted game.";
-    }
+    if (nup_parts(path, parts) && Extract::NupSize(parts, *bytes, reason)) return true;
     std::snprintf(error, error_size, "%s", reason.c_str());
     return false;
 }
@@ -204,10 +247,22 @@ extern "C" bool iz_layered_unpack(const char* path, const char* destination, con
     } else if (!file_exists(keys)) {
         reason = "Put your console's prod.keys beside nx2-brerun.nro or in SD:/switch/.";
     } else {
-        started = Extract::StartNsp(path, title_update(path, title), keys, destination, title, reason);
+        char adjacent[IZ_ARCHIVE_PATH_CAP];
+        const int update = iz_archive_find_update(path, adjacent);
+        if (update < 0) reason = "Could not locate the adjacent update. Check that its first part is present.";
+        else started = Extract::StartNsp(path, update ? adjacent : title_update(path, title), keys, destination, title, reason);
     }
     if (!started) std::snprintf(error, error_size, "%s", reason.c_str());
     return started;
+}
+
+extern "C" bool iz_layered_stage_switch(const char* imported, const char* destination, uint64_t title, uint64_t romfs_size,
+                                         const char* name, const char* replace, char* error, size_t error_size) {
+    std::string reason;
+    if (Extract::StartSwitch(imported, destination, title, romfs_size, name, replace, reason))
+        return true;
+    std::snprintf(error, error_size, "%s", reason.c_str());
+    return false;
 }
 
 extern "C" void iz_layered_poll(IzLayeredProgress* result) {
@@ -227,7 +282,9 @@ extern "C" void iz_layered_stop(void) { Extract::Stop(); }
 extern "C" bool iz_layered_settings_read(const char* directory, IzLayeredSettings* out) {
     *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true};
     if (!*directory) return false;
-    FILE* file = std::fopen((std::string(directory) + "/layered.cfg").c_str(), "r");
+    const std::string path = std::string(directory) + "/layered.cfg";
+    FILE* file = std::fopen(path.c_str(), "r");
+    if (!file && errno == ENOENT) file = std::fopen((path + ".previous").c_str(), "r");
     if (!file) return false;
     unsigned whole, ask, self, ngc;
     unsigned long long donor;
@@ -252,15 +309,31 @@ extern "C" bool iz_layered_settings_write(const char* directory, const IzLayered
     if (mkdir(directory, 0777) && errno != EEXIST) return false;
     const std::string path = std::string(directory) + "/layered.cfg";
     const std::string pending = path + ".tmp";
+    const std::string previous = path + ".previous";
+    struct stat st{};
+    const bool active = !stat(path.c_str(), &st);
+    if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
     FILE* file = std::fopen(pending.c_str(), "w");
     if (!file) return false;
     const int printed = std::fprintf(file, "method=%u\nmode=%u\ndonor=%016llx\nslot=%u\nself_slot=%u\nwhole=%u\nask=%u\nself=%u\nngc=%u\n",
         s->method, s->mode, static_cast<unsigned long long>(s->donor), s->slot, s->self_slot,
         unsigned(s->whole), unsigned(s->ask), unsigned(s->self), unsigned(s->ngc));
-    const int closed = std::fclose(file);
-    if (printed > 0 && !closed && !std::rename(pending.c_str(), path.c_str())) return true;
-    std::remove(pending.c_str());
-    return false;
+    bool ok = printed > 0 && !std::fflush(file) && !fsync(fileno(file));
+    if (std::fclose(file)) ok = false;
+    /* Horizon cannot rename a file over an existing destination. */
+    if (ok && active)
+        ok = (!unlink(previous.c_str()) || errno == ENOENT) && !std::rename(path.c_str(), previous.c_str());
+    if (!ok) {
+        unlink(pending.c_str());
+        return false;
+    }
+    if (std::rename(pending.c_str(), path.c_str())) {
+        if (active) std::rename(previous.c_str(), path.c_str());
+        unlink(pending.c_str());
+        return false;
+    }
+    unlink(previous.c_str());
+    return true;
 }
 
 extern "C" uint64_t iz_layered_slot_size(const char* path) {
