@@ -53,8 +53,7 @@ int iz_layered_archive_games(const char *path, const char *keys, IzLayeredArchiv
                             char *error, size_t error_size);
 bool iz_layered_switch_size(const char *path, uint64_t romfs_size, uint64_t *bytes);
 bool iz_layered_free_space(uint64_t *bytes);
-bool iz_layered_can_unpack(const char *path, bool nup, uint64_t *bytes, char *error, size_t error_size);
-bool iz_layered_unpack(const char *path, const char *destination, const char *keys, bool nup, uint64_t selected_title,
+bool iz_layered_unpack(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                        char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
                              const char *name, const char *replace, char *error, size_t error_size);

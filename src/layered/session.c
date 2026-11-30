@@ -265,13 +265,12 @@ void iz_layered_preview(IzLayeredSession *l) {
 }
 
 void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
-                     uint64_t id, bool nup, bool archive, bool direct, bool nsz) {
+                     uint64_t id, bool archive, bool direct, bool nsz) {
     LfsSupport support = l->support;
     memset(l, 0, sizeof(*l));
     l->support = support;
     l->id = id & ~UINT64_C(0xfff);
     l->metadata.aspace = -1;
-    l->nup = nup;
     l->archive = archive;
     l->direct = direct;
     l->nsz = nsz;
@@ -289,7 +288,7 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
         if (nsz) read_nsz(l, app);
         else
 #endif
-        if (nup || archive) read_extraction(l, app);
+        if (archive) read_extraction(l, app);
         else read_folder(l, app, path);
     }
     const bool saved = iz_layered_settings_read(l->data, &l->settings);
@@ -364,7 +363,7 @@ void iz_layered_begin_unpack(IzLayeredSession *l) {
     } else {
         char destination[256];
         snprintf(destination, sizeof(destination), GAME_ROOT "/%016llx", (unsigned long long)l->id);
-        if (iz_layered_unpack(l->path, destination, l->keys, l->nup, l->archive_title, l->message, sizeof(l->message))) {
+        if (iz_layered_unpack(l->path, destination, l->keys, l->archive_title, l->message, sizeof(l->message))) {
             l->screen = IZ_LFS_EXTRACTING;
             return;
         }
@@ -396,7 +395,7 @@ static void finish_unpack(IzLayeredSession *l, const char *app) {
         read_extraction(l, app);
         if (l->folder[0]) {
             if (!l->nsz) iz_layered_preview(l);
-            l->screen = l->nup ? IZ_LFS_REMOVE_SOURCE : IZ_LFS_SETTINGS;
+            l->screen = IZ_LFS_SETTINGS;
             return;
         }
         snprintf(l->message, sizeof(l->message), "The extracted folder has no readable game metadata.");

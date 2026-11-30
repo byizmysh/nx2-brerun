@@ -37,21 +37,6 @@ uint64_t read64(const uint8_t* bytes) {
     return read32(bytes) | uint64_t(read32(bytes + 4)) << 32;
 }
 
-bool nup_parts(const std::string& path, std::vector<Nup::Part>& parts) {
-    auto slash = path.rfind('/');
-    if (slash == std::string::npos) return false;
-    Nup::Found found;
-    const int count = Nup::Entry(path.substr(0, slash), path.substr(slash + 1),
-                                directory_exists(path), found);
-    if (count > 0) parts = std::move(found.parts);
-    else if (file_exists(path)) {
-        struct stat st{};
-        if (!stat(path.c_str(), &st) && st.st_size > 0)
-            parts.push_back({path, static_cast<uint64_t>(st.st_size)});
-    }
-    return !parts.empty();
-}
-
 std::string title_update(const std::string& path, uint64_t title) {
     if (!title || iz_archive_kind(path.c_str(), nullptr) != IZ_ARCHIVE_NSP) return {};
     const std::string parent = path.substr(0, path.rfind('/') + 1);
@@ -226,25 +211,11 @@ extern "C" bool iz_layered_free_space(uint64_t* bytes) {
     return Extract::QueryFreeSpace("sdmc:/", *bytes);
 }
 
-extern "C" bool iz_layered_can_unpack(const char* path, bool nup, uint64_t* bytes, char* error, size_t error_size) {
-    *bytes = 0;
-    if (!nup) return true;
-    std::vector<Nup::Part> parts;
-    std::string reason = "Could not read the NUP parts.";
-    if (nup_parts(path, parts) && Extract::NupSize(parts, *bytes, reason)) return true;
-    std::snprintf(error, error_size, "%s", reason.c_str());
-    return false;
-}
-
-extern "C" bool iz_layered_unpack(const char* path, const char* destination, const char* keys, bool nup, uint64_t title,
+extern "C" bool iz_layered_unpack(const char* path, const char* destination, const char* keys, uint64_t title,
                                    char* error, size_t error_size) {
     std::string reason;
     bool started = false;
-    if (nup) {
-        std::vector<Nup::Part> parts;
-        if (nup_parts(path, parts)) started = Extract::StartNup(parts, destination, reason);
-        else reason = "Could not read the NUP parts.";
-    } else if (!file_exists(keys)) {
+    if (!file_exists(keys)) {
         reason = "Put your console's prod.keys beside nx2-brerun.nro or in SD:/switch/.";
     } else {
         char adjacent[IZ_ARCHIVE_PATH_CAP];

@@ -46,7 +46,7 @@ static void run_layered_work(void *argument) {
             break;
         case LAYERED_OPEN:
             iz_layered_open(l, work->self, work->path, display_name(&work->entry),
-                            work->entry.title_id, false, false, false, true);
+                            work->entry.title_id, false, false, true);
             l->settings_only = work->settings_only;
             break;
         case LAYERED_DONORS:
@@ -161,14 +161,6 @@ static void layered_request_start(Browser *b, const char *self) {
             l->replace_previous = true;
             l->screen = IZ_LFS_CONFIRM_COPY;
         } else l->screen = IZ_LFS_EXTRACT;
-    } else if (l->nup && !l->folder[0]) {
-        if (!l->id) {
-            layered_note(l, "The NUP does not have a readable title ID. Try the direct loader.");
-            return;
-        }
-        l->screen = iz_layered_can_unpack(l->path, true, &l->copy_bytes, l->message, sizeof(l->message)) ?
-            IZ_LFS_EXTRACT : IZ_LFS_MESSAGE;
-        l->free_known = iz_layered_free_space(&l->free_bytes);
     } else if (!l->folder[0]) {
         if (l->direct && l->settings.method == IZ_LAYERED_AUTO) queue_direct(b, self, l->path, l->id);
         else layered_note(l, "LayeredFS needs a single romfs.bin or a romfs folder and the original ExeFS.");
@@ -202,12 +194,12 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
     }
     IzLayeredSession *l = &b->layered;
     iz_layered_open(l, self, path, display_name(entry), entry->title_id,
-                    entry->nup, entry->archive, !entry->layered_only && !entry->needs_exefs, false);
+                    entry->archive, !entry->layered_only && !entry->needs_exefs, false);
     l->settings_only = settings_only;
     b->dialog = DIALOG_LAYERED;
     if (!settings_only && (!l->settings.ask || l->settings.method == IZ_LAYERED_DIRECT ||
         (!l->support.usable && l->direct && l->settings.method == IZ_LAYERED_AUTO) ||
-        (l->direct && !l->nup && !l->folder[0] && l->settings.method == IZ_LAYERED_AUTO))) {
+        (l->direct && !l->folder[0] && l->settings.method == IZ_LAYERED_AUTO))) {
         layered_request_start(b, self);
     }
 }
@@ -271,7 +263,7 @@ static void layered_pick_donor(Browser *b, const char *self) {
     else if (l->settings.method == IZ_LAYERED_DIRECT)
         layered_note(l, "Set Launch method to Automatic or LayeredFS to choose a donor.");
     else if (!l->folder[0] && !l->nsz) {
-        if (l->nup || l->archive) layered_request_start(b, self);
+        if (l->archive) layered_request_start(b, self);
         else layered_note(l, "Choosing a donor requires the original ExeFS and a single romfs.bin or a romfs folder.");
     } else start_layered_work(b, self, LAYERED_DONORS);
 }
@@ -557,18 +549,6 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
                 layered_settings_changed(l);
                 l->screen = IZ_LFS_MESSAGE;
             }
-            break;
-        case IZ_LFS_REMOVE_SOURCE:
-            if (keys & HidNpadButton_X) {
-                const Entry *entry = &b->items[b->selected];
-                unsigned removed = 0;
-                if (iz_delete_game_image(l->path, false, entry->bytes, entry->title_id, &removed)) {
-                    snprintf(l->path, sizeof(l->path), "%s", l->folder);
-                    l->direct = l->nup = false;
-                    b->transfer_refresh = true;
-                    l->screen = IZ_LFS_SETTINGS;
-                } else layered_note(l, "Could not remove all parts of the original NUP.");
-            } else if (accept) l->screen = IZ_LFS_SETTINGS;
             break;
         case IZ_LFS_MESSAGE:
             if (accept && launch) {

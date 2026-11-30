@@ -171,7 +171,7 @@ static bool game_option_available(const Entry *game, unsigned option) {
     if (option == GAME_OPTION_COMPATIBILITY || option == GAME_OPTION_COMPAT_TOOLS) return game->switch1;
     if (game->switch1) return ((option == GAME_OPTION_SETTINGS || option == GAME_OPTION_SAVES) && game->title_id) ||
         option == GAME_OPTION_LAUNCH;
-    if (option == GAME_OPTION_LAUNCH) return !game->incomplete && (game->nup || game->loose || game->archive);
+    if (option == GAME_OPTION_LAUNCH) return !game->nup && !game->incomplete && (game->loose || game->archive);
     if (option == GAME_OPTION_DIAGNOSTICS && game->layered_only) return game->title_id != 0;
     if (option == GAME_OPTION_DIAGNOSTICS) return game->loose || game->nup || game->incomplete;
     return option == GAME_OPTION_DELETE_IMAGE ? (game->loose && !game->layered_only) || game->nup : game->title_id != 0;
@@ -521,7 +521,6 @@ static void draw_footer(const Browser *b) {
         }
         if (screen == IZ_LFS_DELETE_DUPLICATES) next = shortcut(next, "X", "Delete marked");
         if (screen == IZ_LFS_CONFIRM_SAVE) next = shortcut(next, "Y", "Enlarge…");
-        if (screen == IZ_LFS_REMOVE_SOURCE) shortcut(next, "X", "Delete original");
         return;
     }
 #endif
@@ -2624,7 +2623,7 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
                 b->backup_queued = true;
                 b->dialog = DIALOG_SAVE_BACKUP;
             } else if (b->game_option == GAME_OPTION_DIAGNOSTICS) open_diagnostics(b);
-            else if (b->game_option == GAME_OPTION_LAUNCH) {
+            else if (b->game_option == GAME_OPTION_LAUNCH && game_option_available(game, GAME_OPTION_LAUNCH)) {
                 char path[512];
                 if (join_path(path, view_path(b), game->name)) open_layered(b, self, path, game, true);
             } else if (b->game_option == GAME_OPTION_COMPATIBILITY) {
@@ -2694,6 +2693,7 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
         scan_begin(b, scan);
     } else if (!entry->incomplete && (entry->switch1 || (!entry->needs_exefs &&
                (entry->loose || entry->nup || entry->archive)))) {
+        if (entry->nup) return !queue_direct(b, self, path, entry->title_id);
         open_layered(b, self, path, entry, false);
     } else if (entry->needs_exefs || entry->incomplete) {
         IzLaunchError *error = &b->launch_error;

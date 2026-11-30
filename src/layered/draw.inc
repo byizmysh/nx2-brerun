@@ -163,7 +163,6 @@ static void draw_layered(const Browser *b) {
             case IZ_LFS_CONFIRM_SERVICES: title = "The donor lacks some services"; color = GOLD; break;
             case IZ_LFS_ENLARGE: title = "Enlarge the system save?"; color = DELETE_TEXT; break;
             case IZ_LFS_START: title = "Preparing LayeredFS"; break;
-            case IZ_LFS_REMOVE_SOURCE: title = "Keep the original NUP?"; break;
             case IZ_LFS_CONFIRM_IMPORT: title = "Copy the direct-loader save?"; break;
             default: break;
         }
@@ -180,8 +179,6 @@ static void draw_layered(const Browser *b) {
                 !l->nsz_cache[0] ? "First launch imports the game beside its archive. Preparation continues after the import." :
                 l->reuse_romfs ? "BreRun will reuse the existing RomFS and prepare the game's ExeFS for the donor." :
                 "The import has several RomFS parts. BreRun will join them into one image for LayeredFS." :
-                l->nup ?
-                "LayeredFS needs the game's ExeFS and RomFS on the card. Added content is not kept in the extracted folder. You can keep the original NUP for direct launch." :
                 "This archive is unpacked once. The original file stays on the card.", MUTED);
         } else if (l->screen == IZ_LFS_EXTRACTING) {
             text(x, 328, l->extraction.stage, MUTED, PANEL, BODY_TEXT, width);
@@ -214,8 +211,6 @@ static void draw_layered(const Browser *b) {
             } else layered_text(399, l->message, GOLD);
         } else if (l->screen == IZ_LFS_ENLARGE) {
             layered_text(330, "The donor's system save allocation will be enlarged after making a backup. This change cannot be reversed through BreRun.", ALERT_INK);
-        } else if (l->screen == IZ_LFS_REMOVE_SOURCE) {
-            layered_text(330, "Extraction is complete. A keeps the original. Press X if you want to delete the original NUP and launch from the extracted folder.", MUTED);
         } else if (l->screen == IZ_LFS_CONFIRM_IMPORT) {
             layered_text(330, "Copy the direct-loader save into the selected LayeredFS slot for every user on the console. The direct-loader save stays where it is. The destination slot must be unused.", MUTED);
         } else if (l->screen == IZ_LFS_START) {
@@ -237,7 +232,7 @@ static void draw_layered(const Browser *b) {
     else if (!active)
         snprintf(donor, sizeof(donor), "Requires the LayeredFS launch method");
     else if (!l->folder[0] && !l->nsz)
-        snprintf(donor, sizeof(donor), "%s", l->nup || l->archive ? "A to prepare game" : "Game files required · A for details");
+        snprintf(donor, sizeof(donor), "%s", l->archive ? "A to prepare game" : "Game files required · A for details");
     else if (l->preview.name[0])
         snprintf(donor, sizeof(donor), "%s: %.*s", donor_modes[l->settings.mode], 170, l->preview.name);
     else if (l->settings.mode == IZ_DONOR_TITLE && l->settings.donor)

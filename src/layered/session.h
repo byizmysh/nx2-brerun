@@ -9,7 +9,7 @@ enum { IZ_LAYERED_IMPORT_ROW = 8, IZ_LAYERED_KEEP_ROW, IZ_LAYERED_START_ROW, IZ_
 typedef enum {
     IZ_LFS_SETTINGS, IZ_LFS_DEFAULTS, IZ_LFS_DUPLICATES, IZ_LFS_CHOOSE_ARCHIVE, IZ_LFS_CHOOSE_DONOR, IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING,
     IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES, IZ_LFS_ENLARGE, IZ_LFS_START,
-    IZ_LFS_MESSAGE, IZ_LFS_REMOVE_SOURCE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
+    IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
     IZ_LFS_CONFIRM_COPY
 } IzLayeredScreen;
 
@@ -33,7 +33,7 @@ typedef struct {
     char name[128], message[640];
     uint64_t id, unpack_bytes, archive_title, import_bytes, copy_bytes, free_bytes;
     bool free_known, keep_previous;
-    bool nup, archive, direct, nsz, nsz_importing, settings_only;
+    bool archive, direct, nsz, nsz_importing, settings_only;
     bool reuse_romfs, keep_prepared, replace_previous, preview_ready, save_ok, bits_ok, services_ok;
     int cursor, warning, donor_count, archive_count;
     uint64_t donors[IZ_LAYERED_CHOICES];
@@ -42,7 +42,7 @@ typedef struct {
 } IzLayeredSession;
 
 void iz_layered_open(IzLayeredSession *, const char *app, const char *path, const char *name,
-                     uint64_t id, bool nup, bool archive, bool direct, bool nsz);
+                     uint64_t id, bool archive, bool direct, bool nsz);
 void iz_layered_preview(IzLayeredSession *);
 bool iz_layered_save_game_settings(IzLayeredSession *);
 void iz_layered_measure_import(IzLayeredSession *);
