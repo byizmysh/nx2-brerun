@@ -26,10 +26,10 @@ typedef struct {
 typedef struct { char magic[8]; uint64_t key; uint32_t width, height; } ArtHeader;
 
 bool iz_library_switch1_import_dir(const char *relative_path) {
-    static const char root[] = "Games/Switch1/";
-    const char *suffix = strrchr(relative_path, '.');
-    return !strncasecmp(relative_path, root, sizeof(root) - 1) && suffix &&
-           !strchr(suffix, '/') && !strcasecmp(suffix, ".nxbrerun");
+    const char *name = strrchr(relative_path, '/');
+    name = name ? name + 1 : relative_path;
+    const char *suffix = strrchr(name, '.');
+    return suffix && suffix != name && !strcasecmp(suffix, ".nxbrerun");
 }
 
 uint64_t iz_library_archive_tag(const char *name) {
@@ -94,13 +94,16 @@ bool iz_library_cache_open(const char *self, char path[512]) {
     return false;
 }
 
-static bool game_path(const char *name) {
+bool iz_library_game_path(const char *name) {
     bool root = false;
     for (size_t i = 0; iz_library_roots[i]; ++i) {
         const size_t n = strlen(iz_library_roots[i]);
-        if (!strncmp(name, iz_library_roots[i], n) && (!name[n] || name[n] == '/')) root = true;
+        if (!strncasecmp(name, iz_library_roots[i], n) && (!name[n] || name[n] == '/')) {
+            root = true;
+            break;
+        }
     }
-    if (!root || strcspn(name, "\\:") != strlen(name)) return false;
+    if (!root || strpbrk(name, "\\:\t\r\n")) return false;
     while (*name) {
         const size_t n = strcspn(name, "/");
         if (!n || name[0] == '.') return false;
@@ -129,7 +132,7 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
         if (fread(&record, record_size, 1, file) != 1 ||
             !memchr(record.name, 0, sizeof(record.name)) || !memchr(record.title, 0, sizeof(record.title)) ||
             !memchr(record.display_version, 0, sizeof(record.display_version)) ||
-            !game_path(record.name) || (record.flags & ~ALL_FLAGS) ||
+            !iz_library_game_path(record.name) || (record.flags & ~ALL_FLAGS) ||
             ((record.flags & NUP) && (record.flags & (LOOSE | ARCHIVE | LAYERED_ONLY))) ||
             ((record.flags & ARCHIVE) && (record.flags & LOOSE)) ||
             ((record.flags & SWITCH1) && (record.flags & (NUP | LOOSE | ARCHIVE | LAYERED_ONLY))) ||

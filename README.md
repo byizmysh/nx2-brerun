@@ -6,7 +6,7 @@ Homebrew launcher for running Nintendo Switch 2 game backups in NUP format and N
 
 ## Install on Switch 2
 
-Download [NX2 BreRun 0.8.15](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.15). The standalone NRO is also included in the IZ2S ZIP.
+Download [NX2 BreRun 0.8.17](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.17). The standalone NRO is also included in the IZ2S ZIP.
 
 Native launch of Switch 1 games requires an active LayeredFS session, available in [IZ2S](https://github.com/byizmysh/IZ2S-Platform) **0.4.0** or later or kaiHEN **20261128.1** or later.
 
@@ -16,7 +16,7 @@ If you last launched a game through LayeredFS, close the game and reopen BreRun 
 
 Use an IZ2S build that supports `nx2-brerun.nro` in the module folder.
 
-1. Extract `nx2-brerun-v0.8.15.zip` into the **root of the SD card**. The `iz2s/` directory from the archive goes at the top level of the card.
+1. Extract `nx2-brerun-v0.8.17.zip` into the **root of the SD card**. The `iz2s/` directory from the archive goes at the top level of the card.
 2. Check that the program is at `SD:/iz2s/modules/nx2-brerun/nx2-brerun.nro`.
 3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
 
@@ -25,10 +25,12 @@ To install manually from the standalone NRO, create `SD:/iz2s/modules/nx2-brerun
 ### kaiHEN and Homebrew Menu
 
 1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-v0.8.15.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+2. Copy `nx2-brerun-v0.8.17.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
 3. Open **NX2 BreRun** in Homebrew Menu.
 
 ## Add games
+
+Press **X** in the library to refresh. BreRun keeps games found in readable folders when a scan is partial and records the latest scan result in `library-scan.log` beside the active NRO.
 
 ### Switch 2 NUP and unpacked games
 
@@ -57,7 +59,7 @@ Games that use CacheStorage keep it in `nup-<title-id>/cache/<index>/`, next to 
 BreRun launches compatible 64-bit Switch 1 games through LayeredFS. **Y → Compatibility mode (experimental)** opens the alternative Switch 1 loader.
 
 1. Place your console's `prod.keys` beside the `nx2-brerun.nro` you launch. BreRun also checks both standard installation folders above and `SD:/switch/prod.keys`. One copy is enough for Homebrew Menu and IZ2S.
-2. Put the base dump in `SD:/Games/Switch1/`. Name an adjacent update `Game.nsz.update.nsz`, `Game.nsp.update.nsp`, or `Game.xci.update.nsp` to match the base filename. On FAT32, use the 7-Zip method below to split the base or update and keep the original filename followed by `.001`, `.002`, and so on. The library shows one card for the base game. **Y → Game settings → Updates & add-ons** shows the attached update.
+2. Put the base dump in any of the eight library folders listed above or one of their subfolders. `SD:/Games/Switch1/` is also supported. Name an adjacent update `Game.nsz.update.nsz`, `Game.nsp.update.nsp`, or `Game.xci.update.nsp` to match the base filename. On FAT32, use the 7-Zip method below to split the base or update and keep the original filename followed by `.001`, `.002`, and so on. The library shows one card for the base game. **Y → Game settings → Updates & add-ons** shows the attached update.
 3. Open BreRun or press **X** to refresh, then press **A** on the Switch 1 card. Choose an installed Switch 1 game as the donor on the first launch. BreRun prepares the game's files in a `.nxbrerun` folder beside the archive and reuses the matching import and donor on later launches. To change the donor, use **Y → LayeredFS settings → Donor** and save with **X**.
 
 BreRun checks the space allocated to the donor for both the save and its journal before launch. If the allocation is too small, use a different donor or confirm **Y → Enlarge** from the warning. BreRun backs up the donor's saves before increasing the allocation. After closing the game, reopen BreRun to restore the donor and write the game's saves back to its slot.
@@ -129,7 +131,7 @@ Select a game, open **Y → Game settings**, and toggle **Native NVN** to try ru
 
 ## Build from source on Linux
 
-The commands below build the Switch 2-only variant. The [0.8.15 release](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.15) includes the combined build with Switch 1 support.
+The commands below build the Switch 2-only variant. The [0.8.17 release](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.17) includes the combined build with Switch 1 support.
 
 Install Bash, Python 3 with Pillow, GNU Make, and the [devkitPro toolchain with ounce-devkit](https://github.com/ouncebrew/ounce-devkit). The SDK directory must contain devkitA64, libounce, the Switch 2 EGL/GLES libraries, and the `nacptool` and `elf2nro` tools. Install Noto Sans Regular, Noto Sans Bold, and Noto Sans CJK Bold. The default font paths match Arch Linux. Use `IZ2S_REGULAR_FONT`, `IZ2S_UI_FONT`, and `IZ2S_CJK_FONT` for other paths.
 

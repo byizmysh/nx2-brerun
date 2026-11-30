@@ -94,7 +94,7 @@
      parts->count = (unsigned)((length + parts->width - 1) / parts->width);
      for (unsigned i = 0; i < parts->count; ++i) {
          char path[IZ_IMPORT_PATH_CAP];
-@@ -321,21 +356,71 @@
+@@ -321,21 +356,76 @@
          if (*ctl.name) write_file(folder, "title.txt", ctl.name, strcspn(ctl.name, "\r\n"));
          if (*ctl.display_version) write_file(folder, "version.txt", ctl.display_version, strcspn(ctl.display_version, "\r\n"));
          if (ctl.icon && ctl.icon_size) write_file(folder, "icon.jpg", ctl.icon, ctl.icon_size);
@@ -134,6 +134,11 @@
 +                                 const PkgMeta *application, const PkgMeta *update, bool separate_update) {
 +    IzSwitchArchivePreview *preview = job->preview;
 +    preview->title = application->title_id;
++    PkgProgram program;
++    if (pkg_programs(base, patch, &program, 1) == 1) {
++        const uint64_t updated = program.patch_entry >= 0 ? patch->entries[program.patch_entry].program_id : 0;
++        preview->program_id = updated ? updated : program.program_id;
++    }
 +    preview->update_version = update ? update->version : 0;
 +    preview->embedded_update = update && !separate_update;
 +    PkgControl ctl = {0};
@@ -174,7 +179,7 @@
      Nca base = {0}, patch = {0};
      StageExefs exefs = {0};
      ImportParts parts = {.job = job, .folder = temporary};
-@@ -343,8 +428,8 @@
+@@ -343,8 +433,8 @@
      char *keys = NULL;
      unsigned char identity[IZ_IMPORT_ID_SIZE + 1], update_id[IZ_IMPORT_ID_SIZE];
      uint64_t file_size, patch_size;
@@ -185,7 +190,7 @@
          goto done;
      }
      keys = load_keys(job->keys_path);
-@@ -352,33 +437,56 @@
+@@ -352,33 +442,56 @@
          error(job, "Your console's prod.keys file is missing or unreadable at SD:/switch/prod.keys.");
          goto done;
      }
@@ -257,7 +262,7 @@
                                destination, sizeof destination, &ready, NULL)) {
          error(job, "Could not locate the import folder for this dump and update.");
          goto done;
-@@ -387,6 +495,7 @@
+@@ -387,6 +500,7 @@
          error(job, "A matching import is already present. Check its RomFS and ExeFS in the library.");
          goto done;
      }
@@ -265,7 +270,7 @@
      if (!stat(destination, &status) || errno != ENOENT) {
          error(job, "The matching import folder already exists but its metadata could not be verified.");
          goto done;
-@@ -403,6 +512,14 @@
+@@ -403,6 +517,14 @@
      if (!nca_open(pkg, program.base_entry, &base, job->error, sizeof job->error) ||
          (patch_pkg && !nca_open(patch_pkg, program.patch_entry, &patch, job->error, sizeof job->error))) goto done;
      if (!stage_exefs(patch_pkg ? &patch : &base, program.program_id, &exefs, job->error, sizeof job->error)) goto done;
@@ -280,7 +285,7 @@
      if (!create_staging_directory(job, temporary)) goto done;
      staged = true;
      if (!write_exefs(job, temporary, &exefs)) goto done;
-@@ -412,13 +529,15 @@
+@@ -412,13 +534,15 @@
      const RomfsSink sink = {&parts, parts_begin, parts_write, finish_writes, parts_read, progress};
      if (!stage_romfs(&base, patch_pkg ? &patch : NULL, &sink, job->error, sizeof job->error)) goto done;
      if (!parts_close(&parts, true)) goto done;
@@ -298,7 +303,7 @@
          error(job, "Could not write the import metadata to SD.");
          goto done;
      }
-@@ -429,6 +548,11 @@
+@@ -429,6 +553,11 @@
      }
      ok = true;
  done:
@@ -310,7 +315,7 @@
      parts_close(&parts, false);
      if (staged && !ok) {
          char directory[IZ_IMPORT_PATH_CAP];
-@@ -438,10 +562,10 @@
+@@ -438,10 +567,10 @@
      stage_exefs_free(&exefs);
      nca_close(&patch);
      nca_close(&base);

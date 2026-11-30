@@ -1493,10 +1493,16 @@ typedef struct {
     FsFileSystem *sd;
     FsDir dir;
     FsDirectoryEntry rows[16];
-    char path[512];
+    char path[512], problem[640];
     s64 next, count;
     bool open, checked_romfs, incomplete, no_memory;
 } Scan;
+
+static void scan_problem(Scan *scan, const char *path, const char *operation, unsigned error) {
+    if (scan->incomplete) return;
+    scan->incomplete = true;
+    snprintf(scan->problem, sizeof(scan->problem), "%s %s (0x%x)", operation, path, error);
+}
 
 static Entry *new_entry(Browser *b, Scan *scan) {
     const bool library = b->view == VIEW_LIBRARY;
@@ -1552,6 +1558,7 @@ static void scan_begin(Browser *b, Scan *scan) {
         b->count = b->selected = b->first = 0;
     }
     scan->incomplete = false;
+    scan->problem[0] = 0;
     scan->no_memory = false;
     scan->sd = fsdevGetDeviceFileSystem("sdmc");
     if (scan->sd && b->view == VIEW_SAVES) {
@@ -1568,7 +1575,7 @@ static void scan_begin(Browser *b, Scan *scan) {
             if (!join_path(path, sd_root, iz_library_roots[i])) continue;
             struct stat status;
             if (stat(path, &status)) {
-                if (errno != ENOENT) scan->incomplete = true;
+                if (errno != ENOENT) scan_problem(scan, path, "stat", (unsigned)errno);
             } else if (S_ISDIR(status.st_mode) && !scan_queue(scan, path)) scan->no_memory = true;
         }
     } else if (b->scanning) b->scanning = scan_queue(scan, view_path(b));
@@ -1653,7 +1660,21 @@ static void scan_finish(Browser *b, Scan *scan) {
     const bool have_path = restore || b->count;
     char path[sizeof(b->return_game)];
     if (have_path) strcpy(path, restore ? b->return_game : b->items[b->selected].name);
-    if (library && (!b->count || (!scan->incomplete && !scan->no_memory))) {
+    const size_t found = b->scan_count;
+    if (library && scan->incomplete && !scan->no_memory) {
+        for (size_t i = 0; i < b->count; ++i) {
+            const Entry *old = &b->items[i];
+            if (find_game(scan->games, b->scan_count, old->name)) continue;
+            char absolute[512];
+            FsDirEntryType type;
+            if (join_path(absolute, sd_root, old->name) &&
+                R_VALUE(fsFsGetEntryType(scan->sd, absolute + 5, &type)) == 0x202) continue;
+            Entry *entry = new_entry(b, scan);
+            if (!entry) break;
+            *entry = *old;
+        }
+    }
+    if (library && (!b->count || !scan->no_memory)) {
         b->scan_count = iz_library_filter_switch1(scan->games, b->scan_count);
         merge_layered_cards(b, scan);
         if (b->scan_count) qsort(scan->games, b->scan_count, sizeof(*scan->games), entry_order);
@@ -1674,6 +1695,17 @@ static void scan_finish(Browser *b, Scan *scan) {
         b->count = b->scan_count;
         scan->games = NULL;
         b->cover_warm = 0;
+    }
+    if (library) {
+        char report[512];
+        FILE *file = iz_sibling_path(b->self, "library-scan.log", report, sizeof(report)) ?
+            fopen(report, "w") : NULL;
+        if (file) {
+            fprintf(file, "NX2 BreRun %s\nFound: %zu\nDisplayed: %zu\nResult: %s\n%s\n",
+                    IZ_NUP_VERSION, found, b->count, scan->no_memory ? "Out of memory" :
+                    scan->incomplete ? "Partial scan" : "Complete", scan->problem);
+            fclose(file);
+        }
     }
     if (library) b->restore_game = false;
     scan_stop(scan);
@@ -1697,6 +1729,19 @@ static void scan_finish(Browser *b, Scan *scan) {
     b->return_save_options = false;
 }
 
+static bool scan_switch1_archive(const Browser *b, const char *path, IzArchiveKind kind,
+                                 bool incomplete, uint64_t *title) {
+    if (kind == IZ_ARCHIVE_NSZ) return true;
+    IzSwitchArchivePreview info;
+    if (!incomplete && iz_switch1_archive_preview(path, b->switch_keys, false, &info)) {
+        if ((info.title >> 56) != 1 || (info.program_id >> 56) == 4) return false;
+        *title = info.title;
+        return true;
+    }
+    static const char switch1_root[] = "sdmc:/Games/Switch1/";
+    return (*title >> 56) == 1 || !strncasecmp(path, switch1_root, sizeof(switch1_root) - 1);
+}
+
 static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     if (!memchr(row->name, 0, sizeof(row->name)) || !row->name[0]) return;
     const bool library = b->view == VIEW_LIBRARY, saves = b->view == VIEW_SAVES;
@@ -1713,7 +1758,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
         return;
     }
     if (!join_path(path, scan->path, row->name)) {
-        scan->incomplete = true;
+        scan_problem(scan, scan->path, "Path too long under", ENAMETOOLONG);
         return;
     }
     if (directory && library) {
@@ -1734,32 +1779,38 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
             set_art_key(item, path, true);
             return;
         }
-        if (!scan_queue(scan, path)) scan->incomplete = true;
+        if (!scan_queue(scan, path)) scan->no_memory = true;
         return;
     }
 
     const char *name = library ? path + sizeof(sd_root) - 1 : row->name;
     uint64_t size = row->file_size > 0 ? (uint64_t)row->file_size : 0;
     size_t archive_length = 0;
-    const bool archive_first = !directory && iz_archive_kind(row->name, &archive_length) && iz_archive_first(row->name);
+    const IzArchiveKind archive_kind = directory ? IZ_ARCHIVE_NONE : iz_archive_kind(row->name, &archive_length);
+    const bool archive_first = archive_kind && iz_archive_first(row->name);
     const bool split_archive = archive_first && row->name[archive_length];
     const bool archive = archive_first && size && iz_layered_archive(path);
     const uint64_t tagged = !directory ? iz_library_archive_tag(row->name) : 0;
     if (!directory && (library || !b->show_all) && iz_library_update_file(row->name)) return;
-    const bool switch1 = archive_first && size && (tagged >> 56) != 4 && !(tagged & 0xfff) && iz_switch1_source(path);
+    const bool switch1_candidate = archive_first && size && (tagged >> 56) != 4 &&
+        !(tagged & 0xfff) && iz_switch1_source(path);
+    NupPreview preview;
+    const bool nup_with_archive_name = switch1_candidate && iz_probe_nup(path, &preview);
     uint64_t part_stamp = 0;
     bool archive_incomplete = false;
-    if ((switch1 || archive) && split_archive) {
+    if ((switch1_candidate || archive) && !nup_with_archive_name && split_archive) {
         IzSwitchArchive input;
         if (iz_archive_open(&input, path)) {
             size = iz_archive_size(&input);
             part_stamp = input.stamp;
         } else archive_incomplete = true;
     }
-    if (switch1) {
+    uint64_t switch_title = tagged;
+    if (switch1_candidate && !nup_with_archive_name &&
+        scan_switch1_archive(b, path, archive_kind, archive_incomplete, &switch_title)) {
         Entry *item = new_entry(b, scan);
         if (!item) return;
-        *item = (Entry){.bytes = size, .switch1 = true, .title_id = tagged,
+        *item = (Entry){.bytes = size, .switch1 = true, .title_id = switch_title,
             .split = split_archive, .incomplete = archive_incomplete};
         strcpy(item->name, name);
         const char *tag = strchr(row->name, '[');
@@ -1812,9 +1863,8 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
             return;
         }
     }
-    NupPreview preview;
     const bool candidate = !directory && (size >= 128 || first_part);
-    const bool nup = candidate && iz_probe_nup(path, &preview);
+    const bool nup = nup_with_archive_name || (!switch1_candidate && candidate && iz_probe_nup(path, &preview));
     const bool named_nup = !directory && has_nup_name(row->name, first_part);
     if (library && (!nup && !archive)) return;
     if (!library && !directory && !b->show_all && !nup && !named_nup && !archive) return;
@@ -1871,9 +1921,10 @@ static bool scan_step(Browser *b, Scan *scan) {
             free(folder);
             scan->next = scan->count = 0;
             scan->checked_romfs = false;
-            scan->open = R_SUCCEEDED(fsFsOpenDirectory(scan->sd, scan->path + 5,
-                FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &scan->dir));
-            if (!scan->open) scan->incomplete = true;
+            const Result result = fsFsOpenDirectory(scan->sd, scan->path + 5,
+                FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &scan->dir);
+            scan->open = R_SUCCEEDED(result);
+            if (!scan->open) scan_problem(scan, scan->path, "Open directory", result);
             continue;
         }
         if (scan->next == scan->count) {
@@ -1881,7 +1932,7 @@ static bool scan_step(Browser *b, Scan *scan) {
             const Result result = fsDirRead(&scan->dir, &scan->count,
                 sizeof(scan->rows) / sizeof(*scan->rows), scan->rows);
             if (R_FAILED(result) || !scan->count) {
-                if (R_FAILED(result)) scan->incomplete = true;
+                if (R_FAILED(result)) scan_problem(scan, scan->path, "Read directory", result);
                 fsDirClose(&scan->dir);
                 scan->open = false;
                 continue;

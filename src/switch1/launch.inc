@@ -10,12 +10,9 @@ bool iz_switch1_source(const char *path) {
     (void)path;
     return false;
 #else
-    static const char root[] = "sdmc:/Games/Switch1/";
-    if (strncasecmp(path, root, sizeof(root) - 1) || strpbrk(path + 6, "\\:\t\r\n")) return false;
-    const char *part = path + sizeof(root) - 1;
-    for (const char *slash; (slash = strchr(part, '/')); part = slash + 1)
-        if (slash == part || *part == '.') return false;
-    return *part != '.' && iz_archive_first(part) && !iz_library_update_file(part);
+    if (strncmp(path, "sdmc:/", 6) || !iz_library_game_path(path + 6)) return false;
+    const char *name = strrchr(path, '/') + 1;
+    return iz_archive_first(name) && !iz_library_update_file(name);
 #endif
 }
 
@@ -86,7 +83,7 @@ bool iz_queue_switch1(const char *self, const char *path, IzLaunchError *report)
     if (path) {
         char folder[512];
         if (!iz_switch1_source(path)) {
-            report->reason = "Select a base NSZ, NSP or XCI in Games/Switch1.";
+            report->reason = "Select a base NSZ, NSP or XCI in a library folder.";
             return false;
         }
         iz_switch1_import(path, folder, &report->title);

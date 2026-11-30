@@ -8,7 +8,7 @@
 #define IZ_SWITCH_SAVE_ALLOCATION_FILE "save-allocation.bin"
 
 typedef struct {
-    uint64_t title;
+    uint64_t title, program_id;
     uint64_t save_size, save_journal;
     uint32_t update_version;
     bool embedded_update;

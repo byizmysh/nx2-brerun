@@ -14,6 +14,7 @@
 #include "lfs_donor.h"
 #include "lfs_run.h"
 #include "../language.h"
+#include "../../library_cache.h"
 
 #include <strings.h>
 
@@ -98,14 +99,30 @@ void lfs_support(LfsSupport *o) {
 // Lines of key<tab>value: the game's folder, the donor's folder in kaiHEN's, whether the donor's own mods were set aside, the
 // donor, whether saves were swapped, the saves' folder, the mods' set copied in as romfs/ (empty: none), the patches' folder copied
 // in (empty: none), and whether the game's own files were a romfs/ folder.
+enum { FLOW_ROMFS_SOURCE_CAPACITY = 544 };
 typedef struct {
     char home[256], slot[256], mods[256], patches[256];
-    char romfs_source[544];
+    char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY];
     u64 folder, donor;
     int kept, saves, romfs_dir, locale_sdk;
 } FlowState;
 
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
+
+static bool switch_romfs_source(const char *path) {
+    if (strncmp(path, "sdmc:/", 6) || strlen(path) >= FLOW_ROMFS_SOURCE_CAPACITY ||
+        strpbrk(path + 6, "\\:\t\r\n"))
+        return false;
+    char relative[FLOW_ROMFS_SOURCE_CAPACITY];
+    snprintf(relative, sizeof relative, "%s", path + 6);
+    char *image = strrchr(relative, '/');
+    if (!image || strcmp(image, "/romfs.bin")) return false;
+    *image = 0;
+    char *import = strrchr(relative, '/');
+    if (!import || !iz_library_switch1_import_dir(import + 1)) return false;
+    *import = 0;
+    return iz_library_game_path(relative);
+}
 
 static int state_write(const FlowState *s) {
     if (!is_dir("sdmc:/nx2-flow") && mkdir("sdmc:/nx2-flow", 0777)) return -1;
@@ -156,10 +173,7 @@ static int state_read(FlowState *s) {
             valid = valid && s->locale_sdk;
         } else if (!strcmp(line, "romfs_source")) {
             const size_t len = strlen(v);
-            static const char root[] = "sdmc:/Games/Switch1/", leaf[] = ".nxbrerun/romfs.bin";
-            valid = valid && len < sizeof s->romfs_source && len >= sizeof root + sizeof leaf &&
-                !strncasecmp(v, root, sizeof root - 1) && !strcmp(v + len - sizeof leaf + 1, leaf) &&
-                !strpbrk(v + sizeof root - 1, "\\\t") && !strstr(v, "/../");
+            valid = valid && switch_romfs_source(v);
             if (valid) memcpy(s->romfs_source, v, len + 1);
         }
     }
@@ -564,8 +578,8 @@ static int move_in(u64 folder_id, FlowState *s) {
     memset(s, 0, sizeof *s);
     snprintf(s->home, sizeof s->home, "%s", G->home);
     if (G->romfs_source) {
-        const int n = snprintf(s->romfs_source, sizeof s->romfs_source, "%s", G->romfs_source);
-        if (n < 0 || n >= (int)sizeof s->romfs_source || !image) return -1;
+        if (!image || !switch_romfs_source(G->romfs_source)) return -1;
+        strcpy(s->romfs_source, G->romfs_source);
     }
     snprintf(s->slot, sizeof s->slot, "%s", G->saves);
     s->folder = folder_of(folder_id);
