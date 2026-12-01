@@ -56,11 +56,17 @@ enum { GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_LANGUAGE, GAME_SETTIN
        GAME_SETTING_RESET };
 enum { GLOBAL_LANGUAGE, GLOBAL_AUTO_CLEAN, GLOBAL_SAVE_SLOT, GLOBAL_SETTING_COUNT };
 enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
-enum { DIAG_IMAGE, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_COUNT, DIAG_LOG_ROWS = 18 };
+enum { DIAG_IMAGE, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
+       DIAG_RESTORE_LOG, DIAG_COUNT, DIAG_LOG_ROWS = 18 };
 
 static const char *const diagnostic_labels[DIAG_COUNT] = {
-    "Check game files", "Game log", "LayeredFS log", "Crash report", "Launch errors for all games"
+    "Check game files", "Game log", "LayeredFS log", "Crash report", "Launch errors for all games",
+    "kaiHEN LayeredFS status", "LayeredFS restore log"
 };
+#ifndef IZ_PREVIEW
+static const char kaihen_status[] = "sdmc:/kaihen/layeredfs/status.txt";
+static const char restore_log[] = "sdmc:/nx2-flow/layered-restore.txt";
+#endif
 
 static const char sd_root[] = "sdmc:/";
 extern const unsigned char iz_brand[], iz_brand_end[];
@@ -80,6 +86,10 @@ typedef struct {
     Dialog previous;
     uint64_t started, ended;
     unsigned seconds;
+    Mutex progress_lock;
+    unsigned operations, visible_operations;
+    bool progress_changed;
+    char last_line[512], visible_line[512];
     int result;
     bool active, settings_only;
     Entry entry;
@@ -817,9 +827,8 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
     const bool show_log = b->dialog == DIALOG_GAME_LOG;
     rounded_panel(170, 135, 1580, 803, 24, PANEL, 0x111a2a);
     text(x, 166, show_log ? diagnostic_labels[b->diagnostic] : "Diagnostics", TEXT, PANEL, TITLE_TEXT, width);
-    if (!show_log || b->diagnostic != DIAG_LAUNCH_LOG)
-        text(x, 226, display_name(current), MUTED, PANEL, BODY_TEXT, width);
-    else text(x, 226, IZ_LAUNCH_LOG, MUTED, PANEL, BODY_TEXT, width);
+    text(x, 226, show_log && b->diagnostic >= DIAG_LAUNCH_LOG ? b->log_path : display_name(current),
+         MUTED, PANEL, BODY_TEXT, width);
     rect(x, 277, width, 1, OUTLINE);
 
     if (show_log) {
@@ -859,15 +868,15 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
     }
 
     for (unsigned i = 0; i < DIAG_COUNT; ++i) {
-        const int y = 314 + 71 * (int)i;
+        const int y = 301 + 55 * (int)i;
         const bool active = i == b->diagnostic;
         const unsigned background = active ? 0x294357 : CARD;
-        rounded_panel(x, y, width, 56, 10, background, background);
-        if (active) rect(x, y + 8, 4, 40, TEAL);
-        text(x + 26, y + 13, diagnostic_labels[i], active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
+        rounded_panel(x, y, width, 49, 10, background, background);
+        if (active) rect(x, y + 7, 4, 35, TEAL);
+        text(x + 26, y + 9, diagnostic_labels[i], active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
     }
     if (b->diagnostic_status)
-        text(x, 672, b->diagnostic_status, b->diagnostic_ok ? TEAL : ALERT_INK, PANEL, BODY_TEXT, width);
+        text(x, 704, b->diagnostic_status, b->diagnostic_ok ? TEAL : ALERT_INK, PANEL, FOOTER_TEXT, width);
     rect(x, 738, width, 1, OUTLINE);
     text(x, 776, b->diagnostic_host, TEXT, PANEL, BODY_TEXT, width);
     text(x, 824, b->diagnostic_memory, MUTED, PANEL, BODY_TEXT, width);
@@ -2472,16 +2481,23 @@ static size_t last_log_page(const IzDiagnosticLog *log) {
     return log->lines > DIAG_LOG_ROWS ? log->lines - DIAG_LOG_ROWS : 0;
 }
 
-static void open_diagnostic_log(Browser *b, const char *self, uint64_t title) {
+static void open_diagnostic_log(Browser *b, const char *self, const Entry *game) {
     char *path = b->log_path;
     const char *error = "Could not locate this log on the SD card.";
     bool found;
-    if (b->diagnostic == DIAG_LAUNCH_LOG) {
+    if (b->diagnostic == DIAG_KAIHEN_STATUS || b->diagnostic == DIAG_RESTORE_LOG) {
+        strcpy(path, b->diagnostic == DIAG_KAIHEN_STATUS ? kaihen_status : restore_log);
+        found = true;
+    } else if (b->diagnostic == DIAG_LAUNCH_LOG) {
         found = iz_sibling_path(self, IZ_LAUNCH_LOG, path, sizeof(b->log_path));
     } else {
         const char *filename = b->diagnostic == DIAG_CRASH ? "/crash.txt" :
             b->diagnostic == DIAG_LAYERED_LOG ? "/layered-log.txt" : "/log.txt";
-        found = iz_game_data_path(self, title, path, sizeof(b->log_path) - strlen(filename));
+        const size_t room = sizeof(b->log_path) - strlen(filename);
+        if (b->diagnostic == DIAG_LAYERED_LOG)
+            found = iz_layered_game_data(self, game->title_id, game->switch1, path, room);
+        else if (game->switch1) found = iz_switch1_data_location(self, game->title_id, path, room);
+        else found = iz_game_data_path(self, game->title_id, path, room);
         if (found) strcat(path, filename);
     }
     if (!found || !iz_read_diagnostic_log(path, &b->log, &error)) {
@@ -2511,9 +2527,9 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
     const bool down = keys & (HidNpadButton_Down | HidNpadButton_StickLDown);
     if (b->dialog == DIALOG_GAME_LOG) {
         if (keys & HidNpadButton_X) {
-            const bool shared = b->diagnostic == DIAG_LAUNCH_LOG;
+            const bool shared = b->diagnostic >= DIAG_LAUNCH_LOG;
             const char *title = shared ? IZ_NUP_TITLE : display_name(&b->items[b->selected]);
-            const char *kind = shared ? "Launch errors" : diagnostic_labels[b->diagnostic];
+            const char *kind = b->diagnostic == DIAG_LAUNCH_LOG ? "Launch errors" : diagnostic_labels[b->diagnostic];
             b->log_export_name[0] = '\0';
             const bool saved = iz_sibling_path(self, IZ_LOG_EXPORT_DIRECTORY,
                                               b->log_export_folder, sizeof(b->log_export_folder)) &&
@@ -2549,7 +2565,7 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
                 iz_layered_folder(path, &lfs_metadata) && lfs_metadata.title : iz_check_game_image(path, game->loose, &error));
             b->diagnostic_status = b->diagnostic_ok ? (game->layered_only ? "LayeredFS game folder and title ID checked." : game->loose ?
                 "RomFS layout and ExeFS headers checked." : "NUP index, total size and executable entry checked.") : game->layered_only ? "LayeredFS game folder or title ID is missing." : error;
-        } else open_diagnostic_log(b, self, game->title_id);
+        } else open_diagnostic_log(b, self, game);
     }
     return true;
 }

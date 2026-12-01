@@ -36,10 +36,31 @@ static void read_layered_donors(IzLayeredSession *l, const char *self) {
 
 /* The LayeredFS helpers share state. While a job owns the session, the UI
    shows only the job status and defers all other LayeredFS input. */
+static void layered_progress_line(void *context, const char *line) {
+    LayeredWork *work = context;
+    const size_t length = strcspn(line, "\r\n");
+    if (!length) return;
+    mutexLock(&work->progress_lock);
+    snprintf(work->last_line, sizeof work->last_line, "%.*s", (int)length, line);
+    work->progress_changed = true;
+    mutexUnlock(&work->progress_lock);
+}
+
+static void layered_progress_file(void *context, const char *path) {
+    (void)path;
+    LayeredWork *work = context;
+    mutexLock(&work->progress_lock);
+    ++work->operations;
+    work->progress_changed = true;
+    mutexUnlock(&work->progress_lock);
+}
+
 static void run_layered_work(void *argument) {
     Browser *b = argument;
     LayeredWork *work = &b->layered_work;
     IzLayeredSession *l = &b->layered;
+    if (work->action == LAYERED_RESTORE || work->action == LAYERED_LAUNCH)
+        lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
         case LAYERED_RESTORE:
             work->result = lfs_put_back(l->message, sizeof l->message);
@@ -64,6 +85,7 @@ static void run_layered_work(void *argument) {
             work->result = iz_save_game_settings(work->self, work->entry.title_id, true, &b->settings);
             break;
     }
+    lfs_hooks(NULL, NULL, NULL);
     work->ended = armGetSystemTick();
     atomic_store_explicit(&work->finished, true, memory_order_release);
 }
@@ -74,6 +96,12 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     work->action = action;
     work->previous = b->dialog;
     work->seconds = 0;
+    mutexInit(&work->progress_lock);
+    work->last_line[0] = 0;
+    work->visible_line[0] = 0;
+    work->operations = 0;
+    work->visible_operations = 0;
+    work->progress_changed = false;
     work->result = 0;
     work->started = armGetSystemTick();
     atomic_init(&work->finished, false);
@@ -281,7 +309,14 @@ static bool update_layered_work(Browser *b, const char *self) {
     IzLayeredSession *l = &b->layered;
     if (!atomic_load_explicit(&work->finished, memory_order_acquire)) {
         const unsigned seconds = armTicksToNs(armGetSystemTick() - work->started) / UINT64_C(1000000000);
-        const bool changed = seconds != work->seconds;
+        mutexLock(&work->progress_lock);
+        const bool changed = seconds != work->seconds || work->progress_changed;
+        if (work->progress_changed) {
+            work->visible_operations = work->operations;
+            strcpy(work->visible_line, work->last_line);
+        }
+        work->progress_changed = false;
+        mutexUnlock(&work->progress_lock);
         work->seconds = seconds;
         return changed;
     }

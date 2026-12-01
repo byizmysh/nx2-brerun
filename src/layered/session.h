@@ -53,6 +53,7 @@ void iz_layered_choose_archive(IzLayeredSession *, const char *app);
 int iz_layered_start(IzLayeredSession *, const char *app);
 const char *iz_layered_kind(const IzLayeredSession *);
 void iz_layered_log_support(const char *app, const LfsSupport *);
+bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity);
 bool iz_layered_duplicate(uint64_t id, const char *version);
 bool iz_layered_extraction_ready(uint64_t title);
 bool iz_layered_switch_ready(const char *imported, uint64_t title);

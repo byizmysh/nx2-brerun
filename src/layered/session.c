@@ -38,23 +38,29 @@ static bool ready_folder(const char *directory) {
     return !mkdir(directory, 0777) || (errno == EEXIST && !stat(directory, &status) && S_ISDIR(status.st_mode));
 }
 
-static void data_path(IzLayeredSession *l, const char *app) {
-    l->data[0] = 0;
+bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity) {
 #ifdef IZ_HAS_SWITCH1
-    if (l->nsz) {
+    if (switch1) {
         char shared[199];
-        if (!iz_switch1_layered_location(app, l->id, l->data, 199)) return;
+        if (!iz_switch1_layered_location(app, title, out, capacity)) return false;
         struct stat st;
         /* Keep slots from earlier builds. A new LayeredFS game gets its own
            folder so there is no need to migrate its direct-loader data here. */
-        if (lstat(l->data, &st) && errno == ENOENT &&
-            iz_switch1_data_location(app, l->id, shared, sizeof shared) &&
+        if (lstat(out, &st) && errno == ENOENT &&
+            iz_switch1_data_location(app, title, shared, sizeof shared) &&
+            strlen(shared) < capacity &&
             !lstat(shared, &st) && S_ISDIR(st.st_mode))
-            strcpy(l->data, shared);
-        return;
+            strcpy(out, shared);
+        return true;
     }
+#else
+    (void)switch1;
 #endif
-    if (l->id && !iz_game_data_path(app, l->id, l->data, 199)) l->data[0] = 0;
+    return iz_game_data_path(app, title, out, capacity);
+}
+
+static void data_path(IzLayeredSession *l, const char *app) {
+    if (!iz_layered_game_data(app, l->id, l->nsz, l->data, 199)) l->data[0] = 0;
 }
 
 static void read_folder(IzLayeredSession *l, const char *app, const char *path) {

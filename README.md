@@ -6,7 +6,7 @@ Homebrew launcher for running Nintendo Switch 2 game backups in NUP format and N
 
 ## Install on Switch 2
 
-Download [NX2 BreRun 0.8.17](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.17). The standalone NRO is also included in the IZ2S ZIP.
+Download [NX2 BreRun 0.8.18](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.18). The standalone NRO is also included in the IZ2S ZIP.
 
 Native launch of Switch 1 games requires an active LayeredFS session, available in [IZ2S](https://github.com/byizmysh/IZ2S-Platform) **0.4.0** or later or kaiHEN **20261128.1** or later.
 
@@ -16,7 +16,7 @@ If you last launched a game through LayeredFS, close the game and reopen BreRun 
 
 Use an IZ2S build that supports `nx2-brerun.nro` in the module folder.
 
-1. Extract `nx2-brerun-v0.8.17.zip` into the **root of the SD card**. The `iz2s/` directory from the archive goes at the top level of the card.
+1. Extract `nx2-brerun-v0.8.18.zip` into the **root of the SD card**. The `iz2s/` directory from the archive goes at the top level of the card.
 2. Check that the program is at `SD:/iz2s/modules/nx2-brerun/nx2-brerun.nro`.
 3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
 
@@ -25,8 +25,10 @@ To install manually from the standalone NRO, create `SD:/iz2s/modules/nx2-brerun
 ### kaiHEN and Homebrew Menu
 
 1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-v0.8.17.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+2. Copy `nx2-brerun-v0.8.18.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
 3. Open **NX2 BreRun** in Homebrew Menu.
+
+After a LayeredFS launch, BreRun returns the game files before restoring the donor’s saves. If the files are still in use, close the running game and reopen BreRun to retry. Under **Y → Options → Diagnostics**, select **kaiHEN LayeredFS status** or **LayeredFS restore log**, then press **X** in the viewer to export the full file.
 
 ## Add games
 
@@ -131,7 +133,7 @@ Select a game, open **Y → Game settings**, and toggle **Native NVN** to try ru
 
 ## Build from source on Linux
 
-The commands below build the Switch 2-only variant. The [0.8.17 release](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.17) includes the combined build with Switch 1 support.
+The commands below build the Switch 2-only variant. The [0.8.18 release](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.8.18) includes the combined build with Switch 1 support.
 
 Install Bash, Python 3 with Pillow, GNU Make, and the [devkitPro toolchain with ounce-devkit](https://github.com/ouncebrew/ounce-devkit). The SDK directory must contain devkitA64, libounce, the Switch 2 EGL/GLES libraries, and the `nacptool` and `elf2nro` tools. Install Noto Sans Regular, Noto Sans Bold, and Noto Sans CJK Bold. The default font paths match Arch Linux. Use `IZ2S_REGULAR_FONT`, `IZ2S_UI_FONT`, and `IZ2S_CJK_FONT` for other paths.
 

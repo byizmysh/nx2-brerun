@@ -23,6 +23,7 @@ typedef struct {
     char why[240];     // when not usable: why, in words
 } LfsSupport;
 void lfs_support(LfsSupport* out);
+void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)(void *, const char *));
 
 /// A game to start.
 typedef struct {

@@ -104,7 +104,7 @@ typedef struct {
     char home[256], slot[256], mods[256], patches[256];
     char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY];
     u64 folder, donor;
-    int kept, saves, romfs_dir, locale_sdk;
+    int kept, saves, romfs_dir, locale_sdk, content_restored;
 } FlowState;
 
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
@@ -133,6 +133,7 @@ static int state_write(const FlowState *s) {
             s->romfs_dir);
     if (s->locale_sdk) fputs("locale_sdk\t1\n", f);
     if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
+    if (s->content_restored) fputs("content_restored\t1\n", f);
     const int failed = ferror(f) || fflush(f) || fsync(fileno(f));
     if (fclose(f) || failed) return -1;
     if (exists(FLOW_STATE)) {
@@ -149,8 +150,8 @@ static int state_write(const FlowState *s) {
 static int state_read(FlowState *s) {
     memset(s, 0, sizeof *s);
     FILE *f = fopen(FLOW_STATE, "r");
-    if (!f) f = fopen(FLOW_STATE_PREVIOUS, "r");
-    if (!f) return 0;
+    if (!f && errno == ENOENT) f = fopen(FLOW_STATE_PREVIOUS, "r");
+    if (!f) return errno == ENOENT ? 0 : -1;
     char line[600];
     int got = 0;
     bool valid = true;
@@ -168,6 +169,10 @@ static int state_read(FlowState *s) {
         else if (!strcmp(line, "mods")) snprintf(s->mods, sizeof s->mods, "%s", v);
         else if (!strcmp(line, "patches")) snprintf(s->patches, sizeof s->patches, "%s", v);
         else if (!strcmp(line, "romfs_dir")) s->romfs_dir = atoi(v);
+        else if (!strcmp(line, "content_restored")) {
+            s->content_restored = !strcmp(v, "1");
+            valid = valid && s->content_restored;
+        }
         else if (!strcmp(line, "locale_sdk")) {
             s->locale_sdk = !strcmp(v, "1");
             valid = valid && s->locale_sdk;
@@ -177,8 +182,10 @@ static int state_read(FlowState *s) {
             if (valid) memcpy(s->romfs_source, v, len + 1);
         }
     }
+    const bool complete = !ferror(f);
     fclose(f);
-    return got == 3 && valid ? 1 : -1;
+    return got == 3 && s->home[0] && s->folder && s->folder == folder_of(s->folder) &&
+        s->saves >= 0 && s->saves <= 2 && (!s->saves || (s->donor && s->slot[0])) && valid && complete ? 1 : -1;
 }
 
 // A folder copied file by file on the card (the mods: copied in, never moved). `skip`: a folder of the first level left out.
@@ -210,20 +217,38 @@ static void copy_tree(const char *from, const char *to, const char *skip, int de
         if (in && ferror(in)) ok = 0;
         if (out && fclose(out)) ok = 0;
         if (in) fclose(in);
-        if (ok) mods_files++;
+        if (ok) {
+            mods_files++;
+            if (lfs_copied) lfs_copied(lfs_progress_context, src);
+        }
         else mods_errors++, remove(dst);
     }
     closedir(d);
 }
 
 static int move_back(const char *from, const char *to, int *bad) {
-    if (!to[0] || !exists(from)) return 0;
-    if (rename(from, to)) {
+    if (!to[0]) return 0;
+    const int present = listed_path(from);
+    if (!present) return 0;
+    if (present < 0 || listed_path(to) != 0 || rename(from, to)) {
         say("  %s not moved back to %s\n", from, to);
         *bad = 1;
         return -1;
     }
+    if (lfs_copied) lfs_copied(lfs_progress_context, from);
     return 0;
+}
+
+static int flow_clear_state(void) {
+    return clear_state(FLOW_STATE_PREVIOUS) && clear_state(FLOW_STATE) ? 0 : -1;
+}
+
+static bool flow_home_ready(const FlowState *s) {
+    char code[300], package[300], image[300];
+    snprintf(code, sizeof code, "%s/exefs/main", s->home);
+    snprintf(package, sizeof package, "%s/exefs.nsp", s->home);
+    snprintf(image, sizeof image, "%s/%s", s->home, s->romfs_dir ? "romfs" : "romfs.bin");
+    return (exists(code) || exists(package)) && exists(s->romfs_source[0] ? s->romfs_source : image);
 }
 
 static int flow_put_back(void) {
@@ -234,74 +259,123 @@ static int flow_put_back(void) {
         say("the state file " FLOW_STATE " can't be read: left as it is\n");
         return -1;
     }
-    char at[256], from[300], to[300];
+    char at[256], backup[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)s.folder);
-    int bad = 0;
+    snprintf(backup, sizeof backup, "%s.kept", at);
+    const int staged = listed_path(at), kept = listed_path(backup);
+    if (staged < 0 || kept < 0 || (!s.kept && kept)) {
+        say("could not verify the donor's original content; leaving files and saves in place\n");
+        return -1;
+    }
+    if (!s.content_restored && !kept && (!staged || s.kept)) {
+        if (!flow_home_ready(&s)) {
+            say("could not confirm the game's files are back; leaving saves in place\n");
+            return -1;
+        }
+        say("the game's files are already back; leaving the donor's saves alone\n");
+        return flow_clear_state();
+    }
+    if (!s.content_restored) {
+        int bad = 0;
+        char from[300], to[300];
+        say("Restoring game executables (ExeFS)\n");
+        snprintf(from, sizeof from, "%s/exefs", at);
+        if (s.locale_sdk && staged && listed_in(at, "exefs") != 0 && !iz_layered_restore_game_sdk(from)) {
+            say("  the original game language modules could not be restored in %s\n", from);
+            return -1;
+        }
+        stand_in_out(from, s.home);
+        snprintf(to, sizeof to, "%s/exefs", s.home), move_back(from, to, &bad);
+        snprintf(from, sizeof from, "%s/exefs.nsp", at), snprintf(to, sizeof to, "%s/exefs.nsp", s.home), move_back(from, to, &bad);
+        say("Returning game data (RomFS)\n");
+        snprintf(from, sizeof from, "%s/romfs.bin", at);
+        snprintf(to, sizeof to, "%s/romfs.bin", s.home);
+        const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
+        if (s.romfs_source[0] && exists(from) == exists(image_home)) {
+            say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
+            bad = 1;
+        } else move_back(from, image_home, &bad);
+        snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
+        if (exists(from) && exists(to) && remove(from)) bad = 1;
+        move_back(from, to, &bad);
+        snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s.home), move_back(from, to, &bad);
+        snprintf(from, sizeof from, "%s/romfs", at);
+        if (s.romfs_dir) snprintf(to, sizeof to, "%s/romfs", s.home), move_back(from, to, &bad);
+        else if (s.mods[0]) rm_tree(from);
+        if (s.patches[0] && is_dir(PATCHES)) rm_tree(PATCHES);
+        if (bad || (staged && listed_in(at, NULL) != 0) || !flow_home_ready(&s)) {
+            say("the donor folder is still in use or the game's files could not be verified; saves were left in place\n");
+            return -1;
+        }
+        s.content_restored = 1;
+        if (state_write(&s)) return -1;
+    }
     if (s.saves) {
+        if (s.kept && !kept) {
+            say("the donor's saved content folder is missing; saves were left in place\n");
+            return -1;
+        }
+        if (staged && listed_in(at, NULL) != 0) {
+            say("the donor folder is no longer clear; saves were left in place\n");
+            return -1;
+        }
+        say("Exporting game saves and restoring the donor's saves\n");
         if (swap_out_dir_mode(s.donor, s.slot, SAVES_ROOT, s.saves == 1) < 0) return -1;
         s.saves = 0;
         if (state_write(&s)) return -1;
     }
-    if (s.kept) {
-        snprintf(from, sizeof from, "%s.kept", at);
-        // If that rename never happened, or rollback already restored the donor,
-        // the live directory still belongs to the donor.
-        if (!exists(from)) {
-            remove(FLOW_STATE);
-            remove(FLOW_STATE_PREVIOUS);
-            return 0;
+    if (!s.kept || kept) {
+        if (rmdir(at) && errno != ENOENT) return -1;
+        if (kept) {
+            say("Restoring the donor's original mods\n");
+            if (rename(backup, at)) return -1;
         }
     }
-    snprintf(from, sizeof from, "%s/exefs", at);
-    if (s.locale_sdk && !iz_layered_restore_game_sdk(from)) {
-        say("  the original game language modules could not be restored in %s\n", from);
-        return -1;
-    }
-    stand_in_out(from, s.home);  // (what the start added to the game's code, out first: the name filter's sdk, the srs mark)
-    snprintf(to, sizeof to, "%s/exefs", s.home), move_back(from, to, &bad);
-    snprintf(from, sizeof from, "%s/exefs.nsp", at), snprintf(to, sizeof to, "%s/exefs.nsp", s.home), move_back(from, to, &bad);
-    snprintf(from, sizeof from, "%s/romfs.bin", at);
-    snprintf(to, sizeof to, "%s/romfs.bin", s.home);
-    const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
-    if (s.romfs_source[0] && exists(from) == exists(image_home)) {
-        say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
-        bad = 1;
-    } else move_back(from, image_home, &bad);
-    snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
-    if (exists(from) && exists(to)) remove(from);  // (an empty mark: the game's folder has one already)
-    move_back(from, to, &bad);
-    snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s.home), move_back(from, to, &bad);
-    snprintf(from, sizeof from, "%s/romfs", at);
-    if (s.romfs_dir) snprintf(to, sizeof to, "%s/romfs", s.home), move_back(from, to, &bad);
-    else if (s.mods[0]) rm_tree(from);           // (a copy of the mods: the set itself was never moved)
-    if (s.patches[0] && is_dir(PATCHES)) rm_tree(PATCHES);  // (a copy too)
-    if (s.mods[0] && !s.romfs_dir && exists(from)) say("  the copy of the mods, %s, couldn't all be deleted\n", from), bad = 1;
-    if (!bad) {
-        rmdir(at);
-        if (s.kept) {
-            snprintf(from, sizeof from, "%s.kept", at);
-            if (rename(from, at)) say("  the donor's own mods, %s, not put back as %s\n", from, at), bad = 1;
-        }
-    }
-    say("%s: its code and files %s from the place of %016llx\n", s.home, bad ? "NOT all moved back" : "moved back", (unsigned long long)s.folder);
-    if (!bad) {
-        remove(FLOW_STATE);
-        remove(FLOW_STATE_PREVIOUS);
-    }
-    return bad ? -1 : 0;
+    say("%s: files and saves restored\n", s.home);
+    return flow_clear_state();
 }
 
 int lfs_in_place(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_PREVIOUS) || state_left(); }
 
+static int check_recovery_journals(char *msg, size_t size) {
+    FlowState state;
+    u64 current, old;
+    const int flow = state_read(&state);
+    const int layered = legacy_state_donor(STATE, &current);
+    const int legacy = legacy_state_donor(OLD_STATE, &old);
+    if (flow < 0 || layered < 0 || legacy < 0) {
+        snprintf(msg, size, "A LayeredFS recovery journal could not be read. Files and saves were left in place.");
+        return -1;
+    }
+    if ((flow && ((layered && state.folder == current) || (legacy && state.folder == old))) ||
+        (layered && legacy && current == old)) {
+        snprintf(msg, size, "Two LayeredFS recovery journals claim the same donor. Close the game and use the launcher that "
+                 "started it to restore that donor. Files and saves were left in place.");
+        return -1;
+    }
+    return 0;
+}
+
+void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)(void *, const char *)) {
+    lfs_progress_context = context;
+    lfs_said = said;
+    lfs_copied = copied;
+}
+
 int lfs_put_back(char *msg, size_t size) {
     msg[0] = 0;
-    const bool language_ok = iz_layered_language_restore(msg, size);
-    if (!lfs_in_place()) return language_ok ? 0 : -1;
+    if (!lfs_in_place()) return iz_layered_language_restore(msg, size) ? 0 : -1;
     mkdir("sdmc:/nx2-flow", 0777);
     log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
+    if (check_recovery_journals(msg, size) < 0) {
+        say("%s\n", msg);
+        if (log_file) fclose(log_file), log_file = NULL;
+        return -1;
+    }
+    const bool language_ok = iz_layered_language_restore(msg, size);
     say("putting back what an earlier start moved\n");
     const int a = flow_put_back();
-    const int b = put_back();  // (nx2-layered's own: a game it left in a title's place)
+    const int b = a < 0 ? -1 : put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
     if (a < 0 || b < 0) {
         snprintf(msg, size, "What an earlier start moved couldn't all be put back, so no game is started through LayeredFS now. "
@@ -584,9 +658,20 @@ static int move_in(u64 folder_id, FlowState *s) {
     snprintf(s->slot, sizeof s->slot, "%s", G->saves);
     s->folder = folder_of(folder_id);
     s->romfs_dir = loose;
-    s->kept = exists(at);
+    const int present = listed_path(at);
     snprintf(to, sizeof to, "%s.kept", at);
-    if ((s->kept && exists(to)) || state_write(s)) {
+    if (present < 0 || listed_path(to) != 0) {
+        say("the donor's content or its previous backup could not be verified; nothing moved\n");
+        return -1;
+    }
+    snprintf(from, sizeof from, "%s/exefs", at);
+    if (present && (listed_in(at, "romfs.whole") != 0 || listed_in(at, "romfs.layer.bin") != 0 ||
+        listed_in(from, "sdk.nx2") != 0 || (listed_in(from, "main.npdm") != 0 && listed_in(at, "romfs.bin") != 0))) {
+        say("the donor folder may already contain another prepared game; restore that launch before switching games\n");
+        return -1;
+    }
+    s->kept = present;
+    if (state_write(s)) {
         say("could not prepare the donor's content journal; nothing moved\n");
         return -1;
     }
@@ -610,6 +695,7 @@ static int move_in(u64 folder_id, FlowState *s) {
         if (exists(from) && remove(from)) say("romfs.whole couldn't be deleted from %s\n", G->home);
     }
     static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
+    say("Moving game executables and RomFS into the donor folder\n");
     for (int k = 0; k < 6; k++) {
         char source[544];
         snprintf(source, sizeof source, "%s/%s", G->home, parts[k]);
@@ -621,6 +707,7 @@ static int move_in(u64 folder_id, FlowState *s) {
             flow_put_back();
             return -1;
         }
+        if (lfs_copied) lfs_copied(lfs_progress_context, part);
     }
     if (G->romfs_source) say("RomFS moved from its Switch import: %s\n", G->romfs_source);
     // (nx2-layered's: with Whole RomFS, the game's own system resource size for main.npdm, which the modified kaiHEN serves with
@@ -881,6 +968,10 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
     log_file = fopen(path, "w");
     say("%s (%016llx), %s, by kaiHEN's LayeredFS (BreRun)\nits files: %s\n", g->name, (unsigned long long)g->title, kind_name(g->kind), g->home);
     int result = -1;
+    if (check_recovery_journals(msg, size) < 0) {
+        say("%s\n", msg);
+        goto end;
+    }
     if (lfs_in_place()) {
         say("putting back what an earlier start moved\n");
         if (flow_put_back() < 0 || put_back() < 0) {
@@ -1015,6 +1106,7 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
         }
     }
     if (slot) {
+        say("Backing up donor saves and preparing the game's save slot\n");
         s.donor = folder_of(donor);
         snprintf(s.slot, sizeof s.slot, "%s", slot);
         if (swap_in(donor, slot, &s) < 0) {

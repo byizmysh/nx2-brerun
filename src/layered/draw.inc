@@ -31,9 +31,14 @@ static const char *const layered_actions[] = {
 static void draw_layered_wait(const LayeredWork *work) {
     rounded_panel(464, 251, 992, 285, 24, PANEL, 0x111a2a);
     text(524, 300, layered_actions[work->action], TEXT, PANEL, TITLE_TEXT, 872);
-    char elapsed[64];
-    snprintf(elapsed, sizeof elapsed, "Elapsed time %u s", work->seconds);
-    text(524, 399, elapsed, TEAL, PANEL, BODY_TEXT, 872);
+    char elapsed[96];
+    snprintf(elapsed, sizeof elapsed, "Elapsed %u s", work->seconds);
+    if (work->visible_operations) {
+        const size_t length = strlen(elapsed);
+        snprintf(elapsed + length, sizeof elapsed - length, "  /  File operations %u", work->visible_operations);
+    }
+    text(524, 370, elapsed, TEAL, PANEL, BODY_TEXT, 872);
+    if (work->visible_line[0]) text(524, 429, work->visible_line, MUTED, PANEL, FOOTER_TEXT, 872);
 }
 
 static const char *layered_donor_name(const IzLayeredSession *l, char identifier[24]) {

@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <errno.h>
 #include <switch.h>
 
 #define ROOT "sdmc:/nx2"                    // (the games' folders, their saves, the donors' saves, the state)
@@ -25,8 +26,9 @@
 #define OLD_STATE OLD_ROOT "/.layered"         // back too)
 #define CONTENTS "sdmc:/kaihen/contents"
 
-static void (*lfs_said)(const char *line);
-static void (*lfs_copied)(const char *path);
+static void *lfs_progress_context;
+static void (*lfs_said)(void *context, const char *line);
+static void (*lfs_copied)(void *context, const char *path);
 
 static FILE *log_file;
 
@@ -37,7 +39,7 @@ static void say(const char *fmt, ...) {
     vsnprintf(line, sizeof line, fmt, a);
     va_end(a);
     if (log_file) fputs(line, log_file), fflush(log_file);
-    if (lfs_said) lfs_said(line);
+    if (lfs_said) lfs_said(lfs_progress_context, line);
 }
 
 static int exists(const char *path) {
@@ -51,6 +53,53 @@ static int is_dir(const char *p) {
 }
 static u64 folder_of(u64 id) { return id & ~0xFFFull; }
 
+// Directory listings can still show content held open by kaiHEN when stat fails.
+// A read error must never be treated as confirmation that a file is absent.
+static int listed_in(const char *dir, const char *name) {
+    DIR *d = opendir(dir);
+    if (!d) return name && errno == ENOENT ? 0 : -1;
+    int found = 0;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(d);
+        if (!entry) {
+            if (errno) found = -1;
+            break;
+        }
+        if (name ? !strcmp(entry->d_name, name) :
+            strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) {
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static int listed_path(const char *path) {
+    char dir[FS_MAX_PATH];
+    if (snprintf(dir, sizeof dir, "%s", path) >= (int)sizeof dir) return -1;
+    char *slash = strrchr(dir, '/');
+    if (!slash) return -1;
+    *slash = 0;
+    return listed_in(dir, slash + 1);
+}
+
+static bool clear_state(const char *path) {
+    return !remove(path) || errno == ENOENT;
+}
+
+static int legacy_state_donor(const char *state, u64 *donor) {
+    FILE *f = fopen(state, "r");
+    if (!f) return errno == ENOENT ? 0 : -1;
+    char game[64];
+    unsigned long long folder;
+    const int fields = fscanf(f, "%63s %llx", game, &folder);
+    fclose(f);
+    if (fields != 2 || !folder) return -1;
+    *donor = folder_of(folder);
+    return 1;
+}
 
 // ---------------------------------------------------------------- what an earlier start moved, put back
 static int swap_out(u64 donor_folder, const char *game, int slot, const char *root);  // (the saves: below)
@@ -100,7 +149,7 @@ static void stand_in_out(const char *exefs, const char *home) {
 }
 static int put_back_at(const char *state, const char *root) {
     FILE *f = fopen(state, "r");
-    if (!f) return 0;
+    if (!f) return errno == ENOENT ? 0 : -1;
     char game[64] = {0};
     unsigned long long folder = 0, donor = 0;
     int kept = 0, saves = 0, slot = 1;
@@ -116,9 +165,24 @@ static int put_back_at(const char *state, const char *root) {
     char at[256], home[256], from[256], to[256];
     snprintf(at, sizeof at, CONTENTS "/%016llx", folder);
     snprintf(home, sizeof home, "%s/%s", root, game);
+    const int present = listed_path(at);
+    snprintf(from, sizeof from, "%s.kept", at);
+    const int saved_mods = kept ? listed_path(from) : 0;
+    if (present < 0 || saved_mods < 0) return -1;
+    if (!present && !saved_mods) {
+        say("%s: the donor folder is already clear; leaving saves alone\n", game);
+        return clear_state(state) ? 0 : -1;
+    }
+    if (kept && present && !saved_mods) {
+        say("%s: could not verify which files belong to the donor; leaving files and saves in place\n", game);
+        return -1;
+    }
     int bad = 0;
+    say("%s: restoring ExeFS and RomFS\n", game);
     snprintf(from, sizeof from, "%s/exefs", at), snprintf(to, sizeof to, "%s/exefs", home);
     stand_in_out(from, home);  // (the launcher's additions to the game's code, out first)
+    if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/exefs.nsp", at), snprintf(to, sizeof to, "%s/exefs.nsp", home);
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.bin", at), snprintf(to, sizeof to, "%s/romfs.bin", home);
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
@@ -130,19 +194,24 @@ static int put_back_at(const char *state, const char *root) {
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/romfs", home);  // (its loose files)
     if (is_dir(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
-    if (!bad) {
-        rmdir(at);
-        if (kept) {
-            snprintf(from, sizeof from, "%s.kept", at);
-            if (rename(from, at)) say("  the donor's own mods, %s, not put back as %s\n", from, at), bad = 1;
-        }
-    }
+    if (present && listed_in(at, NULL) != 0) bad = 1;
     say("%s's code and files %s from the place of %016llx\n", game, bad ? "NOT all moved back" : "moved back", folder);
     // (the game's saves, played in the donor's: copied to the card, and the donor's own put back. If that fails the state stays,
     // and the next start tries again: the donor's own saves are never left lost)
-    if (saves && swap_out(donor, game, slot, root) < 0) bad = 1;
-    if (!bad) remove(state);
-    return bad ? -1 : 0;
+    if (bad) {
+        say("saves: left in place until the donor folder is clear\n");
+        return -1;
+    }
+    if (saves && swap_out(donor, game, slot, root) < 0) return -1;
+    if (rmdir(at) && errno != ENOENT) return -1;
+    if (saved_mods) {
+        snprintf(from, sizeof from, "%s.kept", at);
+        if (rename(from, at)) {
+            say("  the donor's own mods, %s, not put back as %s\n", from, at);
+            return -1;
+        }
+    }
+    return clear_state(state) ? 0 : -1;
 }
 // what an earlier start moved, put back: its state, and one left in the old place by an earlier version
 static int put_back(void) {
@@ -333,8 +402,10 @@ static void name_of(u64 id, char *out, size_t size) {
 static u8 buf[1 << 20];
 static int copy_errors;  // (counted by the copies below: a copy with any is not trusted)
 static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int depth) {
-    if (depth > 16) return;
-    mkdir(to, 0777);
+    if (depth > 16 || (mkdir(to, 0777) && (errno != EEXIST || !is_dir(to)))) {
+        copy_errors++;
+        return;
+    }
     FsDir d;
     if (R_FAILED(fsFsOpenDirectory(fs, from, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &d))) {
         copy_errors++;
@@ -343,11 +414,13 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
     static FsDirectoryEntry list[128];
     s64 total = 0, n = 0;
     FsDirectoryEntry e[32];
-    while (R_SUCCEEDED(fsDirRead(&d, &n, 32, e)) && n > 0)
+    Result result;
+    while (R_SUCCEEDED(result = fsDirRead(&d, &n, 32, e)) && n > 0)
         for (s64 k = 0; k < n; k++)
             if (total < 128) list[total++] = e[k];
             else copy_errors++;  // (more than this copies: not trusted)
     fsDirClose(&d);
+    if (R_FAILED(result)) copy_errors++;
     FsDirectoryEntry mine[128];
     memcpy(mine, list, sizeof(FsDirectoryEntry) * total);
     for (s64 k = 0; k < total; k++) {
@@ -358,7 +431,7 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
             copy_dir(fs, src, dst, depth + 1);
             continue;
         }
-        if (lfs_copied) lfs_copied(src);
+        if (lfs_copied) lfs_copied(lfs_progress_context, src);
         FsFile f;
         if (R_FAILED(fsFsOpenFile(fs, src, FsOpenMode_Read, &f))) {
             copy_errors++;
@@ -366,7 +439,7 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
         }
         FILE *out = fopen(dst, "wb");
         s64 size = 0, at = 0;
-        fsFileGetSize(&f, &size);
+        if (R_FAILED(fsFileGetSize(&f, &size))) copy_errors++;
         while (out && at < size) {
             u64 got = 0;
             const u64 take = (u64)(size - at) < sizeof buf ? (u64)(size - at) : sizeof buf;
@@ -375,7 +448,7 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
             at += (s64)got;
         }
         if (!out || at != size) copy_errors++;
-        if (out) fclose(out);
+        if (out && fclose(out)) copy_errors++;
         fsFileClose(&f);
     }
 }
@@ -435,7 +508,7 @@ static void copy_in(FsFileSystem *fs, const char *from, const char *to, int dept
             copy_in(fs, src, dst, depth + 1);
             continue;
         }
-        if (lfs_copied) lfs_copied(src);
+        if (lfs_copied) lfs_copied(lfs_progress_context, src);
         FILE *in = fopen(src, "rb");
         FsFile f;
         if (!in || (fsFsDeleteFile(fs, dst), R_FAILED(fsFsCreateFile(fs, dst, st.st_size, 0))) ||
@@ -466,15 +539,23 @@ static int donor_saves(u64 donor_folder, FsSaveDataInfo *out, int max) {
     if (R_FAILED(fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_User))) return -1;
     FsSaveDataInfo info[32];
     int found = 0;
+    bool ok = true;
     for (;;) {
         s64 n = 0;
-        if (R_FAILED(fsSaveDataInfoReaderRead(&reader, info, 32, &n)) || n <= 0) break;
-        for (s64 k = 0; k < n; k++)
-            if (folder_of(info[k].application_id) == folder_of(donor_folder) && info[k].save_data_type == FsSaveDataType_Account && found < max)
-                out[found++] = info[k];
+        if (R_FAILED(fsSaveDataInfoReaderRead(&reader, info, 32, &n))) {
+            ok = false;
+            break;
+        }
+        if (n <= 0) break;
+        for (s64 k = 0; k < n; k++) {
+            if (folder_of(info[k].application_id) != folder_of(donor_folder) ||
+                info[k].save_data_type != FsSaveDataType_Account) continue;
+            if (found < max) out[found++] = info[k];
+            else ok = false;
+        }
     }
     fsSaveDataInfoReaderClose(&reader);
-    return found;
+    return ok ? found : -1;
 }
 static Result open_save(const FsSaveDataInfo *i, int writable, FsFileSystem *fs) {
     FsSaveDataAttribute attr = {0};
