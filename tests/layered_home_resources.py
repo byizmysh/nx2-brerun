@@ -4,7 +4,7 @@ import tempfile, os, subprocess
 repo=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
     card=Path(tmp); exe=card/'test'
-    subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-DIZ_HOME_TEST',str(repo/'src/layered/home_resources.cpp'),str(repo/'tests/layered_home_resources.cpp'),str(repo/'tests/resource_faults.cpp'),'-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lcrypto','-o',exe],check=True)
+    subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-DIZ_HOME_TEST',str(repo/'src/layered/home_resources.cpp'),str(repo/'tests/layered_home_resources.cpp'),str(repo/'tests/resource_faults.cpp'),'-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write,--wrap=readdir','-lcrypto','-o',exe],check=True)
     data=card/'data/modsets/Tex/romfs'
     data.mkdir(parents=True)
     def write(path, value):
@@ -17,12 +17,12 @@ with tempfile.TemporaryDirectory() as tmp:
     write(target/'shared/manual','manual')
     write(data/'shared/text','translation')
     write(data/'tex/image','texture')
-    def run(action='review',code=0,cut=None,installed=True, fault=None):
+    def run(action='review',code=0,cut=None,installed=True, fault=None, *, working=card, root='data', pack='Tex'):
         env=os.environ.copy()
         if cut: env['BRERUN_HOME_CUT']=cut
         if fault: env.update(fault)
         if not installed: env['BRERUN_NOT_INSTALLED']='1'
-        r=subprocess.run([exe,action],cwd=card,capture_output=True,text=True,env=env)
+        r=subprocess.run([exe,action,root,pack],cwd=working,capture_output=True,text=True,env=env)
         assert r.returncode==code,(action,cut,r.stdout,r.stderr)
         return r.stdout
     record=card/'data/home-resources/040013c00e930000/Tex'
@@ -101,4 +101,81 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (target/'shared/text').exists()==active
         assert (target/'shared/manual').read_text()=='manual'
     assert not (target/'tex').exists() and not (target/'shared/text').exists()
-print('Installed HOME resources, 01/04 identity, resumable owner record, protected files and six interrupted changes passed.')
+
+    def check_recovery_scan(layout, program):
+        working=card/(layout+'-'+program)
+        app='sdmc:/switch/nx2-brerun' if layout=='kaihen' else 'sdmc:/iz2s/modules/nx2-brerun'
+        root=Path(app)/('game-'+program)
+        data_root=working/root
+        records=data_root/'home-resources'/program
+        live=working/'sdmc:/kaihen/contents'/program/'romfs'
+        write(working/'sdmc:/kaihen/layeredfs/status.txt',status_line.replace('040013c00e930000',program))
+        write(live/'common/manual.txt','hand-installed')
+
+        def action(name='recover', *, pack='Cut', fault=None, **options):
+            settings={'BRERUN_HOME_TEST_PROGRAM':program, **(fault or {})}
+            return run(name,working=working,root=root,pack=pack,fault=settings,**options)
+
+        idle = []
+        for index in range(129):
+            pack=f'Reviewed-{index:03d}'
+            write(data_root/'modsets'/pack/'romfs/unused.txt','source only')
+            action('review',pack=pack)
+            entry=records/pack
+            assert sorted(path.name for path in entry.iterdir())==['owner']
+            idle.append(entry)
+        action()
+        assert not (live/'unused.txt').exists()
+
+        write(data_root/'modsets/Stable/romfs/common/stable.txt','active pack')
+        action('versioned',pack='Stable')
+        stable_record=(records/'Stable/active').read_bytes()
+        protected = {
+            records/'Foreign/owner':'custom record',
+            records/'Foreign/stage/preserve.txt':'external staging',
+            records/'PartialOwner/owner':'BreRun HOME resources 1\n',
+            records/'PartialOwner/enabling':'untrusted plan',
+        }
+        for path, contents in protected.items():
+            write(path,contents)
+
+        resources = ('one/translation.txt','two/texture.bin')
+        for resource in resources:
+            write(data_root/'modsets/Cut/romfs'/resource,resource)
+        action('versioned',code=77,cut='file')
+        pending=records/'Cut/enabling'
+        assert pending.is_file() and sum((live/resource).is_file() for resource in resources)==1
+        assert 'previous HOME resource operation' in action(code=1,fault={'BRERUN_HOME_SCAN_EIO':str(records)})
+        assert pending.is_file() and sum((live/resource).is_file() for resource in resources)==1
+        donor=working/'sdmc:/nx2-flow/.layered'
+        write(donor,'pending donor')
+        action(code=1)
+        assert donor.read_text()=='pending donor' and pending.is_file()
+        donor.unlink()
+        action(code=1,installed=False)
+        assert pending.is_file()
+        action()
+        assert not pending.exists() and not (records/'Cut/stage').exists()
+        assert all(not (live/resource).exists() for resource in resources)
+
+        malformed=idle[0]/'enabling'
+        write(malformed,'truncated journal')
+        (idle[0]/'stage').mkdir()
+        assert 'journal is unreadable' in action(code=1)
+        assert malformed.read_text()=='truncated journal' and (idle[0]/'stage').is_dir()
+        malformed.unlink()
+        for entry in idle[1:]:
+            (entry/'stage').mkdir()
+        action(code=1)
+        assert sum((entry/'stage').is_dir() for entry in idle)==1
+        action()
+        assert all(not (entry/'stage').exists() for entry in idle)
+        assert all(path.read_text()==contents for path,contents in protected.items())
+        assert (records/'Stable/active').read_bytes()==stable_record
+        assert (live/'common/stable.txt').read_text()=='active pack'
+        assert (live/'common/manual.txt').read_text()=='hand-installed'
+
+    for layout in ('kaihen','iz2s'):
+        for program in ('010013c00e930000','040013c00e930000'):
+            check_recovery_scan(layout,program)
+print('HOME resources passed owner repair, 129 ordinary reviews, bounded recovery, interrupted changes and protected files in both layouts and editions.')

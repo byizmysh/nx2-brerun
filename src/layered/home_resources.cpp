@@ -399,19 +399,20 @@ bool iz_home_recover_game(const char *data,uint64_t title,char *error,size_t roo
         if(kind(folder)==Kind::missing) continue;
         if(kind(folder)!=Kind::dir) return c.fail("Invalid HOME title record directory.");
         DIR *d=opendir(folder.c_str()); if(!d) return c.fail("Could not inspect previous HOME resource operations.");
-        bool ok=true; unsigned count=0;
+        bool ok=true; unsigned pending=0;
         for(;;) {
             errno=0; const dirent *entry=readdir(d);
             if(!entry) {ok=!errno;break;}
             c.pack=entry->d_name;
             if(!component(c.pack) || c.pack.size()>=sizeof(IzHomePack::pack)) continue;
             c.state=folder+"/"+c.pack;
-            if(++count>128) {ok=false;break;}
             if(kind(c.state)!=Kind::dir || read_text(c.state+"/owner")!=owner(c)) continue;
             const bool unfinished=kind(c.state+"/stage")!=Kind::missing || kind(c.state+"/enabling")!=Kind::missing ||
                 kind(c.state+"/disabling")!=Kind::missing || kind(c.state+"/plan.tmp")!=Kind::missing ||
                 (kind(c.state+"/directories")!=Kind::missing && kind(c.state+"/active")==Kind::missing);
             if(!unfinished) continue;
+            // Bound actual recovery work regardless of how many packs were reviewed.
+            if(++pending>128) {ok=false;break;}
             c.target="sdmc:/kaihen/contents/"+hex(c.id)+"/romfs";
             if(!journals_clear() || !iz_home_installed(title,c.id) || kind("sdmc:/kaihen")!=Kind::dir ||
                 kind("sdmc:/kaihen/contents")!=Kind::dir || kind("sdmc:/kaihen/contents/"+hex(c.id))!=Kind::dir ||
