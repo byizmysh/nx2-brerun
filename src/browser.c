@@ -105,6 +105,24 @@ typedef struct {
     Cover image;
 } CoverWorker;
 
+// Read up to one page per wake. A moving viewport can span a third row.
+typedef struct {
+    Thread thread;
+    UEvent wake;
+    atomic_bool done, cancel, stopping;
+    atomic_uint completed;
+    bool started, unavailable, busy, reclaim;
+    uint64_t epoch, miss_epoch, missed[(GAME_ROWS + 1) * GAME_COLUMNS + 1];
+    size_t selected, first, end, next_miss;
+    unsigned count, taken;
+    char dir[512];
+    struct {
+        size_t index;
+        uint64_t key;
+        Cover image;
+    } batch[GAME_COLUMNS * GAME_ROWS];
+} CachedCovers;
+
 typedef struct {
     Thread thread;
     atomic_bool done, basics_ready, stop;
@@ -254,6 +272,7 @@ typedef struct {
     char return_snapshot_name[192], return_snapshot_message[512];
     CardWorker card;
     CoverWorker cover_worker;
+    CachedCovers cached_covers;
     IzLayeredSession layered;
     Entry layered_entry;
     struct {
@@ -3882,7 +3901,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             }
             dirty = false;
         } else if (go) {
-            const bool awaiting_art = b.cover_worker.busy && !b.cover_worker.warm;
+            const bool awaiting_art = (b.cached_covers.busy && b.cached_covers.count) || (b.cover_worker.busy && !b.cover_worker.warm);
             // Poll an idle library twice as often so a fresh tap is seen sooner.
             const int idle_wait_ns = in_grid ? 8000000 : 16000000;
             svcSleepThread(in_grid && (!library_idle || awaiting_art) ? 4000000 : idle_wait_ns);
@@ -3895,6 +3914,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         }
     }
     stop_library_scan(&b, &library_scan);
+    stop_cached_covers(&b.cached_covers);
     stop_cover_worker(&b.cover_worker);
     card_worker_join(&b.card);
 #ifdef IZ_BRERUN_TEST_INSTALL
