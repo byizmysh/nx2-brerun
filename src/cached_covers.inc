@@ -71,9 +71,14 @@ static bool take_cached_covers(Browser *b, size_t first, size_t end) {
         if (cache->epoch != b->cover_worker.epoch || b->view != VIEW_LIBRARY || i >= b->count ||
             b->items[i].art_key != key || (i != b->selected && (i < first || i >= end))) continue;
         Cover *image = &cache->batch[n].image;
-        if (!image->pixels) {
-            cache->missed[cache->next_miss++ % (sizeof cache->missed / sizeof *cache->missed)] = key;
-        } else if (publish_cover(b, &b->items[i], image)) changed = true;
+        if (image->pixels) {
+            forget_disk_miss(cache, key);
+            if (publish_cover(b, &b->items[i], image, false)) changed = true;
+        } else {
+            const CoverSlot *slot = find_cover(b, &b->items[i]);
+            if (!slot || !slot->image.pixels)
+                cache->missed[cache->next_miss++ % (sizeof cache->missed / sizeof *cache->missed)] = key;
+        }
     }
     if (done) {
         cache->busy = false;

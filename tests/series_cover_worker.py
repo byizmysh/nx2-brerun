@@ -29,6 +29,9 @@ typedef int Result;
 #define R_SUCCEEDED(c) ((c)==0)
 #define R_FAILED(c) ((c)!=0)
 static int creates, closes, fail_create, fail_cache_create;
+static atomic_uint_fast64_t clock_ns;
+static uint64_t armGetSystemTick(void) { return atomic_load(&clock_ns); }
+static uint64_t armTicksToNs(uint64_t ticks) { return ticks; }
 static _Thread_local bool cache_reader;
 static void *entrypoint(void *p) { Thread *t=p; cache_reader=t->cached; t->fn(t->ctx); return NULL; }
 static Result threadCreate(Thread *t, void (*fn)(void *), void *ctx, void *s, int n, int prio, int core) {
@@ -63,7 +66,7 @@ typedef struct {
 } Browser;
 static pthread_t ui;
 static atomic_int started, reads, disk_reads, writes;
-static atomic_bool release, release_cache;
+static atomic_bool release, release_cache, repaired;
 static atomic_int blocked_cache, fast_count;
 static unsigned fast_order[128];
 static unsigned block_key;
@@ -78,7 +81,7 @@ static void put_pixels(Cover *out, unsigned char byte) {
     out->pixels=malloc(4); assert(out->pixels); memset(out->pixels,byte,4); out->width=out->height=1;
 }
 bool __wrap_iz_library_cover_exists(const char *dir, uint64_t key) {
-    assert_worker(); (void)dir; return key!=4;
+    assert_worker(); (void)dir; return key!=4 && key!=5;
 }
 bool __wrap_iz_library_cover_read(const char *dir,uint64_t key,Cover *out) {
     assert_worker(); (void)dir; ++disk_reads;
@@ -103,7 +106,7 @@ static bool read_game_cover(const char *keys,const Entry *e,const char *path,Cov
     assert_worker(); assert(!strcmp(keys,"keys") && strstr(path,e->name));
     archive_reader=true; ++reads; ++started;
     while (!atomic_load(&release)) pause_ms(1);
-    if (e->art_key==5) return false;
+    if (e->art_key==5 && !atomic_load(&repaired)) return false;
     put_pixels(out,(unsigned char)e->art_key); return true;
 }
 static const char *view_path(const Browser *b) { return b->view==VIEW_LIBRARY?"sdmc:/":"sdmc:/files"; }
@@ -153,6 +156,34 @@ static void legacy(void) {
     int previous_writes=writes;
     b.view=VIEW_LIBRARY; queue_cover(&b,&list[3],true);
     ready(&b.cover_worker); assert(!take_cover(&b) && writes==previous_writes+1);
+    // A previous visible miss must suppress both off-screen and on-screen rereads.
+    prior=reads;
+    queue_cover(&b,&list[4],true); ready(&b.cover_worker); take_cover(&b);
+    queue_cover(&b,&list[4],false); ready(&b.cover_worker); take_cover(&b);
+    assert(reads==prior);
+    // Expiration and explicit refresh each permit a fresh attempt. A failed
+    // speculative attempt must also allow the first visible read.
+    atomic_store(&clock_ns,UINT64_C(10000000001));
+    queue_cover(&b,&list[4],true); ready(&b.cover_worker); take_cover(&b);
+    assert(reads==prior+1);
+    queue_cover(&b,&list[4],true); ready(&b.cover_worker); take_cover(&b);
+    assert(reads==prior+1);
+    queue_cover(&b,&list[4],false); ready(&b.cover_worker); take_cover(&b);
+    assert(reads==prior+2);
+    Entry replaced=list[4];
+    replaced.art_key=91;
+    queue_cover(&b,&replaced,false); ready(&b.cover_worker);
+    assert(take_cover(&b) && find_cover(&b,&replaced)->image.pixels[0]==91 && reads==prior+3);
+    ++b.cover_worker.epoch;
+    queue_cover(&b,&list[4],false); ready(&b.cover_worker); take_cover(&b);
+    assert(reads==prior+4);
+    atomic_store(&clock_ns,UINT64_C(20000000002));
+    atomic_store(&repaired,true);
+    b.selected=4;
+    assert(!find_cover(&b,&list[4]));
+    load_next_cover(&b,false); ready(&b.cover_worker);
+    assert(take_cover(&b) && find_cover(&b,&list[4])->image.pixels[0]==5 && reads==prior+5);
+    atomic_store(&repaired,false);
     b.selected=16; load_next_cover(&b,false); ready(&b.cover_worker);
     clear_covers(&b); assert(!take_cover(&b) && !find_cover(&b,&list[16]));
     stop_cover_worker(&b.cover_worker); clear_covers(&b); assert(creates==1 && closes==1);
@@ -201,6 +232,48 @@ static void reset_fixture(unsigned pause_key) {
     atomic_store(&release,false); atomic_store(&release_cache,false);
     block_key=pause_key;
     atomic_store(&fast_count,0); atomic_store(&blocked_cache,0);
+}
+
+// Race an already-running failed source read with a valid file supplied to
+// the cache reader. Exercise both orders without blocking the UI or relying
+// on thread timing.
+static void race_available_cover(const char *path, bool source_first) {
+    Entry list[24]={0}; Browser b=catalog(list,path);
+    b.count=1; list[0].art_key=5;
+    iz_library_cover_forget(path,5);
+    reset_fixture(5);
+    const int prior=started;
+    queue_cover(&b,&list[0],false);
+    wait_for(&started,prior+1);
+    seed(path,5);
+    assert(!update_cached_covers(&b,0,1));
+    wait_for(&blocked_cache,1);
+    if (source_first) {
+        atomic_store(&release,true); ready(&b.cover_worker);
+        assert(!take_cover(&b));
+        const CoverSlot *s=find_cover(&b,&list[0]);
+        assert(s && !s->image.pixels);
+    }
+    atomic_store(&release_cache,true); batch_ready(&b.cached_covers);
+    assert(update_cached_covers(&b,0,1));
+    const CoverSlot *s=find_cover(&b,&list[0]);
+    assert(s && s->image.pixels && s->image.pixels[0]==5);
+    if (!source_first) {
+        atomic_store(&release,true); ready(&b.cover_worker);
+        assert(!take_cover(&b));
+    }
+    size_t seen=0;
+    for (size_t i=0;i<16;++i)
+        if (b.covers[i].used && b.covers[i].key==5) ++seen;
+    assert(seen==1 && find_cover(&b,&list[0])==s && s->image.pixels[0]==5);
+    // Even an older empty duplicate in a lower slot cannot mask valid pixels.
+    assert(s==&b.covers[0]);
+    b.covers[1]=b.covers[0];
+    b.covers[0].image=(Cover){0};
+    b.covers[0].retry_at=cover_retry_deadline();
+    assert(find_cover(&b,&list[0])==&b.covers[1]);
+    close_browser(&b);
+    iz_library_cover_forget(path,5);
 }
 
 static void cold_archive(const char *path) {
@@ -341,6 +414,7 @@ static void benchmark(const char *path) {
 
 int main(int argc, char **argv) {
     assert(argc>=2); legacy(); fail_create=0; real_disk=true;
+    race_available_cover(argv[1],true); race_available_cover(argv[1],false);
     cold_archive(argv[1]); hot_page(argv[1]); move_and_invalidate(argv[1]); fallback(argv[1]);
     if (argc>2) benchmark(argv[1]);
 

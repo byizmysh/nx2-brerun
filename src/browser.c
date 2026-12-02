@@ -98,8 +98,11 @@ typedef struct {
     Thread thread;
     UEvent wake;
     atomic_bool ready, stopping;
-    bool started, unavailable, busy, warm, library;
+    bool started, unavailable, busy, warm, library, disk_ready;
     uint64_t epoch, requested_epoch;
+    // Only the source reader accesses this bounded retry history.
+    struct { uint64_t key, epoch, until; bool visible; } misses[64];
+    size_t next_miss;
     Entry entry;
     char source[512], keys[512], cache[512];
     Cover image;
@@ -174,7 +177,7 @@ typedef struct {
 typedef struct {
     char name[512];
     uint64_t key;
-    uint64_t revision;
+    uint64_t revision, retry_at;
     Cover image;
     bool used;
 } CoverSlot;
@@ -537,10 +540,17 @@ static void bytes_label(char *buffer, size_t length, uint64_t bytes) {
 }
 
 static const CoverSlot *find_cover(const Browser *b, const Entry *entry) {
-    for (size_t i = 0; i < sizeof(b->covers) / sizeof(*b->covers); ++i)
-        if (b->covers[i].used && b->covers[i].key == entry->art_key && !strcmp(b->covers[i].name, entry->name))
-            return &b->covers[i];
-    return NULL;
+    const CoverSlot *missing = NULL;
+    for (size_t i = 0; i < sizeof b->covers / sizeof *b->covers; ++i) {
+        const CoverSlot *slot = &b->covers[i];
+        if (!slot->used || slot->key != entry->art_key || strcmp(slot->name, entry->name)) continue;
+        if (slot->image.pixels) return slot;
+#ifndef IZ_PREVIEW
+        if (slot->retry_at && armTicksToNs(armGetSystemTick()) >= slot->retry_at) continue;
+#endif
+        missing = slot;
+    }
+    return missing;
 }
 
 static void clear_covers(Browser *b) {

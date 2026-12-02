@@ -85,7 +85,8 @@ size_t iz_library_filter_switch1(IzLibraryEntry *entries, size_t count) {
 
 bool iz_library_cache_open(const char *self, char path[512]) {
     path[0] = 0;
-    if (!self || strncmp(self, "sdmc:/", 6)) return false;
+    // Some menus omit argv[0] or supply only a filename.
+    if (self && strncmp(self, "sdmc:/", 6)) self = NULL;
     if (!iz_app_data_prepare(self) || !iz_app_data_path(self, ".library-cache", path, 512)) return false;
     struct stat st;
     if (!mkdir(path, 0777) ||
