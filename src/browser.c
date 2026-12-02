@@ -3883,7 +3883,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = false;
         } else if (go) {
             const bool awaiting_art = b.cover_worker.busy && !b.cover_worker.warm;
-            svcSleepThread(in_grid && (!library_idle || awaiting_art) ? 4000000 : 16000000);
+            // Poll an idle library twice as often so a fresh tap is seen sooner.
+            const int idle_wait_ns = in_grid ? 8000000 : 16000000;
+            svcSleepThread(in_grid && (!library_idle || awaiting_art) ? 4000000 : idle_wait_ns);
         }
         first_frame = false;
         if (initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {

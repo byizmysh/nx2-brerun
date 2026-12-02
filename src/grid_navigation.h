@@ -3,15 +3,17 @@
 // Emit a single canonical D-pad direction so the two sticks and digital pad
 // share the same initial step, repeat cadence and release behaviour.
 typedef struct { u64 direction, next; bool blocked; } GridRepeat;
+enum { GRID_STICK_ENGAGE = 13200, GRID_STICK_RELEASE = 10000,
+       GRID_REPEAT_DELAY_NS = 210000000, GRID_REPEAT_INTERVAL_NS = 85000000 };
 
 static u64 stick_direction(HidAnalogStickState stick, u64 previous) {
     const int ax = abs(stick.x), ay = abs(stick.y);
     const u64 horizontal = stick.x < 0 ? HidNpadButton_Left : HidNpadButton_Right;
     const u64 vertical = stick.y < 0 ? HidNpadButton_Down : HidNpadButton_Up;
     // Avoid a flicker between directions on diagonals and at the dead-zone edge.
-    if (previous == horizontal && ax >= 10000 && ax + 3000 >= ay) return horizontal;
-    if (previous == vertical && ay >= 10000 && ay + 3000 >= ax) return vertical;
-    if (ax < 15000 && ay < 15000) return 0;
+    if (previous == horizontal && ax >= GRID_STICK_RELEASE && ax + 3000 >= ay) return horizontal;
+    if (previous == vertical && ay >= GRID_STICK_RELEASE && ay + 3000 >= ax) return vertical;
+    if (ax < GRID_STICK_ENGAGE && ay < GRID_STICK_ENGAGE) return 0;
     return ax > ay ? horizontal : vertical;
 }
 
@@ -45,10 +47,10 @@ static u64 repeat_grid(GridRepeat *repeat, bool enabled, u64 held, u64 pressed,
     if (repeat->blocked) return pressed & ~arrows;
     if (direction != repeat->direction) {
         repeat->direction = direction;
-        repeat->next = now + 250000000;
+        repeat->next = now + GRID_REPEAT_DELAY_NS;
         return direction;
     }
     if (now < repeat->next) return 0;
-    repeat->next = now + 100000000;
+    repeat->next = now + GRID_REPEAT_INTERVAL_NS;
     return direction;
 }
