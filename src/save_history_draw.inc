@@ -46,7 +46,7 @@ static void draw_save_history(const Browser *b) {
             snprintf(label, sizeof label, "%s%s", g->name[0] ? (!strncmp(g->name, "manual-", 7) ? "Manual snapshot  " : "Snapshot  ") : "Current files",
                      g->name[0] ? date : "");
             if (g->label[0]) snprintf(label, sizeof label, "%s", g->label);
-            snprintf(line, sizeof line, "%s%s%s%s", g->label[0] && g->name[0] ? date : "",
+            snprintf(line, sizeof line, "%s%s%s%s%s", g->pinned ? "Pinned / " : "", g->label[0] && g->name[0] ? date : "",
                      g->label[0] && g->name[0] ? " / " : "", g->source ? "Earlier folder / " : "",
                      g->name[0] ? g->name : b->history.slots[g->source]);
         }

@@ -12,6 +12,7 @@ typedef struct {
     unsigned source;
     time_t created;
     char label[64];
+    bool pinned;
 } IzSaveGeneration;
 typedef struct {
     char slots[2 * IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
@@ -32,6 +33,8 @@ bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
                            char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count);
 bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *out);
 bool iz_save_history_path(const IzSaveHistory *history, size_t index, char out[IZ_HISTORY_PATH]);
+bool iz_save_history_set_pin(const char *path, bool pinned);
+bool iz_save_history_is_pinned(const char *path);
 bool iz_save_history_label(const char *path, const char *label);
 void iz_save_history_read_label(const char *path, char out[64]);
 bool iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]);

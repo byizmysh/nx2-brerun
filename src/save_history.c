@@ -3,6 +3,8 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +34,43 @@ static bool is_generation(const char *name) {
     return true;
 }
 
+static bool pin_path(const char *path, char marker[IZ_HISTORY_PATH]) {
+    const char *leaf = strrchr(path, '/');
+    if (!leaf || !is_generation(leaf + 1) || (size_t)(leaf - path) < sizeof ".backups" - 1 ||
+        strncmp(leaf - (sizeof ".backups" - 1), ".backups", sizeof ".backups" - 1)) return false;
+    int n = snprintf(marker, IZ_HISTORY_PATH, "%s.pin", path);
+    return n > 0 && n < IZ_HISTORY_PATH;
+}
+
+bool iz_save_history_is_pinned(const char *path) {
+    char marker[IZ_HISTORY_PATH];
+    struct stat st;
+    return !pin_path(path, marker) || !lstat(marker, &st) || errno != ENOENT;
+}
+
+bool iz_save_history_set_pin(const char *path, bool pinned) {
+    const char signature[] = "BreRun snapshot pin v1\n";
+    char marker[IZ_HISTORY_PATH];
+    struct stat st;
+    if (!pin_path(path, marker) || lstat(path, &st) || !S_ISDIR(st.st_mode)) return false;
+    if (pinned) {
+        int fd = open(marker, O_CREAT | O_EXCL | O_WRONLY, 0666);
+        if (fd < 0) return false;
+        bool ok = write(fd, signature, sizeof signature-1) == (ssize_t)sizeof signature-1 && !fsync(fd);
+        if (close(fd)) ok = false;
+        if (!ok) unlink(marker);
+        return ok;
+    }
+    if (lstat(marker, &st) || !S_ISREG(st.st_mode) || st.st_size != (off_t)sizeof signature-1) return false;
+    FILE *f = fopen(marker, "rb");
+    if (!f) return false;
+    char actual[sizeof signature];
+    bool ok = fread(actual, 1, sizeof actual, f) == sizeof signature - 1 && !ferror(f) &&
+              !memcmp(actual, signature, sizeof signature - 1);
+    if (fclose(f)) ok = false;
+    return ok && !unlink(marker);
+}
+
 static bool is_uid(const char *name) {
     return strlen(name) == 32 && strspn(name, "0123456789abcdefABCDEF") == 32;
 }
@@ -55,6 +94,7 @@ static bool add_generation(IzSaveHistory *h, const char *name, const char *path,
     *item = (IzSaveGeneration){.source = (unsigned)h->sources - 1, .created = created};
     strcpy(item->name, name);
     iz_save_history_read_label(path, item->label);
+    item->pinned = name[0] && iz_save_history_is_pinned(path);
     return true;
 }
 

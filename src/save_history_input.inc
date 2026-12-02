@@ -41,6 +41,17 @@ static void history_run_job(Browser *b, const char *self) {
         strcpy(b->history_message, "The selected save is unavailable.");
         return;
     }
+    if (job == HISTORY_PIN || job == HISTORY_UNPIN) {
+        const bool pin = job == HISTORY_PIN;
+        if (!iz_save_history_set_pin(path, pin)) {
+            strcpy(b->history_message, "Could not change snapshot protection.");
+            return;
+        }
+        b->history.items[b->history_cursor].pinned = pin;
+        b->history_menu = false;
+        strcpy(b->history_message, pin ? "Snapshot pinned." : "Snapshot unpinned.");
+        return;
+    }
     if (job == HISTORY_RENAME) {
         char label[64] = {0};
         const IzSaveGeneration *item = &b->history.items[b->history_cursor];
