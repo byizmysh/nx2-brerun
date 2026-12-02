@@ -6,8 +6,8 @@ from layered_stage_errors import ROOT, RUN, CORE, HARNESS, function, section
 
 
 def compile_stock_harness(tmp, cc):
-    # Keep real journal, movement and owned image operations. Stub console-only
-    # services and assert the save swap / optional edits are never entered.
+    # Keep real journal, movement and owned image operations. Simulate the
+    # console save service so the guest export and donor restore are distinguishable.
     src = HARNESS[:HARNESS.index('static int flow_put_back(')]
     src += r'''
 #include "layered/launch_observation.h"
@@ -21,7 +21,18 @@ def compile_stock_harness(tmp, cc):
 #define card_saves_for(...) (getenv("DIRECT") != NULL)
 static char recovery_save_warning[300];
 #define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
-#define swap_out_dir_mode(...) (abort(),-1)
+static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, bool capture, bool has_roster) {
+    if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !has_roster) abort();
+    if (capture) {
+        char exported[512];
+        if (snprintf(exported, sizeof exported, "%s/guest-export", slot) >= (int)sizeof exported) abort();
+        FILE *file = fopen(exported, "wb");
+        if (!file || fputs("guest save from donor", file) < 0 || fclose(file)) abort();
+    }
+    const char *cut = getenv("CUT");
+    if (cut && !strcmp(cut, "save-restore")) _Exit(87);
+    return 0;
+}
 #define iz_layered_restore_game_sdk(...) (abort(),false)
 #define iz_native_resource_restore(...) (abort(),false)
 #define iz_patch_prepare_selection(...) (abort(),false)
@@ -98,6 +109,11 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
     }
     FlowState state;
     int result=move_in(0x1000,0x1000,&state);
+    if (!result && getenv("SAVE_EXCHANGE")) {
+        state.donor = 0x1000;
+        state.saves = state.save_roster = 1;
+        result = state_write(&state);
+    }
     if (result<0) fprintf(stderr,"%s\n",why);
     return result<0;
 }
@@ -167,4 +183,30 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         assert (card/donor/'romfs.bin').read_bytes()==base
         run('restore')
         assert (card/home/'romfs.bin').read_bytes()==base and (card/cache).exists()
+        exchange={'OLD':'1','SAVE_EXCHANGE':'1'}
+        live=card/data/save/'user/save'
+        exported=card/data/save/'guest-export'
+        pending=state.with_suffix('.tmp')
+        run('stage',**exchange)
+        run('restore',ROLLBACK='1',**exchange)
+        assert not exported.exists(), 'Rollback exported a guest save although launch was cancelled'
+        run('stage',**exchange)
+        before=state.read_bytes()
+        assert b'\nsaves\t1\n' in before
+        pending.mkdir()
+        run('restore',1,ROLLBACK='1',**exchange)
+        assert state.read_bytes()==before and not exported.exists()
+        assert (card/donor/'exefs/main').read_bytes()==b'guest code'
+        pending.rmdir()
+        run('restore',87,ROLLBACK='1',CUT='save-restore',**exchange)
+        assert b'\nsaves\t2\n' in state.read_bytes() and not exported.exists()
+        # A fresh launcher process must still use donor-only rollback.
+        run('restore',**exchange)
+        assert not state.exists() and not exported.exists() and live.read_bytes()==b'progress'
+        assert (card/donor/'romfs/donor.txt').read_bytes()==b'donor resource'
+        run('stage',**exchange)
+        run('restore',**exchange)
+        assert not state.exists() and exported.read_bytes()==b'guest save from donor'
+        assert live.read_bytes()==b'progress'
     print('Standard whole-image move, real journal recovery, space, split output and refusals passed for both SD layouts.')
+    print('Save exchange rollback preserved the slot after a failed journal update and a process cut, and a normal return still exported.')

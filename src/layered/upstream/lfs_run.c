@@ -618,6 +618,16 @@ static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
     const char *step = "Checking the original donor folder and the staged game files.";
     recovery_save_warning[0] = 0;
     flow_record_recovery(&s, rollback ? IZ_RECOVERY_ROLLING_BACK : IZ_RECOVERY_RESTORING, NULL);
+    if (rollback && s.saves == 1) {
+        // No game was launched. Persist donor-only rollback before touching saves
+        // so a later recovery cannot export a partially restored donor profile.
+        s.saves = 2;
+        if (state_write(&s)) {
+            say("Could not record donor-only rollback; files and saves were left in place.\n");
+            flow_record_recovery(&s, IZ_RECOVERY_ROLLBACK_INCOMPLETE, "Recording donor-only rollback before restoring saves.");
+            return -1;
+        }
+    }
     const int result = flow_restore_files(&s, &step);
     IzRecoveryPhase phase;
     if (result < 0) phase = rollback ? IZ_RECOVERY_ROLLBACK_INCOMPLETE : IZ_RECOVERY_INCOMPLETE;
