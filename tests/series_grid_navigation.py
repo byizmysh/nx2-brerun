@@ -17,7 +17,7 @@ enum { HidNpadButton_Left=1, HidNpadButton_Right=2, HidNpadButton_Up=4, HidNpadB
        HidNpadButton_AnyUp=4|64|1024, HidNpadButton_AnyDown=8|128|2048, action=1<<18 };
 #include "grid_navigation.h"
 #define GAME_COLUMNS 4
-typedef struct { size_t count, selected, library_column; } Browser;
+typedef struct { size_t count, selected, library_column; struct { char path[512]; } launch_focus; } Browser;
 static size_t game_rows(size_t count) {return (count+GAME_COLUMNS-1)/GAME_COLUMNS;}
 static void select_entry(Browser *b,size_t i) {b->selected=i;}
 #include "move.inc"

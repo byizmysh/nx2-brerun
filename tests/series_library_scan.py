@@ -40,6 +40,7 @@ typedef struct {pthread_mutex_t guard;pthread_cond_t wait;bool set;} UEvent;
 #define IZ_SCAN_LOG "scan.txt"
 #define IZ_NUP_VERSION "fixture"
 enum {FsDirOpenMode_ReadDirs=1,FsDirOpenMode_ReadFiles=2,VIEW_LIBRARY,VIEW_FILES,VIEW_SAVES,GAME_COLUMNS=4,FILE_PAGE=10};
+enum { GRID_Y=222, GRID_BOTTOM=938, TILE_HEIGHT=480, TILE_Y_GAP=18, TILE_STRIDE=TILE_HEIGHT+TILE_Y_GAP };
 static const char sd_root[]="sdmc:/";
 static pthread_t controller;
 static atomic_bool slow, entered, clear, deny_start, fail_dir, fail_alloc;
@@ -76,13 +77,14 @@ static void waitSingle(UEvent *e,uint64_t t){
 typedef struct {uint64_t title;char path[512];const char *stage,*reason;} IzLaunchError;
 typedef struct {
     Entry *items;size_t count,capacity,selected,first,library_column,cover_warm,scan_count;
-    bool library_cache_filtered,scanning,restore_game,card_ready;
+    bool library_cache_filtered,library_scan_complete,scanning,restore_game,card_ready;
+    IzLibraryFocus launch_focus;
     struct {uint64_t epoch;} cover_worker;
     struct {bool wanted;unsigned recent_count,next_recent,generation;} card;
     struct {bool used;struct {void *pixels;} image;} covers[2];
     IzLaunchError launch_error;
     int view,save_return_view,dialog;const char *self;uint64_t cache_generation;
-    bool show_all,switch_saves_active;size_t library_first;double scroll,scroll_to;
+    bool show_all,switch_saves_active;size_t library_first;double scroll,scroll_from,scroll_to;
     char path[512],save_root[512];
     char notice[256],return_game[512],cache_dir[512],switch_keys[512],save_path[512];
 } Browser;
@@ -357,7 +359,9 @@ int main(void){
 settings=(root/"src/settings.c").read_text()
 save_path=settings[settings.index("static bool save_component("):settings.index("enum { CONFIG_LINE")]
 save_rows=select("static void scan_entry(","    if (!join_path(path, scan->path, row->name))").replace("static void scan_entry(","static void scan_save_entry(")+"(void)library;}\n"
-code=(adapter+save_path+select("typedef struct PendingFolder","static void load_library_cache(")
+code=(adapter+save_path+select("static size_t game_rows(", "static const char *view_path(")
+      +select("static size_t grid_max(", "static void draw_game_grid(")
+      +select("typedef struct PendingFolder","static void load_library_cache(")
       +select("static void merge_layered_cards(","static bool scan_switch1_archive(")
       +save_rows+entries+faults+select("static bool scan_step_io(","static void move(Browser")
       +select("static void switch_view(","static bool add_switch_save_folder(")

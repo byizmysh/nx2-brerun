@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/" IZ_INSTALL_FOLDER,
     "nx2-flow/games", IZ_INSTALL_FOLDER "/games", "nx2", "switch/" IZ_INSTALL_FOLDER, "switch/nx2-relink", NULL};
@@ -201,6 +202,94 @@ static bool publish(FILE *file, bool ready, const char *temporary, const char *t
     }
     remove(temporary);
     return false;
+}
+
+typedef struct {
+    char magic[8];
+    uint64_t revision;
+    IzLibraryFocus focus;
+    uint32_t checksum;
+} FocusRecord;
+
+static uint32_t focus_checksum(const FocusRecord *record) {
+    const unsigned char *bytes = (const unsigned char *)record;
+    uint32_t sum = UINT32_C(2166136261);
+    for (size_t i = 0; i < offsetof(FocusRecord, checksum); ++i)
+        sum = (sum ^ bytes[i]) * UINT32_C(16777619);
+    return sum;
+}
+
+static bool read_focus_slot(const char *dir, unsigned slot, FocusRecord *out) {
+    char path[544];
+    snprintf(path, sizeof path, "%s/focus.%u", dir, slot);
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    const bool ok = fread(out, sizeof *out, 1, file) == 1 && fgetc(file) == EOF && !ferror(file) &&
+        !memcmp(out->magic, "BREFC001", 8) && out->revision && (out->revision & 1) == slot &&
+        out->checksum == focus_checksum(out) && memchr(out->focus.path, 0, sizeof out->focus.path) &&
+        (out->focus.path[0] ? iz_library_game_path(out->focus.path) : out->focus.offset == 0);
+    fclose(file);
+    return ok;
+}
+
+static bool latest_focus(const char *dir, FocusRecord *latest) {
+    if (!dir || !*dir || strlen(dir) >= 512) return false;
+    FocusRecord candidate;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (read_focus_slot(dir, i, &candidate) && candidate.revision > latest->revision)
+            *latest = candidate;
+    }
+    return latest->revision != 0;
+}
+
+bool iz_library_focus_read(const char *dir, IzLibraryFocus *out) {
+    FocusRecord record = {0};
+    if (!latest_focus(dir, &record) || !record.focus.path[0]) return false;
+    *out = record.focus;
+    return true;
+}
+
+static bool publish_focus(const char *dir, uint64_t revision, const IzLibraryFocus *focus) {
+    FocusRecord record = {.revision = revision};
+    memcpy(record.magic, "BREFC001", sizeof record.magic);
+    strcpy(record.focus.path, focus->path);
+    record.focus.offset = focus->offset;
+    record.checksum = focus_checksum(&record);
+    char path[544], temporary[544];
+    snprintf(path, sizeof path, "%s/focus.%u", dir, (unsigned)(record.revision & 1));
+    snprintf(temporary, sizeof temporary, "%s/focus.tmp", dir);
+    FILE *file = fopen(temporary, "wb");
+    if (!file) return false;
+    const bool ready = fwrite(&record, sizeof record, 1, file) == 1 && !fflush(file) && !fsync(fileno(file));
+    return publish(file, ready, temporary, path, NULL, NULL);
+}
+
+uint64_t iz_library_focus_write(const char *dir, const IzLibraryFocus *focus) {
+    if (!dir || !*dir || strlen(dir) >= 512 || !memchr(focus->path, 0, sizeof focus->path) ||
+        !iz_library_game_path(focus->path)) return 0;
+    FocusRecord old = {0};
+    if (latest_focus(dir, &old) && (old.revision == UINT64_MAX ||
+        (old.focus.offset == focus->offset && !strcmp(old.focus.path, focus->path)))) return 0;
+    const uint64_t revision = old.revision + 1;
+    return publish_focus(dir, revision, focus) ? revision : 0;
+}
+
+void iz_library_focus_cancel(const char *dir, uint64_t revision, const IzLibraryFocus *expected) {
+    FocusRecord record = {0};
+    if (!revision || !latest_focus(dir, &record) || record.revision != revision ||
+        record.focus.offset != expected->offset || strcmp(record.focus.path, expected->path)) return;
+    const unsigned slot = (unsigned)(revision & 1);
+    FocusRecord previous = {0};
+    IzLibraryFocus empty = {0};
+    const bool found = read_focus_slot(dir, slot ^ 1, &previous);
+    /* Retire this attempt in its own slot. A late cancellation must not match
+       the next request, even when it opens exactly the same card. */
+    if (revision <= UINT64_MAX - 2 && publish_focus(dir, revision + 2, found ? &previous.focus : &empty)) return;
+    if (read_focus_slot(dir, slot, &record) && record.revision == revision) {
+        char path[544];
+        snprintf(path, sizeof path, "%s/focus.%u", dir, slot);
+        remove(path);
+    }
 }
 
 bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entries, size_t count, uint64_t *generation,

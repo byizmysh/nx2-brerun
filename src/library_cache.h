@@ -14,6 +14,11 @@ typedef struct {
     bool switch2_edition;
 } IzLibraryEntry;
 
+typedef struct {
+    char path[512];
+    uint32_t offset;   /* Vertical position of the selected card within the grid. */
+} IzLibraryFocus;
+
 extern const char *const iz_library_roots[];
 
 bool iz_library_game_path(const char *relative_path);
@@ -22,6 +27,10 @@ bool iz_library_update_file(const char *path);
 bool iz_library_switch1_import_dir(const char *relative_path);
 size_t iz_library_filter_switch1(IzLibraryEntry *, size_t count);
 bool iz_library_cache_open(const char *self, char path[512]);
+bool iz_library_focus_read(const char *dir, IzLibraryFocus *out);
+/* A nonzero revision identifies a change made by this launch attempt. */
+uint64_t iz_library_focus_write(const char *dir, const IzLibraryFocus *focus);
+void iz_library_focus_cancel(const char *dir, uint64_t revision, const IzLibraryFocus *expected);
 bool iz_library_cache_read(const char *, IzLibraryEntry **, size_t *, uint64_t *);
 bool iz_library_cache_write(const char *, const IzLibraryEntry *, size_t, uint64_t *);
 /* The callback runs after the temporary index is closed and before publication. */

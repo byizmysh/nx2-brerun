@@ -153,6 +153,8 @@ static void stop_library_scan(Browser *b, LibraryScanWork *w) {
 }
 
 static void apply_library_scan(Browser *b, Browser *result) {
+    const size_t old_row = b->selected / GAME_COLUMNS;
+    const uint32_t offset = b->view == VIEW_LIBRARY ? library_focus_offset(b) : 0;
     char selected[sizeof b->return_game] = {0};
     if (b->view == VIEW_LIBRARY && b->restore_game)
         strcpy(selected, b->return_game);
@@ -172,6 +174,10 @@ static void apply_library_scan(Browser *b, Browser *result) {
     select_entry(b, next);
     if (b->view == VIEW_LIBRARY) {
         b->library_column = next % GAME_COLUMNS;
+        if (!apply_launch_focus(b)) {
+            if (result->library_scan_complete) b->launch_focus.path[0] = 0;
+            if (entry && next / GAME_COLUMNS != old_row) position_library_card(b, next, offset);
+        }
         b->cover_warm = 0;
         b->restore_game = false;
         b->library_cache_filtered = result->library_cache_filtered;

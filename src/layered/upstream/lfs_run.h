@@ -45,8 +45,13 @@ static inline LfsSupport iz_path_observe(IzPathHost *grant) {
 }
 void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)(void *, const char *));
 
+typedef enum { LFS_HANDOFF_READY, LFS_HANDOFF_DECLINED } LfsHandoffEvent;
+typedef void (*LfsHandoffObserver)(void *context, LfsHandoffEvent event);
+
 /// A game to start.
 typedef struct {
+    LfsHandoffObserver handoff;
+    void *handoff_context;
     const char* home;       // the game's own folder: exefs/ (or exefs.nsp) and romfs.bin (or romfs/), as the C library takes it
     int standard_whole;     // active host reports a known standard whole-image protocol
     int confirmed_paths;    // enable external RomFS paths only for an explicitly confirmed host

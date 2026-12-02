@@ -670,7 +670,7 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
     iz_layered_stop();
 }
 
-int iz_layered_start(IzLayeredSession *l, const char *app) {
+int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver handoff, void *context) {
     const bool requested_paths = l->paths_grant.pid != 0;
     if (requested_paths && !iz_path_observe(&l->paths_grant).confirmed_paths) {
         l->support.confirmed_paths = false;
@@ -699,6 +699,8 @@ int iz_layered_start(IzLayeredSession *l, const char *app) {
         snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
         return -1;
     }
+    game.handoff = handoff;
+    game.handoff_context = context;
     game.recovery_nonce = randomGet64();
     if (l->nsz)
         game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));

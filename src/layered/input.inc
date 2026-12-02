@@ -8,6 +8,7 @@ static bool queue_direct(Browser *b, const char *self, const char *path, uint64_
     *error = (IzLaunchError){.title = title};
     snprintf(error->path, sizeof(error->path), "%s", path);
     if (iz_queue_game(self, path, title, error)) {
+        remember_launch_focus(b, path);
         b->exit_requested = true;
         return true;
     }
@@ -213,6 +214,15 @@ static bool stop_image_work(void *context) {
     return atomic_load_explicit(&work->stop_preparing,memory_order_relaxed);
 }
 
+static void layered_library_handoff(void *context, LfsHandoffEvent event) {
+    Browser *b = context;
+    LayeredWork *work = &b->layered_work;
+    if (event == LFS_HANDOFF_READY)
+        work->focus_revision = iz_library_focus_write(b->cache_dir, &work->launch_focus);
+    else
+        iz_library_focus_cancel(b->cache_dir, work->focus_revision, &work->launch_focus);
+}
+
 static void run_layered_work(void *argument) {
     Browser *b = argument;
     LayeredWork *work = &b->layered_work;
@@ -316,7 +326,7 @@ static void run_layered_work(void *argument) {
             iz_layered_log_step(l, work->self, "Resize donor save", l->message);
             break;
         case LAYERED_LAUNCH:
-            work->result = iz_layered_start(l, work->self);
+            work->result = iz_layered_start(l, work->self, layered_library_handoff, b);
             iz_layered_log_step(l, work->self, "Launch", work->result == 0 ? "Horizon accepted the request" : l->message);
             break;
         case LAYERED_SAVE_SWITCH_SETTINGS:
@@ -330,6 +340,10 @@ static void run_layered_work(void *argument) {
 
 static void start_layered_work(Browser *b, const char *self, LayeredAction action) {
     LayeredWork *work = &b->layered_work;
+    if (action == LAYERED_LAUNCH) {
+        work->launch_focus = capture_launch_focus(b, b->layered.path);
+        work->focus_revision = 0;
+    }
     work->self = self;
     work->action = action;
     work->compact_progress = layered_donor_progress(action) && !b->original_global_settings.progress_screens;

@@ -2072,6 +2072,8 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (!iz_write_launch_observation(g, preview, run, &before, NULL,
                                      card_out ? "Prepared for a manual HOME launch." : "Prepared to request launch.", mod_request, true))
         say("The per-game launch report could not be saved.\n");
+    /* A successful restart can close this process before it regains control. */
+    if (g->handoff) g->handoff(g->handoff_context, LFS_HANDOFF_READY);
     if (card_out) {
         snprintf(msg, size, "%s is set up in place of %s, which isn't here now. In this order:\n1. Close this title: HOME, then X. Don't take "
                  "any game card out before it is closed.\n2. Insert the game card of %s (or download it).\n3. Start %s from HOME: it "
@@ -2088,6 +2090,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         rc = appletRequestLaunchApplication(donor, NULL);
         say("asked the system to start %016llx: %x\n", (unsigned long long)donor, rc);
     }
+    if (R_FAILED(rc) && g->handoff) g->handoff(g->handoff_context, LFS_HANDOFF_DECLINED);
     iz_read_launch_observation(&after);
     iz_write_launch_observation(g, preview, run, &before, &after, R_FAILED(rc) ?
                                 "Horizon declined the launch request." : "Horizon accepted the launch request.", mod_request, R_SUCCEEDED(rc));

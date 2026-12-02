@@ -166,6 +166,8 @@ typedef struct {
     char last_line[512], visible_line[512];
     int result;
     bool active, settings_only, back_requested;
+    IzLibraryFocus launch_focus;
+    uint64_t focus_revision;
     Entry entry;
     char path[512];
 } LayeredWork;
@@ -204,7 +206,8 @@ typedef struct {
     double scroll, scroll_from, scroll_to;
     uint64_t scroll_started;
     uint64_t cache_generation;
-    bool library_cache_filtered;
+    bool library_cache_filtered, library_scan_complete;
+    IzLibraryFocus launch_focus;
     char cache_dir[512], switch_keys[512];
     const char *self;
     char switch_update_name[512];
@@ -2208,6 +2211,49 @@ static const Entry *find_game(const Entry *entries, size_t count, const char *pa
     return NULL;
 }
 
+static uint32_t library_focus_offset(const Browser *b) {
+    const double offset = (double)(b->selected / GAME_COLUMNS) * TILE_STRIDE - b->scroll_to;
+    const unsigned limit = GRID_BOTTOM - GRID_Y - TILE_HEIGHT;
+    if (offset <= 0) return 0;
+    return offset >= limit ? limit : (uint32_t)(offset + 0.5);
+}
+
+static void position_library_card(Browser *b, size_t index, uint32_t offset) {
+    select_entry(b, index);
+    b->library_column = index % GAME_COLUMNS;
+    const size_t top = index / GAME_COLUMNS * TILE_STRIDE;
+    const unsigned limit = GRID_BOTTOM - GRID_Y - TILE_HEIGHT;
+    if (offset > limit) offset = limit;
+    const size_t scroll = top > offset ? top - offset : 0;
+    const size_t max = grid_max(b);
+    b->scroll_from = b->scroll = b->scroll_to = (double)(scroll < max ? scroll : max);
+}
+
+static bool apply_launch_focus(Browser *b) {
+    if (b->view != VIEW_LIBRARY || !b->launch_focus.path[0]) return false;
+    const Entry *entry = find_game(b->items, b->count, b->launch_focus.path);
+    if (!entry) return false;
+    position_library_card(b, (size_t)(entry - b->items), b->launch_focus.offset);
+    b->launch_focus.path[0] = 0;
+    return true;
+}
+
+static IzLibraryFocus capture_launch_focus(const Browser *b, const char *path) {
+    IzLibraryFocus focus = {0};
+    if (!path || strncmp(path, sd_root, sizeof sd_root - 1)) return focus;
+    const char *relative = path + sizeof sd_root - 1;
+    if (strlen(relative) >= sizeof focus.path || !iz_library_game_path(relative)) return focus;
+    strcpy(focus.path, relative);
+    if (b->view == VIEW_LIBRARY && b->selected < b->count &&
+        !strcmp(relative, b->items[b->selected].name)) focus.offset = library_focus_offset(b);
+    return focus;
+}
+
+static void remember_launch_focus(Browser *b, const char *path) {
+    const IzLibraryFocus focus = capture_launch_focus(b, path);
+    iz_library_focus_write(b->cache_dir, &focus);
+}
+
 static bool same_game(const Entry *x, const Entry *y) {
     return !strcmp(x->name, y->name) && !strcmp(x->title, y->title) && x->bytes == y->bytes && x->title_id == y->title_id &&
         !strcmp(x->display_version, y->display_version) && x->package_version == y->package_version &&
@@ -2231,6 +2277,7 @@ static void load_library_cache(Browser *b) {
     b->count = visible;
     b->selected = b->first = b->library_column = 0;
     if (!visible) return;
+    if (apply_launch_focus(b)) return;
     if (b->restore_game) {
         const Entry *entry = find_game(b->items, b->count, b->return_game);
         if (entry) {
@@ -2334,7 +2381,10 @@ static void scan_finish(Browser *b, Scan *scan) {
             fclose(file);
         }
     }
-    if (library) b->restore_game = false;
+    if (library) {
+        b->restore_game = false;
+        b->library_scan_complete = !scan->no_memory && !scan->incomplete;
+    }
     scan_stop(scan);
     b->scanning = false;
     if (!b->notice[0]) {
@@ -2601,6 +2651,7 @@ static void move_game(Browser *b, int horizontal, int vertical) {
     if (horizontal) {
         if (horizontal < 0 ? b->selected == 0 : b->selected + 1 == b->count) return;
         const size_t next = horizontal < 0 ? b->selected - 1 : b->selected + 1;
+        b->launch_focus.path[0] = 0;
         b->library_column = next % GAME_COLUMNS;
         select_entry(b, next);
         return;
@@ -2610,6 +2661,7 @@ static void move_game(Browser *b, int horizontal, int vertical) {
     const size_t row = vertical < 0 ? (step > current_row ? 0 : current_row - step) :
         (step > last - current_row ? last : current_row + step);
     if (row != current_row) {
+        b->launch_focus.path[0] = 0;
         const size_t next = row * GAME_COLUMNS + b->library_column;
         select_entry(b, next < b->count ? next : b->count - 1);
     }
@@ -3645,7 +3697,10 @@ static bool start_switch1(Browser *b, const char *self, const char *path) {
     IzLaunchError *error = &b->launch_error;
     *error = (IzLaunchError){0};
     if (path) snprintf(error->path, sizeof(error->path), "%s", path);
-    if (iz_queue_switch1(self, path, error)) return true;
+    if (iz_queue_switch1(self, path, error)) {
+        remember_launch_focus(b, path);
+        return true;
+    }
     iz_log_launch_error(self, error);
     b->dialog = DIALOG_LAUNCH_ERROR;
     return false;
@@ -3916,6 +3971,8 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
 }
 
 static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
+    if (library_game(b) && (keys & (HidNpadButton_A | HidNpadButton_Y | HidNpadButton_Minus)))
+        b->launch_focus.path[0] = 0;
     if (keys & HidNpadButton_B) back(b, scan);
     else if (keys & HidNpadButton_Minus) {
         if (b->view == VIEW_SAVES) {
@@ -4010,7 +4067,10 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     if (width != WIDTH)
         for (int x = 0; x < width; ++x) screen_x[x] = (uint16_t)(x * WIDTH / width);
     iz_find_import_keys(self, b.switch_keys, sizeof b.switch_keys);
-    if (iz_library_cache_open(self, b.cache_dir)) load_library_cache(&b);
+    if (iz_library_cache_open(self, b.cache_dir)) {
+        iz_library_focus_read(b.cache_dir, &b.launch_focus);
+        load_library_cache(&b);
+    }
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
