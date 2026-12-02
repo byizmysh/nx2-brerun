@@ -1,6 +1,7 @@
 #include "boot.h"
 #include "cover.h"
 #include "diagnostic_log.h"
+#include "layered/launch_observation.h"
 #include "library_cache.h"
 #include "nup_parts.h"
 #include "save_backup.h"
@@ -59,12 +60,12 @@ enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_
        GAME_SETTING_RESET };
 enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_SETTING_COUNT };
 enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
-enum { DIAG_IMAGE, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
+enum { DIAG_IMAGE, DIAG_LAST_GAME, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
        DIAG_RESTORE_LOG, DIAG_PREPARE, DIAG_SUPPORT, DIAG_DONORS, DIAG_TIMING, DIAG_SCAN,
        DIAG_COUNT, DIAG_VISIBLE = 7, DIAG_LOG_ROWS = 18 };
 
 static const char *const diagnostic_labels[DIAG_COUNT] = {
-    "Check game files", "Game log", "LayeredFS log", "Loader crash report", "Launch errors for all games",
+    "Check game files", "Last LayeredFS launch", "Game log", "LayeredFS log", "Loader crash report", "Launch errors for all games",
     "kaiHEN LayeredFS status", "LayeredFS restore log", "LayeredFS preparation and launch",
     "Active host and next-start settings", "Donor selection log", "LayeredFS timing log", "Library scan log"
 };
@@ -2935,10 +2936,10 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
         };
         found = iz_app_data_path(self, paths[b->diagnostic], path, sizeof(b->log_path));
     } else {
-        const char *filename = b->diagnostic == DIAG_CRASH ? "/crash.txt" :
+        const char *filename = b->diagnostic == DIAG_LAST_GAME ? "/" IZ_LAST_LAUNCH_LOG : b->diagnostic == DIAG_CRASH ? "/crash.txt" :
             b->diagnostic == DIAG_LAYERED_LOG ? "/layered-log.txt" : "/log.txt";
         const size_t room = sizeof(b->log_path) - strlen(filename);
-        if (b->diagnostic == DIAG_LAYERED_LOG)
+        if (b->diagnostic == DIAG_LAYERED_LOG || b->diagnostic == DIAG_LAST_GAME)
             found = iz_layered_game_data(self, game->title_id, game->switch1, path, room);
         else if (game->switch1) found = iz_switch1_data_location(self, game->title_id, path, room);
         else found = iz_game_data_path(self, game->title_id, path, room);

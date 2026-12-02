@@ -24,6 +24,7 @@
 #include "../../library_cache.h"
 #include "../../save_backup.h"
 #include "../../settings.h"
+#include "../launch_observation.h"
 
 #include <fcntl.h>
 #include <strings.h>
@@ -1914,6 +1915,11 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         flow_put_back();
         goto end;
     }
+    IzLaunchObservation before = {0}, after = {0};
+    iz_read_launch_observation(&before);
+    if (!iz_write_launch_observation(g, preview, run, &before, NULL,
+                                     card_out ? "Prepared for a manual HOME launch." : "Prepared to request launch."))
+        say("The per-game launch report could not be saved.\n");
     if (card_out) {
         snprintf(msg, size, "%s is set up in place of %s, which isn't here now. In this order:\n1. Close this title: HOME, then X. Don't take "
                  "any game card out before it is closed.\n2. Insert the game card of %s (or download it).\n3. Start %s from HOME: it "
@@ -1930,6 +1936,9 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         rc = appletRequestLaunchApplication(donor, NULL);
         say("asked the system to start %016llx: %x\n", (unsigned long long)donor, rc);
     }
+    iz_read_launch_observation(&after);
+    iz_write_launch_observation(g, preview, run, &before, &after, R_FAILED(rc) ?
+                                "Horizon declined the launch request." : "Horizon accepted the launch request.");
     if (R_FAILED(rc)) {
         say("not started: the game stays in the donor's place\n");
         snprintf(msg, size, "%s is set up in place of %s, which couldn't be started from here. Close this title (HOME, then X), then start "
