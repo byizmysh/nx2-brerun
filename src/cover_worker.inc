@@ -1,0 +1,101 @@
+/* One request at a time. The worker owns the copied request and its pixels
+ * until it signals completion. Only the UI owns the displayed cover slots. */
+static void read_cover_worker(void *context) {
+    CoverWorker *work = context;
+    for (;;) {
+        waitSingle(waiterForUEvent(&work->wake), UINT64_MAX);
+        if (atomic_load_explicit(&work->stopping, memory_order_acquire)) return;
+        const Entry *entry = &work->entry;
+        bool cached = work->warm ? iz_library_cover_exists(work->cache, entry->art_key) :
+            work->library && iz_library_cover_read(work->cache, entry->art_key, &work->image);
+        if (!cached && (!work->library || entry->art_key || entry->title_id) &&
+            read_game_cover(work->keys, entry, work->source, &work->image) && work->library)
+            iz_library_cover_write(work->cache, entry->art_key, &work->image);
+        if (work->warm) cover_clear(&work->image);
+        atomic_store_explicit(&work->ready, true, memory_order_release);
+    }
+}
+
+static bool start_cover_worker(CoverWorker *work) {
+    if (work->started || work->unavailable) return work->started;
+    ueventCreate(&work->wake, true);
+    atomic_init(&work->ready, false);
+    atomic_init(&work->stopping, false);
+    Result rc = threadCreate(&work->thread, read_cover_worker, work, NULL, 0x80000, 0x32, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&work->thread);
+        if (R_FAILED(rc)) threadClose(&work->thread);
+    }
+    work->started = R_SUCCEEDED(rc);
+    work->unavailable = !work->started;
+    return work->started;
+}
+
+static void stop_cover_worker(CoverWorker *work) {
+    if (!work->started) return;
+    atomic_store_explicit(&work->stopping, true, memory_order_release);
+    ueventSignal(&work->wake);
+    threadWaitForExit(&work->thread);
+    threadClose(&work->thread);
+    cover_clear(&work->image);
+    work->started = false;
+}
+
+static bool take_cover(Browser *b) {
+    CoverWorker *work = &b->cover_worker;
+    if (!work->busy || !atomic_load_explicit(&work->ready, memory_order_acquire)) return false;
+    bool changed = false;
+    if (!work->warm && work->epoch == work->requested_epoch) {
+        CoverSlot *slot = &b->covers[b->next_cover++ % (sizeof b->covers / sizeof *b->covers)];
+        cover_clear(&slot->image);
+        *slot = (CoverSlot){.used = true, .image = work->image, .key = work->entry.art_key};
+        strcpy(slot->name, work->entry.name);
+        work->image = (Cover){0};
+        changed = slot->image.pixels != NULL;
+    }
+    cover_clear(&work->image);
+    work->busy = false;
+    return changed;
+}
+
+static void queue_cover(Browser *b, const Entry *entry, bool warm) {
+    CoverWorker *work = &b->cover_worker;
+    if (!start_cover_worker(work)) return;
+    work->requested_epoch = work->epoch;
+    work->entry = *entry;
+    work->library = b->view == VIEW_LIBRARY;
+    work->warm = warm;
+    strcpy(work->keys, b->switch_keys);
+    strcpy(work->cache, b->cache_dir);
+    work->busy = true;
+    if (!join_path(work->source, view_path(b), entry->name)) {
+        atomic_store_explicit(&work->ready, true, memory_order_release);
+        return;
+    }
+    atomic_store_explicit(&work->ready, false, memory_order_relaxed);
+    ueventSignal(&work->wake);
+}
+
+static bool load_next_cover(Browser *b) {
+    bool changed = take_cover(b);
+    if (b->cover_worker.busy || b->cover_worker.unavailable || !b->count || b->view == VIEW_SAVES) return changed;
+    const Entry *selected = &b->items[b->selected];
+    if (has_cover_source(selected) && !find_cover(b, selected)) {
+        queue_cover(b, selected, false);
+        return changed;
+    }
+    if (b->view != VIEW_LIBRARY) return changed;
+    const size_t first = (size_t)b->scroll / TILE_STRIDE * GAME_COLUMNS;
+    for (size_t i = first; i < b->count && i < first + (GAME_ROWS + 1) * GAME_COLUMNS; ++i) {
+        const Entry *entry = &b->items[i];
+        if (has_cover_source(entry) && !find_cover(b, entry)) {
+            queue_cover(b, entry, false);
+            return changed;
+        }
+    }
+    if (*b->cache_dir && !b->scanning && b->cover_warm < b->count) {
+        const Entry *entry = &b->items[b->cover_warm++];
+        if (entry->art_key && !find_cover(b, entry)) queue_cover(b, entry, true);
+    }
+    return changed;
+}

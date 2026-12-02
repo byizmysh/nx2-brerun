@@ -94,6 +94,17 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE } LayeredAction;
 typedef struct {
     Thread thread;
+    UEvent wake;
+    atomic_bool ready, stopping;
+    bool started, unavailable, busy, warm, library;
+    uint64_t epoch, requested_epoch;
+    Entry entry;
+    char source[512], keys[512], cache[512];
+    Cover image;
+} CoverWorker;
+
+typedef struct {
+    Thread thread;
     atomic_bool done, basics_ready, stop;
     bool wanted, active, host_usable;
     uint64_t generation, request_generation, host_id, selected_at;
@@ -220,6 +231,7 @@ typedef struct {
     size_t log_first, log_column;
 #ifndef IZ_PREVIEW
     CardWorker card;
+    CoverWorker cover_worker;
     IzLayeredSession layered;
     Entry layered_entry;
     struct {
@@ -490,6 +502,9 @@ static const CoverSlot *find_cover(const Browser *b, const Entry *entry) {
 }
 
 static void clear_covers(Browser *b) {
+#ifndef IZ_PREVIEW
+    ++b->cover_worker.epoch;
+#endif
     for (size_t i = 0; i < sizeof(b->covers) / sizeof(*b->covers); ++i) {
         cover_clear(&b->covers[i].image);
         b->covers[i].used = false;
@@ -1814,7 +1829,7 @@ static bool read_installed_cover(uint64_t title, Cover *cover) {
 }
 #endif
 
-static bool read_game_cover(const Browser *b, const Entry *entry, const char *source, Cover *cover) {
+static bool read_game_cover(const char *keys, const Entry *entry, const char *source, Cover *cover) {
 #ifndef IZ_PREVIEW
     char imported[512];
     if (entry->switch1) {
@@ -1842,7 +1857,7 @@ static bool read_game_cover(const Browser *b, const Entry *entry, const char *so
             if (read_art_files(logical, nup_art, cover)) return true;
         }
         IzSwitchArchivePreview info;
-        const bool loaded = iz_switch1_archive_preview(source, b->switch_keys, true, &info) &&
+        const bool loaded = iz_switch1_archive_preview(source, keys, true, &info) &&
             info.icon && info.icon_size <= COVER_BYTES_LIMIT && cover_decode(cover, info.icon, info.icon_size);
         if (info.title) title = info.title;
         free(info.icon);
@@ -1850,7 +1865,7 @@ static bool read_game_cover(const Browser *b, const Entry *entry, const char *so
     }
     return read_installed_cover(title, cover);
 #else
-    (void)b;
+    (void)keys;
     return false;
 #endif
 }
@@ -1859,47 +1874,7 @@ static bool has_cover_source(const Entry *entry) {
     return entry->nup || entry->loose || entry->switch1 || entry->archive;
 }
 
-static bool load_cover(Browser *b, const Entry *entry, bool cached_only) {
-    if (!has_cover_source(entry) || find_cover(b, entry)) return false;
-    const bool library = b->view == VIEW_LIBRARY;
-    Cover image = {0};
-    bool loaded = library && iz_library_cover_read(b->cache_dir, entry->art_key, &image);
-    if (!loaded && cached_only) return false;
-    if (!loaded && (!library || entry->art_key || entry->title_id)) {
-        char source[512];
-        loaded = join_path(source, view_path(b), entry->name) && read_game_cover(b, entry, source, &image);
-        if (loaded && library) iz_library_cover_write(b->cache_dir, entry->art_key, &image);
-    }
-    CoverSlot *slot = &b->covers[b->next_cover++ % (sizeof(b->covers) / sizeof(*b->covers))];
-    cover_clear(&slot->image);
-    *slot = (CoverSlot){.used = true, .image = image, .key = entry->art_key};
-    strcpy(slot->name, entry->name);
-    return loaded;
-}
-
-static void warm_next_cover(Browser *b) {
-    if (!*b->cache_dir || b->scanning || b->view != VIEW_LIBRARY || b->cover_warm >= b->count) return;
-    const Entry *entry = &b->items[b->cover_warm++];
-    if (!entry->art_key || find_cover(b, entry) || iz_library_cover_exists(b->cache_dir, entry->art_key)) return;
-    Cover image = {0};
-    char source[512];
-    if (join_path(source, sd_root, entry->name) && read_game_cover(b, entry, source, &image))
-        iz_library_cover_write(b->cache_dir, entry->art_key, &image);
-    cover_clear(&image);
-}
-
-static bool load_next_cover(Browser *b) {
-    if (!b->count || b->view == VIEW_SAVES) return false;
-    const Entry *selected = &b->items[b->selected];
-    if (has_cover_source(selected) && !find_cover(b, selected)) return load_cover(b, selected, false);
-    if (b->view != VIEW_LIBRARY) return false;
-    const size_t first = (size_t)b->scroll / TILE_STRIDE * GAME_COLUMNS;
-    for (size_t i = first; i < b->count && i < first + (GAME_ROWS + 1) * GAME_COLUMNS; ++i) {
-        const Entry *entry = &b->items[i];
-        if (has_cover_source(entry) && !find_cover(b, entry)) return load_cover(b, entry, false);
-    }
-    return false;
-}
+#include "cover_worker.inc"
 
 typedef struct PendingFolder {
     struct PendingFolder *next;
@@ -1977,6 +1952,7 @@ static bool scan_queue(Scan *scan, const char *path) {
 }
 
 static void scan_begin(Browser *b, Scan *scan) {
+    ++b->cover_worker.epoch;
     b->card.wanted = false;
     b->card.recent_count = b->card.next_recent = 0;
     b->card_ready = false;
@@ -2064,8 +2040,6 @@ static void load_library_cache(Browser *b) {
     }
     const size_t requested = b->first / GAME_COLUMNS * TILE_STRIDE, max = grid_max(b);
     b->scroll = b->scroll_to = (double)(requested < max ? requested : max);
-    const size_t first = (size_t)b->scroll / TILE_STRIDE * GAME_COLUMNS;
-    for (size_t i = first; i < b->count && i < first + GAME_PAGE; ++i) load_cover(b, &b->items[i], true);
 }
 
 static void merge_layered_cards(Browser *b, Scan *scan) {
@@ -3704,9 +3678,10 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         }
         if (update_grid_scroll(&b, now)) dirty = true;
         if (update_game_card(&b, self, now, library_idle)) dirty = true;
-        if (!first_frame && go && library_idle && b.dialog == DIALOG_NONE && b.scroll == b.scroll_to) {
-            if (load_next_cover(&b)) dirty = true;
-            else warm_next_cover(&b);
+        if (!first_frame && go && b.dialog == DIALOG_NONE) {
+            if (library_idle && b.scroll == b.scroll_to) {
+                if (load_next_cover(&b)) dirty = true;
+            } else if (take_cover(&b)) dirty = true;
         }
         if (go && dirty) {
 #ifdef IZ_BRERUN_TEST_INSTALL
@@ -3748,6 +3723,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = true;
         }
     }
+    stop_cover_worker(&b.cover_worker);
     card_worker_join(&b.card);
 #ifdef IZ_BRERUN_TEST_INSTALL
     iz_navigation_report(&timings,self);

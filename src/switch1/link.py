@@ -27,6 +27,22 @@ def replace(path, old, new):
     file.write_text(text.replace(old, new))
 
 
+# Covers and catalog scans may open archives concurrently. Derive the
+# vendor's fixed inverse lookup at build time so both readers see immutable data.
+reader_source = "vendor/seedswap-dump/crypto.c"
+table = (snapshot / reader_source).read_text().split("static const uint8_t SBOX[256] = {", 1)[1].split("}", 1)[0]
+forward = [int(value.strip(), 16) for value in table.split(",") if value.strip()]
+if sorted(forward) != list(range(256)):
+    raise SystemExit("Unexpected archive reader lookup table")
+inverse = [forward.index(value) for value in range(256)]
+rows = [", ".join(f"0x{value:02x}" for value in inverse[start:start + 16]) for start in range(0, 256, 16)]
+replace(reader_source, "static uint8_t INV[256];\nstatic bool inv_ready;",
+        "static const uint8_t INV[256] = {\n    " + ",\n    ".join(rows) + "\n};")
+replace(reader_source,
+        "    if (!inv_ready) {\n        for (int i = 0; i < 256; i++) INV[SBOX[i]] = (uint8_t)i;\n"
+        "        inv_ready = true;\n    }\n", "")
+
+
 # Keep the original NACP so native LayeredFS can reject unsupported save types
 # before a donor is staged. Existing imports obtain it through archive preview.
 replace("vendor/seedswap-dump/pkg.h", "    size_t icon_size;",
