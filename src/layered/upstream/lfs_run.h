@@ -16,15 +16,33 @@ extern "C" {
 #endif
 
 /// What kaiHEN says of its LayeredFS.
+#define IZ_PATH_CONFIRMATION_LOST "External paths confirmation expired. Retry with standard paths or confirm the active host."
+typedef struct { uint64_t pid; int protocol; } IzPathHost;
 typedef struct {
     int answered;      // kaiHEN answered at all (the menu runs under it)
     int protocol;      // its protocol's version; LayeredFS came with 13 (kaiHEN 20261128)
     int phase;         // HenLayeredFsPhase (-1: not asked: a kaiHEN without it)
     int usable;        // games can be started through it now
+    uint64_t ready_host_pid;  // Public HEN process ID when both status results indicate success.
     int confirmed_paths;  // user confirmed the active host reads nx2.ini for this BreRun session
     char why[240];     // when not usable: why, in words
 } LfsSupport;
 void lfs_support(LfsSupport* out);
+static inline IzPathHost iz_path_host(const LfsSupport *live) {
+    return live->answered && live->usable && live->protocol > 0 && live->ready_host_pid ?
+        (IzPathHost){live->ready_host_pid, live->protocol} : (IzPathHost){0, 0};
+}
+static inline int iz_path_same_host(IzPathHost a, IzPathHost b) {
+    return a.pid && a.pid == b.pid && a.protocol == b.protocol;
+}
+/* Returning to a formerly seen PID cannot restore an invalidated grant. */
+static inline LfsSupport iz_path_observe(IzPathHost *grant) {
+    LfsSupport live;
+    lfs_support(&live);
+    live.confirmed_paths = grant && iz_path_same_host(*grant, iz_path_host(&live));
+    if (!live.confirmed_paths && grant) *grant = (IzPathHost){0, 0};
+    return live;
+}
 void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)(void *, const char *));
 
 /// A game to start.
@@ -32,6 +50,7 @@ typedef struct {
     const char* home;       // the game's own folder: exefs/ (or exefs.nsp) and romfs.bin (or romfs/), as the C library takes it
     int standard_whole;     // active host reports a known standard whole-image protocol
     int confirmed_paths;    // enable external RomFS paths only for an explicitly confirmed host
+    IzPathHost *paths_grant; // transient launcher consent, checked before publishing external paths
     const char* romfs_source; // a whole RomFS in a verified Switch import, or NULL to use home
     const char* data;       // nx2-flow's folder of the game (sdmc:/nx2-flow/<id>): its log is written there
     const char* saves;      // the folder of its saves on the card, one folder per user in it

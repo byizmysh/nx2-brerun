@@ -43,6 +43,7 @@ typedef struct {
 
 typedef struct {
     LfsSupport support;
+    IzPathHost paths_grant;
     LfsPreview preview;
     IzLayeredSettings settings, defaults;
     IzLayeredMetadata metadata;

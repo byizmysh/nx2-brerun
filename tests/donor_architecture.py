@@ -44,7 +44,8 @@ static int is_compat(u64 id) {return id==candidate;}
 static int is_edition(u64 id) {(void)id;return 0;}
 static int is_native(u64 id) {(void)id;return 0;}
 static int bits_unknown(u64 id) {return npdm_flags(id)<0;}
-static bool sd_layered_ready(char *error,size_t capacity) {
+static bool sd_layered_ready(const LfsGame *game, char *error,size_t capacity) {
+    (void)game;
     if(!layered_ready)snprintf(error,capacity,"LayeredFS disabled");
     return layered_ready;
 }

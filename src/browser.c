@@ -198,7 +198,10 @@ typedef struct {
     IzGameSettings settings, original_settings;
     IzLibrarySettings global_settings, original_global_settings;
     unsigned global_setting;
-    bool session_paths, draft_paths, known_paths_file;
+    bool session_paths, draft_paths, known_paths_file, paths_host_unavailable;
+#ifndef IZ_PREVIEW
+    IzPathHost draft_paths_host;
+#endif
     Dialog settings_return, content_return;
     uint64_t game_settings_title;
     bool settings_discard, settings_error, settings_exit, exit_requested;
@@ -1028,14 +1031,17 @@ static void draw_global_settings(const Browser *b) {
                   b->global_setting == GLOBAL_AUTO_CLEAN, false);
     game_menu_row(569, ui_label("LayeredFS progress screens"), s->progress_screens ? "Detailed" : "Compact",
                   b->global_setting == GLOBAL_PROGRESS, false);
-    game_menu_row(632, ui_label("External RomFS paths (this session)"), b->draft_paths ? "On" : "Off",
+    game_menu_row(632, ui_label("External RomFS paths (this session)"), ui_label(b->draft_paths ? "On" : "Off"),
                   b->global_setting == GLOBAL_PATHS, false);
     game_menu_row(695, ui_label("Installed game mods"), ui_label("Choose a HOME game and revision"), b->global_setting == GLOBAL_HOME_MODS, false);
     if (b->global_setting == GLOBAL_PROGRESS)
         text(524, 763, "Choose how donor preparation and restoration are shown.", MUTED, PANEL, FOOTER_TEXT, 872);
-    else if (b->global_setting == GLOBAL_PATHS)
-        text(524, 763, b->known_paths_file ? "Compatible fork on SD. Enable if active in this session." :
-             "Enable only when the active kaiHEN fork supports nx2.ini.", MUTED, PANEL, FOOTER_TEXT, 872);
+    else if (b->global_setting == GLOBAL_PATHS) {
+        const char *hint = b->paths_host_unavailable ? "Active host unavailable. Confirmation requires ready LayeredFS." :
+            b->known_paths_file ? "Compatible fork on SD. Confirm only if it is the active host." :
+            "Confirm only if the active host supports nx2.ini.";
+        text(524, 763, ui_label(hint), b->paths_host_unavailable ? GOLD : MUTED, PANEL, FOOTER_TEXT, 872);
+    }
     if (global_settings_dirty(b)) text(524, 823, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
 }
 
@@ -2859,9 +2865,37 @@ static bool known_external_romfs_file(const char *path) {
     return fclose(f) == 0 && match;
 }
 
+static IzPathHost observe_paths_setting(Browser *b) {
+    LfsSupport live = iz_path_observe(&b->layered.paths_grant);
+    b->layered.support.confirmed_paths = b->session_paths = live.confirmed_paths;
+    IzPathHost host = iz_path_host(&live);
+    b->paths_host_unavailable = !host.pid;
+    return host;
+}
+
+static void toggle_paths_setting(Browser *b) {
+    IzPathHost host = observe_paths_setting(b);
+    if (b->draft_paths) {
+        b->draft_paths = false;
+        b->draft_paths_host = (IzPathHost){0};
+    } else {
+        b->draft_paths_host = host;
+        b->draft_paths = host.pid != 0;
+    }
+}
+
+static void save_paths_setting(Browser *b) {
+    IzPathHost host = observe_paths_setting(b);
+    const bool lost = b->draft_paths && !iz_path_same_host(b->draft_paths_host, host);
+    b->layered.paths_grant = !lost && b->draft_paths ? host : (IzPathHost){0};
+    b->layered.support.confirmed_paths = b->session_paths = b->draft_paths = b->layered.paths_grant.pid != 0;
+    if (lost) notice(b, ui_label("Host changed or is unavailable. External paths are off."));
+}
+
 static void open_global_settings(Browser *b) {
     b->global_settings = b->original_global_settings = iz_load_library_settings();
     b->known_paths_file = known_external_romfs_file("sdmc:/kaihen/bin/hen/main");
+    b->draft_paths_host = observe_paths_setting(b);
     b->draft_paths = b->session_paths;
     b->global_setting = GLOBAL_LANGUAGE;
     b->dialog = DIALOG_GLOBAL_SETTINGS;
@@ -2885,10 +2919,7 @@ static void update_global_settings(Browser *b, u64 keys) {
             if (!b->settings_error) {
                 if (!b->settings_discard) {
                     b->original_global_settings = b->global_settings;
-                    b->session_paths = b->draft_paths;
-#ifndef IZ_PREVIEW
-                    b->layered.support.confirmed_paths = b->session_paths;
-#endif
+                    save_paths_setting(b);
                 }
                 b->dialog = DIALOG_NONE;
             }
@@ -2904,7 +2935,7 @@ static void update_global_settings(Browser *b, u64 keys) {
     else if (b->global_setting == GLOBAL_PROGRESS && (keys & (left | right | HidNpadButton_A)))
         b->global_settings.progress_screens = !b->global_settings.progress_screens;
     else if (b->global_setting == GLOBAL_PATHS && (keys & (left | right | HidNpadButton_A)))
-        b->draft_paths = !b->draft_paths;
+        toggle_paths_setting(b);
     else if (b->global_setting == GLOBAL_SAVE_SLOT && (keys & (left | right | HidNpadButton_A))) {
         const unsigned step = keys & left ? 7 : 9;
         b->global_settings.save_slot = (b->global_settings.save_slot + step) % 9 + 1;
@@ -3078,9 +3109,8 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
     const char *error = "Could not locate this log on the SD card.";
     bool found;
     if (b->diagnostic == DIAG_SUPPORT) {
-        LfsSupport live;
-        lfs_support(&live);
-        live.confirmed_paths = b->layered.support.confirmed_paths;
+        LfsSupport live = iz_path_observe(&b->layered.paths_grant);
+        b->layered.support.confirmed_paths = live.confirmed_paths;
         if (!iz_layered_environment(self, &live, game && game->name[0] ? game->title_id : b->host_program_id)) {
             b->diagnostic_ok = false;
             b->diagnostic_status = "Could not write a fresh host report. Check the SD card.";

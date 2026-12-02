@@ -53,7 +53,8 @@ static bool sd_standin_available, sd_card_available;
 static bool host_ready=true;
 static Result probe_result;
 static int is_self(u64 donor); // defined after G
-static bool sd_layered_ready(char *error,size_t capacity) {
+static bool sd_layered_ready(const LfsGame *game, char *error,size_t capacity) {
+    (void)game;
     if(!host_ready) snprintf(error,capacity,"LayeredFS unavailable");
     return host_ready;
 }

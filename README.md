@@ -10,7 +10,7 @@ Press **Y** on a game to open saved data, mod sets, donor selection and updates 
 
 ## Install on Switch 2
 
-Extract `nx2-brerun-v0.9.0-46.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
+Extract `nx2-brerun-v0.9.0-47.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
 
 Native Switch 1 launches use an active LayeredFS session. Writing account saves directly to microSD also requires compatible RO/HEN filesystem access, as provided by kaiHEN 20261201. The launch screen shows the save route available for the selected game and donor. [Account saves on microSD](#account-saves-on-microsd)
 
@@ -19,11 +19,11 @@ Native Switch 1 launches use an active LayeredFS session. Writing account saves 
 For an update with a rollback copy, connect the microSD to a computer and keep the release ZIP beside `nx2-brerun-update.pyz`. Close the game and reopen the previous BreRun once to finish any pending donor restoration before removing the card. From a terminal, run the following with Python 3.9 or later. Replace `/path/to/card` with the card's mount point or Windows drive, such as `E:/`.
 
 ```sh
-python3 nx2-brerun-update.pyz install nx2-brerun-v0.9.0-46.zip /path/to/card
+python3 nx2-brerun-update.pyz install nx2-brerun-v0.9.0-47.zip /path/to/card
 python3 nx2-brerun-update.pyz rollback /path/to/card
 ```
 
-The first command verifies the ZIP, backs up the files it is about to replace, and installs both layouts. It checks the files again after writing them. The second command restores the state before that update, including on cards that originally had only one layout. Game folders, mod sets and saves are outside the package file list. If the card was disconnected during installation, reconnect it to the computer and run the first command again or use the second command to restore the previous files before launching BreRun. Keep the hidden `.nx2-brerun-update` directory on the card for rollback. To check a ZIP on the computer, run `python3 nx2-brerun-update.pyz verify nx2-brerun-v0.9.0-46.zip`.
+The first command verifies the ZIP, backs up the files it is about to replace, and installs both layouts. It checks the files again after writing them. The second command restores the state before that update, including on cards that originally had only one layout. Game folders, mod sets and saves are outside the package file list. If the card was disconnected during installation, reconnect it to the computer and run the first command again or use the second command to restore the previous files before launching BreRun. Keep the hidden `.nx2-brerun-update` directory on the card for rollback. To check a ZIP on the computer, run `python3 nx2-brerun-update.pyz verify nx2-brerun-v0.9.0-47.zip`.
 
 If you last launched a game through LayeredFS, close the game and reopen the current BreRun build to restore the donor before replacing the NRO. Leave existing game folders in place, including the matching `.nxbrerun` imports beside their archives. BreRun checks both standard installation folders for existing per-game data and reuses the folder containing saved progress. When both layouts already hold saves for the game, the layout selected by the marker takes priority. BreRun copies data from the older NX BreRun location when it first accesses a Switch game without a local data folder.
 
@@ -31,7 +31,7 @@ If you last launched a game through LayeredFS, close the game and reopen the cur
 
 IZ2S versions look for either `launcher.nro` or `nx2-brerun.nro` in the module folder. The ZIP supplies the same program under both names.
 
-1. Extract `nx2-brerun-v0.9.0-46.zip` into the **root of the SD card**. Keep the directory structure from the archive.
+1. Extract `nx2-brerun-v0.9.0-47.zip` into the **root of the SD card**. Keep the directory structure from the archive.
 2. Check that `SD:/iz2s/modules/nx2-brerun/` contains the NRO and `standin.nso`.
 3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
 
@@ -44,7 +44,7 @@ A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. Its
 ### kaiHEN and Homebrew Menu
 
 1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-v0.9.0-46.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+2. Copy `nx2-brerun-v0.9.0-47.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
 3. Copy the matching `standin.nso` to `SD:/switch/nx2-brerun/standin.nso`.
 4. Open **NX2 BreRun** in Homebrew Menu.
 
@@ -154,6 +154,10 @@ Open **Language** in **Game settings**. Use the D-pad or left stick to highlight
 ## Global settings
 
 Press the right stick in the library to set the default language, initial LayeredFS save slot, prepared-copy replacement prompt and **LayeredFS progress screens** (Compact or Detailed). **External RomFS paths (this session)** can read the original image, update layer and mod directories in place on hosts that support `nx2.ini`. Press **B** and choose **Save changes** or **Discard changes**.
+
+Confirm external paths only if you know the running host supports `nx2.ini`. BreRun binds this choice to the process ID and protocol reported by the ready HEN. It checks again when you save the setting, before publishing external paths, and before handing off the launch. Observing an unavailable host or a different identity clears the choice. If the host changes during preparation, reopen the game and use standard paths or confirm the new host. A known fork on the card is only an installation hint.
+
+The public status reports HEN's process ID, protocol and initialization result, and LayeredFS reports its phase and result. The official 20261201 release and both nx2-20261201 forks share the same protocol header. These fields cannot identify `nx2.ini` support automatically. [Official protocol 13](https://github.com/ouncebrew/kaihen/blob/20261201/libkaihen/include/kaihen/protocol.h) · [Official protocol 14](https://github.com/ouncebrew/kaihen/blob/20261201.1/libkaihen/include/kaihen/protocol.h) · [nx2 fork](https://github.com/Olmectron/kaihen/blob/b1f31b5a5b137275051c458d2bb230d4fda53cb5/libkaihen/include/kaihen/protocol.h) · [nx2 autoloader fork](https://github.com/Olmectron/kaihen/blob/8c9621ff653b16d9394f58cae64082bc7ded8976/libkaihen/include/kaihen/protocol.h)
 
 ## Add-on content
 
@@ -311,7 +315,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. The release build writes `nx2-brerun-v0.9.0-46.nro` and `nx2-brerun-v0.9.0-46.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
+Use a clean output directory. The release build writes `nx2-brerun-v0.9.0-47.nro` and `nx2-brerun-v0.9.0-47.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
 
 ## License notices
 

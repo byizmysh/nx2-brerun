@@ -18,24 +18,27 @@ with tempfile.TemporaryDirectory() as temporary:
 #include <stdio.h>
 #include <assert.h>
 #include <unistd.h>
-typedef struct { int usable, protocol; } LfsSupport;
+#include "layered/upstream/lfs_run.h"
 static LfsSupport live;
-static void lfs_support(LfsSupport *out) { *out = live; }
+void lfs_support(LfsSupport *out) { *out = live; }
 """ + ready + """
 int main(void) {
     char message[300];
-    live = (LfsSupport){1, 14};
-    assert(sd_layered_ready(message, sizeof message));
+    IzPathHost grant = {81, 14};
+    LfsGame game = {.paths_grant = &grant};
+    live = (LfsSupport){.usable=1, .answered=1, .ready_host_pid=81, .protocol=14};
+    assert(sd_layered_ready(&game,message, sizeof message));
     live.usable = 0;
-    assert(!sd_layered_ready(message, sizeof message));
+    assert(!sd_layered_ready(&game,message, sizeof message));
+    assert(!grant.pid);
     assert(!unlink("sdmc:/kaihen/layeredfs/disabled"));
-    assert(!sd_layered_ready(message, sizeof message));
-    live = (LfsSupport){1, 13};
-    assert(!sd_layered_ready(message, sizeof message));
+    assert(!sd_layered_ready(&game,message, sizeof message));
+    live = (LfsSupport){.usable=1, .protocol=13};
+    assert(!sd_layered_ready(&game,message, sizeof message));
     live.protocol = 15;
-    assert(sd_layered_ready(message, sizeof message));
+    assert(sd_layered_ready(&game,message, sizeof message));
 }
 """)
-    subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "active.c", "-o", "active"], cwd=work, check=True)
+    subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-I" + str(root / "src"), "active.c", "-o", "active"], cwd=work, check=True)
     subprocess.run(["./active"], cwd=work, check=True)
 print("Live LayeredFS status, protocol and stale SD settings passed.")

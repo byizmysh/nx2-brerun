@@ -39,6 +39,8 @@ bool iz_layered_environment(const char *app, const LfsSupport *support, uint64_t
     if (iz_app_data_path(app, "", root, sizeof root)) fprintf(file, "App data directory: %s\n", root);
     fprintf(file, "Executing NRO: %s\n", app ? app : "unknown");
     fputs("Donor recovery: close the game, then reopen BreRun. This launch route provides no per-request exit event.\n", file);
+    if (support->ready_host_pid)
+        fprintf(file, "Active HEN process ID: %llu\n", (unsigned long long)support->ready_host_pid);
     fprintf(file, "External RomFS paths: %s\n", support->confirmed_paths ?
             "confirmed by the player for this session" : "unconfirmed; standard staging applies");
     iz_environment_config(file, "sdmc:/kaihen/config/kaihen.ini", program_id);
@@ -354,12 +356,15 @@ bool iz_layered_duplicate(uint64_t id, const char *version) {
 }
 
 static LfsGame make_request(IzLayeredSession *l) {
+    const LfsSupport live = iz_path_observe(&l->paths_grant);
+    l->support.confirmed_paths = live.confirmed_paths;
     snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, iz_layered_effective_slot(l));
     snprintf(l->self_slot, sizeof(l->self_slot), "%.*s/save-lfs-%u", 198, l->data, l->settings.self_slot);
     snprintf(l->mods, sizeof(l->mods), "%.*s/mods", 198, l->data);
     struct stat st;
-    return (LfsGame){.home = l->folder, .standard_whole = l->support.usable && l->support.protocol == 14,
-        .confirmed_paths = l->support.confirmed_paths, .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
+    return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
+        .confirmed_paths = live.confirmed_paths, .paths_grant = &l->paths_grant,
+        .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
         .data = l->data, .saves = l->slot, .fallback_donor = l->fallback_donor,
         .skip_user_mods = l->clean_once,
         .mods = !stat(l->mods, &st) && S_ISDIR(st.st_mode) ? l->mods : NULL,
@@ -415,8 +420,10 @@ bool iz_layered_import_stage(const char *imported, char target[256]) {
 void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
                      uint64_t id, bool archive, bool direct, bool nsz) {
     LfsSupport support = l->support;
+    IzPathHost grant = l->paths_grant;
     memset(l, 0, sizeof(*l));
     l->support = support;
+    l->paths_grant = grant;
     l->attempt = armGetSystemTick();
     l->id = id & ~UINT64_C(0xfff);
     l->metadata.aspace = -1;
@@ -677,6 +684,12 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
 }
 
 int iz_layered_start(IzLayeredSession *l, const char *app) {
+    const bool requested_paths = l->paths_grant.pid != 0;
+    if (requested_paths && !iz_path_observe(&l->paths_grant).confirmed_paths) {
+        l->support.confirmed_paths = false;
+        snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
+        return -1;
+    }
     if (l->profile_slot < 0) {
         snprintf(l->message, sizeof l->message, "Could not read the mod selection and its save slot.");
         return -1;
@@ -695,13 +708,19 @@ int iz_layered_start(IzLayeredSession *l, const char *app) {
     l->message[0] = 0;
     if (!iz_home_recover_game(l->data, l->id, l->message, sizeof l->message)) return -1;
     LfsGame game = make_request(l);
+    if (requested_paths && !game.confirmed_paths) {
+        snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
+        return -1;
+    }
     if (l->nsz)
         game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));
     if (l->preview.donor) {
         game.mode = IZ_DONOR_TITLE;
         game.chosen = l->preview.donor;
     }
-    return lfs_launch(&game, &l->preview, l->message, sizeof(l->message));
+    int result = lfs_launch(&game, &l->preview, l->message, sizeof(l->message));
+    l->support.confirmed_paths = l->paths_grant.pid != 0;
+    return result;
 }
 
 const char *iz_layered_kind(const IzLayeredSession *l) {

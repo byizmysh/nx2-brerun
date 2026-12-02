@@ -96,6 +96,8 @@ void lfs_support(LfsSupport *o) {
     o->phase = (int)lfs.phase;
     if (o->phase == PHASE_READY) {
         o->usable = 1;
+        if (R_SUCCEEDED(status.initialization_result) && R_SUCCEEDED(lfs.result))
+            o->ready_host_pid = status.process_id;
     } else if (o->phase == PHASE_DISABLED) {
         if (lfs.detail == 1 && o->protocol >= 14)
             snprintf(o->why, sizeof o->why, "LayeredFS is disabled in this session. Check [layeredfs] enabled in kaihen/config/kaihen.ini. Changes apply when HEN next starts.");
@@ -797,9 +799,8 @@ static int sd_free_slot(const char *home) {
     return -1;
 }
 
-static bool sd_layered_ready(char *error, size_t capacity) {
-    LfsSupport support;
-    lfs_support(&support);
+static bool sd_layered_ready(const LfsGame *game, char *error, size_t capacity) {
+    LfsSupport support = iz_path_observe(game->paths_grant);
     if (support.usable && support.protocol >= 14)
         return true;
     snprintf(error, capacity, "Direct SD saves require active LayeredFS with module support. LayeredFS is disabled or could not be verified.");
@@ -830,7 +831,7 @@ static bool sd_preflight(const LfsGame *g, char *error, size_t capacity) {
         snprintf(error, capacity, "The save slot path is invalid or too long. The game was not started.");
         return false;
     }
-    if (!sd_layered_ready(reason, sizeof reason)) {
+    if (!sd_layered_ready(g, reason, sizeof reason)) {
         say("SD saves unavailable: %s; normal save route\n", reason);
         snprintf(error, capacity, "%s", reason);
         return true;
@@ -1319,6 +1320,8 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     s->romfs_dir = loose;
     IzRomfsPaths plan;
     if (G->confirmed_paths) {
+        if (!iz_path_observe(G->paths_grant).confirmed_paths)
+            return stage_error(IZ_PATH_CONFIRMATION_LOST);
         iz_paths_init(&plan, G->attempt);
         const bool use_prepared = image && iz_prepared_romfs_plan(&plan,G->attempt,G->confirmed_paths,G->whole,
             G->skip_user_mods,G->home,G->romfs_source,G->data);
@@ -1394,6 +1397,11 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         return -1;
     }
     if (s->ini_fingerprint) {
+        if (!iz_path_observe(G->paths_grant).confirmed_paths) {
+            stage_error(IZ_PATH_CONFIRMATION_LOST);
+            flow_put_back();
+            return -1;
+        }
         if (!iz_paths_install(&plan, at, s->ini_fingerprint)) {
             stage_error("Could not publish the RomFS configuration in %s.", at);
             flow_put_back();
@@ -1978,8 +1986,13 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     } else {
         say("saves: the console's own (the game runs in place of itself; no slot chosen for that): nothing swapped\n");
     }
-    if (s.sdsaves && !sd_layered_ready(msg, size)) {
+    if (s.sdsaves && !sd_layered_ready(g, msg, size)) {
         flow_put_back();
+        goto end;
+    }
+    if (s.ini_fingerprint && !iz_path_observe(g->paths_grant).confirmed_paths) {
+        flow_put_back();
+        snprintf(msg, size, IZ_PATH_CONFIRMATION_LOST);
         goto end;
     }
     IzLaunchObservation before = {0}, after = {0};

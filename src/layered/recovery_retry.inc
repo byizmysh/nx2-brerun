@@ -21,9 +21,8 @@ static void retry_previous_recovery(Browser *b, const char *self) {
         b->diagnostic_status = ui_label("After closing the game, reopen BreRun to restore the donor.");
         return;
     }
-    LfsSupport live;
-    lfs_support(&live);
-    live.confirmed_paths = b->layered.support.confirmed_paths;
+    LfsSupport live = iz_path_observe(&b->layered.paths_grant);
+    b->layered.support.confirmed_paths = live.confirmed_paths;
     const bool pending = lfs_in_place();
     const bool file_work = iz_return_pending() || lfs_language_pending();
     if (!pending && !file_work) {

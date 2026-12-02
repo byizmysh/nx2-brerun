@@ -506,7 +506,13 @@ static void draw_layered(const Browser *b) {
                 char donor_id[24];
                 game_menu_row(322, layered_donor_name(l, donor_id), ui_label("Selected donor"), false, false);
             }
-            layered_text(l->screen == IZ_LFS_DONOR_ERROR ? 412 : 330, l->message, GOLD);
+            const int error_y = l->screen == IZ_LFS_DONOR_ERROR ? 412 : 330;
+            if (!strncmp(l->message, IZ_PATH_CONFIRMATION_LOST, sizeof IZ_PATH_CONFIRMATION_LOST - 1)) {
+                char translated[sizeof l->message];
+                snprintf(translated, sizeof translated, "%s%s", ui_label(IZ_PATH_CONFIRMATION_LOST),
+                         l->message + sizeof IZ_PATH_CONFIRMATION_LOST - 1);
+                layered_text(error_y, translated, GOLD);
+            } else layered_text(error_y, l->message, GOLD);
         } else if (l->screen == IZ_LFS_CONFIRM_IMPORT) {
             layered_text(330, "Copy the direct-loader save into the selected LayeredFS slot for every user on the console. The direct-loader save stays where it is. The destination slot must be unused.", MUTED);
         } else layered_text(330, l->message, color == GOLD ? GOLD : TEXT);

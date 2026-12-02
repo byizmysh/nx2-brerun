@@ -48,6 +48,14 @@ typedef uint64_t u64;
 static LfsGame game = {.home = "game", .data = "game", .saves = "slot"};
 static const LfsGame *G = &game;
 static const char *scenario;
+static IzPathHost grant = {27,13};
+static unsigned observations;
+void lfs_support(LfsSupport *out) {
+    ++observations;
+    *out = (LfsSupport){.answered=1,.protocol=13,.usable=1,.ready_host_pid=27};
+    if (!strcmp(scenario,"host-lost") || (!strcmp(scenario,"host-replaced") && observations==2))
+        out->ready_host_pid = !strcmp(scenario,"host-lost") ? 0 : 28;
+}
 static char why[300];
 static int rollbacks, game_srs_known, mods_errors, mods_files;
 static unsigned game_srs;
@@ -70,7 +78,7 @@ static int flow_put_back(void) { ++rollbacks; return 0; }
 #define iz_paths_directory(...) ((void)0)
 #define iz_paths_fingerprint(...) (1)
 #define iz_paths_temp_available(hash) (strcmp(scenario, "config"))
-#define iz_paths_install(...) (true)
+#define iz_paths_install(...) (strncmp(scenario, "host-", 5) ? true : (abort(), false))
 #define iz_patch_prepare_selection(...) 1
 #define copy_tree(...) ((void)0)
 
@@ -88,6 +96,8 @@ MAIN = r"""
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     scenario = argv[1];
+    game.paths_grant = &grant;
+    if (!strncmp(scenario,"host-",5)) game.confirmed_paths=1;
     if (!strcmp(scenario, "import")) game.romfs_source = "invalid-romfs.bin";
     if (!strcmp(scenario,"prepared")) game.confirmed_paths = game.whole = 1;
     if (!strcmp(scenario, "config")) game.confirmed_paths = 1;
@@ -96,6 +106,7 @@ int main(int argc, char **argv) {
     FlowState state;
     const int result = move_in(0x1000, 0x1000, &state);
     if (!strncmp(scenario, "clean", 5) && (strcmp(state.slot, "slot") || state.folder != 0x1000)) abort();
+    if (!strncmp(scenario,"host-",5) && grant.pid) abort();
     printf("%d\n%d\n%s\n", result, rollbacks, why);
     return 0;
 }
@@ -187,10 +198,12 @@ if __name__ == "__main__":
         run_case(executable, directory, "backup", (str(DONOR_BACKUP),))
         run_case(executable, directory, "journal", ("journal",))
         run_case(executable, directory, "config", ("RomFS",))
+        run_case(executable, directory, "host-lost", ("confirmation expired",))
+        run_case(executable, directory, "host-replaced", ("confirmation expired",), rollbacks=1)
         run_case(executable, directory, "rename", ("exefs", str(DONOR)), rollbacks=1)
         run_case(executable, directory, "unreadable", (str(DONOR),))
         run_case(executable, directory, "stranded", ("recovery",))
         run_case(executable, directory, "mod", ())
         run_case(executable, directory, "prepared", ())
         run_case(executable, directory, "ready", ())
-        print("15 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")
+        print("17 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")
