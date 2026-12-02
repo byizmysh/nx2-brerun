@@ -3839,8 +3839,10 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         }
         if (update_grid_scroll(&b, now)) dirty = true;
         if (update_game_card(&b, self, now, library_idle)) dirty = true;
-        if (!first_frame && go && library_idle && b.dialog == DIALOG_NONE && b.scroll == b.scroll_to &&
-            load_next_cover(&b)) dirty = true;
+        if (!first_frame && go && b.dialog == DIALOG_NONE) {
+            const bool warm = library_idle && b.scroll == b.scroll_to && now >= resume_library_io + 500000000;
+            if (load_next_cover(&b, warm)) dirty = true;
+        }
         if (go && dirty) {
 #ifdef IZ_BRERUN_TEST_INSTALL
             const bool measure = navigation_input && b.dialog == DIALOG_NONE && selection_before != b.selected;
@@ -3879,7 +3881,10 @@ int iz_browser(const char *self, const IzLaunchError *error) {
 #endif
             }
             dirty = false;
-        } else if (go) svcSleepThread(in_grid && !library_idle ? 4000000 : 16000000);
+        } else if (go) {
+            const bool awaiting_art = b.cover_worker.busy && !b.cover_worker.warm;
+            svcSleepThread(in_grid && (!library_idle || awaiting_art) ? 4000000 : 16000000);
+        }
         first_frame = false;
         if (initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {
             initial_scan = false;

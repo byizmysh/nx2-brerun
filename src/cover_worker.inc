@@ -5,10 +5,13 @@ static void read_cover_worker(void *context) {
     for (;;) {
         waitSingle(waiterForUEvent(&work->wake), UINT64_MAX);
         if (atomic_load_explicit(&work->stopping, memory_order_acquire)) return;
+        // A displayed image can be displaced during a keypress. Reclaim its
+        // storage here, away from the controller and animation loop.
+        cover_clear(&work->image);
         const Entry *entry = &work->entry;
         bool cached = work->warm ? iz_library_cover_exists(work->cache, entry->art_key) :
             work->library && iz_library_cover_read(work->cache, entry->art_key, &work->image);
-        if (!cached && (!work->library || entry->art_key || entry->title_id) &&
+        if (!cached && work->source[0] && (!work->library || entry->art_key || entry->title_id) &&
             read_game_cover(work->keys, entry, work->source, &work->image) && work->library)
             iz_library_cover_write(work->cache, entry->art_key, &work->image);
         if (work->warm) cover_clear(&work->image);
@@ -47,14 +50,13 @@ static bool take_cover(Browser *b) {
     bool changed = false;
     if (!work->warm && work->epoch == work->requested_epoch) {
         CoverSlot *slot = &b->covers[b->next_cover++ % (sizeof b->covers / sizeof *b->covers)];
-        cover_clear(&slot->image);
+        const Cover displaced = slot->image;
         // A decoded replacement may reuse an address and keep the same art key.
         *slot = (CoverSlot){.used = true, .revision = b->next_cover, .image = work->image, .key = work->entry.art_key};
         strcpy(slot->name, work->entry.name);
-        work->image = (Cover){0};
+        work->image = displaced;
         changed = slot->image.pixels != NULL;
     }
-    cover_clear(&work->image);
     work->busy = false;
     return changed;
 }
@@ -69,15 +71,12 @@ static void queue_cover(Browser *b, const Entry *entry, bool warm) {
     strcpy(work->keys, b->switch_keys);
     strcpy(work->cache, b->cache_dir);
     work->busy = true;
-    if (!join_path(work->source, view_path(b), entry->name)) {
-        atomic_store_explicit(&work->ready, true, memory_order_release);
-        return;
-    }
+    if (!join_path(work->source, view_path(b), entry->name)) work->source[0] = 0;
     atomic_store_explicit(&work->ready, false, memory_order_relaxed);
     ueventSignal(&work->wake);
 }
 
-static bool load_next_cover(Browser *b) {
+static bool load_next_cover(Browser *b, bool allow_warm) {
     bool changed = take_cover(b);
     if (b->cover_worker.busy || b->cover_worker.unavailable || !b->count || b->view == VIEW_SAVES) return changed;
     const Entry *selected = &b->items[b->selected];
@@ -86,15 +85,17 @@ static bool load_next_cover(Browser *b) {
         return changed;
     }
     if (b->view != VIEW_LIBRARY) return changed;
-    const size_t first = (size_t)b->scroll / TILE_STRIDE * GAME_COLUMNS;
-    for (size_t i = first; i < b->count && i < first + (GAME_ROWS + 1) * GAME_COLUMNS; ++i) {
+    const size_t pos = (size_t)(b->scroll + 0.5);
+    const size_t first = pos / TILE_STRIDE * GAME_COLUMNS;
+    const size_t visible_end = ((pos + GRID_BOTTOM - GRID_Y - 1) / TILE_STRIDE + 1) * GAME_COLUMNS;
+    for (size_t i = first; i < b->count && i < visible_end; ++i) {
         const Entry *entry = &b->items[i];
         if (has_cover_source(entry) && !find_cover(b, entry)) {
             queue_cover(b, entry, false);
             return changed;
         }
     }
-    if (*b->cache_dir && !b->scanning && b->cover_warm < b->count) {
+    if (allow_warm && *b->cache_dir && !b->scanning && b->cover_warm < b->count) {
         const Entry *entry = &b->items[b->cover_warm++];
         if (entry->art_key && !find_cover(b, entry)) queue_cover(b, entry, true);
     }

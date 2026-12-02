@@ -48,7 +48,7 @@ static void waitSingle(UEvent *e,uint64_t timeout) {
     while (!e->set) pthread_cond_wait(&e->cv,&e->lock);
     e->set=false; pthread_mutex_unlock(&e->lock);
 }
-enum {VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES, GAME_COLUMNS=4,GAME_ROWS=2,TILE_STRIDE=498};
+enum {VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES, GAME_COLUMNS=4,GAME_ROWS=2,TILE_STRIDE=498,GRID_Y=222,GRID_BOTTOM=938};
 '''
 fakes = r'''
 typedef struct {
@@ -108,26 +108,35 @@ int main(void) {
     }
     Browser b={.items=list,.count=32,.scanning=true};
     strcpy(b.cache_dir,"cache"); strcpy(b.switch_keys,"keys");
-    assert(!load_next_cover(&b)); wait_for(&started,1);
-    for (unsigned i=0;i<1000;++i) { b.selected=i%32; assert(!load_next_cover(&b)); }
+    assert(!load_next_cover(&b,false)); wait_for(&started,1);
+    for (unsigned i=0;i<1000;++i) { b.selected=i%32; assert(!load_next_cover(&b,false)); }
     assert(b.cover_worker.busy && !find_cover(&b,&list[0]) && disk_reads==1);
     clear_covers(&b); b.selected=1; atomic_store(&release,true);
-    ready(&b.cover_worker); assert(!load_next_cover(&b));
+    ready(&b.cover_worker); assert(!load_next_cover(&b,false));
     ready(&b.cover_worker); assert(take_cover(&b));
     assert(!find_cover(&b,&list[0]) && find_cover(&b,&list[1])->image.pixels[0]==2);
-    b.selected=4; load_next_cover(&b); ready(&b.cover_worker); assert(!take_cover(&b));
+    b.selected=4; load_next_cover(&b,false); ready(&b.cover_worker); assert(!take_cover(&b));
     assert(find_cover(&b,&list[4]) && !find_cover(&b,&list[4])->image.pixels);
-    int prior=reads; b.view=VIEW_FILES; load_next_cover(&b); assert(!b.cover_worker.busy && reads==prior);
-    b.selected=3; load_next_cover(&b); ready(&b.cover_worker); assert(take_cover(&b));
+    int prior=reads; b.view=VIEW_FILES; load_next_cover(&b,false); assert(!b.cover_worker.busy && reads==prior);
+    b.selected=3; load_next_cover(&b,false); ready(&b.cover_worker); assert(take_cover(&b));
     assert(find_cover(&b,&list[3])->image.pixels[0]==4);
+    // With prefetch disabled, neighboring visible cells still load. Do not fetch
+    // offscreen artwork just because an on-screen cover completed.
+    b.view=VIEW_LIBRARY; b.selected=3; b.scanning=false;
+    for (unsigned i=0;i<8;i++) {
+        load_next_cover(&b,false);
+        if (b.cover_worker.busy) { ready(&b.cover_worker); take_cover(&b); }
+    }
+    for(unsigned i=0;i<8;i++) assert(find_cover(&b,&list[i]));
+    assert(!find_cover(&b,&list[8]) && b.cover_warm==0);
     int previous_writes=writes;
     b.view=VIEW_LIBRARY; queue_cover(&b,&list[3],true);
     ready(&b.cover_worker); assert(!take_cover(&b) && writes==previous_writes+1);
-    b.selected=6; load_next_cover(&b); ready(&b.cover_worker);
-    clear_covers(&b); assert(!take_cover(&b) && !find_cover(&b,&list[6]));
+    b.selected=16; load_next_cover(&b,false); ready(&b.cover_worker);
+    clear_covers(&b); assert(!take_cover(&b) && !find_cover(&b,&list[16]));
     stop_cover_worker(&b.cover_worker); clear_covers(&b); assert(creates==1 && closes==1);
     Browser broken={.items=list,.count=32}; fail_create=1;
-    load_next_cover(&broken); load_next_cover(&broken);
+    load_next_cover(&broken,false); load_next_cover(&broken,false);
     assert(broken.cover_worker.unavailable && !broken.cover_worker.busy && creates==2 && closes==1);
 }
 '''
