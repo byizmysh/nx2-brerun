@@ -40,6 +40,7 @@ typedef struct {
 typedef struct {
     Dialog dialog; View view, save_return_view; IzLayeredSession layered;
     bool history_policy,history_menu,history_details,switch_saves_active,show_all,settings_discard,settings_error;
+    bool game_options_tools;
     unsigned history_job,history_target,global_setting;
     size_t count,selected,first,library_column;
     struct { char path[512]; } launch_focus;
@@ -174,7 +175,8 @@ static void guarded_pages(void) {
     for(unsigned i=0;i<5;i++) assert(!!frame(&b,&p,0,0,neutral,down)==(i==0 || i>=3));
     b.history_target=3; assert(!frame(&b,&p,0,0,neutral,down)); release(&b,&p);
     for(unsigned i=0;i<12;i++) assert(!!frame(&b,&p,0,0,neutral,down)==(i==0));
-    Dialog confirm[]={DIALOG_DELETE,DIALOG_DELETE_ALL_SAVES,DIALOG_CANCEL_TRANSFER,DIALOG_STORAGE,DIALOG_CONFIRM_SETTINGS,DIALOG_HOST_REQUIRED};
+    Dialog confirm[]={DIALOG_DELETE,DIALOG_DELETE_ALL_SAVES,DIALOG_CONFIRM_COMPATIBILITY,DIALOG_CANCEL_TRANSFER,
+                      DIALOG_STORAGE,DIALOG_CONFIRM_SETTINGS,DIALOG_HOST_REQUIRED};
     for(unsigned j=0;j<sizeof(confirm)/sizeof(*confirm);j++){
         b.dialog=confirm[j]; assert(!frame(&b,&p,0,0,neutral,down)); release(&b,&p);
         for(unsigned i=0;i<8;i++) assert(!!frame(&b,&p,0,0,neutral,down)==(i==0));

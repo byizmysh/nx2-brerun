@@ -129,7 +129,8 @@ static void advance(Fixture *f, unsigned frame) {
     b->host_platform = frame < 90 ? IZ_HOST_SWITCH1 : IZ_HOST_SWITCH2;
     ui_set_console_language(frame >= 110 && frame < 160 ? 0x7572 : 0);
     b->view = frame == 126 ? VIEW_FILES : VIEW_LIBRARY;
-    b->dialog = frame == 132 ? DIALOG_OPTIONS : DIALOG_NONE;
+    // Keep an unchanged modal in the reference scene to exercise repaint on both sides of it.
+    b->dialog = frame == 132 ? DIALOG_DELETE : DIALOG_NONE;
     b->card_ready = frame % 17 != 0;
     b->count = frame == 157 ? 0 : frame == 158 ? 2 : SCENE_GAMES;
     if (b->count && b->selected >= b->count) b->selected=b->count-1;

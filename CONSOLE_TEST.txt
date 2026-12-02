@@ -1,9 +1,9 @@
-NX2 BreRun 0.9.0-98 — Checking account saves on microSD
+NX2 BreRun 0.9.0-99 — Checking account saves on microSD
 
 1. Select a Switch 1 game in the library and press A. On the first launch,
    choose a donor manually. BreRun remembers this choice for the game.
    After a preparation error, press A on the error screen to choose another.
-2. Open Y → LayeredFS settings and choose a compatible donor other than the
+2. Open Y → Launch and donor and choose a compatible donor other than the
    game itself. Check Saves on the card and the slot number. Press X to save
    your settings.
 3. Launch the game, make recognizable progress and wait for it to save.

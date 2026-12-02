@@ -938,9 +938,12 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
 static void open_selected_layered_section(Browser *b, const char *self) {
     IzLayeredSession *l = &b->layered;
     if (!l->settings_only || l->screen != IZ_LFS_SETTINGS) return;
-    if (b->game_option == GAME_OPTION_MODS) l->cursor = IZ_LAYERED_MODS_ROW;
-    else if (b->game_option == GAME_OPTION_DONOR) l->cursor = IZ_LAYERED_DONOR_ROW;
-    else return;
+    if (b->game_option == GAME_OPTION_LAUNCH) {
+        l->cursor = l->nsz ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_METHOD_ROW;
+        return;
+    }
+    if (b->game_option != GAME_OPTION_MODS) return;
+    l->cursor = IZ_LAYERED_MODS_ROW;
     layered_settings_input(b, self, HidNpadButton_A);
 }
 
