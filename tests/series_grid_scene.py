@@ -31,10 +31,11 @@ def library(work,assets,original):
         (include/'browser.c').write_bytes(original_file)
     generated=work/('original-present' if original else 'current-present')
     generated.mkdir()
-    content=(include/'browser.c').read_text()
-    start=content.index('if (!direct) for (int y = 0; y < height; ++y)')
-    end=content.index('framebufferEnd(&fb);',start)
-    (generated/'scene_present.inc').write_text(content[start:end])
+    if original:
+        content=(include/'browser.c').read_text()
+        start=content.index('if (!direct) for (int y = 0; y < height; ++y)')
+        end=content.index('framebufferEnd(&fb);',start)
+        (generated/'scene_present.inc').write_text(content[start:end])
     so=work/('before.so' if original else 'after.so')
     cmd=['cc','-std=gnu11','-O2','-fPIC','-shared','-fvisibility=hidden','-ffunction-sections','-fdata-sections',
          '-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun"','-DIZ_NUP_VERSION="0.9.0"']

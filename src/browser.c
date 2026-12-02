@@ -3815,6 +3815,8 @@ static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
 }
 
 #include "library_performance.h"
+#include "frame_copy.h"
+#include "frame_present.inc"
 
 int iz_browser(const char *self, const IzLaunchError *error) {
     u64 console_language = 0;
@@ -3872,7 +3874,14 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     uint64_t resume_library_io = 0;
 #ifdef IZ_BRERUN_TEST_INSTALL
     IzNavigationTimes timings = {0};
+    uint64_t pending_navigation = 0, last_grid_poll = 0;
+    bool last_grid_moving = false;
 #endif
+    FramePresenter frame = {.fb=&fb, .width=width, .height=height, .scratch=scratch, .screen_x=screen_x, .brand=&b.brand};
+#ifdef IZ_BRERUN_TEST_INSTALL
+    frame.times = &timings;
+#endif
+    start_presenter(&frame);
     bool dirty = true, go = true, controls_ready = false, first_frame = true;
     bool initial_scan = true;
     if ((b.layered.support.usable && lfs_in_place()) || iz_return_pending() || lfs_language_pending())
@@ -3882,6 +3891,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     else if (b.layered.support.usable && (b.layered.return_donor = iz_return_find()))
         start_layered_work(&b, self, LAYERED_RETURN_CHOICES);
     while (go && appletMainLoop()) {
+#ifdef IZ_BRERUN_TEST_INSTALL
+        const uint64_t poll_start = armTicksToNs(armGetSystemTick());
+#endif
         padUpdate(&pad);
         const u64 held = padGetButtons(&pad);
         const bool input_ready = controls_ready;
@@ -3896,6 +3908,11 @@ int iz_browser(const char *self, const IzLaunchError *error) {
 #ifdef IZ_BRERUN_TEST_INSTALL
         const bool navigation_input = b.dialog == DIALOG_NONE && library_game(&b) && (keys & navigation);
         const size_t selection_before = b.selected;
+        const bool moving = in_grid && (navigation_input || (held & navigation) || repeat.direction);
+        if (in_grid && last_grid_poll && (moving || last_grid_moving))
+            iz_frame_sample(&timings.controller_poll, poll_start - last_grid_poll);
+        last_grid_poll = in_grid ? poll_start : 0;
+        last_grid_moving = moving;
 #endif
         const bool directional_input = in_grid && (keys & navigation);
         const bool library_idle = !library_game(&b) || (!directional_input && now >= resume_library_io);
@@ -3947,58 +3964,48 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             const bool warm = library_idle && b.scroll == b.scroll_to && now >= resume_library_io + 500000000;
             if (load_next_cover(&b, warm)) dirty = true;
         }
-        if (go && dirty) {
 #ifdef IZ_BRERUN_TEST_INSTALL
-            const bool measure = navigation_input && b.dialog == DIALOG_NONE && selection_before != b.selected;
-            const uint64_t acquire_start = measure ? armTicksToNs(armGetSystemTick()) : 0;
+        if (navigation_input && b.dialog == DIALOG_NONE && selection_before != b.selected) {
+            if (pending_navigation) ++timings.superseded;
+            pending_navigation = now;
+        }
+        if (pending_navigation && (b.dialog != DIALOG_NONE || !library_game(&b))) {
+            ++timings.undrawn;
+            pending_navigation = 0;
+        }
 #endif
-            u32 stride = 0;
-            unsigned char *output = framebufferBegin(&fb, &stride);
-            if (output) {
-                const bool direct = width == WIDTH && stride == WIDTH * sizeof(uint32_t);
-                pixels = direct ? (uint32_t *)output : scratch;
+        if (go && dirty && frame_available(&frame)) {
+            pixels = frame_direct(&frame) ? (uint32_t *)frame.output : scratch;
 #ifdef IZ_BRERUN_TEST_INSTALL
-                const uint64_t draw_start = measure ? armTicksToNs(armGetSystemTick()) : 0;
+            frame.input = pending_navigation;
+            pending_navigation = 0;
+            if (frame.input) frame.drawing = armTicksToNs(armGetSystemTick());
 #endif
-                draw(&b);
+            draw(&b);
 #ifdef IZ_BRERUN_TEST_INSTALL
-                const uint64_t draw_end = measure ? armTicksToNs(armGetSystemTick()) : 0;
+            if (frame.input) frame.drawn = armTicksToNs(armGetSystemTick());
 #endif
-                if (!direct) for (int y = 0; y < height; ++y) {
-                    uint32_t *line = (uint32_t *)(output + (size_t)y * stride);
-                    const uint32_t *input = pixels + (y * HEIGHT / height) * WIDTH;
-                    if (width == WIDTH) memcpy(line, input, WIDTH * sizeof(*line));
-                    else for (int x = 0; x < width; ++x) line[x] = input[screen_x[x]];
-                }
-                if (width != WIDTH && b.brand.pixels) {
-                    const int x = (BRAND_X * width + WIDTH - 1) / WIDTH;
-                    const int y = (BRAND_Y * height + HEIGHT - 1) / HEIGHT;
-                    const size_t row_bytes = (size_t)b.brand.width * 4;
-                    for (int row = 0; row < b.brand.height; ++row)
-                        memcpy(output + (size_t)(y + row) * stride + x * 4,
-                               b.brand.pixels + (size_t)row * row_bytes, row_bytes);
-                }
-                framebufferEnd(&fb);
-                pixels = scratch;
-#ifdef IZ_BRERUN_TEST_INSTALL
-                if (measure) iz_navigation_sample(&timings,now,acquire_start,draw_start,draw_end,armTicksToNs(armGetSystemTick()));
-#endif
-            }
+            pixels = scratch;
+            submit_frame(&frame);
             dirty = false;
+            first_frame = false;
         } else if (go) {
             const bool awaiting_art = (b.cached_covers.busy && b.cached_covers.count) || (b.cover_worker.busy && !b.cover_worker.warm);
             const int idle_wait_ns = page.axes ? 8000000 : 16000000;
             const bool moving = page.axes && repeat.direction && !repeat.blocked;
-            svcSleepThread(moving || (in_grid && (!library_idle || awaiting_art)) ? 4000000 : idle_wait_ns);
+            svcSleepThread(dirty || moving || (in_grid && (!library_idle || awaiting_art)) ? 4000000 : idle_wait_ns);
         }
-        first_frame = false;
-        if (initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {
+        if (!first_frame && initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {
             initial_scan = false;
             start_card_reader(&b.card);
             scan_begin(&b, &scan);
             dirty = true;
         }
     }
+    stop_presenter(&frame);
+#ifdef IZ_BRERUN_TEST_INSTALL
+    if (pending_navigation) ++timings.undrawn;
+#endif
     stop_library_scan(&b, &library_scan);
     stop_cached_covers(&b.cached_covers);
     stop_cover_worker(&b.cover_worker);

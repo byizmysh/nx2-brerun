@@ -153,17 +153,24 @@ VIEW_API unsigned long long scene_frame(Fixture *f, unsigned frame) {
 
 VIEW_API void *scene_pixels(Fixture *f) { return f->output; }
 VIEW_API unsigned scene_allocations(void) { return cache_allocations; }
+#ifndef ORIGINAL_RENDERER
+#include "frame_copy.h"
+#endif
 VIEW_API void *scene_present(Fixture *f) {
     const int width = (int)f->width, height = (int)f->height, stride = (int)f->stride;
     const bool direct = width == WIDTH && stride == WIDTH*4;
     unsigned char *output = f->screen;
-    int screen_x[WIDTH];
+    uint16_t screen_x[WIDTH];
     for (int x=0; x<width; ++x) screen_x[x]=x*WIDTH/width;
     pixels=f->output;
     // The following branch is extracted from this revision's actual presenter,
     // including the compact brand overlay and the output's byte stride.
+#ifdef ORIGINAL_RENDERER
     const struct { Cover brand; } b = {.brand = f->browser.brand};
     #include "scene_present.inc"
+#else
+    if (!direct) copy_frame(output,stride,width,height,pixels,screen_x,&f->browser.brand);
+#endif
     return direct ? (void*)pixels : (void*)f->screen;
 }
 
