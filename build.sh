@@ -11,11 +11,11 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=0.9.0-91
+version=0.9.0-92
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
-platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
+platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/releases/IZ2S-0.5.0-full-local/work/source"}
 release=false
 default_output="$workspace/outputs/$name"
 if [[ ${1:-} == --release ]]; then
