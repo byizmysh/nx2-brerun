@@ -221,6 +221,53 @@ static bool snapshot_copy_file(const char *source, const char *target, unsigned 
     return ok;
 }
 
+#ifndef __SWITCH__
+static int count_real_entry(const struct dirent *entry) {
+    return strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..");
+}
+#endif
+
+/* The console's filesystem service reports the count independently of the
+ * C directory iterator. A silently shortened listing is not a complete save. */
+static bool expected_entry_count(const char *path, uint64_t *count) {
+#ifdef __SWITCH__
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    FsDir dir;
+    if (!sd || strncmp(path, "sdmc:/", 6) ||
+        R_FAILED(fsFsOpenDirectory(sd, path + 5, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)))
+        return false;
+    s64 total = -1;
+    Result rc = fsDirGetEntryCount(&dir, &total);
+    fsDirClose(&dir);
+    if (R_FAILED(rc) || total < 0) return false;
+    *count = (uint64_t)total;
+#else
+    struct dirent **items = NULL;
+    int total = scandir(path, &items, count_real_entry, NULL);
+    if (total < 0) return false;
+    for (int i = 0; i < total; ++i) free(items[i]);
+    free(items);
+    *count = (uint64_t)total;
+#endif
+    return true;
+}
+
+static DIR *open_snapshot_directory(const char *path, uint64_t *remaining) {
+    return expected_entry_count(path, remaining) ? opendir(path) : NULL;
+}
+
+static const struct dirent *next_snapshot_entry(DIR *dir, uint64_t *remaining, bool *ok) {
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { *ok = !errno && !*remaining; return NULL; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (!*remaining) { *ok = false; return NULL; }
+        --*remaining;
+        return entry;
+    }
+}
+
 /* Verify both directions so additions/removals between copy and verification
  * cannot silently produce a published partial tree. No symbolic links or
  * special files are accepted anywhere inside an account tree. */
@@ -228,14 +275,13 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
                           unsigned char *right, unsigned depth, bool copy, bool *has_files) {
     struct stat root;
     if (!depth || lstat(source, &root) || !S_ISDIR(root.st_mode)) return false;
-    DIR *dir = opendir(source);
+    uint64_t remaining;
+    DIR *dir = open_snapshot_directory(source, &remaining);
     if (!dir) return false;
     bool ok = true;
     while (ok) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (!entry) { ok = errno == 0; break; }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        if (!entry) break;
         char from[PATH_SIZE], to[PATH_SIZE];
         struct stat st, other;
         if (!join(from, source, entry->d_name) || !join(to, target, entry->d_name) || lstat(from, &st)) {
@@ -252,13 +298,11 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
     if (closedir(dir)) ok = false;
     if (!ok || copy) return ok;
     if (lstat(target, &root) || !S_ISDIR(root.st_mode)) return false;
-    dir = opendir(target);
+    dir = open_snapshot_directory(target, &remaining);
     if (!dir) return false;
     while (ok) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (!entry) { ok = errno == 0; break; }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        if (!entry) break;
         char from[PATH_SIZE], to[PATH_SIZE];
         struct stat st, other;
         ok = join(from, source, entry->d_name) && join(to, target, entry->d_name) &&
@@ -271,13 +315,13 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
 
 static bool snapshot_accounts(const char *slot, const char *stage, unsigned char *left,
                               unsigned char *right, bool copy, bool *has_files) {
-    DIR *dir = opendir(slot);
+    uint64_t remaining;
+    DIR *dir = open_snapshot_directory(slot, &remaining);
     if (!dir) return false;
     bool ok = true;
     while (ok) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (!entry) { ok = errno == 0; break; }
+        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        if (!entry) break;
         if (!snapshot_uid(entry->d_name)) continue; // diagnostics and unrelated slot metadata
         char from[PATH_SIZE], to[PATH_SIZE];
         struct stat st, other;
@@ -290,13 +334,11 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     if (!ok || copy) return ok;
     // Every copied UID must still exist in the source; non-UID source files
     // are intentionally ignored, but cannot appear in our fresh snapshot.
-    dir = opendir(stage);
+    dir = open_snapshot_directory(stage, &remaining);
     if (!dir) return false;
     while (ok) {
-        errno = 0;
-        const struct dirent *entry = readdir(dir);
-        if (!entry) { ok = errno == 0; break; }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        if (!entry) break;
         char from[PATH_SIZE];
         struct stat st;
         ok = snapshot_uid(entry->d_name) && join(from, slot, entry->d_name) &&

@@ -6,6 +6,8 @@
 #include "layered/modsets.h"
 #include <assert.h>
 #include <errno.h>
+#include <dirent.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -31,6 +33,15 @@ typedef struct {
     int dialog;
 } Browser;
 static bool pending, fail_sync;
+static const char *skip_save_entry;
+
+struct dirent *__real_readdir(DIR *);
+struct dirent *__wrap_readdir(DIR *dir) {
+    struct dirent *entry;
+    do entry = __real_readdir(dir);
+    while (entry && skip_save_entry && !strcmp(entry->d_name,skip_save_entry));
+    return entry;
+}
 static const char *race_destination;
 static const char *rename_during_write;
 int __real_fsync(int fd);
@@ -162,7 +173,46 @@ static void interrupted_metadata(const char *app) {
     puts("Save history: interrupted name, slot and retention writes, previous-file recovery, failed retries and writer exclusion passed.");
 }
 
-int main(void) {
+// Drive the ordinary Snapshot/Restore menu and allow the Python fixture to
+// verify independent source and destination trees after each process exits.
+static int run_profile_action(char **argv) {
+    Browser b = {.options_game={UINT64_C(0x0100000000001000),true}};
+    const char *app=argv[1], *selected=argv[2], *fault=argv[4];
+    const unsigned target=(unsigned)atoi(argv[3]);
+    open_save_history(&b,app);
+    assert(b.history_active==1);
+    char path[IZ_HISTORY_PATH];
+    for (;;) {
+        assert(iz_save_history_path(&b.history,b.history_cursor,path));
+        if (!strcmp(path,selected)) break;
+        assert(b.history_cursor+1<b.history.count);
+        update_save_history(&b,app,grid_down);
+    }
+    update_save_history(&b,app,HidNpadButton_Y);
+    update_save_history(&b,app,HidNpadButton_A);
+    if (target) {
+        assert(b.history_target);
+        if (!(b.history_available & (1u<<target))) {
+            puts("Occupied");
+            iz_save_history_free(&b.history);
+            return 0;
+        }
+        while (b.history_target!=target) update_save_history(&b,app,grid_down);
+        update_save_history(&b,app,HidNpadButton_A);
+    }
+    assert(b.history_job==(target?HISTORY_RESTORE:HISTORY_SNAPSHOT));
+    fail_sync=!strcmp(fault,"ENOSPC");
+    if (*fault && !fail_sync) skip_save_entry=fault;
+    update_save_history(&b,app,0);
+    puts(b.history_message);
+    assert(b.history_active==1);
+    iz_save_history_free(&b.history);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc==5) return run_profile_action(argv);
+    assert(argc==1);
     Browser b = {.options_game={UINT64_C(0x010000000000100a),true}};
     const char *apps[] = {KAI "/launcher.nro", IZ "/launcher.nro"};
     interrupted_metadata(apps[0]);

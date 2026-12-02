@@ -16,37 +16,6 @@ static void free_export_inventory(ExportInventory *inventory) {
     free(inventory->entries);
 }
 
-#ifndef __SWITCH__
-static int count_real_entry(const struct dirent *entry) {
-    return strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..");
-}
-#endif
-
-/* The console's filesystem service reports the count independently of the
- * C directory iterator. A silently shortened listing is not a complete save. */
-static bool expected_entry_count(const char *path, uint64_t *count) {
-#ifdef __SWITCH__
-    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
-    FsDir dir;
-    if (!sd || strncmp(path, "sdmc:/", 6) ||
-        R_FAILED(fsFsOpenDirectory(sd, path + 5, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)))
-        return false;
-    s64 total = -1;
-    Result rc = fsDirGetEntryCount(&dir, &total);
-    fsDirClose(&dir);
-    if (R_FAILED(rc) || total < 0) return false;
-    *count = (uint64_t)total;
-#else
-    struct dirent **items = NULL;
-    int total = scandir(path, &items, count_real_entry, NULL);
-    if (total < 0) return false;
-    for (int i = 0; i < total; ++i) free(items[i]);
-    free(items);
-    *count = (uint64_t)total;
-#endif
-    return true;
-}
-
 static bool add_export_entry(ExportInventory *inventory, const char *relative, const struct stat *st) {
     if (inventory->count == inventory->capacity) {
         if (inventory->capacity > SIZE_MAX / 2 / sizeof *inventory->entries) return false;
@@ -64,18 +33,14 @@ static bool add_export_entry(ExportInventory *inventory, const char *relative, c
 }
 
 static bool inventory_directory(ExportInventory *inventory, const char *path, const char *relative, unsigned depth) {
-    uint64_t expected;
-    if (!depth || !expected_entry_count(path, &expected)) return false;
-    DIR *dir = opendir(path);
+    if (!depth) return false;
+    uint64_t remaining;
+    DIR *dir = open_snapshot_directory(path, &remaining);
     if (!dir) return false;
-    uint64_t seen = 0;
     bool ok = true;
     while (ok) {
-        errno = 0;
-        const struct dirent *e = readdir(dir);
-        if (!e) { ok = !errno && seen == expected; break; }
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (++seen > expected) { ok = false; break; }
+        const struct dirent *e = next_snapshot_entry(dir, &remaining, &ok);
+        if (!e) break;
         if (!*relative && !snapshot_uid(e->d_name)) continue;
         struct stat st;
         char child[PATH_SIZE], name[PATH_SIZE];
