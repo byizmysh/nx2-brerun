@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <utime.h>
 #include <unistd.h>
 
 typedef uint64_t u64;
@@ -320,6 +321,12 @@ int main(void) {
     cfg=fopen(file,"wb"); assert(cfg && !fclose(cfg));
     snprintf(file, sizeof file, "%s.managed", shots[4]);
     assert(!unlink(file));
+    /* Adding a foreign file changed one directory's mtime. Set the intended
+     * chronology explicitly rather than depending on the wall-clock second. */
+    for (int i = 0; i < NUM; ++i) {
+        struct utimbuf times = {.actime = 100 + i, .modtime = 100 + i};
+        assert(!utime(shots[i], &times));
+    }
     assert(iz_save_set_retention("policy",5) && iz_save_retention("policy")==5);
     char manual[512], new_auto[512];
     assert(iz_snapshot_layered_saves("policy","manual-test",manual,sizeof manual)==IZ_SAVE_BACKUP_DONE);

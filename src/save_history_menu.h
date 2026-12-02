@@ -11,7 +11,7 @@ static const char *const history_action_name[HISTORY_ACTION_COUNT] = {
 static const char *const history_action_detail[HISTORY_ACTION_COUNT] = {
     "", "Copy all profiles in the current slot and verify the copy", "Choose an unused slot for a verified copy",
     "Set this game's LayeredFS SD slot", "Give this slot or snapshot a name",
-    "Create a verified, PC-readable copy under /BreRun/exports",
+    "Export all profiles with a verified file list under /BreRun/exports",
     "Protect this snapshot from cleanup", "Allow this snapshot to follow the slot retention policy",
     "Choose how long to keep duplicate automatic snapshots"
 };

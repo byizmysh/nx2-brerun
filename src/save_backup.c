@@ -323,12 +323,18 @@ static bool publish_new_directory(const char *stage, const char *target) {
 #endif
 }
 
-static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target) {
+#include "save_export_inventory.inc"
+
+static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target, bool exporting) {
     unsigned char *buffers = malloc(2 * BUFFER_SIZE);
+    ExportInventory inventory = {0};
     bool has_files = false, verified_files = false;
-    const bool copied = buffers && snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, true, &has_files);
+    const bool copied = buffers && (!exporting || capture_export_inventory(&inventory, source)) &&
+        snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, true, &has_files);
     const bool verified = copied && has_files &&
-        snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, false, &verified_files) && verified_files;
+        snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, false, &verified_files) && verified_files &&
+        (!exporting || verify_export(&inventory, source, stage, buffers, buffers + BUFFER_SIZE));
+    free_export_inventory(&inventory);
     free(buffers);
     if (verified && publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_DONE;
     struct stat st;
@@ -336,14 +342,22 @@ static IzSaveBackupResult verified_copy(const char *source, const char *stage, c
     return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
 }
 
-IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf) {
+static IzSaveBackupResult copy_accounts_new(const char *source, const char *root, const char *leaf, bool exporting) {
     char target[PATH_SIZE], stage[PATH_SIZE], pending[96];
     const int n = snprintf(pending, sizeof pending, ".pending-%s", leaf);
     struct stat st;
     if (n <= 0 || (size_t)n >= sizeof pending || !join(target, root, leaf) || !join(stage, root, pending) ||
         lstat(source, &st) || !S_ISDIR(st.st_mode) || lstat(root, &st) || !S_ISDIR(st.st_mode) ||
         !lstat(target, &st) || errno != ENOENT || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
-    return verified_copy(source, stage, target);
+    return verified_copy(source, stage, target, exporting);
+}
+
+IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf) {
+    return copy_accounts_new(source, root, leaf, false);
+}
+
+IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf) {
+    return copy_accounts_new(source, root, leaf, true);
 }
 
 #include "save_retention.inc"
@@ -374,7 +388,7 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
             if (errno == EEXIST) continue;
             return IZ_SAVE_BACKUP_ERROR;
         }
-        const IzSaveBackupResult result = verified_copy(slot, stage, target);
+        const IzSaveBackupResult result = verified_copy(slot, stage, target, false);
         if (result == IZ_SAVE_BACKUP_DONE) {
             strcpy(out_path, target);
             retain_after_verification(slot, folder, target, name);

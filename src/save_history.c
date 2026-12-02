@@ -285,7 +285,7 @@ bool iz_save_history_export(const char *source, uint64_t title, unsigned slot, c
         if (!path_join(target, root, leaf) || !path_join(pending, root, stage) || !absent(target, &unused) ||
             !absent(pending, &unused)) return false;
         if (!unused) continue;
-        if (iz_copy_save_accounts_new(source, root, leaf) != IZ_SAVE_BACKUP_DONE) return false;
+        if (iz_export_save_accounts_new(source, root, leaf) != IZ_SAVE_BACKUP_DONE) return false;
         strcpy(out, target);
         return true;
     }

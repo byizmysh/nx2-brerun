@@ -13,6 +13,8 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
 
 /* Verify profile trees before publishing into a previously nonexistent directory. */
 IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf);
+/* Include a readable inventory of the profile files verified by path. */
+IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf);
 
 /* Zero keeps every generation. Nonzero policies protect unique, pinned,
  * named, manual, historical and recently created recovery points. */
