@@ -257,7 +257,8 @@ static void draw_layered(const Browser *b) {
                     !iz_home_version_current(i) ? "Other content" : row->program == l->home_observed ? "Current / HOME seen" : "Current");
             } else {
                 snprintf(label, sizeof label, "%s", iz_modset_name(i));
-                snprintf(value, sizeof value, "%s", iz_modset_missing(i) ? "Folder missing" : "");
+                snprintf(value, sizeof value, "%s", iz_modset_home_active(i) ? ui_label("Installed for HOME") :
+                    iz_modset_missing(i) ? "Folder missing" : "");
             }
             game_menu_row(294 + 64*(i-first), label, value, i==l->cursor, false);
         }

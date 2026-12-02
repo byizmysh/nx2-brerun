@@ -20,7 +20,7 @@ namespace {
 using Names = std::set<std::string>;
 struct Editor {
     std::string folder;
-    Names installed, enabled;
+    Names installed, enabled, home;
     int bound_slot = 0;
     std::vector<std::string> rows;
 };
@@ -162,6 +162,11 @@ bool iz_modsets_edit(const char *data) {
     return true;
 }
 
+void iz_modsets_add_home_pack(const char *name) {
+    if (editor.home.insert(name).second && !editor.installed.count(name) && !editor.enabled.count(name))
+        editor.rows.emplace_back(name);
+}
+bool iz_modset_home_active(int row) { return editor.home.count(editor.rows[row]) != 0; }
 int iz_modsets_count() { return static_cast<int>(editor.rows.size()); }
 const char *iz_modset_name(int row) { return editor.rows[row].c_str(); }
 bool iz_modset_selected(int row) { return editor.enabled.count(editor.rows[row]) != 0; }

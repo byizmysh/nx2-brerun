@@ -41,8 +41,12 @@ int iz_modfiles_count(void);
 const char *iz_modfiles_path(int row);
 const char *iz_modfiles_status(int row);
 
-// The menu thread owns the editor. Opening it always reloads the selection from disk.
+// Reload the selection before opening the editor. While a HOME worker refreshes
+// the list, the menu displays its progress and resumes editing after it finishes.
 bool iz_modsets_edit(const char *data);
+// Only the installed HOME-game picker adds owned packs to its current list.
+void iz_modsets_add_home_pack(const char *name);
+bool iz_modset_home_active(int row);
 int iz_modsets_count(void);
 const char *iz_modset_name(int row);
 bool iz_modset_selected(int row);

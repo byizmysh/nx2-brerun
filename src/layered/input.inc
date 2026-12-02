@@ -185,6 +185,11 @@ static bool layered_donor_progress(LayeredAction action) {
     return action == LAYERED_RESTORE || action == LAYERED_LAUNCH || action == LAYERED_ENLARGE;
 }
 
+static bool refresh_home_packs(IzLayeredSession *l) {
+    return iz_modsets_edit(l->data) &&
+        iz_home_visit_active_packs(l->data, l->home_revision.program, iz_modsets_add_home_pack);
+}
+
 static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHomeRevision *row) {
     const bool switch1 = (row->program >> 56) == 1;
     struct stat status;
@@ -198,7 +203,9 @@ static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHo
     if (!iz_home_recover_game(l->data, l->home_application, l->message, sizeof l->message) ||
         !iz_modarchive_recover(l->data, l->message, sizeof l->message)) return false;
     l->id = l->home_application;
-    return true;
+    if (refresh_home_packs(l)) return true;
+    snprintf(l->message, sizeof l->message, "Could not read the resource packs.");
+    return false;
 }
 
 static bool stop_image_work(void *context) {
@@ -263,6 +270,8 @@ static void run_layered_work(void *argument) {
         case LAYERED_HOME_CHANGE:
             l->message[0] = 0;
             work->result = iz_home_resource_change(l->data, l->id, &l->home_pack, l->message, sizeof l->message);
+            if (work->result && l->home_catalog && !refresh_home_packs(l))
+                snprintf(l->message, sizeof l->message, "HOME resources changed. Reopen the pack list to refresh it.");
             break;
         case LAYERED_MOD_INSPECT:
             l->message[0] = 0;
@@ -271,6 +280,8 @@ static void run_layered_work(void *argument) {
         case LAYERED_MOD_INSTALL:
             l->message[0] = 0;
             work->result = iz_modarchive_install(l->data, l->mod_zip, &l->mod_archive, layered_progress_file, work, l->message, sizeof l->message);
+            if (work->result && l->home_catalog && !refresh_home_packs(l))
+                snprintf(l->message, sizeof l->message, "Pack installed. Reopen the mod list to refresh it.");
             break;
         case LAYERED_RESTORE:
             work->result = lfs_put_back(l->message, sizeof l->message);
@@ -670,8 +681,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             break;
         case LAYERED_HOME_PACKS:
             if (!work->result) iz_layered_show(l, IZ_LFS_MESSAGE);
-            else if (!iz_modsets_edit(l->data)) layered_note(l, "Could not read the resource packs.");
-            else { iz_layered_show(l, IZ_LFS_HOME_PACKS); l->cursor = 0; }
+            else {
+                if (l->screen != IZ_LFS_HOME_PACKS) iz_layered_show(l, IZ_LFS_HOME_PACKS);
+                l->cursor = 0;
+            }
             break;
         case LAYERED_HOME_TITLES:
         case LAYERED_HOME_VERSIONS:
@@ -685,7 +698,9 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             break;
         case LAYERED_HOME_CHANGE:
             iz_layered_back(l);
-            if (work->result) layered_note(l, l->home_pack.enabled ? "Managed resources removed from the HOME game." : "Managed resources installed. Start the game from HOME to use them.");
+            if (l->home_catalog && l->cursor >= iz_modsets_count()) l->cursor = 0;
+            if (work->result && l->message[0]) iz_layered_show(l, IZ_LFS_MESSAGE);
+            else if (work->result) layered_note(l, l->home_pack.enabled ? "Managed resources removed from the HOME game." : "Managed resources installed. Start the game from HOME to use them.");
             else iz_layered_show(l, IZ_LFS_MESSAGE);
             break;
         case LAYERED_MOD_INSPECT:
@@ -695,7 +710,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             iz_layered_back(l);
             if (work->result) {
                 iz_layered_back(l);
-                const bool loaded = iz_modsets_edit(l->data);
+                const bool loaded = l->home_catalog ? !l->message[0] : iz_modsets_edit(l->data);
                 l->cursor = 0;
                 layered_note(l, loaded ? "The resource pack was installed." : "Pack installed. Reopen the mod list to refresh it.");
             }
@@ -1008,12 +1023,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         if ((keys & grid_up) && l->cursor > 0) --l->cursor;
         else if ((keys & grid_down) && l->cursor + 1 < count) ++l->cursor;
         else if (keys & HidNpadButton_X) {
-            if (games || versions) start_layered_work(b, self, games ? LAYERED_HOME_TITLES : LAYERED_HOME_VERSIONS);
-            else {
-                l->cursor = 0;
-                l->message[0] = 0;
-                if (!iz_modsets_edit(l->data)) layered_note(l, "Could not refresh the resource packs.");
-            }
+            start_layered_work(b, self, games ? LAYERED_HOME_TITLES : versions ? LAYERED_HOME_VERSIONS : LAYERED_HOME_PACKS);
         } else if ((keys & HidNpadButton_A) && count) {
             l->message[0] = 0;
             if (games) {

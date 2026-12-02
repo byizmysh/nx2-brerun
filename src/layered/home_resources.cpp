@@ -325,6 +325,38 @@ uint64_t iz_home_confirmed_program(void) {
         (id&0xfff) || ((id>>56)!=1 && (id>>56)!=4)) return 0;
     return id;
 }
+// HOME can still remove a managed pack after its source folder has been moved.
+bool iz_home_visit_active_packs(const char *data, uint64_t program, void (*visit)(const char *)) {
+    if (!data || !*data || !visit || (program & 0xfff) || ((program >> 56) != 1 && (program >> 56) != 4))
+        return false;
+    const string home = string(data) + "/home-resources";
+    const auto root_kind = kind(home);
+    if (root_kind == Kind::missing) return true;
+    if (root_kind != Kind::dir) return false;
+    const string dir = home + "/" + hex(program);
+    const auto title_kind = kind(dir);
+    if (title_kind == Kind::missing) return true;
+    if (title_kind != Kind::dir) return false;
+    DIR *handle = opendir(dir.c_str());
+    if (!handle) return false;
+    Context c{}; c.id = program;
+    std::set<string> names;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        const dirent *entry = readdir(handle);
+        if (!entry) { ok = !errno; break; }
+        c.pack = entry->d_name;
+        if (!component(c.pack) || c.pack.size() >= sizeof(IzHomePack::pack)) continue;
+        c.state = dir + "/" + c.pack;
+        if (kind(c.state) != Kind::dir || read_text(c.state+"/owner") != owner(c)) continue;
+        Plan plan;
+        if (read_plan(c, c.state+"/active", plan)) names.insert(c.pack);
+    }
+    if (closedir(handle) || !ok) return false;
+    for (const string &name : names) visit(name.c_str());
+    return true;
+}
 bool iz_home_resource_review(const char *data,uint64_t title,const char *pack,IzHomePack *out,char *error,size_t room) {
     Context c{}; c.msg=error; c.room=room;
     if(!out || !context(data,title,pack,c)) return false;
