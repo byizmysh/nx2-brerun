@@ -25,8 +25,11 @@ struct Editor {
     std::vector<std::string> rows;
 };
 Editor editor;
-std::vector<std::string> profiles;
-std::vector<int> profile_slots;
+struct SavedProfile {
+    std::string name;
+    int slot;
+};
+std::vector<SavedProfile> profiles;
 
 bool valid_name(const std::string &name) {
     if (name.empty() || name == "." || name == ".." || name.size() > 0x300) return false;
@@ -135,6 +138,7 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
 }
 
 bool iz_modsets_edit(const char *data) {
+    if (!data || editor.folder != data) profiles.clear();
     editor = {};
     if (!data || !*data || !iz_modarchive_recover(data, nullptr, 0) ||
         !read_selection(data, editor.enabled, &editor.rows, &editor.bound_slot)) return false;
@@ -330,37 +334,49 @@ bool iz_modsets_summary(const char *data, IzModSummary *out) {
 }
 
 bool iz_modprofiles_list() {
-    profiles.clear(); profile_slots.clear();
     const auto parent = profile_root();
     struct stat st{};
-    if (lstat(parent.c_str(), &st)) return errno == ENOENT;
+    if (lstat(parent.c_str(), &st)) {
+        if (errno != ENOENT) return false;
+        profiles.clear();
+        return true;
+    }
     if (!S_ISDIR(st.st_mode)) return false;
     DIR *d = opendir(parent.c_str());
     if (!d) return false;
+    std::vector<SavedProfile> next;
     bool ok = true;
     for (;;) {
         errno = 0;
         const dirent *entry = readdir(d);
         if (!entry) { ok = !errno; break; }
         const std::string name(entry->d_name);
-        if (!profile_name(name) || !directory(parent + "/" + name)) continue;
-        profiles.push_back(name);
-        if (profiles.size() > 128) { ok = false; break; }
+        if (!profile_name(name)) continue;
+        if (lstat((parent + "/" + name).c_str(), &st)) {
+            if (errno == ENOENT) continue;
+            ok = false;
+            break;
+        }
+        if (!S_ISDIR(st.st_mode)) continue;
+        if (next.size() >= 128) { ok = false; break; }
+        next.push_back({name, -1});
     }
-    std::sort(profiles.begin(), profiles.end());
     if (closedir(d) || !ok) return false;
-    for (const auto &name : profiles) {
+    std::sort(next.begin(), next.end(), [](const SavedProfile &a, const SavedProfile &b) { return a.name < b.name; });
+    for (auto &profile : next) {
         Names names;
         int slot = 0;
-        bool valid = read_selection(parent + "/" + name, names, nullptr, &slot, true);
-        profile_slots.push_back(valid ? slot : -1);
+        if (read_selection(parent + "/" + profile.name, names, nullptr, &slot, true)) profile.slot = slot;
     }
+    profiles.swap(next);
     return true;
 }
 int iz_modprofiles_count() { return static_cast<int>(profiles.size()); }
-const char *iz_modprofile_name(int row) { return profiles[row].c_str(); }
+const char *iz_modprofile_name(int row) {
+    return row >= 0 && row < iz_modprofiles_count() ? profiles[row].name.c_str() : "";
+}
 int iz_modprofile_slot(int row) {
-    return row >= 0 && row < iz_modprofiles_count() ? profile_slots[row] : -1;
+    return row >= 0 && row < iz_modprofiles_count() ? profiles[row].slot : -1;
 }
 bool iz_modprofile_save(const char *label, int slot, bool replace) {
     if (!label || !profile_name(label) || slot < 0 || slot > 9 || editor.folder.empty()) return false;
@@ -370,8 +386,8 @@ bool iz_modprofile_save(const char *label, int slot, bool replace) {
     const std::string name(label), dest = parent + "/" + name;
     if (!iz_modprofiles_list()) return false;
     const auto match = std::find_if(profiles.begin(), profiles.end(),
-        [&](const std::string &other) { return !strcasecmp(other.c_str(), name.c_str()); });
-    if (replace ? match == profiles.end() || *match != name : match != profiles.end()) return false;
+        [&](const SavedProfile &other) { return !strcasecmp(other.name.c_str(), name.c_str()); });
+    if (replace ? match == profiles.end() || match->name != name : match != profiles.end()) return false;
     if (!replace && (profiles.size() >= 128 || mkdir(dest.c_str(), 0777))) return false;
     const bool ok = write_selection(dest, editor.rows, editor.enabled, slot);
     if (!ok && !replace) rmdir(dest.c_str());
@@ -382,7 +398,7 @@ bool iz_modprofile_apply(int row) {
     Names names;
     std::vector<std::string> order;
     int slot = 0;
-    if (!read_selection(profile_root() + "/" + profiles[row], names, &order, &slot, true)) return false;
+    if (!read_selection(profile_root() + "/" + profiles[row].name, names, &order, &slot, true)) return false;
     for (const auto &name : names) {
         std::string path;
         bool flat;
@@ -396,7 +412,7 @@ bool iz_modprofile_apply(int row) {
 }
 bool iz_modprofile_delete(int row) {
     if (row < 0 || row >= iz_modprofiles_count()) return false;
-    const auto dir = profile_root() + "/" + profiles[row];
+    const auto dir = profile_root() + "/" + profiles[row].name;
     for (const char *file : {"modsets.enabled.previous", "modsets.enabled.tmp", "modsets.enabled"}) {
         const auto path = dir + "/" + file;
         if (unlink(path.c_str()) && errno != ENOENT) return false;

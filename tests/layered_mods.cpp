@@ -56,6 +56,14 @@ int main(int argc, char **argv) {
     assert(iz_modsets_binding(argv[1]) == 0 && iz_modprofile_slot(0) == 3);
     iz_modset_toggle(0);
     assert(iz_modprofile_save("Plain", 0, false));
+    const auto profiles_dir = data / "modsets.profiles";
+    for (unsigned i = 0; i < 127; ++i) fs::create_directory(profiles_dir / ("extra-" + std::to_string(i)));
+    assert(!iz_modprofiles_list());
+    assert(iz_modprofiles_count() == 2);
+    assert(std::string(iz_modprofile_name(0)) == "Plain" && iz_modprofile_slot(0) == 0);
+    assert(std::string(iz_modprofile_name(1)) == "Story" && iz_modprofile_slot(1) == 3);
+    for (unsigned i = 0; i < 127; ++i) fs::remove(profiles_dir / ("extra-" + std::to_string(i)));
+    assert(iz_modprofiles_list());
     assert(iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 3 && iz_modsets_enabled(argv[1]) == 2);
     IzModSummary summary{};
     assert(iz_modsets_summary(argv[1], &summary) && summary.slot == 3 && summary.count == 2);
@@ -101,4 +109,8 @@ int main(int argc, char **argv) {
     assert(iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 9);
     assert(iz_modsets_unbind() && iz_modsets_binding(argv[1]) == 0);
     assert(iz_modprofile_delete(1) && iz_modprofiles_count() == 1);
+    const auto second_game = data / "second-game";
+    fs::create_directory(second_game);
+    assert(iz_modsets_edit(second_game.c_str()) && iz_modprofiles_count() == 0);
+    assert(!*iz_modprofile_name(0) && iz_modprofile_slot(0) < 0);
 }
