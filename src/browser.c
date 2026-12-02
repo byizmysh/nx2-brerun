@@ -157,6 +157,7 @@ typedef struct {
     double scroll, scroll_from, scroll_to;
     uint64_t scroll_started;
     uint64_t cache_generation;
+    bool library_cache_filtered;
     char cache_dir[512], switch_keys[512];
     const char *self;
     char switch_update_name[512];
@@ -1905,7 +1906,16 @@ typedef struct PendingFolder {
     char path[512];
 } PendingFolder;
 
+typedef struct LibraryScanWork LibraryScanWork;
+static bool approve_scan_publication(LibraryScanWork *work);
+static bool scan_was_canceled(LibraryScanWork *work);
+static void invalidate_library_scan(LibraryScanWork *work);
+static void stop_library_scan(Browser *b, LibraryScanWork *work);
+static bool poll_library_scan(Browser *b, LibraryScanWork *work);
+
 typedef struct {
+    LibraryScanWork *coordinator;  // on the browser cursor
+    LibraryScanWork *job;          // on the private discovery cursor
     PendingFolder *todo;
     Entry *games;
     size_t game_capacity;
@@ -1975,23 +1985,7 @@ static bool scan_queue(Scan *scan, const char *path) {
     return true;
 }
 
-static void scan_begin(Browser *b, Scan *scan) {
-    ++b->cover_worker.epoch;
-    b->card.wanted = false;
-    b->card.recent_count = b->card.next_recent = 0;
-    b->card_ready = false;
-    ++b->card.generation;
-    scan_stop(scan);
-    b->scan_count = 0;
-    if (b->view == VIEW_LIBRARY) {
-        iz_find_import_keys(b->self, b->switch_keys, sizeof b->switch_keys);
-        for (size_t i = 0; i < sizeof b->covers / sizeof *b->covers; ++i)
-            if (!b->covers[i].image.pixels) b->covers[i].used = false;
-    }
-    if (b->view != VIEW_LIBRARY) {
-        clear_covers(b);
-        b->count = b->selected = b->first = 0;
-    }
+static void scan_open_roots(Browser *b, Scan *scan) {
     scan->incomplete = false;
     scan->problem[0] = 0;
     scan->rejected[0] = 0;
@@ -2008,6 +2002,7 @@ static void scan_begin(Browser *b, Scan *scan) {
     b->scanning = scan->sd != NULL;
     if (b->scanning && b->view == VIEW_LIBRARY) {
         for (size_t i = 0; iz_library_roots[i]; ++i) {
+            if (scan_was_canceled(scan->job)) return;
             char path[512];
             if (!join_path(path, sd_root, iz_library_roots[i])) continue;
             struct stat status;
@@ -2017,6 +2012,30 @@ static void scan_begin(Browser *b, Scan *scan) {
         }
     } else if (b->scanning) b->scanning = scan_queue(scan, view_path(b));
     if (!b->scanning) notice(b, "Could not start SD scan.");
+}
+
+static void scan_begin(Browser *b, Scan *scan) {
+    invalidate_library_scan(scan->coordinator);
+    ++b->cover_worker.epoch;
+    b->card.wanted = false;
+    b->card.recent_count = b->card.next_recent = 0;
+    b->card_ready = false;
+    ++b->card.generation;
+    scan_stop(scan);
+    b->scan_count = 0;
+    if (b->view == VIEW_LIBRARY) {
+        for (size_t i = 0; i < sizeof b->covers / sizeof *b->covers; ++i)
+            if (!b->covers[i].image.pixels) b->covers[i].used = false;
+    }
+    if (b->view != VIEW_LIBRARY) {
+        clear_covers(b);
+        b->count = b->selected = b->first = 0;
+    }
+    if (b->view == VIEW_LIBRARY) {
+        b->scanning = true;
+        return;
+    }
+    scan_open_roots(b, scan);
 }
 
 static void select_entry(Browser *b, size_t index) {
@@ -2047,7 +2066,7 @@ static void load_library_cache(Browser *b) {
     size_t count;
     if (!iz_library_cache_read(b->cache_dir, &entries, &count, &b->cache_generation)) return;
     const size_t visible = iz_library_filter_switch1(entries, count);
-    if (visible != count) iz_library_cache_write(b->cache_dir, entries, visible, &b->cache_generation);
+    b->library_cache_filtered = visible != count;
     free(b->items);
     b->items = entries;
     b->capacity = count;
@@ -2089,6 +2108,10 @@ static void merge_layered_cards(Browser *b, Scan *scan) {
     b->scan_count = kept;
 }
 
+static bool current_index(void *context) {
+    return !scan_was_canceled(context);
+}
+
 static void scan_finish(Browser *b, Scan *scan) {
     const bool library = b->view == VIEW_LIBRARY;
     const bool restore = library && b->restore_game;
@@ -2098,6 +2121,7 @@ static void scan_finish(Browser *b, Scan *scan) {
     const size_t found = b->scan_count;
     if (library && scan->incomplete && !scan->no_memory) {
         for (size_t i = 0; i < b->count; ++i) {
+            if (scan_was_canceled(scan->job)) return;
             const Entry *old = &b->items[i];
             if (find_game(scan->games, b->scan_count, old->name)) continue;
             char absolute[512];
@@ -2113,11 +2137,18 @@ static void scan_finish(Browser *b, Scan *scan) {
         b->scan_count = iz_library_filter_switch1(scan->games, b->scan_count);
         merge_layered_cards(b, scan);
         if (b->scan_count) qsort(scan->games, b->scan_count, sizeof(*scan->games), entry_order);
-        bool changed = b->count != b->scan_count || !b->cache_generation;
+        bool changed = b->library_cache_filtered || b->count != b->scan_count || !b->cache_generation;
         for (size_t i = 0; !changed && i < b->count; ++i) changed = !same_game(&b->items[i], &scan->games[i]);
+        if (scan->job && !approve_scan_publication(scan->job)) {
+            b->scanning = false;
+            return;
+        }
         if (changed && !scan->incomplete && !scan->no_memory &&
-            iz_library_cache_write(b->cache_dir, scan->games, b->scan_count, &b->cache_generation)) {
+            iz_library_cache_write_checked(b->cache_dir, scan->games, b->scan_count, &b->cache_generation,
+                                           current_index, scan->job)) {
+            b->library_cache_filtered = false;
             for (size_t i = 0; i < b->count; ++i) {
+                if (scan_was_canceled(scan->job)) break;
                 if (!b->items[i].art_key) continue;
                 const Entry *next = find_game(scan->games, b->scan_count, b->items[i].name);
                 if (!next || next->art_key != b->items[i].art_key)
@@ -2131,7 +2162,7 @@ static void scan_finish(Browser *b, Scan *scan) {
         scan->games = NULL;
         b->cover_warm = 0;
     }
-    if (library) {
+    if (library && (!scan->job || approve_scan_publication(scan->job))) {
         char report[512];
         FILE *file = iz_app_data_path(b->self, IZ_SCAN_LOG, report, sizeof(report)) ?
             fopen(report, "w") : NULL;
@@ -2345,12 +2376,13 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     }
 }
 
-static bool scan_step(Browser *b, Scan *scan) {
+static bool scan_step_io(Browser *b, Scan *scan) {
     if (!b->scanning) return false;
     const size_t previous = b->count;
     const size_t previous_scan = b->scan_count;
     const uint64_t started = armGetSystemTick();
     for (unsigned budget = 0; budget < 24 && armTicksToNs(armGetSystemTick() - started) < 4000000; ++budget) {
+        if (scan_was_canceled(scan->job)) break;
         if (scan->no_memory || (!scan->open && !scan->todo)) {
             scan_finish(b, scan);
             return true;
@@ -2382,6 +2414,12 @@ static bool scan_step(Browser *b, Scan *scan) {
         scan_entry(b, scan, &scan->rows[scan->next++]);
     }
     return b->count != previous || (!b->count && b->scan_count != previous_scan);
+}
+
+#include "library_scan_worker.inc"
+
+static bool scan_step(Browser *b, Scan *scan) {
+    return b->view == VIEW_LIBRARY ? poll_library_scan(b, scan->coordinator) : scan_step_io(b, scan);
 }
 
 static void move(Browser *b, int step) {
@@ -2697,6 +2735,7 @@ static void delete_game_image(Browser *b, Scan *scan) {
     const Entry *game = &b->options_game;
     char path[512];
     unsigned removed = 0;
+    stop_library_scan(b, scan->coordinator);
     scan_stop(scan);
     b->dialog = DIALOG_NONE;
     b->options_from_layered = false;
@@ -3533,6 +3572,7 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
         show_switch2_host_required(b, display_name(entry));
     } else if (!entry->incomplete && (entry->switch1 || (!entry->needs_exefs &&
                (entry->loose || entry->nup || entry->archive)))) {
+        if (b->view == VIEW_LIBRARY && b->scanning) invalidate_library_scan(scan->coordinator);
         if (entry->nup) return !queue_direct(b, self, path, entry->title_id);
         open_layered(b, self, path, entry, false);
     } else if (entry->needs_exefs || entry->incomplete) {
@@ -3652,7 +3692,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
-    Scan scan = {0};
+    LibraryScanWork library_scan = {0};
+    Scan scan = {.coordinator = &library_scan};
     NetworkTransfer network = {0};
     GridRepeat repeat = {0};
     uint64_t resume_library_io = 0;
@@ -3694,7 +3735,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             keys = 0;
         }
         if ((!in_grid || library_idle) && poll_transfer(&network, &b)) dirty = true;
-        if (!keys && library_idle && b.transfer_refresh && b.dialog == DIALOG_NONE && b.view != VIEW_SAVES && !b.scanning) {
+        if (!keys && library_idle && b.transfer_refresh && b.dialog == DIALOG_NONE &&
+            b.view != VIEW_SAVES && (!b.scanning || b.view == VIEW_LIBRARY)) {
             b.transfer_refresh = false;
             scan_begin(&b, &scan);
             dirty = true;
@@ -3772,6 +3814,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = true;
         }
     }
+    stop_library_scan(&b, &library_scan);
     stop_cover_worker(&b.cover_worker);
     card_worker_join(&b.card);
 #ifdef IZ_BRERUN_TEST_INSTALL

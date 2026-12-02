@@ -191,9 +191,10 @@ bool iz_library_cache_read(const char *dir, IzLibraryEntry **entries, size_t *co
     return loaded;
 }
 
-static bool publish(FILE *file, bool ready, const char *temporary, const char *target) {
+static bool publish(FILE *file, bool ready, const char *temporary, const char *target,
+                    bool (*current)(void *), void *context) {
     if (fclose(file)) ready = false;
-    if (ready) {
+    if (ready && (!current || current(context))) {
         remove(target);
         if (!rename(temporary, target)) return true;
     }
@@ -201,7 +202,8 @@ static bool publish(FILE *file, bool ready, const char *temporary, const char *t
     return false;
 }
 
-bool iz_library_cache_write(const char *dir, const IzLibraryEntry *entries, size_t count, uint64_t *generation) {
+bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entries, size_t count, uint64_t *generation,
+                                    bool (*current)(void *), void *context) {
     if (!*dir || *generation == UINT64_MAX) return false;
     char path[544], temporary[544];
     const IndexHeader head = {{'B','R','E','R','I','D','X','3'}, *generation + 1, count};
@@ -225,9 +227,13 @@ bool iz_library_cache_write(const char *dir, const IzLibraryEntry *entries, size
         strcpy(record.display_version, entry->display_version);
         ok = fwrite(&record, sizeof(record), 1, file) == 1;
     }
-    if (!publish(file, ok, temporary, path)) return false;
+    if (!publish(file, ok, temporary, path, current, context)) return false;
     *generation = head.generation;
     return true;
+}
+
+bool iz_library_cache_write(const char *dir, const IzLibraryEntry *entries, size_t count, uint64_t *generation) {
+    return iz_library_cache_write_checked(dir, entries, count, generation, NULL, NULL);
 }
 
 static void art_path(char path[544], const char *dir, uint64_t key) {
@@ -272,7 +278,7 @@ bool iz_library_cover_write(const char *dir, uint64_t key, const Cover *cover) {
     if (!file) return false;
     const size_t bytes = (size_t)head.width * head.height * 4;
     const bool ok = fwrite(&head, sizeof(head), 1, file) == 1 && fwrite(cover->pixels, 1, bytes, file) == bytes;
-    return publish(file, ok, temporary, path);
+    return publish(file, ok, temporary, path, NULL, NULL);
 }
 
 void iz_library_cover_forget(const char *dir, uint64_t key) {

@@ -1,0 +1,207 @@
+/* Each scan reads an immutable snapshot. The controller thread alone changes
+ * the displayed list and approves a completed generation for persistence. */
+struct LibraryScanWork {
+    Thread thread;
+    UEvent wake, decision;
+    atomic_bool stopping, canceled, awaiting, approved, finished;
+    atomic_size_t found;
+    bool started, busy, retiring;
+    size_t copied;
+    Entry *baseline;
+    size_t count;
+    Browser *result;
+    const char *self;
+    char cache[512];
+    uint64_t cache_generation;
+    bool filtered;
+};
+
+static bool scan_was_canceled(LibraryScanWork *w) {
+    return w && atomic_load_explicit(&w->canceled, memory_order_acquire);
+}
+
+static void invalidate_library_scan(LibraryScanWork *w) {
+    if (!w) return;
+    if (w->busy) {
+        atomic_store_explicit(&w->canceled, true, memory_order_release);
+        ueventSignal(&w->decision);
+    }
+    w->copied = 0;
+}
+
+static bool approve_scan_publication(LibraryScanWork *w) {
+    atomic_store_explicit(&w->awaiting, true, memory_order_release);
+    while (!atomic_load_explicit(&w->canceled, memory_order_acquire)) {
+        if (atomic_load_explicit(&w->approved, memory_order_acquire)) return true;
+        waitSingle(waiterForUEvent(&w->decision), UINT64_MAX);
+    }
+    return false;
+}
+
+static void free_scan_result(LibraryScanWork *w) {
+    if (w->result) {
+        free(w->result->items);
+        free(w->result);
+        w->result = NULL;
+    }
+    free(w->baseline);
+    w->baseline = NULL;
+}
+
+static void read_library_scan(void *context) {
+    LibraryScanWork *w = context;
+    for (;;) {
+        waitSingle(waiterForUEvent(&w->wake), UINT64_MAX);
+        if (atomic_load_explicit(&w->stopping, memory_order_acquire)) return;
+        if (w->retiring) {
+            free_scan_result(w);
+            atomic_store_explicit(&w->finished, true, memory_order_release);
+            continue;
+        }
+        Browser *catalog = calloc(1, sizeof *catalog);
+        if (catalog) {
+            catalog->self = w->self;
+            catalog->view = VIEW_LIBRARY;
+            catalog->items = w->baseline;
+            catalog->count = catalog->capacity = w->count;
+            catalog->cache_generation = w->cache_generation;
+            catalog->library_cache_filtered = w->filtered;
+            strcpy(catalog->cache_dir, w->cache);
+            w->baseline = NULL;
+            Scan scan = {.job = w};
+            iz_find_import_keys(catalog->self, catalog->switch_keys, sizeof catalog->switch_keys);
+            scan_open_roots(catalog, &scan);
+            while (catalog->scanning && !atomic_load_explicit(&w->canceled, memory_order_acquire)) {
+                scan_step_io(catalog, &scan);
+                atomic_store_explicit(&w->found, catalog->scan_count, memory_order_relaxed);
+            }
+            scan_stop(&scan);
+        }
+        w->result = catalog;
+        atomic_store_explicit(&w->finished, true, memory_order_release);
+    }
+}
+
+static bool start_library_scan_thread(LibraryScanWork *w) {
+    if (w->started) return true;
+    ueventCreate(&w->wake, true);
+    ueventCreate(&w->decision, true);
+    atomic_init(&w->stopping, false);
+    Result rc = threadCreate(&w->thread, read_library_scan, w, NULL, 0x80000, 0x32, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&w->thread);
+        if (R_FAILED(rc)) threadClose(&w->thread);
+    }
+    w->started = R_SUCCEEDED(rc);
+    return w->started;
+}
+
+static void stop_library_scan(Browser *b, LibraryScanWork *w) {
+    if (!w) return;
+    if (w->started) {
+        invalidate_library_scan(w);
+        atomic_store_explicit(&w->stopping, true, memory_order_release);
+        ueventSignal(&w->wake);
+        threadWaitForExit(&w->thread);
+        threadClose(&w->thread);
+    }
+    if (w->result && w->result->cache_generation > b->cache_generation)
+        b->cache_generation = w->result->cache_generation;
+    free_scan_result(w);
+    *w = (LibraryScanWork){0};
+}
+
+static void apply_library_scan(Browser *b, Browser *result) {
+    char selected[sizeof b->return_game] = {0};
+    if (b->restore_game)
+        strcpy(selected, b->return_game);
+    else if (b->selected < b->count)
+        strcpy(selected, b->items[b->selected].name);
+    size_t next = b->selected;
+    Entry *retired = b->items;
+    b->items = result->items;
+    result->items = retired;
+    b->count = result->count;
+    b->capacity = result->capacity;
+    const Entry *entry = *selected ? find_game(b->items, b->count, selected) : NULL;
+    if (entry)
+        next = (size_t)(entry - b->items);
+    else if (next >= b->count)
+        next = b->count ? b->count - 1 : 0;
+    select_entry(b, next);
+    b->library_column = next % GAME_COLUMNS;
+    b->cover_warm = 0;
+    b->restore_game = false;
+    b->library_cache_filtered = result->library_cache_filtered;
+    strcpy(b->switch_keys, result->switch_keys);
+    if (!b->notice[0] && result->notice[0]) notice(b, result->notice);
+}
+
+static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
+    if (!b->scanning || !w) return false;
+    if (w->retiring) {
+        if (!atomic_load_explicit(&w->finished, memory_order_acquire)) return false;
+        w->retiring = false;
+        w->busy = false;
+        w->copied = 0;
+    }
+    if (w->busy) {
+        const bool current = !atomic_load_explicit(&w->canceled, memory_order_acquire);
+        if (current && atomic_load_explicit(&w->awaiting, memory_order_acquire) &&
+            !atomic_exchange_explicit(&w->approved, true, memory_order_acq_rel))
+            ueventSignal(&w->decision);
+        if (!atomic_load_explicit(&w->finished, memory_order_acquire)) {
+            const size_t found = current ? atomic_load_explicit(&w->found, memory_order_relaxed) : 0;
+            const bool changed = !b->count && b->scan_count != found;
+            b->scan_count = found;
+            return changed;
+        }
+        Browser *result = w->result;
+        if (result && result->cache_generation > b->cache_generation) b->cache_generation = result->cache_generation;
+        const bool available = result != NULL;
+        if (current && available) apply_library_scan(b, result);
+        w->retiring = true;
+        atomic_store_explicit(&w->finished, false, memory_order_relaxed);
+        ueventSignal(&w->wake);
+        if (current) {
+            b->scanning = false;
+            if (!available) notice(b, ui_label("Could not start SD scan. Press X to retry."));
+            return true;
+        }
+        return false;
+    }
+    if (!start_library_scan_thread(w)) {
+        b->scanning = false;
+        notice(b, ui_label("Could not start SD scan. Press X to retry."));
+        return true;
+    }
+    if (!w->copied) {
+        free(w->baseline);
+        w->baseline = NULL;
+        w->count = b->count;
+        if (w->count) {
+            if (w->count <= SIZE_MAX / sizeof *w->baseline) w->baseline = malloc(w->count * sizeof *w->baseline);
+            if (!w->baseline) {
+                b->scanning = false;
+                notice(b, ui_label("Not enough memory to refresh the library. Press X to retry."));
+                return true;
+            }
+        }
+    }
+    const size_t left = w->count - w->copied, n = left < 32 ? left : 32;
+    if (n) memcpy(w->baseline + w->copied, b->items + w->copied, n * sizeof *w->baseline);
+    w->copied += n;
+    if (w->copied < w->count) return false;
+    w->self = b->self;
+    strcpy(w->cache, b->cache_dir);
+    w->cache_generation = b->cache_generation;
+    w->filtered = b->library_cache_filtered;
+    atomic_store(&w->found, 0);
+    atomic_store(&w->canceled, false);
+    atomic_store(&w->awaiting, false);
+    atomic_store(&w->approved, false);
+    atomic_store(&w->finished, false);
+    w->busy = true;
+    ueventSignal(&w->wake);
+    return false;
+}

@@ -24,6 +24,9 @@ size_t iz_library_filter_switch1(IzLibraryEntry *, size_t count);
 bool iz_library_cache_open(const char *self, char path[512]);
 bool iz_library_cache_read(const char *, IzLibraryEntry **, size_t *, uint64_t *);
 bool iz_library_cache_write(const char *, const IzLibraryEntry *, size_t, uint64_t *);
+/* The callback runs after the temporary index is closed and before publication. */
+bool iz_library_cache_write_checked(const char *, const IzLibraryEntry *, size_t count, uint64_t *generation,
+                                    bool (*current)(void *), void *context);
 bool iz_library_cover_read(const char *, uint64_t key, Cover *);
 bool iz_library_cover_write(const char *, uint64_t key, const Cover *);
 bool iz_library_cover_exists(const char *, uint64_t key);
