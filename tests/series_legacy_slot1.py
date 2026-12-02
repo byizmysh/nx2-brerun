@@ -16,6 +16,7 @@ def section(source, first, following):
 code = r'''
 #include "game_card.h"
 #include "layered/host_donor.h"
+#include "layered/save_audit.h"
 #include "layered/save_slot.h"
 #include "layered/session.h"
 #include "settings.h"
@@ -31,6 +32,8 @@ code = r'''
 static const char *fault;
 static char launched[256];
 static unsigned launches, recoveries;
+static bool capture_audit, reject_after_audit;
+static uint64_t armGetSystemTick(void) { return 100; }
 static uint64_t randomGet64(void) { return 7; }
 int __real_lstat(const char *, struct stat *);
 int __wrap_lstat(const char *path, struct stat *st) {
@@ -63,6 +66,14 @@ int lfs_launch(const LfsGame *game, LfsPreview *preview, char *message, size_t r
     assert(game->chosen == preview->donor && game->recovery_nonce == 7);
     assert(!preview->pinned_launch_nonce);
     if (preview->sdsaves) assert(sd_slot_valid(game));
+    if (capture_audit) {
+        assert(preview->sdsaves);
+        if (!iz_donor_save_audit_before(game->saves, game->chosen, game->attempt, message, room)) return -1;
+        if (reject_after_audit) {
+            snprintf(message, room, "Preparation failed after the donor audit.");
+            return -1;
+        }
+    }
     const char *path = preview->self ? game->self_saves : game->saves;
     snprintf(launched, sizeof launched, "%s", path ? path : "");
     (void)message; (void)room; ++launches; return 0;
@@ -96,12 +107,31 @@ static void check(IzLayeredSession *l, const char *app, const char *path, uint64
     assert(recoveries > before);
 }
 
+static void check_launch_retry(IzLayeredSession *l, const char *app, const char *slot) {
+    char first[512];
+    capture_audit = reject_after_audit = true;
+    const unsigned before = launches;
+    assert(iz_layered_start(l, app, NULL, NULL) == -1 && launches == before);
+    assert(strstr(l->message, "failed after the donor audit"));
+    const uint64_t previous = l->attempt;
+    snprintf(first, sizeof first, "%s/.brerun-donor-%016llx-before.tsv", slot, (unsigned long long)previous);
+    assert(!access(first, F_OK));
+
+    reject_after_audit = false;
+    const int result = iz_layered_start(l, app, NULL, NULL);
+    if (result) fprintf(stderr, "Retry failed: %s\n", l->message);
+    assert(!result && l->attempt != previous && launches == before + 1);
+    assert(!strcmp(launched, slot) && !access(first, F_OK));
+    capture_audit = false;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 3);
     const char *app = argv[1], *data = argv[2];
     IzLayeredSession l = {.settings={.slot=7,.mode=IZ_DONOR_TITLE,.donor=DONOR,.method=IZ_LAYERED_ENABLED,
                                     .standin=IZ_STANDIN_ON,.sdsaves=true},
-                          .support={.usable=1,.protocol=14},.nsz=true,.id=TITLE,.folder="prepared"};
+                          .support={.usable=1,.protocol=14},.nsz=true,.id=TITLE,.folder="prepared",
+                          .attempt=armGetSystemTick()};
     data_path(&l, app);
     assert(!strcmp(l.data, data) && l.profile_slot == 1);
     char alias[512], numbered[512], other[512];
@@ -110,6 +140,7 @@ int main(int argc, char **argv) {
     snprintf(other, sizeof other, "%s/save-lfs-9", l.data);
     check(&l, app, alias, 11, "aaaaaaaa");
     check(&l, app, alias, 11, "bbbbbbbb");
+    check_launch_retry(&l, app, alias);
     assert(access(numbered, F_OK) && errno == ENOENT);
 
     fault = numbered;
@@ -154,10 +185,14 @@ with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
         obj = temp / (Path(path).stem + ".o")
         subprocess.run(["c++", "-std=c++20", *flags, "-Wno-missing-field-initializers", "-c", path, "-o", obj], cwd=repo, check=True)
         objects.append(obj)
+    audit_host = temp / "audit_host.o"
+    subprocess.run(["cc", "-std=gnu17", *flags, "-Wno-deprecated-declarations", "-Dmain=main_audit_fixture",
+                    "-c", "tests/save_audit_host.c", "-o", audit_host], cwd=repo, check=True)
     subprocess.run(["cc", "-std=gnu17", "-DIZ_HAS_SWITCH1", *flags, src, "src/settings.c",
                     "src/game_card.c", "src/save_history.c", "src/save_backup.c",
                     "src/layered/save_slot.c", "src/layered/preparation_space.c",
-                    *objects, "-lstdc++", "-Wl,--gc-sections,--wrap=lstat", "-o", exe], cwd=repo, check=True)
+                    "-Itests/save_audit_host", "-Wno-deprecated-declarations", "src/layered/save_audit.c", audit_host,
+                    *objects, "-lstdc++", "-lcrypto", "-Wl,--gc-sections,--wrap=lstat,--wrap=fsync", "-o", exe], cwd=repo, check=True)
     roots = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
     for layout, root in enumerate(roots):
         card = temp / str(layout)
@@ -181,4 +216,4 @@ with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
             assert (card/path).read_bytes() == contents
             assert ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) == before[path]
         assert not (card/data/"save-lfs-1").exists()
-print("Both SD layouts share the legacy-slot choice across real launch, game card and preparation, with both profiles and unchanged save files.")
+print("Both SD layouts passed legacy-slot choice, unchanged profiles and launch retry after an immutable donor audit.")

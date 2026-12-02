@@ -735,6 +735,10 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
         strcpy(l->message, save_folder_error);
         return -1;
     }
+    // A retry can reuse the open menu session, but needs its own immutable save audit.
+    const uint64_t now = armGetSystemTick();
+    l->attempt = now > l->attempt ? now : l->attempt + 1;
+    game.attempt = l->attempt;
     game.handoff = handoff;
     game.handoff_context = context;
     game.recovery_nonce = randomGet64();
