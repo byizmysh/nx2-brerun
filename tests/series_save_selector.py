@@ -18,6 +18,7 @@ host = r'''
 #define _DEFAULT_SOURCE
 #include "library_cache.h"
 #include "settings.h"
+#include "save_backup.h"
 #include "install_layout.h"
 #include <assert.h>
 #include <pthread.h>
@@ -78,7 +79,7 @@ typedef struct {
     bool switch_saves_active,switch_saves_loading;
     size_t switch_save_count,switch_save_cursor;
     SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
-    char save_title[128],return_game[512],save_root[512],save_path[512],notice[256];
+    char save_title[128],return_game[512],save_root[512],save_path[512],switch_save_focus[512],notice[256];
 } Browser;
 static bool join_path(char dst[512],const char *base,const char *leaf){
     return snprintf(dst,512,"%s/%s",base,leaf)<512;
@@ -117,6 +118,31 @@ static void held_game(Browser *b){
 static void expect(Browser *b,size_t i,const char *path,const char *label){
     assert(i<b->switch_save_count && !strcmp(b->switch_saves[i].path,path) && !strcmp(b->switch_saves[i].label,label));
 }
+static void *restore_second_slot(void *ignored){
+    (void)ignored;
+    const char *root=KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs";
+    const char *slot=KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-1";
+    char snapshot[512];assert(iz_snapshot_layered_saves(slot,"manual-selector",snapshot,sizeof snapshot)==IZ_SAVE_BACKUP_DONE);
+    assert(iz_copy_save_accounts_new(snapshot,root,"save-lfs-2")==IZ_SAVE_BACKUP_DONE);
+    return NULL;
+}
+static void return_after_restore(Browser *b){
+    // The sorted slot-9 row moves when slot 2 is restored. Preserve its exact folder.
+    const size_t old_count=b->switch_save_count;
+    b->switch_save_cursor=2;
+    assert(key(b,HidNpadButton_X) && b->dialog==DIALOG_SAVE_HISTORY && !b->switch_save_count);
+    pthread_t history;assert(!pthread_create(&history,NULL,restore_second_slot,NULL));assert(!pthread_join(history,NULL));
+    // Both exits of the history handler deliver DIALOG_SWITCH_SAVES.
+    b->dialog=DIALOG_SWITCH_SAVES;
+    assert(!b->switch_save_count && key(b,HidNpadButton_A) && b->dialog==DIALOG_SWITCH_SAVES);
+    wait_list(b);assert(b->switch_save_count==old_count+1 && b->switch_save_cursor==3);
+    expect(b,2,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-2","LayeredFS slot 2");
+    expect(b,3,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-9","LayeredFS slot 9");
+    assert(key(b,HidNpadButton_X) && b->dialog==DIALOG_SAVE_HISTORY);
+    assert(!rmdir(KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-9"));
+    b->dialog=DIALOG_SWITCH_SAVES;
+    wait_list(b);assert(b->switch_save_count==old_count && !b->switch_save_cursor);
+}
 int main(void){
     controller=pthread_self();Browser b={.self=KAIHEN_APP_ROOT "/launcher.nro",.view=VIEW_LIBRARY};
     atomic_store(&delay_next,DELAY);uint64_t t=nanos();game(&b,OLD_ID,false,"Old");double enter=(nanos()-t)/1e6;
@@ -145,6 +171,7 @@ int main(void){
     expect(&b,4,"sdmc:/iz2s/modules/nx-brerun/nsz-" NEW "/save-lfs-4","LayeredFS slot 4 (earlier folder)");
     assert(b.switch_save_count==5);
 #endif
+    return_after_restore(&b);
     // History stays accessible while looking for slots; returning starts a fresh search.
     held_game(&b);assert(key(&b,HidNpadButton_X) && b.dialog==DIALOG_SAVE_HISTORY);
     atomic_store(&release_read,true);
@@ -175,6 +202,10 @@ with tempfile.TemporaryDirectory() as temp:
                 (base / "nsz-0100101000002000" / slot).mkdir(parents=True)
             for slot in ("save-lfs", "save-lfs-1", "save-lfs-9"):
                 (base / "nsz-0100101000002000-layeredfs" / slot).mkdir(parents=True)
+        profile=(card / "sdmc:/switch" / install / "nsz-0100101000002000-layeredfs" /
+                 "save-lfs-1/0123456789abcdef0123456789abcdef")
+        profile.mkdir()
+        (profile/"progress.bin").write_bytes(b"fixture")
         (card / "sdmc:/iz2s/modules/nx-brerun/nsz-0100101000002000/save-lfs-4").mkdir(parents=True)
         flags = ["-DIZ_BRERUN_TEST_INSTALL"] if install.endswith("-test") else []
         subprocess.run([os.environ.get("CC", "cc"), "-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror",

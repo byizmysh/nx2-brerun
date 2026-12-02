@@ -220,6 +220,7 @@ typedef struct {
     SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
     size_t switch_save_count, switch_save_cursor;
     bool switch_saves_loading;
+    char switch_save_focus[512];
 #ifndef IZ_PREVIEW
     SaveSlotReader *slot_reader;
 #endif
@@ -2929,6 +2930,12 @@ static bool poll_save_slots(Browser *b) {
             reader->switch1 == b->options_game.switch1;
         if (current) {
             if (reader->resolved) {
+                b->switch_save_cursor = 0;
+                for (size_t i = 0; b->switch_save_focus[0] && i < reader->count; ++i)
+                    if (!strcmp(reader->folders[i].path, b->switch_save_focus)) {
+                        b->switch_save_cursor = i;
+                        break;
+                    }
                 b->switch_save_count = reader->count;
                 memcpy(b->switch_saves, reader->folders, reader->count * sizeof *reader->folders);
                 b->switch_saves_loading = false;
@@ -2965,6 +2972,7 @@ static void open_saves(Browser *b) {
     snprintf(b->save_title, sizeof b->save_title, "%.127s", display_name(entry));
     strcpy(b->return_game, entry->name);
     b->switch_save_count = b->switch_save_cursor = 0;
+    b->switch_save_focus[0] = 0;
     b->switch_saves_loading = b->switch_saves_active = true;
     b->dialog = DIALOG_SWITCH_SAVES;
 }
@@ -3737,6 +3745,9 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
             b->dialog = DIALOG_OPTIONS;
         } else if (keys & HidNpadButton_X) {
             cancel_save_slots(b);
+            if (b->switch_save_count) strcpy(b->switch_save_focus, b->switch_saves[b->switch_save_cursor].path);
+            b->switch_save_count = b->switch_save_cursor = 0;
+            b->switch_saves_loading = true;
             open_save_history(b, self);
         } else if ((keys & grid_up) && b->switch_save_cursor) --b->switch_save_cursor;
         else if ((keys & grid_down) && b->switch_save_cursor + 1 < b->switch_save_count) ++b->switch_save_cursor;
