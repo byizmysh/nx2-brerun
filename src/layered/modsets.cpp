@@ -242,7 +242,8 @@ static bool profile_name(const std::string &name) {
           base[3] >= '0' && base[3] <= '9');
 }
 // A legacy selection stores order and slot, not the name of the profile that produced them.
-static void matching_profile(const std::string &data, const std::vector<std::string> &order, int slot, char out[65]) {
+void iz_modsets_matching_profile(const std::string &data, const std::vector<std::string> &order,
+                                 int slot, char out[65], IzModReadContinue keep_reading, void *context) {
     out[0] = 0;
     const auto parent = data + "/modsets.profiles";
     struct stat st{};
@@ -251,7 +252,7 @@ static void matching_profile(const std::string &data, const std::vector<std::str
     if (!d) return;
     bool certain = true;
     unsigned count = 0;
-    for (;;) {
+    while (!keep_reading || keep_reading(context)) {
         errno = 0;
         const dirent *entry = readdir(d);
         if (!entry) { certain = !errno; break; }
@@ -269,14 +270,7 @@ static void matching_profile(const std::string &data, const std::vector<std::str
             std::snprintf(out, 65, "%s", name.c_str());
         }
     }
-    if (closedir(d) || !certain) out[0] = 0;
-}
-
-void iz_modsets_editor_profile(char out[65]) {
-    std::vector<std::string> order;
-    for (const auto &name : editor.rows)
-        if (editor.enabled.count(name)) order.push_back(name);
-    matching_profile(editor.folder, order, editor.bound_slot, out);
+    if (closedir(d) || !certain || (keep_reading && !keep_reading(context))) out[0] = 0;
 }
 
 void iz_modsets_request_report(const char *data, bool skip, bool fallback, char out[IZ_MOD_REPORT_CAP]) {
@@ -291,7 +285,7 @@ void iz_modsets_request_report(const char *data, bool skip, bool fallback, char 
         report = "Selection unavailable";
     } else {
         char profile[65] = {};
-        if (present) matching_profile(data, order, slot, profile);
+        if (present) iz_modsets_matching_profile(data, order, slot, profile);
         if (profile[0]) report = std::string("Matching profile: ") + profile + "\n";
         if (order.empty()) {
             report += fallback ? "Fallback mods/ folder" : "No selected RomFS sets";
@@ -334,7 +328,7 @@ bool iz_modsets_summary(const char *data, IzModSummary *out) {
             out->fallback = true;
         } else if (errno != ENOENT) return false;
     }
-    if (present) matching_profile(data, order, out->slot, out->profile);
+    if (present) iz_modsets_matching_profile(data, order, out->slot, out->profile);
     return true;
 }
 

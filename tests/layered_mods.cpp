@@ -2,17 +2,23 @@
 #include <cassert>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
+static std::unique_ptr<IzModFiles, decltype(&iz_modfiles_free)> inspection(nullptr, iz_modfiles_free);
+static bool read_modfiles(const char *data, int row) {
+    inspection.reset(iz_modfiles_create(data, row));
+    return inspection && iz_modfiles_read(inspection.get(), nullptr, nullptr);
+}
 static void file(const fs::path &path, const std::string &bytes = "data") {
     fs::create_directories(path.parent_path());
     std::ofstream(path, std::ios::binary) << bytes;
 }
 static std::string status(const std::string &path) {
-    for (int i = 0; i < iz_modfiles_count(); ++i)
-        if (iz_modfiles_path(i) == path) return iz_modfiles_status(i);
+    for (int i = 0; i < iz_modfiles_count(inspection.get()); ++i)
+        if (iz_modfiles_path(inspection.get(), i) == path) return iz_modfiles_status(inspection.get(), i);
     return "(missing)";
 }
 int main(int argc, char **argv) {
@@ -24,17 +30,17 @@ int main(int argc, char **argv) {
     file(b/"romfs/UI/FONT.BIN"); file(b/"romfs/tree"); file(b/"romfs/about.txt");
     file(data/"modsets.enabled", "A\nB\n");
     assert(iz_modsets_edit(argv[1]) && iz_modsets_count() == 2);
-    assert(iz_modfiles_read(argv[1], 0));
-    assert(std::string(iz_modfiles_about()) == "Author version 2");
+    assert(read_modfiles(argv[1], 0));
+    assert(std::string(iz_modfiles_about(inspection.get())) == "Author version 2");
     assert(status("ui/font.bin") == "Active winner: B");
     assert(status("tree/sub") == "File / folder conflict");
     assert(status("Code/hide") == "(missing)" && status("about.txt") == "(missing)");
-    assert(iz_modfiles_read(argv[1], 1) && status("about.txt") == "");
+    assert(read_modfiles(argv[1], 1) && status("about.txt") == "");
     fs::create_symlink(a/"ui/font.bin", b/"romfs/unsafe-link");
-    assert(!iz_modfiles_read(argv[1], 0) && !iz_modfiles_count());
+    assert(!read_modfiles(argv[1], 0) && !iz_modfiles_count(inspection.get()));
     fs::remove(b/"romfs/unsafe-link");
     assert(iz_modset_move(0, -1) == 0 && iz_modset_move(0, 1) == 1);
-    assert(iz_modfiles_read(argv[1], 1) && status("ui/font.bin") == "Active winner: A");
+    assert(read_modfiles(argv[1], 1) && status("ui/font.bin") == "Active winner: A");
     assert(iz_modsets_save() && iz_modsets_edit(argv[1]) && std::string(iz_modset_name(0)) == "B");
     std::vector<std::string> roots;
     auto collect = [](void *out, const char *path, bool) {
@@ -68,9 +74,9 @@ int main(int argc, char **argv) {
     IzModSummary summary{};
     assert(iz_modsets_summary(argv[1], &summary) && summary.slot == 3 && summary.count == 2);
     assert(std::string(summary.profile) == "Story" && std::string(summary.names) == "B, A");
-    assert(iz_modfiles_read(argv[1], 0) && std::string(iz_modfiles_profile()) == "Story");
+    assert(read_modfiles(argv[1], 0) && std::string(iz_modfiles_profile(inspection.get())) == "Story");
     iz_modset_move(0, 1);
-    assert(iz_modfiles_read(argv[1], 0) && !*iz_modfiles_profile());
+    assert(read_modfiles(argv[1], 0) && !*iz_modfiles_profile(inspection.get()));
     assert(iz_modsets_summary(argv[1], &summary) && std::string(summary.profile) == "Story");
     iz_modset_move(1, -1);
     fs::create_directories(data/"modsets.profiles/Twin");
@@ -101,7 +107,7 @@ int main(int argc, char **argv) {
     assert(iz_modprofile_apply(1) && iz_modsets_summary(argv[1], &summary));
     assert(summary.slot == 3 && std::string(summary.profile) == "Story" && std::string(summary.names) == "B, A");
     assert(!iz_modset_missing(0) && !iz_modset_missing(1));
-    assert(iz_modfiles_read(argv[1], 1) && status("ui/font.bin") == "Active winner: A");
+    assert(read_modfiles(argv[1], 1) && status("ui/font.bin") == "Active winner: A");
     assert(iz_modprofile_apply(0));
     file(data/"modsets.profiles/Story/modsets.enabled", "/slot=7\nMissing\n");
     assert(!iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 0 && iz_modsets_enabled(argv[1]) == 1);

@@ -130,6 +130,7 @@ static void layered_end_clean(IzLayeredSession *l) {
 }
 static void layered_back(Browser *b) {
     IzLayeredSession *l = &b->layered;
+    if (l->screen == IZ_LFS_MODFILES) cancel_modfiles_read(&b->mod_files);
     const bool back = iz_layered_back(l);
     if (!back || l->screen == IZ_LFS_CLEAN_CONFIRM) layered_end_clean(l);
     if (back && !(l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
@@ -1186,12 +1187,13 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y) && iz_modsets_count()) {
-        iz_modfiles_read(l->data, l->cursor);
+        request_modfiles(&b->mod_files, l->data, l->cursor);
         iz_layered_show(l, IZ_LFS_MODFILES);
         l->cursor = 0;
         return true;
     }
     if ((keys & HidNpadButton_Y) && b->layered_entry.name[0]) {
+        cancel_modfiles_read(&b->mod_files);
         if (b->layered_options.active) close_layered_options_editor(b);
         else open_layered_game_options(b);
         return true;
@@ -1217,11 +1219,20 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         case IZ_LFS_SETTINGS:
             layered_settings_input(b, self, keys);
             break;
-        case IZ_LFS_MODFILES:
-            if (accept && *iz_modfiles_about()) { layered_note(l, iz_modfiles_about()); break; }
+        case IZ_LFS_MODFILES: {
+            ModFilesReader *reader = &b->mod_files;
+            const IzModFiles *files = reader->result;
+            if ((keys & HidNpadButton_X) && (files || reader->unavailable)) {
+                request_modfiles(reader, l->data, reader->row);
+                l->cursor = 0;
+                break;
+            }
+            if (!files) break;
+            if (accept && *iz_modfiles_about(files)) { layered_note(l, iz_modfiles_about(files)); break; }
             if ((keys & grid_up) && l->cursor > 0) --l->cursor;
-            if ((keys & grid_down) && l->cursor + 1 < iz_modfiles_count()) ++l->cursor;
+            if ((keys & grid_down) && l->cursor + 1 < iz_modfiles_count(files)) ++l->cursor;
             break;
+        }
         case IZ_LFS_MODSETS:
             if (keys & (HidNpadButton_L | HidNpadButton_R)) {
                 l->cursor = iz_modset_move(l->cursor, (keys & HidNpadButton_R) ? 1 : -1);

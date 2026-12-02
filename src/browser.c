@@ -35,6 +35,7 @@
 #include <unistd.h>
 #include <switch.h>
 #include "save_history_reader.h"
+#include "layered/modfiles_reader.h"
 #include "layered/session.h"
 #include "layered/return_snapshot.h"
 #endif
@@ -236,6 +237,7 @@ typedef struct {
     unsigned history_shift;
 #ifndef IZ_PREVIEW
     HistoryReader history_reader;
+    ModFilesReader mod_files;
 #endif
     HistoryAction history_job;
     size_t history_action;
@@ -828,8 +830,10 @@ static void draw_footer(const Browser *b) {
         }
         if (screen == IZ_LFS_MODPROFILE_DELETE || screen == IZ_LFS_MODPROFILE_REPLACE) { shortcut(next, "A", "Confirm"); return; }
         if (screen == IZ_LFS_MODFILES) {
-            next = shortcut(next, "D-pad", "Browse files");
-            if (*iz_modfiles_about()) shortcut(next, "A", "Read about.txt");
+            const IzModFiles *files = b->mod_files.result;
+            if (files && iz_modfiles_count(files)) next = shortcut(next, "D-pad", "Browse files");
+            if (files && *iz_modfiles_about(files)) next = shortcut(next, "A", "Read about.txt");
+            if (files || b->mod_files.unavailable) shortcut(next, "X", "Refresh");
             return;
         }
         if (screen != IZ_LFS_EXTRACTING && screen != IZ_LFS_DELETE_DUPLICATES) {
@@ -4167,6 +4171,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             }
         }
         if ((b.slot_reader || b.switch_saves_loading) && poll_save_slots(&b)) dirty = true;
+        if (poll_modfiles_reader(&b.mod_files)) dirty = true;
         if (update_grid_scroll(&b, now)) dirty = true;
         if (update_game_card(&b, self, now, library_idle)) dirty = true;
         if (!first_frame && go && b.dialog == DIALOG_NONE) {
@@ -4213,6 +4218,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         }
     }
     stop_history_reader(&b.history_reader);
+    stop_modfiles_reader(&b.mod_files);
     stop_presenter(&frame);
 #ifdef IZ_BRERUN_TEST_INSTALL
     if (pending_navigation) ++timings.undrawn;

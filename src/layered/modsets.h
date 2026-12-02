@@ -31,15 +31,18 @@ bool iz_modsets_summary(const char *data, IzModSummary *out);
 // Capture the requested order once. The caller retains it across preparation and launch.
 enum { IZ_MOD_REPORT_CAP = 1536 };
 void iz_modsets_request_report(const char *data, bool skip, bool fallback, char out[IZ_MOD_REPORT_CAP]);
-void iz_modsets_editor_profile(char out[65]);
-const char *iz_modfiles_profile(void);
-
-bool iz_modfiles_read(const char *data, int row);
-const char *iz_modfiles_note(void);
-const char *iz_modfiles_about(void);
-int iz_modfiles_count(void);
-const char *iz_modfiles_path(int row);
-const char *iz_modfiles_status(int row);
+typedef struct IzModFiles IzModFiles;
+typedef bool (*IzModReadContinue)(void *context);
+// Capture the editor's priority order and slot without reading the card.
+IzModFiles *iz_modfiles_create(const char *data, int row);
+bool iz_modfiles_read(IzModFiles *files, IzModReadContinue keep_reading, void *context);
+void iz_modfiles_free(IzModFiles *files);
+const char *iz_modfiles_profile(const IzModFiles *files);
+const char *iz_modfiles_note(const IzModFiles *files);
+const char *iz_modfiles_about(const IzModFiles *files);
+int iz_modfiles_count(const IzModFiles *files);
+const char *iz_modfiles_path(const IzModFiles *files, int row);
+const char *iz_modfiles_status(const IzModFiles *files, int row);
 
 // Reload the selection before opening the editor. While a HOME worker refreshes
 // the list, the menu displays its progress and resumes editing after it finishes.
@@ -69,4 +72,10 @@ bool iz_modprofile_apply(int row);
 bool iz_modprofile_delete(int row);
 #ifdef __cplusplus
 }
+
+#include <string>
+#include <vector>
+void iz_modsets_matching_profile(const std::string &data, const std::vector<std::string> &order,
+                                 int slot, char out[65], IzModReadContinue keep_reading = nullptr,
+                                 void *context = nullptr);
 #endif
