@@ -59,7 +59,7 @@ Result nacpGetLanguageEntry(NacpStruct *n,NacpLanguageEntry **entry){*entry=&n->
 Result nsListApplicationContentMetaStatus(uint64_t id,s32 offset,NsApplicationContentMetaStatus *out,s32 size,s32 *count){
     assert(!offset && size>=3 && (id==GAME || id==EDITION));*count=3;
     out[0]=(NsApplicationContentMetaStatus){NcmContentMetaType_Application,NcmStorageId_GameCard,0,id};
-    out[1]=(NsApplicationContentMetaStatus){NcmContentMetaType_Patch,NcmStorageId_SdCard,65536,GAME+0x800};
+    out[1]=(NsApplicationContentMetaStatus){NcmContentMetaType_Patch,NcmStorageId_SdCard,changed?131072u:65536u,GAME+0x800};
     out[2]=(NsApplicationContentMetaStatus){NcmContentMetaType_Patch,NcmStorageId_SdCard,changed?196608u:131072u,EDITION+0x800};
     return 0;
 }
@@ -81,6 +81,18 @@ runner+='static bool key(Browser *b,const char *self,int keys){IzLayeredSession 
 runner+=section(actions,'    if (l->screen == IZ_LFS_HOME_TITLES ||', '    if (l->screen == IZ_LFS_PATCHES)')
 runner+=section(actions,'    if (l->screen == IZ_LFS_HOME_CONFIRM) {','    }',actions.index('if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL)'))+'    }\nreturn false;}\n'
 main=r'''
+static void withdraw_record(IzHomePackRow row,uint64_t id,bool replace){
+    char active[480],saved[512],replacement[512];
+    int n=snprintf(active,sizeof active,"%s/home-resources/%016llx/%s/active",row.data,
+                   (unsigned long long)id,row.name);
+    assert(n>0 && n<(int)sizeof active);
+    snprintf(saved,sizeof saved,"%s.saved",active);
+    assert(!rename(active,saved));
+    if(replace){
+        snprintf(replacement,sizeof replacement,"%s.replacement",active);
+        assert(!rename(replacement,active));
+    }
+}
 int main(int argc,char **argv){
     assert(argc==3 || argc==4);
     const char *self=argc==4?argv[3]:KAIHEN_APP_ROOT "/launcher.nro",*action=argv[2];
@@ -103,15 +115,32 @@ int main(int argc,char **argv){
     if(l->screen!=IZ_LFS_HOME_PACKS){puts(l->message);return 1;}
     assert(l->screen==IZ_LFS_HOME_PACKS && l->home_revision.program==id && l->home_revision.version==(edition?131072:65536));
     if(!strcmp(action,"list-path")){puts(l->data);return 0;}
-    if(!strcmp(action,"list")){
-        for(int i=0;i<iz_modsets_count();++i) printf("%s %d\n",iz_modset_name(i),iz_modset_home_active(i));
+    if(!strcmp(action,"list") || !strcmp(action,"list-origins")){
+        for(int i=0;i<iz_home_packs_count();++i){
+            const IzHomePackRow row=iz_home_pack_at(i);
+            printf("%s %d",row.name,row.active);
+            if(!strcmp(action,"list-origins"))printf(" %s",row.data);
+            putchar('\n');
+        }
         return 0;
     }
-    assert(iz_modsets_count()==1 && !strcmp(iz_modset_name(0),"Local"));
+    const char *selected=getenv("BRERUN_HOME_TEST_SELECT");
+    if(selected){
+        while(strcmp(iz_home_pack_at(l->cursor).data,selected)){
+            assert(l->cursor+1<iz_home_packs_count());
+            key(&b,self,grid_down);
+        }
+    }else assert(iz_home_packs_count()==1);
+    const IzHomePackRow row=iz_home_pack_at(l->cursor);
+    assert(!strcmp(row.name,"Local"));
+    if(!strcmp(action,"withdraw-review"))withdraw_record(row,id,false);
     key(&b,self,HidNpadButton_A);
     if(l->screen!=IZ_LFS_HOME_CONFIRM){puts(l->message);return 1;}
     assert(l->home_pack.revision.version==l->home_revision.version && l->home_pack.version_bound &&
-           l->home_pack.program==id && l->home_pack.revision.program==id);
+           l->home_pack.program==id && l->home_pack.revision.program==id &&
+           !strcmp(l->home_pack.data,row.data) && l->home_pack.enabled==row.active);
+    if(!strcmp(action,"withdraw-confirm"))withdraw_record(row,id,false);
+    if(!strcmp(action,"replace-confirm"))withdraw_record(row,id,true);
     if(!strcmp(action,"changed"))changed=true;
     if(!strcmp(action,"other-game")){
         FILE *f=fopen("sdmc:/kaihen/layeredfs/status.txt","w");assert(f);
@@ -150,9 +179,10 @@ with tempfile.TemporaryDirectory() as temp:
     def observe(id, card=tmp):
         path=card/'sdmc:/kaihen/layeredfs/status.txt'
         write(path,f'LayeredFS: on\nLast game: mods read from sdmc:/kaihen/contents/{id}/ (0 loose RomFS files)\n'.encode())
-    def run(family,action='list',expected=0,cut=None,*,card=tmp,self=None,binary='menu'):
+    def run(family,action='list',expected=0,cut=None,*,card=tmp,self=None,binary='menu',select=None):
         env=dict(os.environ)
         if cut: env['BRERUN_CUT']=cut
+        if select: env['BRERUN_HOME_TEST_SELECT']=str(select.relative_to(card))
         args=[tmp/binary,family,action]
         if self: args.append(self)
         r=subprocess.run(args,cwd=card,env=env,text=True,capture_output=True,timeout=10)
@@ -295,4 +325,88 @@ with tempfile.TemporaryDirectory() as temp:
         for family in ('01','04'):
             switched_root(family,kaihen,iz2s,launch=False,test_install=test_install)
             switched_root(family,iz2s,kaihen,launch=True,test_install=test_install)
-print('HOME input and LayeredFS launch, 01/04 revisions, former layout recovery, moved pack removal and external resources passed.')
+
+    def committed_pack(family, old_root, new_root, *, test_install, reverse):
+        card=tmp/f'active-{family}-{test_install}-{reverse}-{old_root==new_root}'
+        id=family+'0013c00e930000'
+        prefix=('nsz-' if family=='01' else 'nup-')+id
+        canonical=prefix+('-layeredfs' if family=='01' else '')
+        old=card/old_root/(prefix if reverse else canonical)
+        new=card/new_root/(canonical if reverse else prefix)
+        binary='test-menu' if test_install else 'menu'
+        live=card/'sdmc:/kaihen/contents'/id/'romfs'
+        def action(name,expected=0,select=None):
+            return run(family,name,expected,card=card,binary=binary,select=select)
+        def row(active, data):
+            return f'Local {active} {data.relative_to(card)}\n'
+
+        if reverse:
+            write(card/'sdmc:/iz2s/iz2sciv-sd-manifest.json',b'{"format":"iz2sciv.sd.v1"}')
+        observe(id,card)
+        original=live/'common/manual.bin'
+        old_file=live/'common/old.txt'
+        new_file=live/'common/new.txt'
+        first_record=old/'home-resources'/id/'Local/active'
+        second_record=new/'home-resources'/id/'Local/active'
+        write(original,b'manual')
+        other_install='nx2-brerun' if test_install else 'nx2-brerun-test'
+        separate=card/'sdmc:/switch'/other_install/canonical
+        write(separate/'modsets/Local/romfs/common/separate.txt',b'other installation')
+        run(family,'apply',card=card,binary='menu' if test_install else 'test-menu')
+        separate_record=separate/'home-resources'/id/'Local/active'
+        separate_plan=separate_record.read_bytes()
+        write(old/'modsets/Local/romfs/common/old.txt',b'older managed copy')
+        assert action('list-origins')==row(0,old)
+        action('apply')
+        assert action('list-origins')==row(1,old)
+        first=first_record.read_bytes()
+        directories=(first_record.parent/'directories').read_bytes()
+
+        write(new/'save-lfs-1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress.dat',b'new slot data')
+        write(new/'modsets/Local/romfs/common/old.txt',b'conflicting source')
+        write(new/'modsets.enabled',b'/slot=1\nLocal\n')
+        assert action('list-path').strip()==str(new.relative_to(card))
+        assert action('list-origins')==row(0,new)+row(1,old)
+        assert 'Another mod owns' in action('apply',1,select=new)
+        assert not second_record.exists() and first_record.read_bytes()==first
+        (new/'modsets/Local/romfs/common/old.txt').unlink()
+        write(new/'modsets/Local/romfs/common/new.txt',b'newer managed copy')
+        action('apply',select=new)
+        second=second_record.read_bytes()
+        assert action('list-origins')==row(1,new)+row(1,old)
+
+        for moment in ('withdraw-review','withdraw-confirm','replace-confirm'):
+            if moment=='replace-confirm':
+                # A valid-looking owner revision changes after the user reviews the old one.
+                write(first_record.with_suffix('.replacement'),second)
+            assert 'changed' in action(moment,1,select=old)
+            first_record.with_suffix('.saved').replace(first_record)
+            assert first_record.read_bytes()==first and second_record.read_bytes()==second
+            assert (first_record.parent/'directories').read_bytes()==directories
+            assert old_file.read_bytes()==b'older managed copy' and new_file.read_bytes()==b'newer managed copy'
+        assert 'revision' in action('changed',1,select=old)
+        assert 'revision' in action('other-game',1,select=old)
+        observe(id,card)
+
+        # The old managed record remains removable without its original source tree.
+        (old/'modsets/Local').rename(old/'moved-source')
+        action('apply',select=old)
+        assert action('list-origins')==row(1,new)
+        assert not first_record.exists() and not old_file.exists()
+        assert second_record.read_bytes()==second and new_file.read_bytes()==b'newer managed copy'
+        assert original.read_bytes()==b'manual' and (new/'modsets.enabled').read_bytes()==b'/slot=1\nLocal\n'
+        action('apply',select=new)
+        assert action('list-origins')==row(0,new)
+        assert not new_file.exists() and original.read_bytes()==b'manual'
+        assert separate_record.read_bytes()==separate_plan
+        assert (live/'common/separate.txt').read_bytes()==b'other installation'
+
+    for test_install in (False,True):
+        suffix='nx2-brerun-test' if test_install else 'nx2-brerun'
+        kaihen='sdmc:/switch/'+suffix
+        iz2s='sdmc:/iz2s/modules/'+suffix
+        for family in ('01','04'):
+            committed_pack(family,kaihen,iz2s,test_install=test_install,reverse=False)
+            committed_pack(family,iz2s,kaihen,test_install=test_install,reverse=True)
+        committed_pack('01',kaihen,kaihen,test_install=test_install,reverse=False)
+print('HOME input, exact revisions, cross-layout recovery, disjoint same-name packs and stale selection refusals passed.')

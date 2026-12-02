@@ -190,9 +190,11 @@ static bool layered_donor_progress(LayeredAction action) {
     return action == LAYERED_RESTORE || action == LAYERED_LAUNCH || action == LAYERED_ENLARGE;
 }
 
-static bool refresh_home_packs(IzLayeredSession *l) {
-    return iz_modsets_edit(l->data) &&
-        iz_home_visit_active_packs(l->data, l->home_revision.program, iz_modsets_add_home_pack);
+static bool refresh_home_packs(IzLayeredSession *l, const char *self) {
+    IzTitleDataCandidates folders;
+    const uint64_t program = l->home_revision.program;
+    return iz_layered_data_candidates(self, program, (program >> 56) == 1, &folders) &&
+        iz_home_packs_edit(l->data, &folders, program);
 }
 
 static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHomeRevision *row) {
@@ -211,7 +213,7 @@ static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHo
     }
     if (!iz_modarchive_recover(l->data, l->message, sizeof l->message)) return false;
     l->id = l->home_application;
-    if (refresh_home_packs(l)) return true;
+    if (refresh_home_packs(l, self)) return true;
     snprintf(l->message, sizeof l->message, "Could not read the resource packs.");
     return false;
 }
@@ -276,30 +278,22 @@ static void run_layered_work(void *argument) {
             work->result = iz_home_versions_refresh(l->home_application);
             l->home_observed = iz_home_confirmed_program();
             break;
-        case LAYERED_HOME_REVIEW:
+        case LAYERED_HOME_REVIEW: {
             l->message[0] = 0;
-            if (l->home_catalog && (iz_home_confirmed_program() != l->home_revision.program ||
-                    !iz_home_version_matches(l->home_application, &l->home_revision))) {
-                snprintf(l->message, sizeof l->message, "Open this edition from HOME, close it and refresh the installed revisions. The selected revision and reported Program ID must both match.");
-                break;
-            }
-            work->result = iz_home_resource_review(l->data, l->id, iz_modset_name(l->cursor), &l->home_pack, l->message, sizeof l->message);
-            if (work->result && l->home_catalog) {
-                if (l->home_pack.program != l->home_revision.program) {
-                    snprintf(l->message, sizeof l->message, "The reported HOME game changed. Refresh the installed revisions.");
-                    work->result = 0;
-                } else {
-                    l->home_pack.revision = l->home_revision;
-                    l->home_pack.version_bound = true;
-                }
-            }
+            const IzHomePackRow row = l->home_catalog ? iz_home_pack_at(l->cursor) :
+                (IzHomePackRow){.data = l->data, .name = iz_modset_name(l->cursor)};
+            const IzHomeRevision *revision = l->home_catalog ? &l->home_revision : NULL;
+            work->result = iz_home_resource_review(&row, l->id, revision, &l->home_pack, l->message, sizeof l->message);
             break;
-        case LAYERED_HOME_CHANGE:
+        }
+        case LAYERED_HOME_CHANGE: {
             l->message[0] = 0;
-            work->result = iz_home_resource_change(l->data, l->id, &l->home_pack, l->message, sizeof l->message);
-            if (work->result && l->home_catalog && !refresh_home_packs(l))
+            const char *data = l->home_catalog ? l->home_pack.data : l->data;
+            work->result = iz_home_resource_change(data, l->id, &l->home_pack, l->message, sizeof l->message);
+            if (work->result && l->home_catalog && !refresh_home_packs(l, work->self))
                 snprintf(l->message, sizeof l->message, "HOME resources changed. Reopen the pack list to refresh it.");
             break;
+        }
         case LAYERED_MOD_INSPECT:
             l->message[0] = 0;
             work->result = iz_modarchive_inspect(l->data, l->mod_zip, &l->mod_archive, l->message, sizeof l->message);
@@ -307,7 +301,7 @@ static void run_layered_work(void *argument) {
         case LAYERED_MOD_INSTALL:
             l->message[0] = 0;
             work->result = iz_modarchive_install(l->data, l->mod_zip, &l->mod_archive, layered_progress_file, work, l->message, sizeof l->message);
-            if (work->result && !(l->home_catalog ? refresh_home_packs(l) : iz_modsets_edit(l->data)))
+            if (work->result && !(l->home_catalog ? refresh_home_packs(l, work->self) : iz_modsets_edit(l->data)))
                 snprintf(l->message, sizeof l->message, "Pack installed. Reopen the mod list to refresh it.");
             break;
         case LAYERED_RESTORE:
@@ -753,7 +747,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             break;
         case LAYERED_HOME_CHANGE:
             iz_layered_back(l);
-            if (l->home_catalog && l->cursor >= iz_modsets_count()) l->cursor = 0;
+            if (l->home_catalog && l->cursor >= iz_home_packs_count()) l->cursor = 0;
             if (work->result && l->message[0]) iz_layered_show(l, IZ_LFS_MESSAGE);
             else if (work->result) layered_note(l, l->home_pack.enabled ? "Managed resources removed from the HOME game." : "Managed resources installed. Start the game from HOME to use them.");
             else iz_layered_show(l, IZ_LFS_MESSAGE);
@@ -1072,7 +1066,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
     if (l->screen == IZ_LFS_HOME_TITLES || l->screen == IZ_LFS_HOME_VERSIONS || l->screen == IZ_LFS_HOME_PACKS) {
         const bool games = l->screen == IZ_LFS_HOME_TITLES;
         const bool versions = l->screen == IZ_LFS_HOME_VERSIONS;
-        const int count = games ? iz_home_titles_count() : versions ? iz_home_versions_count() : iz_modsets_count();
+        const int count = games ? iz_home_titles_count() : versions ? iz_home_versions_count() : iz_home_packs_count();
         if ((keys & grid_up) && l->cursor > 0) --l->cursor;
         else if ((keys & grid_down) && l->cursor + 1 < count) ++l->cursor;
         else if (keys & HidNpadButton_X) {

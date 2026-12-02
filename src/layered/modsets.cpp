@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "modsets.h"
 #include "modimport.h"
+#include "home_resources.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <map>
 #include <set>
 #include <string>
 #include <sys/stat.h>
@@ -21,11 +23,16 @@ namespace {
 using Names = std::set<std::string>;
 struct Editor {
     std::string folder;
-    Names installed, enabled, home;
+    Names installed, enabled;
     int bound_slot = 0;
     std::vector<std::string> rows;
 };
 Editor editor;
+struct HomeRow {
+    std::string data, name;
+    bool active, missing;
+};
+std::vector<HomeRow> home_rows;
 struct SavedProfile {
     std::string name;
     int slot;
@@ -138,8 +145,7 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
     return static_cast<int>(roots.size());
 }
 
-bool iz_modsets_edit(const char *data) {
-    Editor next;
+static bool read_editor(const char *data, Editor &next) {
     if (!data || !*data || !iz_modarchive_recover(data, nullptr, 0) ||
         !read_selection(data, next.enabled, &next.rows, &next.bound_slot)) return false;
     next.folder = data;
@@ -165,16 +171,53 @@ bool iz_modsets_edit(const char *data) {
     } else if (errno != ENOENT) return false;
     for (const auto &name : next.installed)
         if (!next.enabled.count(name)) next.rows.push_back(name);
+    return true;
+}
+
+bool iz_modsets_edit(const char *data) {
+    Editor next;
+    if (!read_editor(data, next)) return false;
     if (editor.folder != next.folder) profiles.clear();
     editor = std::move(next);
     return true;
 }
 
-void iz_modsets_add_home_pack(const char *name) {
-    if (editor.home.insert(name).second && !editor.installed.count(name) && !editor.enabled.count(name))
-        editor.rows.emplace_back(name);
+bool iz_home_packs_edit(const char *data, const IzTitleDataCandidates *folders, uint64_t program) {
+    Editor sources;
+    if (!folders || !read_editor(data, sources)) return false;
+    std::vector<HomeRow> next;
+    std::map<std::string, size_t> local;
+    for (const auto &name : sources.rows) {
+        local.emplace(name, next.size());
+        next.push_back({data, name, false, !sources.installed.count(name)});
+    }
+    struct ActiveRows {
+        const char *data;
+        const std::map<std::string, size_t> *local;
+        std::vector<HomeRow> &rows;
+    };
+    for (size_t i = 0; i < folders->count; ++i) {
+        const char *root = folders->paths[i];
+        ActiveRows state{root, sources.folder == root ? &local : nullptr, next};
+        if (!iz_home_visit_active_packs(root, program, [](void *context, const char *name) {
+                auto &state = *static_cast<ActiveRows *>(context);
+                if (state.local) {
+                    const auto row = state.local->find(name);
+                    if (row != state.local->end()) { state.rows[row->second].active = true; return; }
+                }
+                state.rows.push_back({state.data, name, true, false});
+            }, &state)) return false;
+    }
+    home_rows = std::move(next);
+    return true;
 }
-bool iz_modset_home_active(int row) { return editor.home.count(editor.rows[row]) != 0; }
+
+int iz_home_packs_count() { return static_cast<int>(home_rows.size()); }
+IzHomePackRow iz_home_pack_at(int row) {
+    if (row < 0 || row >= iz_home_packs_count()) return {};
+    const auto &pack = home_rows[row];
+    return {pack.data.c_str(), pack.name.c_str(), pack.active, pack.missing};
+}
 int iz_modsets_count() { return static_cast<int>(editor.rows.size()); }
 const char *iz_modset_name(int row) { return editor.rows[row].c_str(); }
 bool iz_modset_selected(int row) { return editor.enabled.count(editor.rows[row]) != 0; }

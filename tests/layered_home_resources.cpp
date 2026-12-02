@@ -45,7 +45,8 @@ int main(int argc,char **argv) {
         if (!ok) std::puts(why);
         return ok ? 0 : 1;
     }
-    bool ok=iz_home_resource_review(data,title,name,&pack,why,sizeof why);
+    const IzHomePackRow row{data,name,false,false};
+    bool ok=iz_home_resource_review(&row,title,nullptr,&pack,why,sizeof why);
     if (ok && !std::strcmp(argv[1],"versioned")) {
         pack.version_bound = true;
         pack.revision = {pack.program, 65536, true};

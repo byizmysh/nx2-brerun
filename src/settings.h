@@ -75,7 +75,7 @@ bool iz_app_data_prepare(const char *self);
 /* Resolve the packaged save module without moving the game's data directory. */
 bool iz_save_module_path(char *path, size_t capacity, uint64_t *bytes);
 
-typedef struct {
+typedef struct IzTitleDataCandidates {
     char paths[4][704];
     size_t count, primary_count;
 } IzTitleDataCandidates;

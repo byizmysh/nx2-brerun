@@ -22,6 +22,8 @@ struct Plan { std::vector<Resource> files; uint64_t total = 0; };
 struct Context { string state, target, source, pack; uint64_t id; char *msg; size_t room;
     bool fail(const char *s) const { if (msg && room) std::snprintf(msg,room,"%s",s); return false; }
 };
+enum class Intent { either, install, remove };
+constexpr const char *changed_pack = "The HOME target or resource pack changed. Review it again.";
 #ifdef IZ_HOME_TEST
 extern "C" void iz_home_checkpoint(const char *);
 void cut(const char *s) { iz_home_checkpoint(s); }
@@ -141,21 +143,36 @@ bool journals_clear() {
         if (kind(p)!=Kind::missing) return false;
     return true;
 }
-bool context(const char *data,uint64_t title,const char *pack,Context &c) {
-    if (!data || !*data || !pack || !component(pack) || std::strlen(pack)>=sizeof(IzHomePack::pack) || kind(data)!=Kind::dir)
+Kind data_directory(const char *data) {
+    const string root(data);
+    // An installation may have moved since its record was listed or reviewed.
+    size_t offset=root.compare(0,6,"sdmc:/")==0?6:root.front()=='/'?1:0;
+    for (;;) {
+        const auto slash=root.find('/',offset);
+        const Kind directory=kind(root.substr(0,slash));
+        if (directory!=Kind::dir || slash==string::npos) return directory;
+        offset=slash+1;
+    }
+}
+bool current_revision(uint64_t title, const IzHomeRevision &revision) {
+    return iz_home_confirmed_program()==revision.program && iz_home_version_matches(title,&revision);
+}
+bool context(const char *data,uint64_t title,const char *pack,uint64_t program,bool existing,Context &c) {
+    if (!data || !*data || !pack || !component(pack) || std::strlen(pack)>=sizeof(IzHomePack::pack) || data_directory(data)!=Kind::dir)
         return c.fail("Choose a card-safe named pack belonging to this game.");
     if (!journals_clear()) return c.fail("Finish the pending LayeredFS donor recovery before changing HOME resources.");
     const uint64_t id=iz_home_confirmed_program();
-    if (!id || ((id ^ title) & UINT64_C(0x00fffffffffff000)) || !iz_home_installed(title,id))
+    if (!id || (program && program!=id) || ((id ^ title) & UINT64_C(0x00fffffffffff000)) || !iz_home_installed(title,id))
         return c.fail("Launch this installed game from HOME, close it and reopen BreRun. Its confirmed kaiHEN Program ID and installed record are required.");
     c.id=id; c.pack=pack; c.target="sdmc:/kaihen/contents/"+hex(id)+"/romfs";
     c.source=string(data)+"/modsets/"+pack+"/romfs";
-    if (kind("sdmc:/kaihen")!=Kind::dir || !ensure("sdmc:/kaihen/contents") ||
-        !ensure("sdmc:/kaihen/contents/"+hex(id))) return c.fail("Could not verify the installed game's contents folder.");
+    const auto directory = [existing](const string &path) { return existing ? kind(path)==Kind::dir : ensure(path); };
+    if (kind("sdmc:/kaihen")!=Kind::dir || !directory("sdmc:/kaihen/contents") ||
+        !directory("sdmc:/kaihen/contents/"+hex(id))) return c.fail("Could not verify the installed game's contents folder.");
     const auto home=string(data)+"/home-resources", title_dir=home+"/"+hex(id);
-    if (!ensure(home) || !ensure(title_dir)) return c.fail("Could not open the HOME resource records.");
+    if (!directory(home) || !directory(title_dir)) return c.fail("Could not open the HOME resource records.");
     c.state=title_dir+"/"+pack;
-    if (kind(c.state)==Kind::missing) {
+    if (!existing && kind(c.state)==Kind::missing) {
         if (!ensure(c.state)) return c.fail("Could not create the HOME resource record.");
         cut("owner-directory");
     }
@@ -163,6 +180,7 @@ bool context(const char *data,uint64_t title,const char *pack,Context &c) {
         return c.fail("The HOME resource record is foreign or unreadable.");
     const string expected = owner(c);
     if (read_text(c.state + "/owner") == expected) return true;
+    if (existing) return c.fail("The HOME resource record is foreign or unreadable.");
     const OwnerMarker marker = resume_owner_marker(c.state, expected);
     return marker == OwnerMarker::complete || c.fail(marker == OwnerMarker::foreign
         ? "The HOME resource record is foreign or unreadable." : "Could not create the HOME resource record.");
@@ -217,9 +235,12 @@ bool recover(const Context &c) {
     if (kind(tmp)!=Kind::missing && (kind(tmp)!=Kind::file || unlink(tmp.c_str()))) return c.fail("Could not clear the unfinished resource plan.");
     return true;
 }
-bool list(const Context &c,Plan &plan,bool &active) {
+bool list(const Context &c,Plan &plan,bool &active,Intent intent) {
+    const auto record=c.state+"/active";
+    if (intent==Intent::remove && kind(record)!=Kind::file) return c.fail(changed_pack);
     if (!recover(c)) return false;
-    const auto record=c.state+"/active"; active=kind(record)!=Kind::missing;
+    active=kind(record)!=Kind::missing;
+    if ((intent==Intent::remove && !active) || (intent==Intent::install && active)) return c.fail(changed_pack);
     if(active) {
         if(!read_plan(c,record,plan)) return c.fail("The active HOME resource manifest is unreadable.");
         return true;
@@ -241,7 +262,7 @@ bool list(const Context &c,Plan &plan,bool &active) {
 namespace {
 uint64_t signature(const Plan &p) {
     std::vector<string> lines;
-    for(const auto &r:p.files) lines.push_back(r.digest+" "+r.path);
+    for(const auto &r:p.files) lines.push_back(r.digest+" "+hex(r.size)+" "+r.path);
     std::sort(lines.begin(),lines.end());
     uint64_t value=UINT64_C(14695981039346656037);
     for(const auto &line:lines) for(unsigned char c:line) value=(value^c)*UINT64_C(1099511628211);
@@ -331,9 +352,12 @@ uint64_t iz_home_confirmed_program(void) {
     return id;
 }
 // HOME can still remove a managed pack after its source folder has been moved.
-bool iz_home_visit_active_packs(const char *data, uint64_t program, void (*visit)(const char *)) {
+bool iz_home_visit_active_packs(const char *data, uint64_t program, void (*visit)(void *, const char *), void *context) {
     if (!data || !*data || !visit || (program & 0xfff) || ((program >> 56) != 1 && (program >> 56) != 4))
         return false;
+    const auto data_kind = data_directory(data);
+    if (data_kind == Kind::missing) return true;
+    if (data_kind != Kind::dir) return false;
     const string home = string(data) + "/home-resources";
     const auto root_kind = kind(home);
     if (root_kind == Kind::missing) return true;
@@ -359,31 +383,36 @@ bool iz_home_visit_active_packs(const char *data, uint64_t program, void (*visit
         if (read_plan(c, c.state+"/active", plan)) names.insert(c.pack);
     }
     if (closedir(handle) || !ok) return false;
-    for (const string &name : names) visit(name.c_str());
+    for (const string &name : names) visit(context, name.c_str());
     return true;
 }
-bool iz_home_resource_review(const char *data,uint64_t title,const char *pack,IzHomePack *out,char *error,size_t room) {
+bool iz_home_resource_review(const IzHomePackRow *row,uint64_t title,const IzHomeRevision *revision,
+                             IzHomePack *out,char *error,size_t room) {
     Context c{}; c.msg=error; c.room=room;
-    if(!out || !context(data,title,pack,c)) return false;
+    if (!row || !row->data || !out || std::strlen(row->data)>=sizeof out->data) return c.fail(changed_pack);
+    if (revision && !current_revision(title,*revision))
+        return c.fail("Open this edition from HOME, close it and refresh the installed revisions. The selected revision and reported Program ID must both match.");
+    const Intent intent = revision ? (row->active ? Intent::remove : Intent::install) : Intent::either;
+    if (!context(row->data,title,row->name,revision?revision->program:0,intent==Intent::remove,c)) return false;
     Plan p; bool active=false;
-    if(!list(c,p,active) || !staging_space(c,p,active)) return false;
-    *out={}; out->program=c.id; out->bytes=p.total; out->files=static_cast<unsigned>(p.files.size());
+    if(!list(c,p,active,intent) || !staging_space(c,p,active)) return false;
+    *out={}; out->application=title; out->program=c.id; out->bytes=p.total; out->files=static_cast<unsigned>(p.files.size());
     out->catalog=signature(p); out->enabled=active;
-    std::snprintf(out->pack,sizeof out->pack,"%s",pack); return true;
+    if (revision) { out->revision=*revision; out->version_bound=true; }
+    std::strcpy(out->data,row->data);
+    std::strcpy(out->pack,row->name);
+    return true;
 }
 bool iz_home_resource_change(const char *data,uint64_t title,const IzHomePack *review,char *error,size_t room) {
     Context c{}; c.msg=error; c.room=room;
-    if (!review) return false;
-    if (review->version_bound && (iz_home_confirmed_program() != review->revision.program ||
-            !iz_home_version_matches(title, &review->revision)))
+    if (!review || !data || std::strcmp(data,review->data) || title!=review->application) return c.fail(changed_pack);
+    if (review->version_bound && !current_revision(title,review->revision))
         return c.fail("The installed revision changed or could not be verified. Select it again.");
-    if (!context(data,title,review->pack,c)) return false;
+    if (!context(data,title,review->pack,review->program,true,c)) return false;
     Plan p; bool active=false;
-    if(!list(c,p,active) || !staging_space(c,p,active)) return false;
-    if(active!=review->enabled || review->program!=c.id || review->bytes!=p.total ||
-       review->files!=p.files.size() || review->catalog!=signature(p)) return c.fail("The HOME target or resource pack changed. Review it again.");
-    if (review->version_bound && (c.id != review->revision.program || iz_home_confirmed_program() != c.id ||
-            !iz_home_version_matches(title, &review->revision)))
+    if(!list(c,p,active,review->enabled?Intent::remove:Intent::install) || !staging_space(c,p,active)) return false;
+    if(review->bytes!=p.total || review->files!=p.files.size() || review->catalog!=signature(p)) return c.fail(changed_pack);
+    if (review->version_bound && !current_revision(title,review->revision))
         return c.fail("The installed revision changed or could not be verified. Select it again.");
     const bool ok=apply(c,p,active);
     return recover(c) && ok;
@@ -391,18 +420,10 @@ bool iz_home_resource_change(const char *data,uint64_t title,const IzHomePack *r
 bool iz_home_recover_game(const char *data,uint64_t title,char *error,size_t room) {
     Context c{}; c.msg=error; c.room=room;
     if (!data || !*data || !title) return true;
-    const string root(data);
-    // An alternate installation may have been replaced since the record was written.
-    size_t offset=root.compare(0,6,"sdmc:/")==0?6:root.front()=='/'?1:0;
-    for (;;) {
-        const auto slash=root.find('/',offset);
-        const Kind directory=kind(root.substr(0,slash));
-        if (directory==Kind::missing) return true;
-        if (directory!=Kind::dir) return c.fail("Could not verify the HOME resource record directory.");
-        if (slash==string::npos) break;
-        offset=slash+1;
-    }
-    const auto home=root+"/home-resources";
+    const auto data_kind = data_directory(data);
+    if (data_kind == Kind::missing) return true;
+    if (data_kind != Kind::dir) return c.fail("Could not verify the HOME resource record directory.");
+    const auto home=string(data)+"/home-resources";
     if (kind(home)==Kind::missing) return true;
     if (kind(home)!=Kind::dir) return c.fail("Could not verify the HOME resource record directory.");
     for(uint64_t family:{UINT64_C(0x0100000000000000),UINT64_C(0x0400000000000000)}) {

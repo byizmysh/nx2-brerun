@@ -114,7 +114,7 @@ static void recovery_interrupted(Browser *b, const char *self, const char *note)
 }
 static void notice(Browser *b, const char *note) { (void)b; (void)note; assert(false); }
 static void layered_back(Browser *b) { assert(iz_layered_back(&b->layered)); }
-static bool refresh_home_packs(IzLayeredSession *l) { (void)l; assert(false); return false; }
+static bool refresh_home_packs(IzLayeredSession *l, const char *self) { (void)l; (void)self; assert(false); return false; }
 static void layered_progress_file(void *work, const char *path) { (void)work; (void)path; }
 
 #include "pages.inc"

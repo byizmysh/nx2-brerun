@@ -85,14 +85,18 @@ bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *o
     return iz_game_data_path(app, title, out, capacity);
 }
 
-bool iz_layered_recover_home(const char *app, uint64_t program, uint64_t application, bool switch1,
-                             char *error, size_t room) {
+bool iz_layered_data_candidates(const char *app, uint64_t program, bool switch1, IzTitleDataCandidates *out) {
 #ifndef IZ_HAS_SWITCH1
     switch1 = false;
 #endif
+    return iz_title_data_candidates(app, program, switch1 ? "nsz-" : "nup-", switch1 ? "-layeredfs" : "",
+                                    switch1, out);
+}
+
+bool iz_layered_recover_home(const char *app, uint64_t program, uint64_t application, bool switch1,
+                             char *error, size_t room) {
     IzTitleDataCandidates candidates;
-    if (!iz_title_data_candidates(app, program, switch1 ? "nsz-" : "nup-", switch1 ? "-layeredfs" : "",
-                                  switch1, &candidates)) {
+    if (!iz_layered_data_candidates(app, program, switch1, &candidates)) {
         snprintf(error, room, "Could not open this game's data folder.");
         return false;
     }

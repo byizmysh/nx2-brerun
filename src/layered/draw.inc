@@ -247,11 +247,11 @@ static void draw_layered(const Browser *b) {
     if (l->screen == IZ_LFS_HOME_TITLES || l->screen == IZ_LFS_HOME_VERSIONS || l->screen == IZ_LFS_HOME_PACKS) {
         const bool games = l->screen == IZ_LFS_HOME_TITLES;
         const bool versions = l->screen == IZ_LFS_HOME_VERSIONS;
-        const int count = games ? iz_home_titles_count() : versions ? iz_home_versions_count() : iz_modsets_count();
+        const int count = games ? iz_home_titles_count() : versions ? iz_home_versions_count() : iz_home_packs_count();
         text(x, 227, games ? ui_label("Installed applications") : versions ? ui_label("Installed content revisions") : ui_label("Resource packs for HOME"), TEAL, PANEL, BODY_TEXT, width);
         const int first = l->cursor / 5 * 5;
         for (int i = first; i < count && i < first + 5; ++i) {
-            char label[144], value[100];
+            char label[144], value[384];
             if (games) {
                 const IzHomeTitle *title = iz_home_title_at(i);
                 snprintf(label, sizeof label, "%s", title->name);
@@ -262,9 +262,10 @@ static void draw_layered(const Browser *b) {
                 snprintf(value, sizeof value, "%016llX  %s", (unsigned long long)row->program,
                     !iz_home_version_current(i) ? "Other content" : row->program == l->home_observed ? "Current / HOME seen" : "Current");
             } else {
-                snprintf(label, sizeof label, "%s", iz_modset_name(i));
-                snprintf(value, sizeof value, "%s", iz_modset_home_active(i) ? ui_label("Installed for HOME") :
-                    iz_modset_missing(i) ? "Folder missing" : "");
+                const IzHomePackRow pack = iz_home_pack_at(i);
+                snprintf(label, sizeof label, "%s", pack.name);
+                if (pack.active) snprintf(value, sizeof value, "%s  ·  %s", ui_label("Installed for HOME"), pack.data);
+                else snprintf(value, sizeof value, "%s", pack.missing ? ui_label("Folder missing") : "");
             }
             game_menu_row(294 + 64*(i-first), label, value, i==l->cursor, false);
         }
@@ -273,7 +274,10 @@ static void draw_layered(const Browser *b) {
         if (games) layered_text(715, "Choose an installed game. Game files in your BreRun library are optional.", MUTED);
         else if (versions && count && !iz_home_versions_have_base()) layered_text(715, "No installed base was reported for these updates. Check the game or card and press X to refresh.", GOLD);
         else if (versions) layered_text(715, "Current is the newest installed revision for that Program ID. HOME seen means LayeredFS last reported that program. Older revisions are listed for reference.", MUTED);
-        else layered_text(705, l->data, TEAL);
+        else {
+            const IzHomePackRow pack = iz_home_pack_at(l->cursor);
+            draw_source_value(pack.data ? pack.data : l->data, 705, 3);
+        }
         if (l->message[0]) layered_text(848, l->message, GOLD);
         return;
     }
@@ -288,6 +292,7 @@ static void draw_layered(const Browser *b) {
         }
         layered_text(442, l->home_pack.enabled ? "Remove this pack's verified files from the installed game?" :
             "Apply this resource pack to the installed game? It will be active when you start the game from HOME.", GOLD);
+        draw_source_value(l->home_pack.data, 565, 3);
         return;
     }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
