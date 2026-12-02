@@ -24,7 +24,7 @@ unsigned iz_bytes_to_mib_ceil(uint64_t bytes) {
 void iz_log_launch_error(const char *self, IzLaunchError *error) {
     error->logged = false;
     char path[512];
-    if (!iz_sibling_path(self, IZ_LAUNCH_LOG, path, sizeof(path))) return;
+    if (!iz_app_data_prepare(self) || !iz_app_data_path(self, IZ_LAUNCH_LOG, path, sizeof(path))) return;
     FILE *log = fopen(path, "a");
     if (!log) return;
 

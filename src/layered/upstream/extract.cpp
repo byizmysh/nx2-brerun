@@ -5,7 +5,9 @@
 // made of loose files) and tools/nsp.py (an NSP opened with the console's keys).
 
 #include "extract.h"
+#include "../bridge.h"
 #include "lfs_run.h"
+#include "nup_lz4b.h"
 #include "switch_archive.h"
 
 #include <algorithm>
@@ -19,6 +21,7 @@
 #include <mutex>
 #include <thread>
 
+#include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -100,6 +103,8 @@ bool RemoveTree(const std::string& path) {
     return rmdir(path.c_str()) == 0;
 }
 
+constexpr u64 kFat32FileLimit = UINT32_MAX;
+constexpr u64 kRomfsPartSize = UINT64_C(4000) << 20;
 /// A file being written, a block at a time.
 class Out {
 public:
@@ -111,22 +116,47 @@ public:
         return f != nullptr;
     }
     bool OpenImage(const std::string& path, u64 size) {
-        if (size <= UINT32_MAX) return Open(path);
+        image_size = size;
+        if (size <= kFat32FileLimit) return Create(path);
         if (size > INT64_MAX || path.compare(0, 6, "sdmc:/") != 0) return false;
         FsFileSystem* sd = fsdevGetDeviceFileSystem("sdmc");
-        if (!sd) return false;
-        Result rc = fsFsCreateFile(sd, path.c_str() + 5, static_cast<s64>(size), 0);
-        if (R_FAILED(rc)) rc = fsFsCreateFile(sd, path.c_str() + 5, static_cast<s64>(size), FsCreateOption_BigFile);
-        if (R_FAILED(rc)) return false;
-        f = std::fopen(path.c_str(), "r+b");
-        return f != nullptr;
+        if (sd) {
+            Result rc = fsFsCreateFile(sd, path.c_str() + 5, static_cast<s64>(size), 0);
+            if (R_FAILED(rc)) rc = fsFsCreateFile(sd, path.c_str() + 5, static_cast<s64>(size), FsCreateOption_BigFile);
+            if (R_SUCCEEDED(rc)) {
+                f = std::fopen(path.c_str(), "r+b");
+                if (f) return true;
+                // The driver created this image, but stdio cannot write it. Release
+                // only the object that this call created before trying numbered parts.
+                if (R_FAILED(fsFsDeleteFile(sd, path.c_str() + 5)) && rmdir(path.c_str())) return false;
+            }
+        }
+        if ((size - 1) / kRomfsPartSize >= 64 || mkdir(path.c_str(), 0777)) return false;
+        directory = path;
+        return true;
     }
     bool Write(const void* data, std::size_t n) {
-        if (!f || std::fwrite(data, 1, n, f) != n) {
-            return false;
+        if (image_size && n > image_size - written) return false;
+        const auto* bytes = static_cast<const u8*>(data);
+        while (n) {
+            std::size_t step = n;
+            if (!directory.empty()) {
+                if (g_cancel) return false;
+                const u64 offset = written % kRomfsPartSize;
+                if (!offset) {
+                    if (f && !FinishPart()) return false;
+                    char name[4];
+                    std::snprintf(name, sizeof name, "/%02u", static_cast<unsigned>(written / kRomfsPartSize));
+                    if (!Create(directory + name)) return false;
+                }
+                step = static_cast<std::size_t>(std::min<u64>(step, kRomfsPartSize - offset));
+            }
+            if (!f || std::fwrite(bytes, 1, step, f) != step) return false;
+            written += step;
+            g_done += step;
+            bytes += step;
+            n -= step;
         }
-        written += n;
-        g_done += n;
         return true;
     }
     bool Zeros(u64 n) {
@@ -141,9 +171,11 @@ public:
         return true;
     }
     bool Close() {
-        const bool ok = f && std::fclose(f) == 0;
+        const bool complete = !image_size || written == image_size;
+        if (!directory.empty()) return FinishPart() && complete;
+        const bool closed = f && std::fclose(f) == 0;
         f = nullptr;
-        return ok;
+        return closed && complete;
     }
     bool Sync() {
         return f && !std::fflush(f) && !fsync(fileno(f));
@@ -156,6 +188,22 @@ public:
     u64 written{};
 
 private:
+    bool Create(const std::string& path) {
+        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) return false;
+        f = fdopen(fd, "wb");
+        if (!f) { close(fd); return false; }
+        std::setvbuf(f, nullptr, _IOFBF, 1 << 20);
+        return true;
+    }
+    bool FinishPart() {
+        const bool synced = Sync();
+        const bool closed = f && std::fclose(f) == 0;
+        f = nullptr;
+        return synced && closed;
+    }
+    u64 image_size{};
+    std::string directory;
     std::FILE* f{};
 };
 
@@ -554,6 +602,32 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
         if (!ok) {
             return false;
         }
+    } else if (f.codec == NUP_LZ4B) {
+        NupLz4b extent;
+        const auto read = [](void* context, uint64_t offset, void* output, std::size_t bytes) {
+            return static_cast<Nup::Reader*>(context)->ReadAt(offset, output, bytes);
+        };
+        if (!nup_lz4b_open(&extent, read, &r, f.at, f.kept, f.size)) {
+            error = name + " has an invalid LZ4B header or offset table";
+            return false;
+        }
+        for (u32 block = 0; block < extent.blocks; ++block) {
+            if (g_cancel) {
+                error = "stopped";
+                return false;
+            }
+            std::size_t count;
+            if (!nup_lz4b_block(&extent, block, plain.data(), in.data(), &count)) {
+                error = name + " has an unreadable or damaged LZ4B block";
+                return false;
+            }
+            sha256ContextUpdate(&sha, plain.data(), count);
+            if (!out.Write(plain.data(), count)) {
+                error = name + " couldn't be written (is the card full?)";
+                return false;
+            }
+            got += count;
+        }
     } else {
         error = name + " is kept in a way this doesn't read";
         return false;
@@ -574,41 +648,17 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
 // ---------------------------------------------------------------------------------------------
 // What a game is: its title id and kind, from its program (tools/game2.py's is_switch2 and tools/layered.py's kind)
 
-/// The first word of an NSO module's code: 1 in a Switch 2 game's main (its image begins with a header's words), an
-/// instruction in a Switch game's. -1 when it can't be told.
-long long FirstWord(const std::vector<u8>& nso) {
-    if (nso.size() < 0x100 || std::memcmp(nso.data(), "NSO0", 4) != 0) {
-        return -1;
+long long MainFirstWord(const std::string& folder, bool* has_main = nullptr) {
+    long long word = -1;
+    if (std::FILE* file = std::fopen((folder + "/exefs/main").c_str(), "rb")) {
+        struct stat st{};
+        if (!fstat(fileno(file), &st) && S_ISREG(st.st_mode) && st.st_size > 0) {
+            if (has_main) *has_main = true;
+            word = iz_switch_main_word(file, st.st_size);
+        }
+        std::fclose(file);
     }
-    const u32 flags = Rd32(nso.data() + 0x0C);
-    const u32 off = Rd32(nso.data() + 0x10), packed = Rd32(nso.data() + 0x60);
-    if (off + static_cast<u64>(packed) > nso.size() || packed < 4) {
-        return -1;
-    }
-    const u8* p = nso.data() + off;
-    if (!(flags & 1)) {
-        return Rd32(p);
-    }
-    if ((flags & 0x80) && std::memcmp(p, "ZBIC", 4) == 0) {
-        return 1; // (ZBIC, met only in Switch 2 games' modules)
-    }
-    // LZ4: the first sequence begins with its literals, the image's first bytes
-    const u8 token = p[0];
-    u64 lit = token >> 4, at = 1;
-    if (lit == 15) {
-        u8 b;
-        do {
-            if (at >= packed) {
-                return -1;
-            }
-            b = p[at++];
-            lit += b;
-        } while (b == 255);
-    }
-    if (lit < 4 || at + 4 > packed) {
-        return -1;
-    }
-    return Rd32(p + at);
+    return word;
 }
 
 u64 NpdmProgramId(const std::vector<u8>& npdm) {
@@ -646,10 +696,11 @@ struct Facts {
 };
 
 /// info.txt, and the game's icon and control data, beside its exefs/ and romfs.bin.
-bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error) {
-    const std::vector<u8> main = ReadAll(folder + "/exefs/main");
+bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error, bool known_switch1 = false) {
+    bool has_main = false;
+    const long long word = MainFirstWord(folder, &has_main);
     const std::vector<u8> npdm = ReadAll(folder + "/exefs/main.npdm");
-    if (main.empty()) {
+    if (!has_main) {
         error = "the game's program has no main module";
         return false;
     }
@@ -658,7 +709,7 @@ bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error
     const bool bits32 = npdm_ok && !(npdm[0x0C] & 1);
     const int aspace = npdm_ok ? (npdm[0x0C] >> 1) & 7 : -1;
     u64 title = facts.title_id ? facts.title_id : NpdmProgramId(npdm);
-    const bool switch2 = !bits32 && FirstWord(main) == 1;
+    const bool switch2 = !known_switch1 && !bits32 && word == 1;
     const int kind = bits32 ? 4 : !switch2 ? 1 : (title >> 56) == 0x04 ? 2 : 3;
     u64 save = 0, journal = 0;
     if (facts.nacp.size() >= 0x3090) {
@@ -730,7 +781,13 @@ bool SwitchFiles(const std::string& imported, u64 size, std::vector<Nup::Part>& 
         return !lstat(path.c_str(), &st) && S_ISREG(st.st_mode) && st.st_size > 0 ? st.st_size : 0;
     };
     const std::string whole = imported + "/romfs.bin";
-    if (const u64 bytes = part(whole)) {
+    struct stat image{};
+    if (!lstat(whole.c_str(), &image) && S_ISDIR(image.st_mode)) {
+        u64 bytes;
+        if (!iz_layered_split_image(whole.c_str(), &bytes) || bytes != size) return false;
+        // A validated part directory is borrowed as a single unit, like a regular image.
+        parts.push_back({whole, bytes});
+    } else if (const u64 bytes = part(whole)) {
         if (bytes != size) return false;
         parts.push_back({whole, bytes});
     } else {
@@ -780,7 +837,7 @@ bool SwitchCopyFiles(const std::string& imported, u64 romfs_size, std::vector<Nu
 }
 
 void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size,
-               std::string name, std::string replace) {
+               std::string name, std::string replace, u64 reclaim) {
     std::vector<Nup::Part> parts, modules;
     u64 total = 0;
     std::string error;
@@ -788,7 +845,7 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     bool ok = SwitchCopyFiles(imported, romfs_size, parts, modules, total, borrow);
     if (!ok) error = "The original ExeFS or a RomFS part is missing or unreadable.";
     if (g_cancel) ok = false;
-    if (ok && (lfs_in_place() || (!replace.empty() && !RemoveSwitchCopy(Parent(into), replace)))) {
+    if (ok && lfs_in_place()) {
         ok = false;
         error = "Could not replace the selected copy. Restore the previous donor or check the copy's protection.";
     }
@@ -798,9 +855,17 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         g_progress.stage = borrow ? "Preparing ExeFS to reuse the existing RomFS" : "Preparing a separate LayeredFS copy";
     }
     u64 space;
+    bool removed_early = false;
     if (ok && QueryFreeSpace("sdmc:/", space) && space < total) {
-        error = "Not enough free space for the LayeredFS copy of this game.";
-        ok = false;
+        if (!replace.empty() && !g_cancel && total - space <= reclaim &&
+            RemoveSwitchCopy(Parent(into), replace)) {
+            removed_early = true;
+            Stage("Previous copy removed to free space");
+        }
+        if (!removed_early || (QueryFreeSpace("sdmc:/", space) && space < total)) {
+            error = "Not enough free space for the LayeredFS copy of this game.";
+            ok = false;
+        }
     }
     std::string work;
     if (ok) {
@@ -823,13 +888,18 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         Stage("Copying or joining the game's RomFS");
         Out out;
         ok = out.OpenImage(work + "/romfs.bin", romfs_size);
-        if (!ok) error = "This SD card could not create a single RomFS image. Check free space or use exFAT.";
+        if (!ok) error = "Could not create the RomFS image or its FAT32 part directory. Check free space and the destination.";
         for (const auto& part : parts) if (ok) ok = CopyExact(part.path, part.size, out, buffer);
         ok = ok && out.written == romfs_size && out.Sync() && out.Close();
-        if (!ok && error.empty()) error = "Could not finish writing the single RomFS image.";
+        if (!ok && error.empty()) error = "Could not finish writing the RomFS image.";
     }
     if (ok) {
         const auto npdm = ReadAll(work + "/exefs/main.npdm");
+        const auto control = ReadAll(imported + "/control.nacp");
+        if (control.size() >= 0x4000 && !WriteSmall(work + "/control.nacp", control.data(), 0x4000)) {
+            error = "Could not retain the game's save-type metadata on the SD card.";
+            ok = false;
+        }
         u64 save = 0, journal = 0;
         if (!iz_switch_save_allocation_read(imported.c_str(), &save, &journal)) {
             const auto nacp = ReadAll(imported + "/control.nacp");
@@ -840,12 +910,15 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         }
         name = name.substr(0, name.find_first_of("\r\n"));
         char info[384];
-        const int n = std::snprintf(info, sizeof info, "title_id=%016llx\nkind=1\nsave=%llu\njournal=%llu\nborrow_romfs=%d\ntitle=%.127s\n",
-                                    static_cast<unsigned long long>(title), static_cast<unsigned long long>(save),
+        const bool arm32 = npdm.size() >= 0x80 && !(npdm[0x0c] & 1);
+        const int kind = arm32 ? 4 : 1;
+        const int n = std::snprintf(info, sizeof info, "title_id=%016llx\nkind=%d\nsave=%llu\njournal=%llu\nborrow_romfs=%d\ntitle=%.127s\n",
+                                    static_cast<unsigned long long>(title), kind, static_cast<unsigned long long>(save),
                                     static_cast<unsigned long long>(journal), borrow ? 1 : 0, name.c_str());
         struct stat before{};
-        ok = npdm.size() >= 0x80 && (npdm[0x0c] & 1) && (NpdmProgramId(npdm) & ~0xfffull) == title;
-        if (!ok) error = "The staged NPDM did not match the selected 64-bit Switch game.";
+        ok = ok && npdm.size() >= 0x80 && !std::memcmp(npdm.data(), "META", 4) && title >> 56 == 1 &&
+            (NpdmProgramId(npdm) & ~0xfffull) == title;
+        if (!ok) error = "The staged NPDM did not match the selected Switch game.";
         else {
             ok = n > 0 && n < static_cast<int>(sizeof info) && WriteSmall(work + "/info.txt", info, n) &&
                  !g_cancel && lstat(into.c_str(), &before) && errno == ENOENT && rename(work.c_str(), into.c_str()) == 0;
@@ -853,13 +926,17 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         }
     }
     if (!ok && !work.empty()) RemoveTree(work);
+    const bool kept = ok && !replace.empty() && !removed_early &&
+        (g_cancel || lfs_in_place() || !RemoveSwitchCopy(Parent(into), replace));
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
-    if (ok) g_progress.stage = "Done";
+    if (ok) g_progress.stage = kept ? "New copy ready; previous copy kept" : "Done";
     g_progress.folder = ok ? into : std::string{};
     g_progress.error = ok ? std::string{} : g_cancel ? "Preparation cancelled." :
         error.empty() ? "Could not finish the LayeredFS copy. Check the SD card and free space." : error;
+    if (!ok && removed_early)
+        g_progress.error += " The previous copy was removed to free space.";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -936,9 +1013,35 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
     return true;
 }
 
+// Only clean up a directory created by this attempt. Older or externally created
+// paths are never used as scratch space, even if their names match a failed import.
+bool CreateExtractWork(const std::string& into, std::string& work, std::string& error) {
+    struct stat st{};
+    if (!lstat(into.c_str(), &st) || errno != ENOENT) {
+        error = "The game folder already exists or could not be checked. Its contents were kept.";
+        return false;
+    }
+    const std::string scratch = Parent(into) + "/.unpacking-" + std::to_string(armGetSystemTick());
+    if (mkdir(scratch.c_str(), 0777)) {
+        error = "The temporary game folder could not be created.";
+        return false;
+    }
+    work = scratch;
+    if (!mkdir((work + "/exefs").c_str(), 0777)) return true;
+    error = "The game's temporary ExeFS folder could not be created.";
+    return false;
+}
+
+bool PublishExtract(const std::string& work, const std::string& into, std::string& error) {
+    struct stat st{};
+    if (!g_cancel && lstat(into.c_str(), &st) && errno == ENOENT && !rename(work.c_str(), into.c_str())) return true;
+    error = "The finished game folder could not be published. Existing files were kept.";
+    return false;
+}
+
 void RunNup(std::vector<Nup::Part> parts, std::string into) {
     std::string error;
-    const std::string work = Parent(into) + "/." + into.substr(into.rfind('/') + 1) + ".unpacking";
+    std::string work;
     Nup::Reader r{parts};
     NupToc toc;
     NupPlan plan;
@@ -959,11 +1062,7 @@ void RunNup(std::vector<Nup::Part> parts, std::string into) {
             facts.icon = info.icon;
             facts.nacp = info.nacp;
         }
-        RemoveTree(work);
-        ok = mkdir(work.c_str(), 0777) == 0 && mkdir((work + "/exefs").c_str(), 0777) == 0;
-        if (!ok) {
-            error = "the game's folder couldn't be made on the card";
-        }
+        ok = CreateExtractWork(into, work, error);
     }
     for (const auto& [name, k] : plan.modules) {
         if (!ok) {
@@ -1010,16 +1109,8 @@ void RunNup(std::vector<Nup::Part> parts, std::string into) {
         Stage("What the game is");
         ok = WriteInfo(work, facts, error);
     }
-    if (ok) {
-        RemoveTree(into);
-        ok = rename(work.c_str(), into.c_str()) == 0;
-        if (!ok) {
-            error = "the game's folder couldn't be given its name";
-        }
-    }
-    if (!ok) {
-        RemoveTree(work);
-    }
+    if (ok) ok = PublishExtract(work, into, error);
+    if (!ok && !work.empty()) RemoveTree(work);
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
@@ -1784,7 +1875,7 @@ Facts ControlFacts(Nca* control, u64 title_id) {
 
 void RunNsp(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want) {
     std::string error;
-    const std::string work = Parent(into) + "/." + into.substr(into.rfind('/') + 1) + ".unpacking";
+    std::string work;
     Keys keys;
     Nsp nsp, update;
     bool ok = LoadKeys(keys_path, keys);
@@ -1858,11 +1949,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         }
     }
     if (ok) {
-        RemoveTree(work);
-        ok = mkdir(work.c_str(), 0777) == 0 && mkdir((work + "/exefs").c_str(), 0777) == 0;
-        if (!ok) {
-            error = "the game's folder couldn't be made on the card";
-        }
+        ok = CreateExtractWork(into, work, error);
     }
     for (const auto& [name, e] : modules) {
         if (!ok) {
@@ -1895,18 +1982,14 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
     }
     if (ok) {
         Stage("What the game is");
-        ok = WriteInfo(work, ControlFacts(nsp.control, program->program_id), error);
+        // NSP/XCI programs with the Switch 1 title namespace stay Switch 1,
+        // regardless of the main module's first instruction. Native 04 games
+        // and the independent NUP path retain their existing classification.
+        ok = WriteInfo(work, ControlFacts(nsp.control, program->program_id), error,
+                       program->program_id >> 56 == 1);
     }
-    if (ok) {
-        RemoveTree(into);
-        ok = rename(work.c_str(), into.c_str()) == 0;
-        if (!ok) {
-            error = "the game's folder couldn't be given its name";
-        }
-    }
-    if (!ok) {
-        RemoveTree(work);
-    }
+    if (ok) ok = PublishExtract(work, into, error);
+    if (!ok && !work.empty()) RemoveTree(work);
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
@@ -1934,6 +2017,10 @@ bool Begin(std::string& error) {
 }
 
 } // namespace
+
+bool SwitchEditionProgram(const std::string& imported) {
+    return MainFirstWord(imported) == 1;
+}
 
 static std::string SwitchPinPath(const std::string& root, u64 title) {
     char name[24];
@@ -1976,9 +2063,10 @@ static bool SwitchCopyInfo(const std::string& root, const std::string& folder, S
     if (!read) return false;
     text[size] = 0;
     char header[64];
-    const int n = std::snprintf(header, sizeof header, "title_id=%016llx\nkind=1\n",
+    const int n = std::snprintf(header, sizeof header, "title_id=%016llx\nkind=",
                                 static_cast<unsigned long long>(title));
-    if (n <= 0 || size < static_cast<size_t>(n) || std::memcmp(text, header, n)) return false;
+    if (n <= 0 || size < static_cast<size_t>(n) + 2 || std::memcmp(text, header, n) ||
+        (text[n] != '1' && text[n] != '3' && text[n] != '4') || text[n + 1] != '\n') return false;
     if (std::strstr(text, "\nborrow_romfs=1\n") && !lstat((path + "/romfs.bin").c_str(), &st)) return false;
     copy = {.folder = folder, .name = {}, .title = title};
     if (const char* name = std::strstr(text, "\ntitle=")) {
@@ -2022,9 +2110,9 @@ bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std:
 }
 
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
-                 const char* name, const char* replace, std::string& error) {
+                 const char* name, const char* replace, std::uint64_t reclaim, std::string& error) {
     if (!Begin(error)) return false;
-    g_thread = std::thread{RunSwitch, imported, into, title, romfs_size, std::string(name), std::string(replace)};
+    g_thread = std::thread{RunSwitch, imported, into, title, romfs_size, std::string(name), std::string(replace), reclaim};
     return true;
 }
 

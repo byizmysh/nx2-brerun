@@ -20,15 +20,27 @@ static void layered_text(int y, const char *message, unsigned ink) {
 }
 
 static const char *const layered_actions[] = {
+    [LAYERED_RETURN_CHOICES] = "Finding game folders",
+    [LAYERED_RETURN_FILES] = "Returning game files",
     [LAYERED_RESTORE] = "Restoring the previous donor",
     [LAYERED_OPEN] = "Opening LayeredFS",
     [LAYERED_DONORS] = "Reading installed donors",
     [LAYERED_PREVIEW] = "Checking donor compatibility and saves",
+    [LAYERED_ENLARGE] = "Backing up and enlarging donor saves",
     [LAYERED_LAUNCH] = "Preparing the donor for launch",
     [LAYERED_SAVE_SWITCH_SETTINGS] = "Saving game settings",
 };
 
 static void draw_layered_wait(const LayeredWork *work) {
+    if (work->compact_progress) {
+        char elapsed[24];
+        snprintf(elapsed, sizeof elapsed, "%u s", work->seconds);
+        const int time_width = text_width(elapsed, FOOTER_TEXT);
+        rounded_panel(464, 417, 992, 88, 20, PANEL, 0x111a2a);
+        text(524, 443, layered_actions[work->action], TEXT, PANEL, BODY_TEXT, 844 - time_width);
+        text(1396 - time_width, 443, elapsed, TEAL, PANEL, FOOTER_TEXT, time_width);
+        return;
+    }
     rounded_panel(464, 251, 992, 285, 24, PANEL, 0x111a2a);
     text(524, 300, layered_actions[work->action], TEXT, PANEL, TITLE_TEXT, 872);
     char elapsed[96];
@@ -77,6 +89,41 @@ static void draw_layered(const Browser *b) {
     text(x, 100, launch ? "Launch with LayeredFS" : l->nsz ? "LayeredFS settings" : "Launch settings",
          TEXT, PANEL, TITLE_TEXT, width);
     text(x, 172, l->name, MUTED, PANEL, BODY_TEXT, width);
+    if (l->screen == IZ_LFS_RETURN_SELECT || l->screen == IZ_LFS_RETURN_CONFIRM) {
+        char label[144];
+        snprintf(label, sizeof label, "Return the game files left in donor %016llx", (unsigned long long)l->return_donor);
+        text(x, 227, label, TEAL, PANEL, BODY_TEXT, width);
+        if (l->screen == IZ_LFS_RETURN_CONFIRM) {
+            layered_text(304, l->return_home, TEXT);
+            layered_text(468, "A returns the game files to this folder and puts the donor's original mods back. The donor's saves stay in place.", MUTED);
+        } else {
+            const size_t first = (size_t)l->cursor / 7 * 7;
+            for (size_t i = first; i <= iz_return_count() && i < first + 7; ++i) {
+                const char *folder = i ? iz_return_choice(i-1) : "Create a new game folder";
+                game_menu_row(310 + (int)(i-first) * 62, folder, i==1 && iz_return_suggested() ? "Suggested" : "", (int)i==l->cursor, false);
+            }
+            const char *selected = l->cursor ? iz_return_choice((size_t)l->cursor-1) : "sdmc:/nx2-brerun/games";
+            if (selected) layered_text(770, selected, MUTED);
+            if (l->message[0]) layered_text(860, l->message, GOLD);
+        }
+        return;
+    }
+    if (l->screen == IZ_LFS_MODSETS) {
+        text(x, 227, "RomFS mod sets", TEAL, PANEL, BODY_TEXT, width);
+        const int count = iz_modsets_count();
+        if (count) {
+            const int first = l->cursor / 7 * 7;
+            for (int i = first; i < count && i < first + 7; ++i) {
+                const char *status = iz_modset_missing(i) ? "Folder missing" : iz_modset_selected(i) ? "On" : "Off";
+                game_menu_row(294 + 63 * (i - first), iz_modset_name(i), status, l->cursor == i, false);
+            }
+            layered_text(768, "Later names take priority when sets contain the same file. With all sets off, the game's mods/ folder is used.", MUTED);
+        } else {
+            layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
+            layered_text(457, l->data, TEAL);
+        }
+        return;
+    }
     if (l->screen == IZ_LFS_DUPLICATES) {
         char detail[112];
         snprintf(detail, sizeof(detail), "%zu original NUP(s) with a matching prepared version · %zu marked",
@@ -114,20 +161,24 @@ static void draw_layered(const Browser *b) {
     }
     if (l->screen == IZ_LFS_CHOOSE_DONOR) {
         static const char *const choices[] = {"Automatic", "Current title", "Random compatible title"};
-        const int offset = launch ? 0 : IZ_DONOR_TITLE;
+        const int offset = iz_layered_donor_modes(l);
         const int first = l->cursor / 9 * 9;
-        text(x, 224, launch ? "Choose a Switch 1 donor" : "Select a donor",
+        text(x, 224, l->metadata.kind == 3 ? "Choose a donor for this Switch 2 Edition" :
+             l->metadata.kind == 1 ? "Choose a 64-bit Switch 1 donor" :
+             l->metadata.kind == 4 ? "Choose a 32-bit Switch 1 donor" : "Select a donor",
              TEAL, PANEL, BODY_TEXT, width);
         for (int i = first; i < l->donor_count + offset && i < first + 9; ++i) {
             char id[24];
             const bool automatic = i < offset;
             if (!automatic) snprintf(id, sizeof(id), "%016llx", (unsigned long long)l->donors[i - offset]);
             const bool previous = !automatic && l->settings.mode == IZ_DONOR_TITLE && l->donors[i - offset] == l->settings.donor;
-            game_menu_row(280 + 64 * (i - first), automatic ? choices[i] : l->donor_names[i - offset],
-                          automatic ? "Choose this donor mode" : previous ? "Previously selected donor" : id,
+            game_menu_row(280 + 64 * (i - first), automatic ? (l->nsz ? "Choose on next launch" : choices[i]) : l->donor_names[i - offset],
+                          automatic ? (l->nsz ? "Clear the saved donor" : "Choose this donor mode") : previous ? "Previously selected donor" : id,
                           l->cursor == i, false);
         }
-        if (launch) layered_text(875, "The donor's saves are backed up before launch.", MUTED);
+        if (l->donor_issue[0]) text(x, 875, l->donor_issue, GOLD, PANEL, FOOTER_TEXT, width);
+        else if (l->metadata.kind == 3) layered_text(875, "Switch 2 Editions are listed first, followed by 64-bit Switch 1 games.", MUTED);
+        else if (launch && iz_layered_card_saves(l)) layered_text(875, "Account saves use the selected microSD slot when the module is active.", MUTED);
         return;
     }
     if (l->screen == IZ_LFS_CHOOSE_ARCHIVE) {
@@ -149,7 +200,7 @@ static void draw_layered(const Browser *b) {
         game_menu_row(323, layered_donor_name(l, donor_id), "Donor for this launch", false, false);
         game_menu_row(397, l->previous_copy.name[0] ? l->previous_copy.name : previous_id, detail, false, false);
         draw_layered_space(l, 468);
-        game_menu_row(572, "Replace previous copy", "Remove the prepared copy listed above and prepare this game.",
+        game_menu_row(572, "Replace previous copy", "Remove the old copy when the new one is ready, or earlier if space is needed.",
                       l->replace_previous, false);
         game_menu_row(644, "Keep both copies", "Prepare this game alongside the previous copy.",
                       !l->replace_previous, false);
@@ -163,12 +214,11 @@ static void draw_layered(const Browser *b) {
             case IZ_LFS_EXTRACT: title = l->nsz ? "Prepare game files?" : "Unpack this game?"; break;
             case IZ_LFS_EXTRACTING: title = l->nsz && !l->extraction.total && !l->import_bytes && !l->nsz_cache[0] ?
                 "Checking storage" : l->nsz ? "Preparing Switch 1 files" : "Unpacking on the SD card"; break;
-            case IZ_LFS_CONFIRM_SAVE: title = "Check the donor's saved data"; color = GOLD; break;
+            case IZ_LFS_CONFIRM_SAVE: title = "Prepare the donor's save allocation"; color = GOLD; break;
             case IZ_LFS_CONFIRM_BITS: title = "Donor's bitness could not be verified"; color = GOLD; break;
             case IZ_LFS_CONFIRM_SERVICES: title = "The donor lacks some services"; color = GOLD; break;
-            case IZ_LFS_ENLARGE: title = "Enlarge the system save?"; color = DELETE_TEXT; break;
-            case IZ_LFS_START: title = "Preparing LayeredFS"; break;
             case IZ_LFS_CONFIRM_IMPORT: title = "Copy the direct-loader save?"; break;
+            case IZ_LFS_DONOR_ERROR: title = "Game could not start"; color = GOLD; break;
             default: break;
         }
         text(x, 248, title, color, PANEL, l->nsz ? BODY_TEXT : TITLE_TEXT, width);
@@ -200,26 +250,27 @@ static void draw_layered(const Browser *b) {
                 else snprintf(estimate, sizeof estimate, "About %u s left", seconds);
                 text(x + width - text_width(estimate, FOOTER_TEXT), 429, estimate, MUTED, PANEL, FOOTER_TEXT, width);
             }
+        } else if (layered_donor_confirmation(l->screen) && !l->preview_ready) {
+            layered_text(330, launch ? "Launch settings changed. Press A to check the donor again." :
+                "Launch settings changed. Review them before starting again.", MUTED);
         } else if (l->screen == IZ_LFS_CONFIRM_SAVE) {
-            char donor_id[24], available[100], needed[100];
+            char donor_id[24], available[100] = "Unavailable", needed[100];
             game_menu_row(322, layered_donor_name(l, donor_id), "Donor for this launch", false, false);
-            if (l->preview.small) {
+            if (l->preview.save_known)
                 snprintf(available, sizeof available, "%llu KiB for save data / %llu KiB for the journal",
                          (unsigned long long)(l->preview.save >> 10), (unsigned long long)(l->preview.journal >> 10));
-                game_menu_row(396, "Donor save allocation", available, false, false);
-                if (l->preview.small == 1) {
-                    snprintf(needed, sizeof needed, "%llu KiB for save data / %llu KiB for the journal",
-                             (unsigned long long)(l->preview.need >> 10), (unsigned long long)(l->preview.need_journal >> 10));
-                    game_menu_row(470, "Required by this game", needed, false, false);
-                } else layered_text(485, "The required save size is unknown.", GOLD);
-                layered_text(555, "LayeredFS temporarily uses the donor's save allocation. BreRun restores the donor when you reopen it.", MUTED);
-            } else layered_text(399, l->message, GOLD);
-        } else if (l->screen == IZ_LFS_ENLARGE) {
-            layered_text(330, "The donor's system save allocation will be enlarged after making a backup. This change cannot be reversed through BreRun.", ALERT_INK);
+            game_menu_row(396, "Current allocation", available, false, false);
+            snprintf(needed, sizeof needed, "%llu KiB for save data / %llu KiB for the journal",
+                     (unsigned long long)(l->preview.need >> 10), (unsigned long long)(l->preview.need_journal >> 10));
+            game_menu_row(470, l->preview.small == 2 ? "Fallback minimum" : "Required by this game", needed, false, false);
+            layered_text(557, "BreRun backs up the donor's saves, increases the allocation if needed, and launches the game. The larger allocation stays after play.", MUTED);
+        } else if (l->screen == IZ_LFS_DONOR_ERROR) {
+            char donor_id[24];
+            game_menu_row(322, layered_donor_name(l, donor_id), "Selected donor", false, false);
+            layered_text(412, l->message, GOLD);
+            game_menu_row(680, "Choose another donor", "Open the installed games list", true, false);
         } else if (l->screen == IZ_LFS_CONFIRM_IMPORT) {
             layered_text(330, "Copy the direct-loader save into the selected LayeredFS slot for every user on the console. The direct-loader save stays where it is. The destination slot must be unused.", MUTED);
-        } else if (l->screen == IZ_LFS_START) {
-            text(x, 328, "Preparing the game and backing up the donor's saves…", MUTED, PANEL, BODY_TEXT, width);
         } else layered_text(330, l->message, color == GOLD ? GOLD : TEXT);
         return;
     }
@@ -230,8 +281,9 @@ static void draw_layered(const Browser *b) {
     const char *start_modes[] = {"Automatic", "Direct loader", "LayeredFS"};
     char slot[96], system_save[96], donor[256];
     snprintf(slot, sizeof(slot), "Slot %u", l->settings.slot);
+    const bool standin = iz_layered_standin_on(l);
     if (l->settings.self_slot) snprintf(system_save, sizeof(system_save), "Use slot %u", l->settings.self_slot);
-    else snprintf(system_save, sizeof(system_save), "Use the console's saves when launching over itself");
+    else snprintf(system_save, sizeof(system_save), "Use the installed copy's system save");
     if (!l->support.usable)
         snprintf(donor, sizeof(donor), "LayeredFS unavailable · A for details");
     else if (!active)
@@ -242,33 +294,56 @@ static void draw_layered(const Browser *b) {
         snprintf(donor, sizeof(donor), "%s: %.*s", donor_modes[l->settings.mode], 170, l->preview.name);
     else if (l->settings.mode == IZ_DONOR_TITLE && l->settings.donor)
         snprintf(donor, sizeof(donor), "%s: %016llx", donor_modes[l->settings.mode], (unsigned long long)l->settings.donor);
-    else snprintf(donor, sizeof(donor), "%s", donor_modes[l->settings.mode]);
-    const char *const labels[IZ_LAYERED_ROWS] = {"Launch method", "Donor", "Save slot", "Allow its installed copy",
-        "Saves when using its installed copy", "Whole RomFS", "Show this screen before launch", "Name-filter SDK",
-        "Copy direct-loader save", "Keep prepared copy", "Start"};
-    const char *const values[IZ_LAYERED_ROWS] = {start_modes[l->settings.method], donor, slot,
-        l->settings.self ? "On" : "Off", system_save,
-        l->settings.whole ? "On (requires a compatible kaiHEN fork)" : "Off",
-        l->nsz ? "Always" : l->settings.ask ? "On" : "Off", l->settings.ngc ? "On, if the game's folder has ngc-sdk.nso" : "Off", "Copy to an unused LayeredFS slot",
-        !l->id ? "Available after the first import" : l->keep_prepared ?
-            "Protected from automatic cleanup" : "Can be cleared when preparing another game",
-        active ? (l->folder[0] ? "Start through LayeredFS" : "Prepare the game for LayeredFS") :
-            (l->direct ? "Start with the direct loader" : "LayeredFS is required")};
-    int y = 248;
-    for (int i = 0; i < IZ_LAYERED_ROWS; ++i) {
-        if (l->nsz ? i == 0 || i == 6 : i == IZ_LAYERED_KEEP_ROW) continue;
-        game_menu_row(y, labels[i], values[i], l->cursor == i, false);
-        y += 58;
+    else snprintf(donor, sizeof(donor), "%s", l->nsz ? "Choose on next launch" : donor_modes[l->settings.mode]);
+    const struct { const char *label, *value; } options[IZ_LAYERED_ROWS] = {
+        [IZ_LAYERED_START_ROW] = {"Start", active ? (l->folder[0] ? "Start through LayeredFS" : "Prepare the game for LayeredFS") :
+            (l->direct ? "Start with the direct loader" : "LayeredFS is required")},
+        [IZ_LAYERED_METHOD_ROW] = {"Launch method", start_modes[l->settings.method]},
+        [IZ_LAYERED_DONOR_ROW] = {"Donor", donor},
+        [IZ_LAYERED_SD_ROW] = {"Saves on the card", !standin ? "Off (requires Service stand-in)" : l->settings.sdsaves ? "On" : "Off"},
+        [IZ_LAYERED_SLOT_ROW] = {"Save slot", slot},
+        [IZ_LAYERED_MODS_ROW] = {"RomFS mod sets", "Select folders for LayeredFS"},
+        [IZ_LAYERED_KEEP_ROW] = {"Keep prepared copy", !l->id ? "Available after the first import" :
+            l->keep_prepared ? "Protected from automatic cleanup" : "Can be cleared when preparing another game"},
+        [IZ_LAYERED_ASK_ROW] = {"Show this screen before launch", l->settings.ask ? "On" : "Off"},
+        [IZ_LAYERED_STANDIN_ROW] = {"Service stand-in", l->metadata.kind == 4 ? "Off (32-bit game)" :
+            standin ? "On  ·  If the game closes at startup, try Off" : "Off"},
+        [IZ_LAYERED_SELF_ROW] = {"Allow its installed copy", l->settings.self ? "On" : "Off"},
+        [IZ_LAYERED_SELF_SLOT_ROW] = {"Saves when using its installed copy", system_save},
+        [IZ_LAYERED_ROMFS_ROW] = {"Whole RomFS", l->settings.whole ? "On (requires host support for full images)" : "Off"},
+        [IZ_LAYERED_NGC_ROW] = {"Name-filter SDK", l->settings.ngc ? "On, if the game's folder has ngc-sdk.nso" : "Off"},
+        [IZ_LAYERED_IMPORT_ROW] = {"Copy direct-loader save", "Copy to an unused LayeredFS slot"},
+    };
+    enum { visible_rows = 11 };
+    int first = l->cursor, visible = 1;
+    while (first > 0 && visible < visible_rows) {
+        --first;
+        if (iz_layered_row_visible(l, first)) ++visible;
+    }
+    int y = 248, rows = 0;
+    for (int i = first; i < IZ_LAYERED_ROWS && rows < visible_rows; ++i) {
+        if (!iz_layered_row_visible(l, i)) continue;
+        game_menu_row(y, options[i].label, options[i].value, l->cursor == i, false);
+        y += 57;
+        ++rows;
     }
 
     const char *warning = !l->support.usable ? l->support.why :
         !active ? NULL : l->preview.why[0] ? l->preview.why :
         l->preview.card_out ? "The donor's game card is not inserted." :
         l->preview.bits_unknown ? "The donor's 32-bit compatibility could not be verified." :
+        l->preview.native_memory_small ? "The donor has a smaller native stack or system memory reserve than this game requests." :
         l->preview.services[0] ? "The donor may deny services used by this game." :
-        l->preview.small == 2 ? "The game's save size is unknown. Check it before launch." :
-        l->preview.small ? "The donor's save may be too small. Check it before launch." :
-        l->preview.self && !l->settings.self_slot ? "The system saves of this game will be used." :
-        l->folder[0] ? "The donor's existing saves are backed up and restored after play." : NULL;
+        l->preview.sdsaves ? "Account saves use microSD. Other saved data can use the donor's storage." :
+        l->preview.self ? l->settings.self_slot ? "The installed copy uses its selected self slot and restores it after play." :
+            "This game will use its own system save." :
+        l->preview_ready && l->preview.donor && iz_layered_card_saves(l) ? "Direct SD saves are unavailable for this launch. The donor save route will be used." :
+        l->preview.small ? "BreRun will check the donor's save allocation before launch." :
+        l->folder[0] && (!iz_layered_card_saves(l) || l->preview_ready) ? "The donor's existing saves are backed up and restored after play." : NULL;
     if (warning && *warning) layered_text(y + 9, warning, GOLD);
+    if (active && iz_layered_card_saves(l) && l->data[0] && (!l->preview_ready || l->preview.sdsaves)) {
+        char location[320];
+        snprintf(location, sizeof location, "%s/save-lfs-%u/<profile UID>", l->data, l->settings.slot);
+        layered_text(y + 42, location, MUTED);
+    }
 }

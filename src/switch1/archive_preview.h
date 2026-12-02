@@ -14,6 +14,8 @@ typedef struct {
     bool embedded_update;
     unsigned char *icon;
     size_t icon_size;
+    bool control_known;
+    unsigned char control[0x4000]; // Original game's NACP, never the donor's.
 } IzSwitchArchivePreview;
 
 bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out);

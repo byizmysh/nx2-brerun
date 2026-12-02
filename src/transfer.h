@@ -15,7 +15,7 @@ typedef enum {
     IZ_TRANSFER_CANCELLED
 } IzTransferStatus;
 
-typedef enum { IZ_TRANSFER_PAUSE = 1, IZ_TRANSFER_CANCEL } IzTransferCommand;
+typedef enum { IZ_TRANSFER_PAUSE = 1, IZ_TRANSFER_CANCEL, IZ_TRANSFER_NEXT } IzTransferCommand;
 
 typedef struct {
     const char *directory;

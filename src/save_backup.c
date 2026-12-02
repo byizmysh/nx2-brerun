@@ -3,6 +3,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,15 +139,217 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
     return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
 }
 
+/* Direct-SD saves are mutable during the game. Keep an immutable, verified
+ * pre-launch generation beside the slot before exposing it to the process.
+ * This is a previous-session recovery point, not an in-game commit journal. */
+static bool snapshot_uid(const char *name) {
+    if (strlen(name) != 32) return false;
+    for (unsigned i = 0; i < 32; ++i)
+        if (!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f') ||
+              (name[i] >= 'A' && name[i] <= 'F'))) return false;
+    return true;
+}
+
+static bool snapshot_attempt(const char *name) {
+    if (!name || !*name || strlen(name) > 48) return false;
+    for (const char *p = name; *p; ++p)
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z') ||
+              (*p >= 'A' && *p <= 'Z') || *p == '-' || *p == '_')) return false;
+    return true;
+}
+
+static FILE *snapshot_open_read(const char *path) {
+    struct stat expected, actual;
+    if (lstat(path, &expected) || !S_ISREG(expected.st_mode)) return NULL;
+    int flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = open(path, flags);
+    if (fd < 0) return NULL;
+    if (fstat(fd, &actual) || !S_ISREG(actual.st_mode) ||
+        expected.st_dev != actual.st_dev || expected.st_ino != actual.st_ino) {
+        close(fd);
+        return NULL;
+    }
+    FILE *file = fdopen(fd, "rb");
+    if (!file) close(fd);
+    return file;
+}
+
+static bool snapshot_same_file(const char *source, const char *target,
+                               unsigned char *left, unsigned char *right) {
+    FILE *a = snapshot_open_read(source), *b = snapshot_open_read(target);
+    bool ok = a && b;
+    while (ok) {
+        const size_t an = fread(left, 1, BUFFER_SIZE, a), bn = fread(right, 1, BUFFER_SIZE, b);
+        ok = !ferror(a) && !ferror(b) && an == bn && !memcmp(left, right, an);
+        if (!ok || an < BUFFER_SIZE) break;
+    }
+    if (a && fclose(a)) ok = false;
+    if (b && fclose(b)) ok = false;
+    return ok;
+}
+
+static bool snapshot_copy_file(const char *source, const char *target, unsigned char *buffer) {
+    FILE *in = snapshot_open_read(source);
+    if (!in) return false;
+    int flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = open(target, flags, 0666);
+    FILE *out = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (fd >= 0 && !out) close(fd);
+    bool ok = out != NULL;
+    while (ok) {
+        const size_t count = fread(buffer, 1, BUFFER_SIZE, in);
+        ok = !ferror(in) && fwrite(buffer, 1, count, out) == count;
+        if (!ok || count < BUFFER_SIZE) break;
+    }
+    if (out) {
+        if (ok) ok = !fflush(out) && !fsync(fileno(out));
+        if (fclose(out)) ok = false;
+    }
+    if (fclose(in)) ok = false;
+    return ok;
+}
+
+/* Verify both directions so additions/removals between copy and verification
+ * cannot silently produce a published partial tree. No symbolic links or
+ * special files are accepted anywhere inside an account tree. */
+static bool snapshot_tree(const char *source, const char *target, unsigned char *left,
+                          unsigned char *right, unsigned depth, bool copy, bool *has_files) {
+    struct stat root;
+    if (!depth || lstat(source, &root) || !S_ISDIR(root.st_mode)) return false;
+    DIR *dir = opendir(source);
+    if (!dir) return false;
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { ok = errno == 0; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        char from[PATH_SIZE], to[PATH_SIZE];
+        struct stat st, other;
+        if (!join(from, source, entry->d_name) || !join(to, target, entry->d_name) || lstat(from, &st)) {
+            ok = false; break;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            ok = depth > 1 && (copy ? !mkdir(to, 0777) : !lstat(to, &other) && S_ISDIR(other.st_mode)) &&
+                 snapshot_tree(from, to, left, right, depth - 1, copy, has_files);
+        } else if (S_ISREG(st.st_mode)) {
+            ok = copy ? snapshot_copy_file(from, to, left) : snapshot_same_file(from, to, left, right);
+            if (ok) *has_files = true;
+        } else ok = false;
+    }
+    if (closedir(dir)) ok = false;
+    if (!ok || copy) return ok;
+    if (lstat(target, &root) || !S_ISDIR(root.st_mode)) return false;
+    dir = opendir(target);
+    if (!dir) return false;
+    while (ok) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { ok = errno == 0; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        char from[PATH_SIZE], to[PATH_SIZE];
+        struct stat st, other;
+        ok = join(from, source, entry->d_name) && join(to, target, entry->d_name) &&
+             !lstat(from, &st) && !lstat(to, &other) &&
+             ((S_ISREG(st.st_mode) && S_ISREG(other.st_mode)) || (S_ISDIR(st.st_mode) && S_ISDIR(other.st_mode)));
+    }
+    if (closedir(dir)) ok = false;
+    return ok;
+}
+
+static bool snapshot_accounts(const char *slot, const char *stage, unsigned char *left,
+                              unsigned char *right, bool copy, bool *has_files) {
+    DIR *dir = opendir(slot);
+    if (!dir) return false;
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { ok = errno == 0; break; }
+        if (!snapshot_uid(entry->d_name)) continue; // diagnostics and unrelated slot metadata
+        char from[PATH_SIZE], to[PATH_SIZE];
+        struct stat st, other;
+        ok = join(from, slot, entry->d_name) && join(to, stage, entry->d_name) &&
+             !lstat(from, &st) && S_ISDIR(st.st_mode) &&
+             (copy ? !mkdir(to, 0777) : !lstat(to, &other) && S_ISDIR(other.st_mode)) &&
+             snapshot_tree(from, to, left, right, MAX_DEPTH, copy, has_files);
+    }
+    if (closedir(dir)) ok = false;
+    if (!ok || copy) return ok;
+    // Every copied UID must still exist in the source; non-UID source files
+    // are intentionally ignored, but cannot appear in our fresh snapshot.
+    dir = opendir(stage);
+    if (!dir) return false;
+    while (ok) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { ok = errno == 0; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        char from[PATH_SIZE];
+        struct stat st;
+        ok = snapshot_uid(entry->d_name) && join(from, slot, entry->d_name) &&
+             !lstat(from, &st) && S_ISDIR(st.st_mode);
+    }
+    if (closedir(dir)) ok = false;
+    return ok;
+}
+
+IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
+                                            char *out_path, size_t capacity) {
+    if (out_path && capacity) out_path[0] = 0;
+    if (!slot || !*slot || !snapshot_attempt(attempt) || !out_path || !capacity) return IZ_SAVE_BACKUP_ERROR;
+    struct stat st;
+    if (lstat(slot, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+    if (!S_ISDIR(st.st_mode)) return IZ_SAVE_BACKUP_ERROR;
+    char folder[PATH_SIZE], target[PATH_SIZE], stage[PATH_SIZE];
+    const int length = snprintf(folder, sizeof folder, "%s.backups", slot);
+    if (length < 0 || length >= (int)sizeof folder) return IZ_SAVE_BACKUP_ERROR;
+    if (mkdir(folder, 0777) && (errno != EEXIST || lstat(folder, &st) || !S_ISDIR(st.st_mode)))
+        return IZ_SAVE_BACKUP_ERROR;
+    for (unsigned counter = 0; counter < 1000; ++counter) {
+        char name[64], pending[80];
+        snprintf(name, sizeof name, "%s-%03u", attempt, counter);
+        snprintf(pending, sizeof pending, ".pending-%s", name);
+        if (!join(target, folder, name) || !join(stage, folder, pending) || strlen(target) >= capacity)
+            return IZ_SAVE_BACKUP_ERROR;
+        // Exclusive pending directories serialize attempts using this name.
+        // A final path of any type is a collision and is never removed.
+        if (!lstat(target, &st)) continue;
+        if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
+        if (mkdir(stage, 0777)) {
+            if (errno == EEXIST) continue;
+            return IZ_SAVE_BACKUP_ERROR;
+        }
+        unsigned char *buffers = malloc(2 * BUFFER_SIZE);
+        bool has_files = false;
+        const bool copied = buffers && snapshot_accounts(slot, stage, buffers, buffers + BUFFER_SIZE, true, &has_files);
+        bool verified_files = false;
+        const bool verified = copied && has_files &&
+            snapshot_accounts(slot, stage, buffers, buffers + BUFFER_SIZE, false, &verified_files) && verified_files;
+        free(buffers);
+        if (verified && lstat(target, &st) && errno == ENOENT && !rename(stage, target)) {
+            strcpy(out_path, target);
+            return IZ_SAVE_BACKUP_DONE;
+        }
+        // Only this call's exclusive stage can be removed; prior snapshots
+        // and any stage already present when we started remain untouched.
+        if (!lstat(stage, &st) && S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL)) rmdir(stage);
+        return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+    }
+    return IZ_SAVE_BACKUP_ERROR;
+}
+
 #ifdef IZ_HAS_SWITCH1
 static const char legacy_nro[] = "sdmc:/iz2s/modules/nx-brerun/launcher.nro";
 
 bool iz_switch1_data_location(const char *self, uint64_t title, char *out, size_t capacity) {
-    char leaf[sizeof("nsz-0000000000000000")];
-    title &= ~UINT64_C(0xfff);
-    if (!title) return false;
-    snprintf(leaf, sizeof(leaf), "nsz-%016llx", (unsigned long long)title);
-    return iz_sibling_path(self, leaf, out, capacity);
+    return iz_title_data_path(self, title, "nsz-", "", false, out, capacity);
 }
 
 bool iz_switch1_legacy_location(uint64_t title, char *out, size_t capacity) {
@@ -154,11 +357,7 @@ bool iz_switch1_legacy_location(uint64_t title, char *out, size_t capacity) {
 }
 
 bool iz_switch1_layered_location(const char *self, uint64_t title, char *out, size_t capacity) {
-    static const char suffix[] = "-layeredfs";
-    if (capacity < sizeof suffix || !iz_switch1_data_location(self, title, out, capacity - sizeof suffix + 1))
-        return false;
-    strcat(out, suffix);
-    return true;
+    return iz_title_data_path(self, title, "nsz-", "-layeredfs", false, out, capacity);
 }
 
 bool iz_switch1_save_source(const char *self, uint64_t title, char *out, size_t capacity) {
@@ -174,7 +373,7 @@ bool iz_switch1_save_source(const char *self, uint64_t title, char *out, size_t 
 }
 
 bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
-    if (!iz_switch1_data_location(self, title, out, capacity)) return false;
+    if (!iz_app_data_prepare(self) || !iz_switch1_data_location(self, title, out, capacity)) return false;
 
     struct stat st;
     if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
@@ -190,7 +389,9 @@ bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t ca
     const char *leaf = strrchr(out, '/') + 1;
     for (unsigned i = 0; i < 1000; ++i) {
         snprintf(pending, sizeof(pending), ".migrate-%s-%u", leaf, i);
-        if (!iz_sibling_path(self, pending, stage, sizeof(stage))) return false;
+        const char *slash = strrchr(out, '/');
+        if (!slash || snprintf(stage, sizeof stage, "%.*s/%s", (int)(slash - out), out, pending) >= (int)sizeof stage)
+            return false;
         if (mkdir(stage, 0777)) {
             if (errno == EEXIST) continue;
             return false;

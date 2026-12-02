@@ -24,6 +24,22 @@ def replace(path, old, new):
     file.write_text(text.replace(old, new))
 
 
+# Keep the original NACP so native LayeredFS can reject unsupported save types
+# before a donor is staged. Existing imports obtain it through archive preview.
+replace("vendor/seedswap-dump/pkg.h", "    size_t icon_size;",
+        "    size_t icon_size;\n    uint8_t control[0x4000];")
+replace("vendor/seedswap-dump/pkg.c", "    out->save_user = rd64(nacp + 0x3080);",
+        "    memcpy(out->control, nacp, sizeof out->control);\n"
+        "    out->save_user = rd64(nacp + 0x3080);")
+replace("src/nsz_import.c", '        const uint64_t allocation[] = {ctl.save_user, ctl.save_user_journal};',
+        '        write_file(folder, "control.nacp", ctl.control, sizeof ctl.control);\n'
+        '        const uint64_t allocation[] = {ctl.save_user, ctl.save_user_journal};')
+replace("src/nsz_import.c", "        preview->save_size = ctl.save_user;",
+        "        memcpy(preview->control, ctl.control, sizeof preview->control);\n"
+        "        preview->control_known = true;\n"
+        "        preview->save_size = ctl.save_user;")
+
+
 settings = (snapshot / "src/settings.c").read_text()
 data_path = settings[settings.index("bool iz_game_data_path("):settings.index("bool iz_game_save_path(")]
 replace("src/settings.c", data_path,
@@ -150,9 +166,10 @@ replace("nvn2.c", "    if (!host_sync || !host_texture_write || !host_texture_en
         !host_sampler_table_create || !host_sampler_table_end) return NULL;""")
 ''')
 
-# These independent readers and image helpers are byte-for-byte identical.
+# The two NUP readers are implemented by NX2 BreRun. r129 still compiles
+# against the same interfaces and data structures.
 for unit in ("nup", "nup_parts", "virtual_romfs", "zbic", "cover"):
-    for suffix in (".c", ".h"):
+    for suffix in ((".h",) if unit in ("nup", "virtual_romfs") else (".c", ".h")):
         name = unit + suffix
         if (snapshot / "src" / name).read_bytes() != (common / name).read_bytes():
             raise SystemExit(f"The pinned runtime's shared source differs: {name}")

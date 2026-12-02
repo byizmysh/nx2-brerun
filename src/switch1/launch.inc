@@ -16,8 +16,9 @@ bool iz_switch1_source(const char *path) {
 #endif
 }
 
-bool iz_switch1_import(const char *path, char folder[512], uint64_t *title) {
+bool iz_switch1_import_flags(const char *path, char folder[512], uint64_t *title, unsigned char *flags) {
     *title = 0;
+    if (flags) *flags = 0;
 #ifndef IZ_HAS_SWITCH1
     (void)path;
     (void)folder;
@@ -26,10 +27,15 @@ bool iz_switch1_import(const char *path, char folder[512], uint64_t *title) {
     if (!iz_switch1_source(path) || !r129_iz_nsz_cache_ready(path, folder, 512, NULL)) return false;
     unsigned char npdm[128];
     const uint64_t base = read_npdm(folder, npdm);
-    if (base >> 56 != 1 || !(npdm[0x0c] & 1)) return false;
+    if (base >> 56 != 1) return false;
+    if (flags) *flags = npdm[0x0c];
     *title = base;
     return true;
 #endif
+}
+
+bool iz_switch1_import(const char *path, char folder[512], uint64_t *title) {
+    return iz_switch1_import_flags(path, folder, title, NULL);
 }
 
 bool iz_switch1_update_file(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp) {
@@ -86,7 +92,11 @@ bool iz_queue_switch1(const char *self, const char *path, IzLaunchError *report)
             report->reason = "Select a base NSZ, NSP or XCI in a library folder.";
             return false;
         }
-        iz_switch1_import(path, folder, &report->title);
+        unsigned char flags;
+        if (iz_switch1_import_flags(path, folder, &report->title, &flags) && !(flags & 1)) {
+            report->reason = "This is a 32-bit Switch game. Choose native LayeredFS with a matching 32-bit donor.";
+            return false;
+        }
         static const char alphabet[] = "0123456789abcdef";
         const int prefix = snprintf(args, sizeof(args), "\"%s\" --nsz=", self);
         if (prefix < 0 || (size_t)prefix + 2 * strlen(path) + 40 >= sizeof(args)) {

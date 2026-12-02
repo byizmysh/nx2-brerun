@@ -1,8 +1,10 @@
 #include "bridge.h"
+#include "direct_metadata.h"
 #include "switch_archive.h"
 #include "upstream/extract.h"
 
 extern "C" {
+#include "../romfs_header.h"
 #include "../settings.h"
 }
 
@@ -27,6 +29,48 @@ bool file_exists(const std::string& path) {
 bool directory_exists(const std::string& path) {
     struct stat st;
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// A FAT32 concatenation file may appear as a regular file or as a physical
+// directory of parts depending on the producer and its archive attribute.
+bool read_image(const std::string& path, IzLayeredMetadata* out) {
+    struct stat st;
+    if (lstat(path.c_str(), &st)) return errno == ENOENT;
+    if (S_ISREG(st.st_mode)) {
+        if (st.st_size <= 0) return false;
+        out->bytes = static_cast<uint64_t>(st.st_size);
+        return true;
+    }
+    if (!S_ISDIR(st.st_mode)) return false;
+    DIR* dir = opendir(path.c_str());
+    if (!dir) return false;
+    uint64_t seen = 0, bytes = 0;
+    unsigned count = 0, highest = 0;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        const dirent* row = readdir(dir);
+        if (!row) { ok = errno == 0; break; }
+        const char* name = row->d_name;
+        if (!std::strcmp(name, ".") || !std::strcmp(name, "..")) continue;
+        if (std::strlen(name) != 2 || name[0] < '0' || name[0] > '9' || name[1] < '0' || name[1] > '9') {
+            ok = false; break;
+        }
+        const unsigned part = unsigned(name[0] - '0') * 10 + unsigned(name[1] - '0');
+        if (part >= 64 || (seen & (UINT64_C(1) << part)) ||
+            lstat((path + '/' + name).c_str(), &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+            static_cast<uint64_t>(st.st_size) > INT64_MAX - bytes) {
+            ok = false; break;
+        }
+        seen |= UINT64_C(1) << part;
+        ++count;
+        highest = std::max(highest, part);
+        bytes += static_cast<uint64_t>(st.st_size);
+    }
+    if (closedir(dir) || !ok || !count || highest + 1 != count) return false;
+    out->bytes = bytes;
+    out->romfs_parts = count;
+    return true;
 }
 
 uint32_t read32(const uint8_t* bytes) {
@@ -84,16 +128,35 @@ uint64_t tree_size(const std::string& root, unsigned depth) {
 
 }
 
+// Native imports may use an ordinary kaiHEN part directory, without the FAT archive attribute.
+extern "C" bool iz_layered_split_image(const char* path, uint64_t* size) {
+    IzLayeredMetadata image{};
+    if (!read_image(path, &image) || !image.romfs_parts) return false;
+    unsigned char header[80];
+    size_t read = 0;
+    for (unsigned i = 0; read < sizeof header && i < image.romfs_parts; ++i) {
+        char leaf[16];
+        std::snprintf(leaf, sizeof leaf, "/%02u", i);
+        FILE* file = std::fopen((std::string(path) + leaf).c_str(), "rb");
+        if (!file) return false;
+        const size_t n = std::fread(header + read, 1, sizeof header - read, file);
+        const bool ok = n && !std::ferror(file);
+        if (std::fclose(file) || !ok) return false;
+        read += n;
+    }
+    if (read != sizeof header || !romfs_image_fits(header, image.bytes)) return false;
+    *size = image.bytes;
+    return true;
+}
+
 extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_source, IzLayeredMetadata* result) {
     const std::string root(path);
     const std::string local_image = root + "/romfs.bin";
     const std::string image = romfs_source ? romfs_source : local_image;
     if (!file_exists(root + "/exefs/main") && !file_exists(root + "/exefs.nsp")) return false;
-    if (!file_exists(image) && !directory_exists(root + "/romfs")) return false;
     *result = {};
     result->aspace = -1;
-    struct stat st;
-    if (!stat(image.c_str(), &st) && st.st_size > 0) result->bytes = st.st_size;
+    if (!read_image(image, result) || (!result->bytes && !directory_exists(root + "/romfs"))) return false;
     bool borrowed = false;
     if (FILE* info = std::fopen((root + "/info.txt").c_str(), "r")) {
         char line[512];
@@ -113,20 +176,27 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
         }
         std::fclose(info);
     }
-    if (borrowed != (romfs_source != nullptr) ||
-        (borrowed && (!result->bytes || file_exists(local_image)))) return false;
+    if (borrowed != (romfs_source != nullptr)) return false;
+    if (borrowed) {
+        struct stat st;
+        if (!result->bytes || !lstat(local_image.c_str(), &st) || errno != ENOENT) return false;
+    }
+    int direct_flags = -1;
     if (!result->title) {
         if (FILE* info = std::fopen((root + "/direct.txt").c_str(), "r")) {
-            unsigned long long id = 0, save = 0, journal = 0;
+            unsigned long long id = 0;
             char line[512];
             if (std::fgets(line, sizeof(line), info) &&
                 std::sscanf(line, "%llx %d %127[^\r\n]", &id, &result->kind, result->name) >= 2)
                 result->title = id;
-            if (std::fgets(line, sizeof(line), info) && std::sscanf(line, "save %llu %llu", &save, &journal) == 2) {
-                result->save = save;
-                result->journal = journal;
+            IzDirectRequirements requirements;
+            iz_read_direct_requirements(info, &requirements);
+            if (!std::ferror(info)) {
+                result->save = requirements.save_bytes;
+                result->journal = requirements.journal_bytes;
+                direct_flags = requirements.flags;
+                result->aspace = requirements.aspace;
             }
-            if (std::fgets(line, sizeof(line), info)) std::sscanf(line, "aspace %d", &result->aspace);
             std::fclose(info);
         }
     }
@@ -142,6 +212,8 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
                 result->title = read64(aci + 0x10);
         }
         std::fclose(npdm);
+    } else if (errno == ENOENT && direct_flags >= 0 && !(direct_flags & 1)) {
+        result->kind = 4;
     }
     result->title &= ~0xfffull;
     if (result->kind < 1 || result->kind > 4)
@@ -228,9 +300,9 @@ extern "C" bool iz_layered_unpack(const char* path, const char* destination, con
 }
 
 extern "C" bool iz_layered_stage_switch(const char* imported, const char* destination, uint64_t title, uint64_t romfs_size,
-                                         const char* name, const char* replace, char* error, size_t error_size) {
+                                        const char* name, const char* replace, uint64_t reclaim, char* error, size_t error_size) {
     std::string reason;
-    if (Extract::StartSwitch(imported, destination, title, romfs_size, name, replace, reason))
+    if (Extract::StartSwitch(imported, destination, title, romfs_size, name, replace, reclaim, reason))
         return true;
     std::snprintf(error, error_size, "%s", reason.c_str());
     return false;
@@ -251,7 +323,7 @@ extern "C" void iz_layered_clear(void) { Extract::Clear(); }
 extern "C" void iz_layered_stop(void) { Extract::Stop(); }
 
 extern "C" bool iz_layered_settings_read(const char* directory, IzLayeredSettings* out) {
-    *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true};
+    *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true, .sdsaves = true};
     if (!*directory) return false;
     const std::string path = std::string(directory) + "/layered.cfg";
     FILE* file = std::fopen(path.c_str(), "r");
@@ -269,8 +341,16 @@ extern "C" bool iz_layered_settings_read(const char* directory, IzLayeredSetting
         out->ask = ask != 0;
         out->self = self != 0;
         out->ngc = ngc != 0;
+        char line[64];
+        while (std::fgets(line, sizeof line, file)) {
+            line[std::strcspn(line, "\r\n")] = 0;
+            if (!std::strcmp(line, "sdsaves=0")) out->sdsaves = false;
+            else if (!std::strcmp(line, "sdsaves=1")) out->sdsaves = true;
+            else if (!std::strcmp(line, "standin=on")) out->standin = IZ_STANDIN_ON;
+            else if (!std::strcmp(line, "standin=off")) out->standin = IZ_STANDIN_OFF;
+        }
     } else {
-        *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true};
+        *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true, .sdsaves = true};
     }
     std::fclose(file);
     return ok;
@@ -286,10 +366,13 @@ extern "C" bool iz_layered_settings_write(const char* directory, const IzLayered
     if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
     FILE* file = std::fopen(pending.c_str(), "w");
     if (!file) return false;
-    const int printed = std::fprintf(file, "method=%u\nmode=%u\ndonor=%016llx\nslot=%u\nself_slot=%u\nwhole=%u\nask=%u\nself=%u\nngc=%u\n",
+    const int printed = std::fprintf(file, "method=%u\nmode=%u\ndonor=%016llx\nslot=%u\nself_slot=%u\nwhole=%u\nask=%u\nself=%u\nngc=%u\nsdsaves=%u\n",
         s->method, s->mode, static_cast<unsigned long long>(s->donor), s->slot, s->self_slot,
-        unsigned(s->whole), unsigned(s->ask), unsigned(s->self), unsigned(s->ngc));
-    bool ok = printed > 0 && !std::fflush(file) && !fsync(fileno(file));
+        unsigned(s->whole), unsigned(s->ask), unsigned(s->self), unsigned(s->ngc), unsigned(s->sdsaves));
+    bool ok = printed > 0;
+    if (ok && s->standin != IZ_STANDIN_AUTO)
+        ok = std::fprintf(file, "standin=%s\n", s->standin == IZ_STANDIN_ON ? "on" : "off") > 0;
+    ok = ok && !std::fflush(file) && !fsync(fileno(file));
     if (std::fclose(file)) ok = false;
     /* Horizon cannot rename a file over an existing destination. */
     if (ok && active)

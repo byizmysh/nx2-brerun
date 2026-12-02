@@ -2,16 +2,31 @@
 #define IZ_LAYERED_SESSION_H
 
 #include "bridge.h"
+#include "modsets.h"
+#include "file_return.h"
 
-enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32 };
+enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HISTORY = 12 };
 #define IZ_LAYERED_STATUS_LOG "layered-status.txt"
-enum { IZ_LAYERED_IMPORT_ROW = 8, IZ_LAYERED_KEEP_ROW, IZ_LAYERED_START_ROW, IZ_LAYERED_ROWS };
+#define IZ_LAYERED_PREPARE_LOG "layered-prepare.log"
+#define IZ_LAYERED_TIMING_LOG "layered-timing.log"
+#define IZ_LAYERED_DONORS_LOG "layered-donors.txt"
+enum {
+    IZ_LAYERED_START_ROW, IZ_LAYERED_METHOD_ROW, IZ_LAYERED_DONOR_ROW, IZ_LAYERED_SD_ROW,
+    IZ_LAYERED_SLOT_ROW, IZ_LAYERED_MODS_ROW, IZ_LAYERED_KEEP_ROW, IZ_LAYERED_ASK_ROW,
+    IZ_LAYERED_STANDIN_ROW, IZ_LAYERED_SELF_ROW, IZ_LAYERED_SELF_SLOT_ROW, IZ_LAYERED_ROMFS_ROW,
+    IZ_LAYERED_NGC_ROW, IZ_LAYERED_IMPORT_ROW, IZ_LAYERED_ROWS
+};
 typedef enum {
     IZ_LFS_SETTINGS, IZ_LFS_DEFAULTS, IZ_LFS_DUPLICATES, IZ_LFS_CHOOSE_ARCHIVE, IZ_LFS_CHOOSE_DONOR, IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING,
-    IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES, IZ_LFS_ENLARGE, IZ_LFS_START,
+    IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES,
     IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
-    IZ_LFS_CONFIRM_COPY
+    IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM
 } IzLayeredScreen;
+
+typedef struct {
+    IzLayeredScreen screen;
+    int cursor;
+} IzLayeredPage;
 
 typedef struct {
     uint64_t tick, done, total;
@@ -28,31 +43,72 @@ typedef struct {
     IzLayeredProgress extraction;
     IzCopyEstimate copy_estimate;
     IzLayeredScreen screen;
+    IzLayeredPage history[IZ_LAYERED_HISTORY];
+    unsigned history_count;
     char path[512], keys[512], settings_root[256], folder[256], data[256], slot[256], self_slot[256], mods[256];
     char nsz_cache[512], nsz_target[256], romfs_source[544];
-    char name[128], message[640];
-    uint64_t id, unpack_bytes, archive_title, import_bytes, copy_bytes, free_bytes;
-    bool free_known, keep_previous;
+    char name[128], message[640], donor_issue[300];
+    uint64_t id, unpack_bytes, archive_title, import_bytes, copy_bytes, free_bytes, attempt;
+    uint64_t return_donor;
+    char return_home[256];
+    bool return_new;
+    uint64_t host_candidate;  // Live Switch 1 host for this launch only.
+    bool free_known, keep_previous, pick_after_measure;
     bool archive, direct, nsz, nsz_importing, settings_only;
-    bool reuse_romfs, keep_prepared, replace_previous, preview_ready, save_ok, bits_ok, services_ok;
-    int cursor, warning, donor_count, archive_count;
+    bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;
+    int cursor, donor_count, archive_count;
     uint64_t donors[IZ_LAYERED_CHOICES];
     char donor_names[IZ_LAYERED_CHOICES][80];
     IzLayeredArchiveEntry choices[IZ_LAYERED_ARCHIVE_TITLES];
 } IzLayeredSession;
 
+static inline bool iz_layered_standin_default(int kind) {
+    return kind != 2 && kind != 3 && kind != 4;
+}
+
+static inline bool iz_layered_standin_on(const IzLayeredSession *l) {
+    return l->metadata.kind != 4 && (l->settings.standin == IZ_STANDIN_ON ||
+        (l->settings.standin == IZ_STANDIN_AUTO && iz_layered_standin_default(l->metadata.kind)));
+}
+
+static inline bool iz_layered_card_saves(const IzLayeredSession *l) {
+    return iz_layered_standin_on(l) && l->settings.sdsaves;
+}
+
+static inline bool iz_layered_row_visible(const IzLayeredSession *l, int row) {
+    if (!l->nsz) return row != IZ_LAYERED_KEEP_ROW;
+    return row != IZ_LAYERED_METHOD_ROW && row != IZ_LAYERED_ASK_ROW &&
+        !(row == IZ_LAYERED_START_ROW && l->settings_only);
+}
+
+static inline bool iz_layered_has_donor(const IzLayeredSession *l) {
+    return l->settings.mode == IZ_DONOR_TITLE && l->settings.donor != 0;
+}
+
+static inline int iz_layered_donor_modes(const IzLayeredSession *l) {
+    return l->nsz ? (l->settings_only ? 1 : 0) : IZ_DONOR_TITLE;
+}
+
+static inline bool iz_layered_uses_host(const IzLayeredSession *l) {
+    return l->host_candidate && !l->settings_only &&
+        (l->settings.mode == IZ_DONOR_AUTO || l->settings.mode == IZ_DONOR_CURRENT);
+}
+
 void iz_layered_open(IzLayeredSession *, const char *app, const char *path, const char *name,
                      uint64_t id, bool archive, bool direct, bool nsz);
 void iz_layered_preview(IzLayeredSession *);
+void iz_layered_show(IzLayeredSession *, IzLayeredScreen);
+bool iz_layered_back(IzLayeredSession *);
 bool iz_layered_save_game_settings(IzLayeredSession *);
-void iz_layered_measure_import(IzLayeredSession *);
-void iz_layered_begin_unpack(IzLayeredSession *);
+void iz_layered_measure_import(IzLayeredSession *, const char *app);
+void iz_layered_begin_unpack(IzLayeredSession *, const char *app);
 bool iz_layered_update_unpack(IzLayeredSession *, const char *app, bool cancel);
 void iz_layered_stop_unpack(IzLayeredSession *);
-void iz_layered_choose_archive(IzLayeredSession *, const char *app);
+void iz_layered_choose_archive(IzLayeredSession *, const char *app, int index);
 int iz_layered_start(IzLayeredSession *, const char *app);
 const char *iz_layered_kind(const IzLayeredSession *);
 void iz_layered_log_support(const char *app, const LfsSupport *);
+void iz_layered_log_step(const IzLayeredSession *, const char *app, const char *step, const char *result);
 bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity);
 bool iz_layered_duplicate(uint64_t id, const char *version);
 bool iz_layered_extraction_ready(uint64_t title);

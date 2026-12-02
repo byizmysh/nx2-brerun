@@ -3,6 +3,7 @@
 #include "transfer.h"
 #include "nup_parts.h"
 #include "settings.h"
+#include "switch_archive.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -75,7 +76,8 @@ void iz_transfer_request(IzTransfer *transfer, unsigned job, IzTransferCommand c
 }
 
 static bool interrupted(const IzTransfer *transfer, unsigned job) {
-    return stopped(transfer) || (job && atomic_load(&transfer->command) >> 2 == job);
+    const unsigned command = atomic_load(&transfer->command);
+    return stopped(transfer) || (job && command >> 2 == job && (command & 3) != IZ_TRANSFER_NEXT);
 }
 
 static int hex_digit(unsigned char ch) {
@@ -83,6 +85,24 @@ static int hex_digit(unsigned char ch) {
     if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
     if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
     return -1;
+}
+
+static bool switch_upload(const char *name) {
+    size_t base;
+    const IzArchiveKind kind = iz_archive_kind(name, &base);
+    return (kind == IZ_ARCHIVE_NSP || kind == IZ_ARCHIVE_NSZ) && !name[base];
+}
+
+static bool upload_name_allowed(const char *name) {
+    const size_t size = strlen(name);
+    if (size <= 4 || name[0] == '.' || name[0] == ' ') return false;
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
+        if (*p < 32 || *p == 127 || strchr("/\\:*?\"<>|", *p)) return false;
+    return !strcasecmp(name + size - 4, ".nup") || switch_upload(name);
+}
+
+static size_t upload_header_size(const char *name) {
+    return switch_upload(name) ? 16 : 128;
 }
 
 static bool decode_name(const char *encoded, char name[NAME_CAP]) {
@@ -96,11 +116,11 @@ static bool decode_name(const char *encoded, char name[NAME_CAP]) {
             ch = (unsigned char)(hi * 16 + lo);
             encoded += 2;
         }
-        if (n + 1 >= NAME_CAP || ch < 32 || ch == 127 || strchr("/\\:*?\"<>|", ch)) return false;
+        if (!ch || n + 1 >= NAME_CAP) return false;
         name[n++] = (char)ch;
     }
     name[n] = 0;
-    return n > 4 && name[0] != '.' && name[0] != ' ' && !strcasecmp(name + n - 4, ".nup");
+    return upload_name_allowed(name);
 }
 
 static bool number(const char *text, uint64_t *value) {
@@ -154,7 +174,7 @@ static bool parse_upload(char *fields, Upload *upload, bool sending) {
         }
         line = end + 2;
     }
-    if (!upload->name[0] || !upload->key[0] || !size || upload->size < 128) return false;
+    if (!upload->name[0] || !upload->key[0] || !size || upload->size < upload_header_size(upload->name)) return false;
     return sending ? length && offset && upload->offset <= upload->size &&
         upload->length == upload->size - upload->offset : !upload->length && !offset;
 }
@@ -236,7 +256,9 @@ void iz_transfer_filename(const IzTransfer *transfer, char name[IZ_TRANSFER_NAME
 }
 
 static void staged_path(const Output *out, unsigned part, char path[PATH_CAP]) {
-    if (out->saved.part_size)
+    if (out->saved.part_size && switch_upload(out->saved.name))
+        snprintf(path, PATH_CAP, "%s/data/%s.%03u", out->staging, out->saved.name, part + 1);
+    else if (out->saved.part_size)
         snprintf(path, PATH_CAP, "%s/data/%03u", out->staging, part + 1);
     else
         snprintf(path, PATH_CAP, "%s/data/original", out->staging);
@@ -254,7 +276,9 @@ static bool stage_path(Output *out, const char *directory, const char *filename,
 static bool target_path(Output *out, const char *directory) {
     const int n = snprintf(out->target, sizeof(out->target), "%s/%s", directory, out->saved.name);
     if (n <= 0 || (size_t)n >= sizeof(out->target)) return false;
-    if (out->saved.part_size) {
+    if (out->saved.part_size && switch_upload(out->saved.name) &&
+        strlen(out->staging) + sizeof "/data/.001" + strlen(out->saved.name) > PATH_CAP) return false;
+    if (out->saved.part_size && !switch_upload(out->saved.name)) {
         char *stem = out->target + n - 4;
         while (stem[-1] == ' ' || stem[-1] == '.') --stem;
         *stem = 0;
@@ -285,6 +309,8 @@ static bool remove_job(const Output *out) {
     DIR *dir = opendir(folder);
     if (dir) {
         bool ok = true, original = false, parts[NUP_PART_LIMIT + 1] = {0};
+        char family[NAME_CAP] = "";
+        bool bare = false;
         for (struct dirent *entry; (entry = readdir(dir));) {
             const char *name = entry->d_name;
             if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
@@ -292,8 +318,24 @@ static bool remove_job(const Output *out) {
                 original = true;
                 continue;
             }
-            const unsigned part = (unsigned)strtoul(name, NULL, 10);
-            if (strlen(name) != 3 || strspn(name, "0123456789") != 3 || !part || part > NUP_PART_LIMIT) {
+            const char *digits = name;
+            size_t base;
+            if (iz_archive_kind(name, &base) && name[base] == '.' && base < sizeof family) {
+                char candidate[NAME_CAP];
+                memcpy(candidate, name, base);
+                candidate[base] = 0;
+                if (!switch_upload(candidate) || bare || (family[0] && strcmp(family, candidate))) {
+                    ok = false;
+                    continue;
+                }
+                strcpy(family, candidate);
+                digits = name + base + 1;
+            } else {
+                bare = true;
+                if (family[0]) ok = false;
+            }
+            const unsigned part = (unsigned)strtoul(digits, NULL, 10);
+            if (strlen(digits) != 3 || strspn(digits, "0123456789") != 3 || !part || part > NUP_PART_LIMIT) {
                 ok = false;
                 continue;
             }
@@ -308,7 +350,9 @@ static bool remove_job(const Output *out) {
         for (unsigned part = 1; part <= NUP_PART_LIMIT; ++part) {
             if (!parts[part]) continue;
             char path[PATH_CAP];
-            snprintf(path, sizeof(path), "%s/data/%03u", out->staging, part);
+            const int length = snprintf(path, sizeof(path), "%s/data/%s%s%03u", out->staging,
+                                        family, family[0] ? "." : "", part);
+            if (length < 0 || (size_t)length >= sizeof path) return false;
             if (unlink(path)) return false;
         }
         if (rmdir(folder)) return false;
@@ -383,9 +427,10 @@ static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
 static bool read_state(FILE *file, Output *out) {
     const size_t bytes = fread(&out->saved, 1, sizeof(out->saved), file);
     if (bytes != sizeof(out->saved) || out->saved.magic != state_magic ||
-        out->saved.size < 128 || out->saved.size > INT64_MAX || out->saved.part_size > UINT32_MAX ||
+        out->saved.size > INT64_MAX || out->saved.part_size > UINT32_MAX ||
         (out->saved.part_size && (out->saved.size - 1) / out->saved.part_size >= NUP_PART_LIMIT) ||
-        !memchr(out->saved.name, 0, sizeof(out->saved.name)) ||
+        !memchr(out->saved.name, 0, sizeof(out->saved.name)) || !upload_name_allowed(out->saved.name) ||
+        out->saved.size < upload_header_size(out->saved.name) ||
         out->saved.key[KEY_SIZE] || strlen(out->saved.key) != KEY_SIZE) return false;
     for (unsigned i = 0; i < KEY_SIZE; ++i)
         if (hex_digit((unsigned char)out->saved.key[i]) < 0) return false;
@@ -398,7 +443,7 @@ static bool read_state(FILE *file, Output *out) {
         if (digits && strlen(digits + 1) == 9 && digits[9] == '\n' &&
             strspn(digits + 1, "0123456789abcdef") == 8 &&
             sscanf(line, "%" SCNu64 " %8" SCNx32, &offset, &tail) == 2 &&
-            offset >= 128 && offset > out->offset && offset <= out->saved.size) {
+            offset >= upload_header_size(out->saved.name) && offset > out->offset && offset <= out->saved.size) {
             out->offset = offset;
             out->tail = tail;
         }
@@ -465,6 +510,8 @@ static void update_pending(IzTransfer *transfer, SelectedJob *selection) {
     DIR *dir = opendir(transfer->directory);
     if (!dir) return;
     unsigned count = 0;
+    Output first = {0}, next = {0};
+    bool after_selected = false;
     for (struct dirent *entry; (entry = readdir(dir));) {
         if (strncmp(entry->d_name, staging_prefix, sizeof(staging_prefix) - 1)) continue;
         char state[PATH_CAP];
@@ -477,28 +524,35 @@ static void update_pending(IzTransfer *transfer, SelectedJob *selection) {
         fclose(file);
         if (!valid || !stage_path(&out, transfer->directory, out.saved.name, out.saved.size, out.saved.key) ||
             strcmp(strrchr(out.staging, '/') + 1, entry->d_name)) continue;
-        if (!count && selection) {
-            set_filename(transfer, out.saved.name);
-            atomic_store(&transfer->received, out.offset);
-            atomic_store(&transfer->total, out.saved.size);
-            atomic_store(&transfer->status, IZ_TRANSFER_INTERRUPTED);
-            select_job(transfer, selection, out.staging);
+        if (selection) {
+            if (!count) first = out;
+            if (after_selected && !next.staging[0]) next = out;
+            if (!strcmp(out.staging, selection->staging)) after_selected = true;
         }
         ++count;
     }
     closedir(dir);
+    if (selection && count) {
+        const Output *chosen = next.staging[0] ? &next : &first;
+        set_filename(transfer, chosen->saved.name);
+        atomic_store(&transfer->received, chosen->offset);
+        atomic_store(&transfer->total, chosen->saved.size);
+        atomic_store(&transfer->status, IZ_TRANSFER_INTERRUPTED);
+        select_job(transfer, selection, chosen->staging);
+    }
     atomic_store(&transfer->pending, count);
 }
 
 static IzTransferStatus cancel_job(IzTransfer *transfer, SelectedJob *selection, const Output *out) {
     if (!out->staging[0] || !remove_job(out)) return IZ_TRANSFER_DISK_ERROR;
-    if (!strcmp(selection->staging, out->staging)) {
+    const bool current = !strcmp(selection->staging, out->staging);
+    if (current) {
         select_job(transfer, selection, "");
         atomic_store(&transfer->received, 0);
         atomic_store(&transfer->total, 0);
         atomic_store(&transfer->status, IZ_TRANSFER_CANCELLED);
     }
-    update_pending(transfer, NULL);
+    update_pending(transfer, current ? selection : NULL);
     return IZ_TRANSFER_CANCELLED;
 }
 
@@ -586,15 +640,17 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     IzTransferStatus result = IZ_TRANSFER_INTERRUPTED;
     int file = -1;
     unsigned file_index = NUP_PART_LIMIT;
+    const bool nsp = switch_upload(upload->name);
     if (!position) {
-        while (buffered < 128 && !interrupted(transfer, selection)) {
-            const ssize_t got = receive(transfer, client, buffer + buffered, 128 - buffered,
+        const size_t header_size = upload_header_size(upload->name);
+        while (buffered < header_size && !interrupted(transfer, selection)) {
+            const ssize_t got = receive(transfer, client, buffer + buffered, header_size - buffered,
                                         monotonic_ms() + 20000, selection);
             if (got <= 0) break;
             buffered += (size_t)got;
         }
-        if (buffered < 128 || interrupted(transfer, selection)) goto done;
-        if (memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size) {
+        if (buffered < header_size || interrupted(transfer, selection)) goto done;
+        if (nsp ? memcmp(buffer, "PFS0", 4) : memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size) {
             result = IZ_TRANSFER_INVALID;
             goto done;
         }
@@ -645,8 +701,9 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     if (!checkpoint(out, &file, position) || !flush_part(&file)) goto disk_error;
     if (position < upload->size || interrupted(transfer, selection)) goto done;
     NupPreview preview;
-    if (!nup_preview((NupSource){.user = out, .read = output_read, .size = upload->size}, &preview) ||
-        preview.incomplete) {
+    const bool valid = nsp ? iz_archive_check_pfs0(output_read, out, upload->size) :
+        nup_preview((NupSource){.user = out, .read = output_read, .size = upload->size}, &preview) && !preview.incomplete;
+    if (!valid) {
         result = IZ_TRANSFER_INVALID;
         remove_job(out);
     } else if (interrupted(transfer, selection)) {
@@ -674,9 +731,9 @@ static void upload_reply(int client, IzTransferStatus status) {
     const char *code = "500 Internal Server Error", *message = "Could not write the SD card.";
     switch (status) {
         case IZ_TRANSFER_DONE: code = "201 Created"; message = "File saved to SD:/Games/."; break;
-        case IZ_TRANSFER_SPLIT: code = "201 Created"; message = "Split NUP saved to SD:/Games/."; break;
+        case IZ_TRANSFER_SPLIT: code = "201 Created"; message = "File saved in parts to SD:/Games/."; break;
         case IZ_TRANSFER_EXISTS: code = "409 Conflict"; message = "A file or folder with this name already exists."; break;
-        case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = "Invalid or incomplete NUP."; break;
+        case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = "Invalid or incomplete game archive."; break;
         case IZ_TRANSFER_INTERRUPTED: code = "409 Conflict"; message = "Transfer paused. Select the same file to resume."; break;
         case IZ_TRANSFER_CANCELLED: code = "409 Conflict"; message = "Transfer cancelled. Partial data removed."; break;
         case IZ_TRANSFER_RESUME_ERROR: code = "409 Conflict"; message = "Saved transfer could not be verified. Discard it to start over."; break;
@@ -727,7 +784,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     Upload upload = {0};
     const size_t initial = have - header_size;
     if (!parse_upload(line_end + 2, &upload, sending) || initial > upload.length) {
-        respond(client, "400 Bad Request", "text/plain", "Select an original .nup file.");
+        respond(client, "400 Bad Request", "text/plain", "Select a .nup, .nsp or .nsz file.");
         return;
     }
     if (transfer->attempts >= 8) {
@@ -790,7 +847,10 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     if (result == IZ_TRANSFER_DONE || result == IZ_TRANSFER_SPLIT) select_job(transfer, selection, "");
     else if (command == IZ_TRANSFER_CANCEL) result = cancel_job(transfer, selection, &out);
     else if (path_available(out.staging)) select_job(transfer, selection, "");
-    atomic_store(&transfer->status, result);
+    if (result != IZ_TRANSFER_CANCELLED) {
+        atomic_store(&transfer->status, result);
+        if (!selection->staging[0]) update_pending(transfer, selection);
+    }
     if (!stopped(transfer)) upload_reply(client, result);
 }
 
@@ -846,11 +906,13 @@ void iz_transfer_run(void *arg) {
     update_pending(transfer, &selection);
     struct pollfd listener = {.fd = transfer->listener, .events = POLLIN};
     while (!stopped(transfer)) {
-        if (take_command(transfer, &selection) == IZ_TRANSFER_CANCEL) {
+        const IzTransferCommand command = take_command(transfer, &selection);
+        if (command == IZ_TRANSFER_CANCEL) {
             Output out = {0};
             strcpy(out.staging, selection.staging);
-            atomic_store(&transfer->status, cancel_job(transfer, &selection, &out));
-        }
+            if (cancel_job(transfer, &selection, &out) != IZ_TRANSFER_CANCELLED)
+                atomic_store(&transfer->status, IZ_TRANSFER_DISK_ERROR);
+        } else if (command == IZ_TRANSFER_NEXT) update_pending(transfer, &selection);
         const int ready = poll(&listener, 1, 150);
         if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
         if (ready < 0 || !(listener.revents & POLLIN)) break;

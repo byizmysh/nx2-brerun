@@ -5,12 +5,28 @@
 #include <stdint.h>
 
 #include "game_memory.h"
+#include "memory_learning.h"
 #include "launch_error.h"
 #include "virtual_romfs.h"
+
+typedef enum { IZ_HOST_UNKNOWN, IZ_HOST_SWITCH1, IZ_HOST_SWITCH2 } IzHostPlatform;
+
+static inline IzHostPlatform iz_program_platform(uint64_t program_id) {
+    /* System programs and applets use IDs below the game range. */
+    if ((program_id & UINT64_C(0x00ffffffffffffff)) < UINT64_C(0x10000)) return IZ_HOST_UNKNOWN;
+    switch (program_id >> 56) {
+        case 0x01: return IZ_HOST_SWITCH1;
+        case 0x04: return IZ_HOST_SWITCH2;
+        default: return IZ_HOST_UNKNOWN;
+    }
+}
+
+#define IZ_SWITCH2_HOST_INSTRUCTIONS "Open IZ2S or Homebrew Menu from a game running in Switch 2 mode."
 
 extern char iz_game_name[], iz_home[], iz_dir[], iz_save_dir[];
 extern char iz_content_home[512];
 extern IzGameMemory iz_memory;
+extern unsigned iz_direct_reported_mib;
 extern uint64_t iz_game_language_override;
 extern uint64_t iz_game_title_id;
 extern uint8_t iz_rom_program_index;
@@ -25,12 +41,15 @@ unsigned iz_rom_addon_index(unsigned addon);
 bool iz_rom_addons_disabled(void);
 bool iz_probe_nup(const char *, NupPreview *);
 bool iz_read_nup_cover(const char *, uint64_t, void *, size_t);
+uint64_t iz_probe_exefs_title(const char *folder);
 bool iz_probe_loose(const char *, uint64_t *, uint64_t *);
 bool iz_check_game_image(const char *path, bool loose, const char **error);
 bool iz_delete_game_image(const char *, bool loose, uint64_t size, uint64_t title, unsigned *removed);
+bool iz_delete_switch_archive(const char *, uint64_t size, bool incomplete, unsigned *removed);
 bool iz_decode_path(const char *, char *, unsigned);
 bool iz_queue_game(const char *, const char *, uint64_t, IzLaunchError *);
 bool iz_switch1_source(const char *path);
+bool iz_switch1_import_flags(const char *path, char folder[512], uint64_t *title, unsigned char *flags);
 bool iz_switch1_import(const char *path, char folder[512], uint64_t *title);
 bool iz_queue_switch1(const char *self, const char *path, IzLaunchError *);
 unsigned iz_loader_room_mib(void);

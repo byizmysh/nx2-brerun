@@ -19,52 +19,75 @@ bool iz_read_diagnostic_log(const char *path, IzDiagnosticLog *log, const char *
         return false;
     }
     const char *reason = "Could not read the log on the SD card.";
-    char *data = NULL;
-    const off_t size = fseeko(file, 0, SEEK_END) ? -1 : ftello(file);
-    if (size <= 0) {
-        if (!size) reason = "This log is empty.";
-        goto fail;
-    }
-
-    const off_t offset = size > DIAGNOSTIC_LOG_LIMIT ? size - DIAGNOSTIC_LOG_LIMIT : 0;
-    if (fseeko(file, offset ? offset - 1 : 0, SEEK_SET)) goto fail;
-    const int before = offset ? fgetc(file) : '\n';
-    if (before == EOF) goto fail;
-    size_t length = (size_t)(size - offset);
-    data = malloc(length + 1);
+    char *data = malloc(DIAGNOSTIC_LOG_LIMIT + 1);
     if (!data) {
         reason = "Not enough memory to open this log.";
         goto fail;
     }
-    if (fread(data, 1, length, file) != length) goto fail;
-    fclose(file);
+    const off_t size = fseeko(file, 0, SEEK_END) ? -1 : ftello(file);
+    if (!size) {
+        reason = "This log is empty.";
+        goto fail;
+    }
 
-    if (before != '\n') {
-        const char *newline = memchr(data, '\n', length - 1);
-        if (newline) {
-            const size_t skip = (size_t)(newline - data) + 1;
-            length -= skip;
-            memmove(data, data + skip, length);
+    const off_t offset = size > DIAGNOSTIC_LOG_LIMIT ? size - DIAGNOSTIC_LOG_LIMIT : 0;
+    size_t length = 0;
+    int before = '\n';
+    bool tail_unavailable = true;
+    if (size > 0 && !fseeko(file, offset ? offset - 1 : 0, SEEK_SET)) {
+        before = offset ? fgetc(file) : '\n';
+        length = (size_t)(size - offset);
+        tail_unavailable = before == EOF || fread(data, 1, length, file) != length;
+    }
+    if (tail_unavailable) {
+        /* Reopen to read sequentially when seeking or reading the end fails. */
+        fclose(file);
+        file = fopen(path, "rb");
+        if (!file) goto fail;
+        length = fread(data, 1, DIAGNOSTIC_LOG_LIMIT, file);
+        if (!length) {
+            if (feof(file)) reason = "This log is empty.";
+            goto fail;
         }
     }
-    size_t lines = 1, width = 0, longest = 0;
-    for (size_t i = 0; i < length; ++i) {
-        const unsigned char c = (unsigned char)data[i];
+    fclose(file);
+
+    size_t start = 0;
+    if (!tail_unavailable && before == '\r' && data[0] == '\n') {
+        start = 1;  /* The CR of this separator fell outside the window. */
+    } else if (!tail_unavailable && before != '\r' && before != '\n') {
+        while (start < length && ((unsigned char)data[start] & 0xc0) == 0x80) ++start;
+        size_t next = start;
+        while (next < length && data[next] != '\r' && data[next] != '\n') ++next;
+        if (next < length) {
+            if (data[next++] == '\r' && next < length && data[next] == '\n') ++next;
+            if (next < length) start = next;  /* Keep a single clipped line when it is all we have. */
+        }
+    }
+    size_t used = 0, lines = 1, width = 0, longest = 0;
+    for (size_t i = start; i < length; ++i) {
+        unsigned char c = (unsigned char)data[i];
+        if (c == '\r') {
+            if (i + 1 < length && data[i + 1] == '\n') ++i;
+            c = '\n';
+        }
         if (c == '\n') {
             if (i + 1 < length) ++lines;
             if (width > longest) longest = width;
             width = 0;
         } else {
-            if (c < ' ' || c == 127) data[i] = ' ';
+            if (c < ' ' || c == 127) c = ' ';
             ++width;
         }
+        data[used++] = (char)c;
     }
-    data[length] = '\0';
-    *log = (IzDiagnosticLog){data, lines, width > longest ? width : longest, offset != 0};
+    data[used] = '\0';
+    *log = (IzDiagnosticLog){.text = data, .lines = lines, .longest_line = width > longest ? width : longest,
+        .cropped = !tail_unavailable && offset != 0, .tail_unavailable = tail_unavailable};
     return true;
 
 fail:
-    fclose(file);
+    if (file) fclose(file);
     free(data);
     *error = reason;
     return false;

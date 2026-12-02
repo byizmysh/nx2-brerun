@@ -1,4 +1,5 @@
 #include "switch_archive_internal.h"
+#include "nup.h"
 #include "switch1/archive_preview.h"
 
 #include <dirent.h>
@@ -7,6 +8,37 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+
+// Read the initial code word without loading the complete NSO into memory.
+int64_t iz_switch_main_word(FILE *file, uint64_t size) {
+    uint8_t header[0x100];
+    if (size < sizeof header || fread(header, 1, sizeof header, file) != sizeof header ||
+        memcmp(header, "NSO0", 4) != 0) {
+        return -1;
+    }
+    const uint32_t flags = iz_le32(header + 0x0C);
+    const uint32_t off = iz_le32(header + 0x10), packed = iz_le32(header + 0x60);
+    uint8_t word[4];
+    if (off < sizeof header || off + (uint64_t)packed > size || packed < sizeof word ||
+        fseeko(file, off, SEEK_SET) || fread(word, 1, sizeof word, file) != sizeof word) {
+        return -1;
+    }
+    if (!(flags & 1)) return iz_le32(word);
+    if ((flags & 0x80) && memcmp(word, "ZBIC", 4) == 0) return 1;
+
+    // LZ4: the first sequence begins with its literals, the image's first bytes
+    const uint8_t lit = word[0] >> 4;
+    uint64_t at = 1;
+    if (lit < sizeof word || fseeko(file, (uint64_t)off + at, SEEK_SET)) return -1;
+    if (lit == 15) {
+        int b;
+        do {
+            if (at >= packed || (b = fgetc(file)) == EOF) return -1;
+            ++at;
+        } while (b == 255);
+    }
+    return at + sizeof word <= packed && fread(word, 1, sizeof word, file) == sizeof word ? iz_le32(word) : -1ll;
+}
 
 static IzArchiveKind extension(const char *dot) {
     if (!strncasecmp(dot, ".nsz", 4)) return IZ_ARCHIVE_NSZ;
@@ -52,15 +84,7 @@ static DIR *parent_directory(const char *path, const char **leaf) {
     return opendir(parent);
 }
 
-int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]) {
-    path[0] = 0;
-    if (strlen(name) >= IZ_ARCHIVE_PATH_CAP) { errno = ENAMETOOLONG; return -1; }
-    struct stat st;
-    if (!stat(name, &st)) {
-        strcpy(path, name);
-        return 1;
-    }
-    if (errno != ENOENT) return -1;
+static int find_numbered_parts(const char *name, char path[IZ_ARCHIVE_PATH_CAP]) {
     const char *leaf;
     DIR *dir = parent_directory(name, &leaf);
     if (!dir) return errno == ENOENT ? 0 : -1;
@@ -93,6 +117,23 @@ int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]) {
     return *path ? 1 : 0;
 }
 
+int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]) {
+    path[0] = 0;
+    if (strlen(name) >= IZ_ARCHIVE_PATH_CAP) { errno = ENAMETOOLONG; return -1; }
+    struct stat st;
+    if (stat(name, &st)) return errno == ENOENT ? find_numbered_parts(name, path) : -1;
+    if (S_ISREG(st.st_mode)) {
+        strcpy(path, name);
+        return 1;
+    }
+    if (!S_ISDIR(st.st_mode)) return -1;
+    const char *leaf = strrchr(name, '/');
+    char inside[IZ_ARCHIVE_PATH_CAP];
+    const int n = snprintf(inside, sizeof inside, "%s/%s", name, leaf ? leaf + 1 : name);
+    if (n < 0 || (size_t)n >= sizeof inside) return -1;
+    return find_numbered_parts(inside, path) == 1 ? 1 : -1;
+}
+
 int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]) {
     size_t base;
     const IzArchiveKind kind = iz_archive_kind(source, &base);
@@ -101,7 +142,41 @@ int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]) {
     char name[IZ_ARCHIVE_PATH_CAP];
     const int n = snprintf(name, sizeof name, "%.*s%s", (int)base, source, suffix);
     if (n < 0 || (size_t)n >= sizeof name) return -1;
-    return iz_archive_find(name, path);
+    const int found = iz_archive_find(name, path);
+    if (found || !source[base]) return found;
+    /* A browser-split dump lives in a folder named after the complete file.
+       Its update can be beside that folder as a whole file or another split dump. */
+    const char *slash = strrchr(source, '/');
+    if (!slash) return 0;
+    const char *folder = slash;
+    while (folder > source && folder[-1] != '/') --folder;
+    const size_t leaf_length = base - (size_t)(slash + 1 - source);
+    if ((size_t)(slash - folder) != leaf_length || strncasecmp(folder, slash + 1, leaf_length)) return 0;
+    const int sibling = snprintf(name, sizeof name, "%.*s%.*s%s", (int)(folder - source), source,
+                                 (int)leaf_length, slash + 1, suffix);
+    return sibling < 0 || (size_t)sibling >= sizeof name ? -1 : iz_archive_find(name, path);
+}
+
+bool iz_archive_check_pfs0(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size) {
+    unsigned char head[16];
+    if (size < sizeof head || !read(context, 0, head, sizeof head) || memcmp(head, "PFS0", 4)) return false;
+    const uint32_t count = iz_le32(head + 4), strings = iz_le32(head + 8);
+    if (!count || count > 4096 || !strings || strings > (1u << 20)) return false;
+    const size_t entries = (size_t)count * 24, table_size = entries + strings;
+    const uint64_t data = sizeof head + table_size;
+    if (data > size) return false;
+    unsigned char *table = malloc(table_size);
+    if (!table) return false;
+    bool ok = read(context, sizeof head, table, table_size);
+    for (uint32_t i = 0; ok && i < count; ++i) {
+        const unsigned char *entry = table + (size_t)i * 24;
+        const uint32_t name = iz_le32(entry + 16);
+        ok = name < strings && table[entries + name] &&
+            memchr(table + entries + name, 0, strings - name) &&
+            iz_span(iz_le64(entry), iz_le64(entry + 8), size - data);
+    }
+    free(table);
+    return ok;
 }
 
 bool iz_switch_save_allocation_read(const char *folder, uint64_t *size, uint64_t *journal) {

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Exercise the actual recovery-status helper with host files and an audit mock."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+source = (root / "src/layered/upstream/lfs_run.c").read_text()
+start = source.index("static bool runtime_status_value(")
+end = source.index("\n}\n", source.index("static void flow_check_direct_saves(", start)) + 3
+def function(name):
+    start = source.rfind("\n", 0, source.index(name + "(")) + 1
+    return source[start:source.index("\n}\n", start) + 3]
+
+flow_type = source[source.index("enum { FLOW_ROMFS_SOURCE_CAPACITY"):source.index("#define FLOW_STATE_PREVIOUS")]
+journal = function("state_write") + function("state_read")
+preamble = r'''
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+typedef uint64_t u64;
+typedef struct { unsigned mode, previous, replacement; } IzNativeResourceEdit;
+FLOW_TYPE
+#define FLOW_STATE "sdmc:/nx2-flow/test-state"
+#define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
+static bool is_dir(const char *path) {struct stat st;return !stat(path,&st)&&S_ISDIR(st.st_mode);}
+static bool exists(const char *path) {return !access(path,F_OK);}
+static u64 folder_of(u64 id) {return id&~UINT64_C(0xfff);}
+static bool switch_romfs_source(const char *path) {(void)path;return false;}
+static unsigned runtime_opens;
+static FILE *tracked_fopen(const char *path,const char *mode) {
+    if(strstr(path,".brerun-runtime.txt")) runtime_opens++;
+    return fopen(path,mode);
+}
+#define fopen tracked_fopen
+typedef enum { IZ_DONOR_AUDIT_ERROR=-1, IZ_DONOR_AUDIT_SAME=0, IZ_DONOR_AUDIT_CHANGED=1 } IzDonorAuditResult;
+static IzDonorAuditResult audit_result;
+static unsigned audit_calls;
+static char recovery_save_warning[300];
+static char log_text[4096];
+static void say(const char *format, ...) {
+    va_list args; va_start(args, format);
+    const size_t used = strlen(log_text);
+    vsnprintf(log_text + used, sizeof log_text - used, format, args);
+    va_end(args);
+}
+static IzDonorAuditResult iz_donor_save_audit_after(const char *slot, uint64_t donor, uint64_t attempt, char *out, size_t capacity) {
+    assert(!strcmp(slot, "slot") && donor==42 && attempt==7);
+    ++audit_calls;
+    snprintf(out, capacity, "mock audit result %d", audit_result);
+    return audit_result;
+}
+'''
+harness = r'''
+#undef fopen
+static FlowState state = {.sdsaves=1,.slot="slot",.donor=42,.save_audit_attempt=7};
+static void check(bool warning) {
+    recovery_save_warning[0]=0;
+    log_text[0]=0;
+    unsigned before=audit_calls, before_opens=runtime_opens;
+    flow_check_direct_saves(&state);
+    assert(audit_calls==before+1);
+    assert(runtime_opens==before_opens+(state.stock_standin?0:1));
+    assert((recovery_save_warning[0]!=0)==warning);
+}
+static void put(const char *text, size_t size) {
+    char data[256]={0};
+    assert(strlen(text)<sizeof data && size<=sizeof data);
+    strcpy(data,text);
+    FILE *f=fopen("slot/.brerun-runtime.txt","wb"); assert(f);
+    assert(fwrite(data,1,size,f)==size && !fclose(f));
+}
+int main(void) {
+    assert(!mkdir("slot",0700));
+    assert(!mkdir("sdmc:",0700));
+    assert(!mkdir("sdmc:/nx2-flow",0700));
+    strcpy(state.home,"prepared"); state.folder=0x1000;
+    FlowState restored;
+    assert(!state_write(&state) && state_read(&restored)==1);
+    assert(restored.sdsaves && !restored.stock_standin && restored.save_audit_attempt==7);
+    state.stock_standin=1;
+    assert(!state_write(&state) && state_read(&restored)==1);
+    assert(restored.sdsaves && restored.stock_standin && restored.save_audit_attempt==7);
+    state.stock_standin=0; state.sdsaves=0; state.saves=1; state.save_audit_attempt=0;
+    assert(!state_write(&state) && state_read(&restored)==1); // Old swap journal is still valid.
+    assert(restored.saves==1 && !restored.stock_standin && !restored.sdsaves);
+    state.stock_standin=1; assert(!state_write(&state) && state_read(&restored)==-1);
+    state.sdsaves=1; assert(!state_write(&state) && state_read(&restored)==-1); // SD+swap is contradictory.
+    state.stock_standin=0; state.saves=0; state.save_audit_attempt=7;
+    assert(!state_write(&state));
+    FILE *invalid=fopen(FLOW_STATE,"a"); assert(invalid);
+    assert(fputs("stock_standin\t0\n",invalid)>=0 && !fclose(invalid));
+    assert(state_read(&restored)==-1);
+    check(true); // Missing status cannot imply successful startup.
+    put("NXBR-SD1\nstate=ready\n",20); check(true); // Truncated report.
+    put("BAD-HEADER\nstate=ready\n",256); check(true);
+    put("NXBR-SD1\nstate=ready\n",256); check(false);
+    put("NXBR-SD1\nstate=account-open\n",256); check(false);
+    put("NXBR-SD1\nstate=commit-ok\n",256); check(false);
+    put("NXBR-SD1\nstate=io-error\n",256); check(true);
+    put("NXBR-SD1\nstate=hook-install-failed\n",256); check(true);
+    assert(strstr(recovery_save_warning,"no failure stage"));
+    put("NXBR-SD1\nstate=hook-install-failed\nresult=0007d402\n",256); check(true);
+    assert(strstr(recovery_save_warning,"no failure stage") && !strstr(recovery_save_warning,"0x0007d402"));
+    put("NXBR-SD1\nstate=hook-install-failed\nstage=write-sites\ndetail=code-write-failed\nresult=00000123\n",256); check(true);
+    assert(strstr(recovery_save_warning,"write-sites") && strstr(recovery_save_warning,"code-write-failed") &&
+        strstr(recovery_save_warning,"0x00000123"));
+    assert(strstr(log_text,"stage=write-sites\n") && strstr(log_text,"result=00000123\n"));
+    audit_result=IZ_DONOR_AUDIT_CHANGED; check(true);
+    assert(strstr(recovery_save_warning,"write-sites") && strstr(recovery_save_warning,"Donor saves changed"));
+    audit_result=IZ_DONOR_AUDIT_ERROR; check(true);
+    assert(strstr(recovery_save_warning,"0x00000123") && strstr(recovery_save_warning,"Donor save comparison failed"));
+    audit_result=IZ_DONOR_AUDIT_SAME;
+    put("NXBR-SD1\nstate=hook-install-failed\nstage=branch-range\ndetail=site-out-of-range\n",256); check(true);
+    assert(strstr(recovery_save_warning,"branch-range") && strstr(recovery_save_warning,"site-out-of-range") &&
+        !strstr(recovery_save_warning,"result 0x"));
+    put("NXBR-SD1\nstate=hook-install-failed\nstage=sdk-query\nresult=not-hex!\n",256); check(true);
+    assert(strstr(recovery_save_warning,"sdk-query") && !strstr(recovery_save_warning,"result 0x"));
+    put("NXBR-SD1\nstate=launcher-awaiting-module\n",256); check(true);
+    put("NXBR-SD1\nstate=initializing\n",256); check(true);
+    put("NXBR-SD1\nstate=future-state\n",256); check(true);
+    assert(strstr(recovery_save_warning,"unrecognized"));
+    put("NXBR-SD1\nstate=ready\nstate=hook-install-failed\n",256); check(true);
+    put("NXBR-SD1\nfake-state=ready\n",256); check(true);
+    put("NXBR-SD1\nstate=ready-with-extra-text\n",256); check(true);
+    put("NXBR-SD1\nstate=commit-ok\n",256);
+    audit_result=IZ_DONOR_AUDIT_CHANGED; check(true);
+    audit_result=IZ_DONOR_AUDIT_ERROR; check(true);
+    // Stock upstream sessions never expect, read or modify the old custom report.
+    state.stock_standin=1;
+    assert(!unlink("slot/.brerun-runtime.txt"));
+    audit_result=IZ_DONOR_AUDIT_SAME; check(false);
+    assert(!strstr(log_text,"runtime"));
+    put("NXBR-SD1\nstate=hook-install-failed\n",256); check(false);
+    assert(!strstr(log_text,"runtime"));
+    assert(!unlink("slot/.brerun-runtime.txt"));
+    assert(!mkdir("slot/.brerun-runtime.txt",0700)); check(false);
+    audit_result=IZ_DONOR_AUDIT_CHANGED; check(true);
+    assert(strstr(recovery_save_warning,"donor's save contents differ"));
+    audit_result=IZ_DONOR_AUDIT_ERROR; check(true);
+    assert(strstr(recovery_save_warning,"donor save comparison could not be completed"));
+    assert(!strstr(recovery_save_warning,"runtime"));
+    puts("SD recovery: legacy runtime diagnostics retained; stock sessions audit without runtime reports");
+}
+'''
+with tempfile.TemporaryDirectory(prefix="brerun-runtime-report-") as temp:
+    folder = Path(temp)
+    test = folder / "test.c"
+    test.write_text(preamble.replace("FLOW_TYPE", flow_type) + journal + source[start:end] + harness)
+    subprocess.run(["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                    str(test), "-o", str(folder / "test")], check=True)
+    env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1")
+    subprocess.run([str(folder / "test")], cwd=folder, env=env, check=True)

@@ -6,16 +6,26 @@
 //   2. the title to run in place of, the "donor", is picked as the game's settings say;
 //   3. the game's code and files, and its mods, are moved into sdmc:/kaihen/contents/<donor's folder>/ (renamed on the card,
 //      nothing copied), setting aside a folder of mods the donor had there;
-//   4. the donor's saves are copied to the card the first time (sdmc:/nx2/.donor-saves/, shared with nx2-layered), and the
-//      game's own saves from the card put in their place;
+//   4. Optional upstream stand-in/SD configuration is staged; otherwise the existing donor save swap is used;
+//      legacy routes still copy the donor's saves aside and put the game's saves in their place;
 //   5. the system is asked to start the donor: kaiHEN serves the game's code and files in its place.
 // What it did is in <nx2-flow's folder of the game>/layered-log.txt; what putting back did, in sdmc:/nx2-flow/layered-restore.txt.
+#include "lfs_run.h"
 #include "lfs_core.h"
 #include "lfs_donor.h"
-#include "lfs_run.h"
+#include "../donor_fit.h"
+#include "../file_return.h"
+#include "../native_resources.h"
 #include "../language.h"
+#include "../direct_metadata.h"
+#include "../modsets.h"
+#include "../romfs_paths.h"
+#include "../save_audit.h"
 #include "../../library_cache.h"
+#include "../../save_backup.h"
+#include "../../settings.h"
 
+#include <fcntl.h>
 #include <strings.h>
 
 #ifndef FLOW_STATE  // (lfs_core.h has it: nx2-layered refuses to start while it is there)
@@ -103,8 +113,9 @@ enum { FLOW_ROMFS_SOURCE_CAPACITY = 544 };
 typedef struct {
     char home[256], slot[256], mods[256], patches[256];
     char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY];
-    u64 folder, donor;
-    int kept, saves, romfs_dir, locale_sdk, content_restored;
+    u64 folder, donor, ini_fingerprint, save_audit_attempt;
+    int kept, saves, sdsaves, stock_standin, romfs_dir, locale_sdk, content_restored, save_roster, romfs_replace;
+    IzNativeResourceEdit native_edit;
 } FlowState;
 
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
@@ -134,6 +145,14 @@ static int state_write(const FlowState *s) {
     if (s->locale_sdk) fputs("locale_sdk\t1\n", f);
     if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
     if (s->content_restored) fputs("content_restored\t1\n", f);
+    if (s->save_roster) fputs("save_roster\t1\n", f);
+    if (s->sdsaves) fputs("sdsaves\t1\n", f);
+    if (s->stock_standin) fputs("stock_standin\t1\n", f);
+    if (s->save_audit_attempt) fprintf(f, "save_audit\t%016llx\n", (unsigned long long)s->save_audit_attempt);
+    if (s->ini_fingerprint) fprintf(f, "romfs_ini\t%016llx\n", (unsigned long long)s->ini_fingerprint);
+    if (s->native_edit.mode) fprintf(f, "native_memory2\t%u %08x %08x\n", s->native_edit.mode,
+        (unsigned)s->native_edit.previous, (unsigned)s->native_edit.replacement);
+    if (s->romfs_replace) fputs("romfs_replace\t1\n", f);
     const int failed = ferror(f) || fflush(f) || fsync(fileno(f));
     if (fclose(f) || failed) return -1;
     if (exists(FLOW_STATE)) {
@@ -162,13 +181,53 @@ static int state_read(FlowState *s) {
         *v++ = 0;
         if (!strcmp(line, "home")) snprintf(s->home, sizeof s->home, "%s", v), got |= 1;
         else if (!strcmp(line, "folder")) s->folder = strtoull(v, NULL, 16), got |= 2;
-        else if (!strcmp(line, "kept")) s->kept = atoi(v);
+        else if (!strcmp(line, "kept")) {
+            valid = valid && (!strcmp(v, "0") || !strcmp(v, "1"));
+            s->kept = atoi(v);
+            got |= 4;
+        }
         else if (!strcmp(line, "donor")) s->donor = strtoull(v, NULL, 16);
-        else if (!strcmp(line, "saves")) s->saves = atoi(v);
+        else if (!strcmp(line, "saves")) {
+            valid = valid && (!strcmp(v, "0") || !strcmp(v, "1") || !strcmp(v, "2"));
+            s->saves = atoi(v);
+            got |= 8;
+        }
         else if (!strcmp(line, "slot")) snprintf(s->slot, sizeof s->slot, "%s", v);
         else if (!strcmp(line, "mods")) snprintf(s->mods, sizeof s->mods, "%s", v);
         else if (!strcmp(line, "patches")) snprintf(s->patches, sizeof s->patches, "%s", v);
         else if (!strcmp(line, "romfs_dir")) s->romfs_dir = atoi(v);
+        else if (!strcmp(line, "romfs_ini")) {
+            valid = valid && strlen(v) == 16 && strspn(v, "0123456789abcdef") == 16;
+            s->ini_fingerprint = strtoull(v, NULL, 16);
+            valid = valid && s->ini_fingerprint != 0;
+        }
+        else if (!strcmp(line, "native_memory2")) {
+            unsigned prev, next, mode;
+            char tail;
+            if (sscanf(v, "%u %x %x%c", &mode, &prev, &next, &tail) != 3 || (mode != 1 && mode != 2)) valid = false;
+            else s->native_edit = (IzNativeResourceEdit){mode, prev, next};
+        }
+        else if (!strcmp(line, "romfs_replace")) {
+            s->romfs_replace = !strcmp(v, "1");
+            valid = valid && s->romfs_replace;
+        }
+        else if (!strcmp(line, "save_roster")) {
+            s->save_roster = !strcmp(v, "1");
+            valid = valid && s->save_roster;
+        }
+        else if (!strcmp(line, "sdsaves")) {
+            s->sdsaves = !strcmp(v, "1");
+            valid = valid && s->sdsaves;
+        }
+        else if (!strcmp(line, "stock_standin")) {
+            s->stock_standin = !strcmp(v, "1");
+            valid = valid && s->stock_standin;
+        }
+        else if (!strcmp(line, "save_audit")) {
+            valid = valid && strlen(v) == 16 && strspn(v, "0123456789abcdef") == 16;
+            s->save_audit_attempt = strtoull(v, NULL, 16);
+            valid = valid && s->save_audit_attempt != 0;
+        }
         else if (!strcmp(line, "content_restored")) {
             s->content_restored = !strcmp(v, "1");
             valid = valid && s->content_restored;
@@ -184,31 +243,37 @@ static int state_read(FlowState *s) {
     }
     const bool complete = !ferror(f);
     fclose(f);
-    return got == 3 && s->home[0] && s->folder && s->folder == folder_of(s->folder) &&
+    return got == 15 && s->home[0] && s->folder && s->folder == folder_of(s->folder) &&
+        !(s->native_edit.mode && s->content_restored) && !(s->sdsaves && s->saves) &&
+        (!s->stock_standin || s->sdsaves) &&
+        (!s->save_audit_attempt || (s->sdsaves && s->donor && s->slot[0])) &&
         s->saves >= 0 && s->saves <= 2 && (!s->saves || (s->donor && s->slot[0])) && valid && complete ? 1 : -1;
 }
 
-// A folder copied file by file on the card (the mods: copied in, never moved). `skip`: a folder of the first level left out.
+// Copy only RomFS data from flat sets. Atmosphere-style sets supply their romfs/ root.
 static int mods_errors, mods_files;
-static void copy_tree(const char *from, const char *to, const char *skip, int depth) {
-    if (depth > 24) return;
+static void copy_tree(const char *from, const char *to, bool flat_mods, int depth) {
+    if (depth > 24) { mods_errors++; return; }
     DIR *d = opendir(from);
-    if (!d) {
-        mods_errors++;
-        return;
-    }
-    struct dirent *e;
-    while ((e = readdir(d))) {
+    if (!d) { mods_errors++; return; }
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) { if (errno) mods_errors++; break; }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (skip && depth == 0 && !strcasecmp(e->d_name, skip)) continue;
+        if (flat_mods && (!strcasecmp(e->d_name, "Code") || !strcasecmp(e->d_name, "exefs") ||
+                          !strcasecmp(e->d_name, "exefs_patches"))) continue;
         char src[FS_MAX_PATH], dst[FS_MAX_PATH];
-        snprintf(src, sizeof src, "%s/%s", from, e->d_name);
-        snprintf(dst, sizeof dst, "%s/%s", to, e->d_name);
-        if (is_dir(src)) {
-            mkdir(dst, 0777);
-            copy_tree(src, dst, skip, depth + 1);
+        if (snprintf(src, sizeof src, "%s/%s", from, e->d_name) >= (int)sizeof src ||
+            snprintf(dst, sizeof dst, "%s/%s", to, e->d_name) >= (int)sizeof dst) { mods_errors++; break; }
+        struct stat st;
+        if (lstat(src, &st)) { mods_errors++; break; }
+        if (S_ISDIR(st.st_mode)) {
+            if (mkdir(dst, 0777) && (errno != EEXIST || !is_dir(dst))) { mods_errors++; break; }
+            copy_tree(src, dst, false, depth + 1);
             continue;
         }
+        if (!S_ISREG(st.st_mode)) { mods_errors++; break; }
         FILE *in = fopen(src, "rb"), *out = in ? fopen(dst, "wb") : NULL;
         size_t n = 0;
         int ok = in && out;
@@ -220,8 +285,10 @@ static void copy_tree(const char *from, const char *to, const char *skip, int de
         if (ok) {
             mods_files++;
             if (lfs_copied) lfs_copied(lfs_progress_context, src);
+        } else {
+            mods_errors++;
+            break;
         }
-        else mods_errors++, remove(dst);
     }
     closedir(d);
 }
@@ -241,6 +308,101 @@ static int move_back(const char *from, const char *to, int *bad) {
 
 static int flow_clear_state(void) {
     return clear_state(FLOW_STATE_PREVIOUS) && clear_state(FLOW_STATE) ? 0 : -1;
+}
+
+static char recovery_save_warning[300];
+
+static bool runtime_status_value(const char *record, const char *key, char *out, size_t capacity) {
+    out[0] = 0;
+    const size_t key_size = strlen(key);
+    bool found = false;
+    for (const char *line = record; *line;) {
+        const char *end = strchr(line, '\n');
+        if (!end) break;
+        const size_t size = (size_t)(end - line);
+        if (size > key_size && !memcmp(line, key, key_size) && line[key_size] == '=') {
+            const char *value = line + key_size + 1;
+            const size_t length = (size_t)(end - value);
+            if (found || !length || length >= capacity) { out[0] = 0; return false; }
+            for (size_t i = 0; i < length; ++i)
+                if ((unsigned char)value[i] < 32 || (unsigned char)value[i] > 126) { out[0] = 0; return false; }
+            memcpy(out, value, length);
+            out[length] = 0;
+            found = true;
+        }
+        line = end + 1;
+    }
+    return found;
+}
+
+static void flow_check_direct_saves(const FlowState *s) {
+    if (!s->sdsaves) return;
+    // Older BreRun modules emitted this report. The unchanged upstream module does not.
+    if (!s->stock_standin) {
+        char path[350], runtime[257] = {0};
+        snprintf(path, sizeof path, "%s/.brerun-runtime.txt", s->slot);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            const size_t n = fread(runtime, 1, 256, f);
+            bool ok = n == 256 && !ferror(f) && fgetc(f) == EOF;
+            if (fclose(f)) ok = false;
+            if (ok && !strncmp(runtime, "NXBR-SD1\n", 9)) {
+                say("direct-save runtime status for attempt %016llx, slot %s:\n",
+                    (unsigned long long)s->save_audit_attempt, s->slot);
+                say("%s\n", runtime);
+                char state[40];
+                const bool known_state = runtime_status_value(runtime, "state", state, sizeof state);
+                if (known_state && !strcmp(state, "hook-install-failed")) {
+                    char stage[33], detail[65], result[9], result_text[32] = {0};
+                    const bool has_stage = runtime_status_value(runtime, "stage", stage, sizeof stage);
+                    const bool has_detail = runtime_status_value(runtime, "detail", detail, sizeof detail);
+                    if (runtime_status_value(runtime, "result", result, sizeof result) &&
+                        strlen(result) == 8 && strspn(result, "0123456789abcdefABCDEF") == 8)
+                        snprintf(result_text, sizeof result_text, " (result 0x%s)", result);
+                    if (has_stage)
+                        snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                            "Direct-save hooks failed at %s%s: %s. Files restored; keep the runtime report and save backup.",
+                            stage, result_text, has_detail ? detail : "initialization stopped");
+                    else
+                        snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                            "Game files restored, but direct-save hook setup failed. The report has no failure stage; keep the runtime report and save backup.");
+                } else if (known_state && !strcmp(state, "io-error"))
+                    snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                        "Game files restored, but the direct-save runtime reported an error. Read the slot's .brerun-runtime.txt and keep its save backup.");
+                else if (known_state && (!strcmp(state, "launcher-awaiting-module") || !strcmp(state, "initializing")))
+                    snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                        "Game files restored, but the direct-save module did not confirm startup. Read the slot's .brerun-runtime.txt before retrying.");
+                else if (!known_state || (strcmp(state, "ready") && strcmp(state, "account-open") && strcmp(state, "commit-ok")))
+                    snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                        "Game files restored, but the direct-save runtime state is unrecognized. Module startup could not be confirmed; keep the runtime report and save backup.");
+            } else {
+                say("direct-save runtime status could not be verified at %s\n", path);
+                snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                    "Game files restored, but the direct-save runtime report is invalid. Module startup could not be confirmed; keep the save backup and logs before retrying.");
+            }
+        } else {
+            say("direct-save runtime status is absent or unreadable at %s; game startup is not confirmed\n", path);
+            snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                "Game files restored, but the direct-save runtime report is missing or unreadable. Module startup could not be confirmed; keep the save backup and logs before retrying.");
+        }
+    }
+    if (!s->save_audit_attempt) return;
+    char detail[300];
+    const IzDonorAuditResult audit = iz_donor_save_audit_after(s->slot, s->donor, s->save_audit_attempt, detail, sizeof detail);
+    say("donor save audit %016llx: %s\n", (unsigned long long)s->save_audit_attempt, detail);
+    if (audit != IZ_DONOR_AUDIT_SAME) {
+        if (recovery_save_warning[0]) {
+            const size_t used = strlen(recovery_save_warning);
+            snprintf(recovery_save_warning + used, sizeof recovery_save_warning - used,
+                audit == IZ_DONOR_AUDIT_CHANGED
+                    ? " Donor saves changed; keep audit files."
+                    : " Donor save comparison failed; keep audit files.");
+        } else
+            snprintf(recovery_save_warning, sizeof recovery_save_warning,
+                audit == IZ_DONOR_AUDIT_CHANGED
+                    ? "Game files restored. The donor's save contents differ from the pre-launch audit. Keep the .brerun-donor audit files and investigate before another test."
+                    : "Game files restored, but the donor save comparison could not be completed. Keep the .brerun-donor audit files; layered-restore.txt explains the error.");
+    }
 }
 
 static bool flow_home_ready(const FlowState *s) {
@@ -263,17 +425,27 @@ static int flow_put_back(void) {
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)s.folder);
     snprintf(backup, sizeof backup, "%s.kept", at);
     const int staged = listed_path(at), kept = listed_path(backup);
-    if (staged < 0 || kept < 0 || (!s.kept && kept)) {
+    if (staged < 0 || kept < 0 || (!s.kept && kept) || (s.kept && !staged && !kept)) {
         say("could not verify the donor's original content; leaving files and saves in place\n");
         return -1;
     }
-    if (!s.content_restored && !kept && (!staged || s.kept)) {
-        if (!flow_home_ready(&s)) {
-            say("could not confirm the game's files are back; leaving saves in place\n");
+    if (!s.content_restored && s.kept && !kept) {
+        // The journal precedes the first rename. Never move an original donor folder as guest data.
+        if (s.saves || s.native_edit.mode || s.patches[0] || !flow_home_ready(&s)) {
+            say("could not verify the donor backup or pending save work; retaining the recovery journal\n");
             return -1;
         }
-        say("the game's files are already back; leaving the donor's saves alone\n");
+        say("the donor folder is still in place and the game's files are home\n");
+        flow_check_direct_saves(&s);
         return flow_clear_state();
+    }
+    if ((!staged || s.content_restored) && (s.native_edit.mode || !flow_home_ready(&s))) {
+        say("could not verify the game's files at home; recovery remains pending\n");
+        return -1;
+    }
+    if (s.patches[0] && !remove_generated_dir(PATCHES)) {
+        say("could not remove the generated directory " PATCHES "; recovery remains pending\n");
+        return -1;
     }
     if (!s.content_restored) {
         int bad = 0;
@@ -284,25 +456,52 @@ static int flow_put_back(void) {
             say("  the original game language modules could not be restored in %s\n", from);
             return -1;
         }
-        stand_in_out(from, s.home);
+        if (s.native_edit.mode) {
+            // The edit is completed and journaled before moving the guest files home.
+            if (!iz_native_resource_restore(at, &s.native_edit)) {
+                say("could not restore the game's original resource file; retaining the recovery journal\n");
+                return -1;
+            }
+            s.native_edit.mode = 0;
+            if (state_write(&s)) return -1;
+        }
+        if (!stand_in_out(from, s.home)) {
+            say("could not restore the original files in %s; retaining the recovery journal\n", from);
+            return -1;
+        }
         snprintf(to, sizeof to, "%s/exefs", s.home), move_back(from, to, &bad);
         snprintf(from, sizeof from, "%s/exefs.nsp", at), snprintf(to, sizeof to, "%s/exefs.nsp", s.home), move_back(from, to, &bad);
-        say("Returning game data (RomFS)\n");
-        snprintf(from, sizeof from, "%s/romfs.bin", at);
-        snprintf(to, sizeof to, "%s/romfs.bin", s.home);
-        const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
-        if (s.romfs_source[0] && exists(from) == exists(image_home)) {
-            say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
-            bad = 1;
-        } else move_back(from, image_home, &bad);
-        snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
-        if (exists(from) && exists(to) && remove(from)) bad = 1;
-        move_back(from, to, &bad);
-        snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s.home), move_back(from, to, &bad);
-        snprintf(from, sizeof from, "%s/romfs", at);
-        if (s.romfs_dir) snprintf(to, sizeof to, "%s/romfs", s.home), move_back(from, to, &bad);
-        else if (s.mods[0]) rm_tree(from);
-        if (s.patches[0] && is_dir(PATCHES)) rm_tree(PATCHES);
+        if (s.ini_fingerprint) {
+            if (!iz_paths_cleanup(at, s.ini_fingerprint)) {
+                say("  the generated nx2.ini could not be verified and removed; recovery remains pending\n");
+                return -1;
+            }
+        } else {
+            say("Returning game data (RomFS)\n");
+            snprintf(from, sizeof from, "%s/romfs.bin", at);
+            snprintf(to, sizeof to, "%s/romfs.bin", s.home);
+            const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
+            if (s.romfs_source[0] && exists(from) == exists(image_home)) {
+                say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
+                bad = 1;
+            } else move_back(from, image_home, &bad);
+            snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
+            if (exists(from) && exists(to) && remove(from)) bad = 1;
+            move_back(from, to, &bad);
+            if (s.romfs_replace) {
+                snprintf(from, sizeof from, "%s/romfs.replace", at);
+                struct stat marker;
+                const int result = lstat(from, &marker);
+                if (result ? errno != ENOENT : (!S_ISREG(marker.st_mode) || marker.st_size != 0 || unlink(from))) {
+                    say("  could not remove the expected empty marker at %s\n", from);
+                    bad = 1;
+                }
+            }
+            snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s.home), move_back(from, to, &bad);
+            snprintf(from, sizeof from, "%s/romfs", at);
+            if (s.romfs_dir) snprintf(to, sizeof to, "%s/romfs", s.home), move_back(from, to, &bad);
+            else if (s.mods[0] && !remove_generated_dir(from)) bad = 1;
+        }
         if (bad || (staged && listed_in(at, NULL) != 0) || !flow_home_ready(&s)) {
             say("the donor folder is still in use or the game's files could not be verified; saves were left in place\n");
             return -1;
@@ -320,7 +519,7 @@ static int flow_put_back(void) {
             return -1;
         }
         say("Exporting game saves and restoring the donor's saves\n");
-        if (swap_out_dir_mode(s.donor, s.slot, SAVES_ROOT, s.saves == 1) < 0) return -1;
+        if (swap_out_dir_mode(s.donor, s.slot, SAVES_ROOT, s.saves == 1, s.save_roster) < 0) return -1;
         s.saves = 0;
         if (state_write(&s)) return -1;
     }
@@ -332,10 +531,23 @@ static int flow_put_back(void) {
         }
     }
     say("%s: files and saves restored\n", s.home);
+    flow_check_direct_saves(&s);
     return flow_clear_state();
 }
 
-int lfs_in_place(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_PREVIOUS) || state_left(); }
+static int launch_recorded(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_PREVIOUS) || state_left(); }
+int lfs_in_place(void) { return launch_recorded() || iz_return_pending(); }
+
+static bool restore_returned_exefs(const char *exefs, const char *home) {
+    return iz_layered_restore_game_sdk(exefs) && stand_in_out(exefs, home);
+}
+int lfs_return_files(uint64_t donor, const char *home, int create, char *msg, size_t size) {
+    if (lfs_in_place()) {
+        snprintf(msg, size, "Another recovery is pending. Reopen BreRun to finish it first.");
+        return -1;
+    }
+    return iz_return_begin(donor, home, create, restore_returned_exefs, msg, size) ? 0 : -1;
+}
 
 static int check_recovery_journals(char *msg, size_t size) {
     FlowState state;
@@ -364,6 +576,14 @@ void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)
 
 int lfs_put_back(char *msg, size_t size) {
     msg[0] = 0;
+    recovery_save_warning[0] = 0;
+    if (iz_return_pending()) {
+        if (launch_recorded()) {
+            snprintf(msg, size, "Game file recovery and a launch record are both present. Resolve the conflicting records before continuing.");
+            return -1;
+        }
+        if (!iz_return_resume(restore_returned_exefs, msg, size)) return -1;
+    }
     if (!lfs_in_place()) return iz_layered_language_restore(msg, size) ? 0 : -1;
     mkdir("sdmc:/nx2-flow", 0777);
     log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
@@ -382,6 +602,10 @@ int lfs_put_back(char *msg, size_t size) {
                  "sdmc:/nx2-flow/layered-restore.txt says what is left.");
         return -1;
     }
+    if (recovery_save_warning[0]) {
+        snprintf(msg, size, "%s", recovery_save_warning);
+        return -1;
+    }
     return language_ok ? 0 : -1;
 }
 
@@ -394,22 +618,297 @@ static int save_first;
 
 static int is_self(u64 d) { return folder_of(d) == folder_of(G->title); }
 
-// The game's own main.npdm (its folder's exefs/main.npdm), as nx2-layered's build reads it: its system resource size (word 0x14:
-// a title known to keep less isn't taken, unless Whole RomFS gives the game its own through the modified kaiHEN) and the
-// services its ACI uses (a title that doesn't allow one is warned of). Not known for a game whose code is an exefs.nsp.
-static u32 game_srs;
+// Published nx2-flow 0.6.4 binary. Only its documented SAV1 and SAC1 configuration
+// areas are changed during staging; the upstream code and NSO header stay intact.
+static const char sd_save_magic[16] = "NX2STANDIN-SAV1";
+static const char sd_sac_magic[16] = "NX2STANDIN-SAC1";
+static const u8 sd_module_sha256[32] = {
+    0x2b, 0x3b, 0x35, 0x40, 0x16, 0xa0, 0xec, 0xd2, 0x65, 0x06, 0x7e, 0xdc, 0x89, 0x81, 0xf7, 0xdf,
+    0xf1, 0xed, 0xcb, 0x31, 0x47, 0xe5, 0x0c, 0x6c, 0xe8, 0xb2, 0x48, 0x6e, 0x52, 0xf9, 0x2b, 0x3c
+};
+static u8 sd_module[0x20000];
+static size_t sd_module_size, sd_config_offset, sd_sac_offset;
+static bool sd_standin_available, sd_card_available;
+static int standin_planned(u64 donor) {
+    return sd_standin_available && !is_self(donor);
+}
+static int card_saves_planned(void) {
+    return sd_card_available;
+}
+static int card_saves_for(u64 donor) {
+    return card_saves_planned() && standin_planned(donor);
+}
+
+static u32 sd_word(const u8 *p) {
+    u32 value;
+    memcpy(&value, p, sizeof value);
+    return value;
+}
+
+static bool sd_module_load(char *error, size_t capacity) {
+    sd_module_size = sd_config_offset = sd_sac_offset = 0;
+    char path[FS_MAX_PATH];
+    if (!iz_app_data_path(NULL, "standin.nso", path, sizeof path)) {
+        snprintf(error, capacity, "Could not resolve the direct-save module path.");
+        return false;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        snprintf(error, capacity, "The upstream stand-in is missing: %s.", path);
+        return false;
+    }
+    const size_t n = fread(sd_module, 1, sizeof sd_module, f);
+    bool ok = !ferror(f) && n >= 0x100 && n < sizeof sd_module;
+    if (fclose(f)) ok = false;
+    u8 module_digest[32];
+    sha256CalculateHash(module_digest, sd_module, n);
+    ok = ok && !memcmp(module_digest, sd_module_sha256, sizeof module_digest) &&
+        !memcmp(sd_module, "NSO0", 4) && !(sd_word(sd_module + 0xc) & 7);
+    size_t previous = 0x100;
+    for (unsigned k = 0; ok && k < 3; ++k) {
+        const u32 at = sd_word(sd_module + 0x10 + 16 * k);
+        const u32 bytes = sd_word(sd_module + 0x18 + 16 * k);
+        const u32 stored = sd_word(sd_module + 0x60 + 4 * k);
+        ok = at >= previous && at <= n && bytes && bytes == stored && bytes <= n - at;
+        if (!ok) break;
+        u8 digest[32];
+        sha256CalculateHash(digest, sd_module + at, bytes);
+        ok = !memcmp(digest, sd_module + 0xa0 + 32 * k, sizeof digest);
+        previous = at + bytes;
+        if (k == 2) {
+            for (size_t p = at; p + 16 + 0x200 + 8 <= previous; ++p) {
+                if (memcmp(sd_module + p, sd_save_magic, sizeof sd_save_magic)) continue;
+                if (sd_config_offset) { ok = false; break; }
+                sd_config_offset = p + 16;
+            }
+            for (size_t p = at; p + 16 + 8 + 192 * 8 <= previous; ++p) {
+                if (memcmp(sd_module + p, sd_sac_magic, sizeof sd_sac_magic)) continue;
+                if (sd_sac_offset) { ok = false; break; }
+                sd_sac_offset = p + 16;
+            }
+        }
+    }
+    if (!ok || !sd_config_offset || !sd_sac_offset) {
+        snprintf(error, capacity, "The module is not the published nx2-flow 0.6.4 standin.nso. Reinstall the complete BreRun package.");
+        return false;
+    }
+    sd_module_size = n;
+    return true;
+}
+
+// Ask the active services, not files bearing a kaiHEN version on the card.
+// The game opens this same chain on a fresh RO session after the menu exits.
+static Result sd_host_probe(void) {
+    Handle handle = INVALID_HANDLE;
+    Result rc = smGetServiceOriginal(&handle, smEncodeName("ldr:ro"));
+    if (R_FAILED(rc)) return rc;
+    Service ro, hen = {0}, root = {0};
+    FsFileSystem sd = {0};
+    serviceCreate(&ro, handle);
+    const u64 pid = 0;
+    rc = serviceDispatchIn(&ro, 65019, pid, .in_send_pid = true,
+        .in_num_handles = 1, .in_handles = {CUR_PROCESS_HANDLE});
+    if (R_SUCCEEDED(rc)) {
+        rc = serviceDispatchIn(&ro, RO_GET_HOMEBREW_SESSION, pid, .in_send_pid = true,
+            .out_handle_attrs = {SfOutHandleAttr_HipcCopy}, .out_handles = &handle);
+        if (R_SUCCEEDED(rc)) serviceCreate(&hen, handle);
+    }
+    if (R_SUCCEEDED(rc)) {
+        rc = serviceDispatch(&hen, 16, .out_handle_attrs = {SfOutHandleAttr_HipcCopy}, .out_handles = &handle);
+        if (R_SUCCEEDED(rc)) serviceCreate(&root, handle);
+    }
+    if (R_SUCCEEDED(rc))
+        rc = serviceDispatch(&root, 18, .out_num_objects = 1, .out_objects = &sd.s);
+    if (R_SUCCEEDED(rc)) {
+        FsDirEntryType type;
+        rc = fsFsGetEntryType(&sd, "/", &type);
+    }
+    if (serviceIsActive(&sd.s)) fsFsClose(&sd);
+    if (serviceIsActive(&root)) serviceClose(&root);
+    if (serviceIsActive(&hen)) serviceClose(&hen);
+    serviceClose(&ro);
+    return rc;
+}
+
+static bool sd_slot_valid(const LfsGame *g) {
+    if (!g->saves || !g->data || strncmp(g->saves, "sdmc:/", 6) || !g->title ||
+        strlen(g->saves) >= 256 || strpbrk(g->saves + 6, "\\:\t\r\n")) return false;
+    const size_t parent = strlen(g->data);
+    if (strncmp(g->saves, g->data, parent) || strncmp(g->saves + parent, "/save-lfs", 9)) return false;
+    const char *suffix = g->saves + parent + 9;
+    if (*suffix && (suffix[0] != '-' || suffix[1] < '1' || suffix[1] > '9' || suffix[2])) return false;
+    for (const char *p = g->saves + 6; *p;) {
+        const size_t n = strcspn(p, "/");
+        if (!n || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return false;
+        p += n;
+        if (*p) ++p;
+    }
+    return true;
+}
+
+static int sd_free_slot(const char *home) {
+    char stub[400], module[400], aside[400];
+    struct stat st;
+    for (int k = 9; k >= 0; --k) {
+        if (snprintf(stub, sizeof stub, "%s/exefs/subsdk%d.stub", home, k) >= (int)sizeof stub ||
+            snprintf(module, sizeof module, "%s/exefs/subsdk%d", home, k) >= (int)sizeof module ||
+            snprintf(aside, sizeof aside, "%s.nx2", stub) >= (int)sizeof aside) return -1;
+        if (!lstat(stub, &st) && S_ISREG(st.st_mode) && !st.st_size &&
+            listed_path(module) == 0 && listed_path(aside) == 0) return k;
+    }
+    return -1;
+}
+
+static bool sd_layered_ready(char *error, size_t capacity) {
+    LfsSupport support;
+    lfs_support(&support);
+    if (support.usable && support.protocol >= 14 && listed_path("sdmc:/kaihen/layeredfs/disabled") == 0)
+        return true;
+    snprintf(error, capacity, "Direct SD saves require active LayeredFS with module support. LayeredFS is disabled or could not be verified.");
+    return false;
+}
+
+// Keep the options independent, as nx2-flow 0.6.2 does. An unavailable or
+// inapplicable module uses the existing save swap/restore route. A damaged
+// module is never staged, and preparation errors after staging still abort.
+static bool sd_preflight(const LfsGame *g, char *error, size_t capacity) {
+    sd_standin_available = sd_card_available = false;
+    if (!g->standin || g->kind == 4) return true;
+    char reason[400];
+    if (!sd_module_load(reason, sizeof reason)) {
+        say("stand-in unavailable: %s; normal save route\n", reason);
+        return true;
+    }
+    if (sd_free_slot(g->home) < 0) {
+        say("stand-in unavailable: no free subsdk stub; normal save route\n");
+        return true;
+    }
+    sd_standin_available = true;
+    if (!g->sdsaves || !g->saves || !g->saves[0]) return true;
+    if (!sd_slot_valid(g)) {
+        snprintf(error, capacity, "The save slot path is invalid or too long. The game was not started.");
+        return false;
+    }
+    if (!sd_layered_ready(reason, sizeof reason)) {
+        say("SD saves unavailable: %s; normal save route\n", reason);
+        return true;
+    }
+    const Result rc = sd_host_probe();
+    if (R_FAILED(rc)) {
+        say("SD saves unavailable (RO/HEN/SD probe %x); normal save route\n", rc);
+        return true;
+    }
+    sd_card_available = true;
+    return true;
+}
+
+static bool sd_prepare_slot(const LfsGame *g, char *error, size_t capacity) {
+    struct stat st;
+    if (mkdir(g->saves, 0777) && errno != EEXIST) goto failed;
+    if (lstat(g->saves, &st) || !S_ISDIR(st.st_mode)) goto failed;
+    char path[350];
+    snprintf(path, sizeof path, "%s/.brerun-probe-%016llx", g->saves, (unsigned long long)g->attempt);
+    const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) goto failed;
+    const u32 value = 0x42525344;
+    bool ok = write(fd, &value, sizeof value) == sizeof value && !fsync(fd);
+    if (close(fd)) ok = false;
+    if (unlink(path)) ok = false;
+    if (ok) return true;
+failed:
+    snprintf(error, capacity, "The microSD save slot could not be created and flushed. Check free space and card access. The game was not started.");
+    return false;
+}
+
+static bool sd_inject(const char *at, u64 donor, const char *saves, char *error, size_t capacity) {
+    if (!sd_module_load(error, capacity)) return false;
+    const int k = sd_free_slot(at);
+    if (k < 0) {
+        snprintf(error, capacity, "No verified free slot remains for the upstream module. The game was not started.");
+        return false;
+    }
+    memset(sd_module + sd_config_offset, 0, 0x200 + 8);
+    if (saves) {
+        memcpy(sd_module + sd_config_offset, saves + 5, strlen(saves + 5));
+        memcpy(sd_module + sd_config_offset + 0x200, &G->title, 8);
+    }
+    // Match nx2-flow's SAC configuration, including its empty list when donor
+    // metadata is unavailable. The upstream module retains its own SM behavior.
+    const char *allowed = title_services(donor);
+    u32 count = 0;
+    memset(sd_module + sd_sac_offset + 8, 0, 192 * 8);
+    for (const char *c = allowed ? allowed : ""; *c && count < 192;) {
+        while (*c == ' ') c++;
+        const size_t n = strcspn(c, " ");
+        if (n && n <= 8) memcpy(sd_module + sd_sac_offset + 8 + 8 * count++, c, n);
+        c += n;
+    }
+    memcpy(sd_module + sd_sac_offset, &count, sizeof count);
+    char stub[400], aside[400], module[400];
+    snprintf(stub, sizeof stub, "%s/exefs/subsdk%d.stub", at, k);
+    snprintf(aside, sizeof aside, "%s/exefs/subsdk%d.stub.nx2", at, k);
+    snprintf(module, sizeof module, "%s/exefs/subsdk%d", at, k);
+    if (rename(stub, aside)) goto failed;
+    const int fd = open(module, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0) goto failed;
+    bool ok = write(fd, sd_module, sd_module_size) == (ssize_t)sd_module_size && !fsync(fd);
+    if (close(fd)) ok = false;
+    FILE *check = ok ? fopen(module, "rb") : NULL;
+    if (!check) ok = false;
+    if (check) {
+        u8 buf[1024];
+        for (size_t offset = 0; ok && offset < sd_module_size;) {
+            const size_t left = sd_module_size - offset;
+            const size_t n = left < sizeof buf ? left : sizeof buf;
+            ok = fread(buf, 1, n, check) == n && !memcmp(buf, sd_module + offset, n);
+            offset += n;
+        }
+        ok = ok && !ferror(check) && fgetc(check) == EOF;
+        if (fclose(check)) ok = false;
+    }
+    if (!ok) goto failed;
+    say("upstream stand-in: subsdk%d, %u donor services; account saves %s\n",
+        k, (unsigned)count, saves ? saves : "use the normal save route");
+    return true;
+failed:
+    // The .stub.nx2 marker lets the existing recovery path undo a partial write.
+    snprintf(error, capacity, "The upstream module could not be staged and verified. The game was not started; restoring its files.");
+    return false;
+}
+
+// Prefer the game's binary metadata. Prepared nx2-layered folders may keep only its
+// requirements in direct.txt. Never substitute text for an unreadable or damaged binary.
+static u32 game_srs, game_stack;
 static int game_srs_known;
 static char game_sac[1024];
 static void game_npdm(void) {
-    game_srs = 0, game_srs_known = 0, game_sac[0] = 0;
+    game_stack = 0, game_srs = 0, game_srs_known = 0, game_sac[0] = 0;
     char p[300];
-    snprintf(p, sizeof p, "%s/exefs/main.npdm", G->home);
+    if (snprintf(p, sizeof p, "%s/exefs/main.npdm", G->home) >= (int)sizeof p) return;
     FILE *f = fopen(p, "rb");
-    if (!f) return;
+    if (!f) {
+        if (errno != ENOENT || snprintf(p, sizeof p, "%s/direct.txt", G->home) >= (int)sizeof p) return;
+        f = fopen(p, "r");
+        if (!f) return;
+        IzDirectRequirements manifest;
+        iz_read_direct_requirements(f, &manifest);
+        const int failed = ferror(f);
+        fclose(f);
+        if (failed) return;
+        if (manifest.stack_known) game_stack = manifest.stack_bytes;
+        game_srs = manifest.resource_bytes;
+        game_srs_known = manifest.resource_known;
+        snprintf(game_sac, sizeof game_sac, "%s", manifest.services);
+        if (G->kind == 4 && manifest.aspace >= 0) lfs_aspace = manifest.aspace;
+        if (manifest.resource_known) say("direct.txt: system resource size %u bytes\n", (unsigned)game_srs);
+        if (manifest.stack_known) say("direct.txt: requested main thread stack %u bytes\n", (unsigned)manifest.stack_bytes);
+        return;
+    }
     static u8 d[0x10000];
     const size_t n = fread(d, 1, sizeof d, f);
     fclose(f);
     if (n < 0x80 || memcmp(d, "META", 4)) return;
+    memcpy(&game_stack, d + 0x1c, 4);
     memcpy(&game_srs, d + 0x14, 4);
     game_srs_known = 1;
     npdm_services(d, n);
@@ -418,6 +917,35 @@ static void game_npdm(void) {
 }
 // The services the game uses that the title doesn't allow its process (it runs with the title's main.npdm), into out; how many.
 // 0 when either list isn't known, and for the game itself. ngc:u isn't needed with the name filter's stand-in.
+static int standin_covers(const char *n) {
+    static const char *const core[] = {"nv", "vi:", "dispdrv", "gsv", "hid", "fsp", "applet", "aud", "ldr", "sm:", "lm", "apm",
+                                       "set", "time", "pl:", "ro:", "pm:"};
+    for (size_t k = 0; k < sizeof core / sizeof *core; k++)
+        if (!strncmp(n, core[k], strlen(core[k]))) return 0;
+    const char *colon = strchr(n, ':');
+    static const char *const first[] = {":a", ":s", ":sys", ":m", ":r"};
+    for (size_t k = 0; colon && k < sizeof first / sizeof *first; k++)
+        if (!strcmp(colon, first[k])) return 0;
+    return 1;
+}
+// The title's services, and those of the game's ("name " each) that the stand-in answers: what the services warning takes as
+// allowed when the stand-in goes in. out is the list.
+static const char *standin_allowed(const char *allowed, const char *game, char *out, size_t size) {
+    snprintf(out, size, "%s", allowed ? allowed : "");
+    for (const char *c = game; *c;) {
+        while (*c == ' ') c++;
+        const size_t n = strcspn(c, " ");
+        char name[16];
+        if (n && n < sizeof name) {
+            memcpy(name, c, n), name[n] = 0;
+            const size_t used = strlen(out);
+            if (standin_covers(name) && used + n + 2 < size) snprintf(out + used, size - used, " %s", name);
+        }
+        c += n;
+    }
+    return out;
+}
+
 static int game_services_missing(u64 donor, char *out, size_t size) {
     out[0] = 0;
     if (is_self(donor) || !game_sac[0]) return 0;
@@ -427,11 +955,13 @@ static int game_services_missing(u64 donor, char *out, size_t size) {
     char ngc_sdk[300];
     snprintf(ngc_sdk, sizeof ngc_sdk, "%s/ngc-sdk.nso", G->home);
     if (G->ngc && exists(ngc_sdk)) snprintf(with_ngc, sizeof with_ngc, "%s ngc:u ", allowed), allowed = with_ngc;
+    static char with_standin[1400];
+    if (standin_planned(donor)) allowed = standin_allowed(allowed, game_sac, with_standin, sizeof with_standin);
     return services_missing(game_sac, allowed, out, size);
 }
 static int allowed(u64 d, int prefer) {
     return listed(d) && of_kind(G->kind, d, prefer) && (G->self || !is_self(d)) &&
-           (!save_first || is_self(d) || save_fits(d, need_save, need_journal));
+           (card_saves_planned() || !save_first || is_self(d) || save_fits(d, need_save, need_journal));
 }
 static u64 a_card(void) {
     for (int pass = 0; pass < (G->kind == 3 ? 2 : 1); pass++)
@@ -442,6 +972,61 @@ static u64 a_card(void) {
             if (allowed(lfs_ids[k], pass == 0) && !usable(lfs_ids[k])) return lfs_ids[k];
     return 0;
 }
+// Keep this independent of the diagnostic cache. Only a fresh read of the exact
+// native title, before its folder is staged, can supply a launch-time template.
+static u8 native_memory_file[sizeof donor_image];
+static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int missing_card) {
+    if (!g->native_resources || is_self(donor) || missing_card || (!game_srs && !game_stack)) return 0;
+    char guest_exefs[300];
+    if (snprintf(guest_exefs, sizeof guest_exefs, "%s/exefs", g->home) >= (int)sizeof guest_exefs ||
+        !is_dir(guest_exefs)) return 0;
+    live_donor_bytes = 0;
+    npdm_id_now = run;
+    npdm_revision_now = donor_revision(run);
+    int flags = npdm_by_loader(run);
+    npdm_id_now = 0;
+    if (flags < 0 || !live_donor_bytes || !donor_snapshot_valid(donor_image, live_donor_bytes, run)) return 0;
+    memcpy(native_memory_file, donor_image, live_donor_bytes);
+    return iz_native_resource_sizes(native_memory_file, live_donor_bytes, run, game_srs, game_stack)
+        ? live_donor_bytes : 0;
+}
+
+static int donor_fit(u64 id) {
+    if ((!game_stack && !game_srs) || is_self(id)) return IZ_DONOR_MEMORY_FITS;
+    const u64 actual = run_id(id);
+    int64_t srs = -1, stack = -1;
+    if (npdm_flags(actual) >= 0) {
+        for (int i = 0; i < npdm_n; ++i) {
+            if (npdm_ids[i] == actual) { srs = npdm_srs[i]; stack = npdm_stack[i]; break; }
+        }
+    }
+    return iz_donor_memory_fit(game_srs, game_stack, srs, stack);
+}
+
+static u64 pick_ready(int prefer) {
+    // Preserve the host-first and self-last order for equally suitable titles.
+    // Random mode samples uniformly among the best eligible candidates.
+    const int random = G->mode == MODE_RANDOM;
+    int best = -1, count = 0;
+    u64 selected = 0;
+    for (int i = -1; i <= lfs_n; ++i) {
+        const int edge = i < 0 || i == lfs_n;
+        const u64 id = i < 0 ? host : i == lfs_n ? G->title : lfs_ids[i];
+        if (edge && (random || !id || !has(id))) continue;
+        if (!edge && !random && (id == host || is_self(id))) continue;
+        if (i == lfs_n && id == host) continue;
+        if (!allowed(id, prefer) || !usable(id)) continue;
+        const int rank = donor_fit(id);
+        if (rank > best) { best = rank; count = 0; }
+        if (rank != best) continue;
+        ++count;
+        if (count == 1 || (random && randomGet64() % (u64)count == 0)) selected = id;
+        if (!random && best == IZ_DONOR_MEMORY_FITS) break;
+    }
+    if (selected && random) say("at random, of %d equally suitable title(s)\n", count);
+    return selected;
+}
+
 static u64 pick(void) {
     const int passes = G->kind == 3 ? 2 : 1;
     if (G->mode == MODE_CURRENT || G->mode == MODE_TITLE) {
@@ -452,8 +1037,7 @@ static u64 pick(void) {
             return 0;
         }
         if (!allowed(d, 0)) {
-            if (never_donor(d)) snprintf(why, sizeof why, "%s is never used as a title to run a game in place of. Choose another.", what);
-            else if (is_self(d)) snprintf(why, sizeof why, "%s is the game itself, which its options say it may not replace.", what);
+            if (is_self(d)) snprintf(why, sizeof why, "%s is the game itself, which its options say it may not replace.", what);
             else if (!srs_fits(d))
                 snprintf(why, sizeof why, "%s keeps %lld KB of system memory for a game's process, and %s needs %u KB: in its place it "
                          "would close as it starts. Choose a title that keeps as much, or turn Whole RomFS on (a kaiHEN fork).", what,
@@ -465,31 +1049,9 @@ static u64 pick(void) {
         return d;
     }
     for (save_first = 1; save_first >= 0; save_first--) {
-        if (G->mode == MODE_RANDOM) {
-            static u64 cands[512];
-            int n = 0;
-            for (int pass = 0; pass < passes && !n; pass++)
-                for (int k = 0; k < lfs_n; k++)
-                    if (allowed(lfs_ids[k], pass == 0) && usable(lfs_ids[k])) cands[n++] = lfs_ids[k];
-            if (n) {
-                const u64 d = cands[randomGet64() % (u64)n];
-                say("at random, of %d that can start now%s\n", n, save_first ? " with a save large enough" : "");
-                save_first = 0;
-                return d;
-            }
-        } else {
-            for (int pass = 0; pass < passes; pass++) {
-                const int prefer = pass == 0;
-                u64 d = 0;
-                if (host && has(host) && allowed(host, prefer) && usable(host)) d = host;
-                for (int k = 0; k < lfs_n && !d; k++)
-                    if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k])) d = lfs_ids[k];
-                if (!d && has(G->title) && allowed(G->title, prefer) && usable(G->title)) d = G->title;
-                if (d) {
-                    save_first = 0;
-                    return d;
-                }
-            }
+        for (int pass = 0; pass < passes; ++pass) {
+            const u64 id = pick_ready(pass == 0);
+            if (id) { save_first = 0; return id; }
         }
     }
     save_first = 0;
@@ -498,7 +1060,8 @@ static u64 pick(void) {
         snprintf(why, sizeof why, "This console has no title to run it in place of: it runs in place of %s%s. Insert any such game card "
                  "and start it once from HOME (the console then knows it), or install such a game.",
                  G->kind == 1 ? "a compatibility-mode title" : G->kind == 2 ? "a native title"
-                 : G->kind == 4 ? "a 32-bit compatibility-mode title with the same address space" : "an enhanced edition",
+                 : G->kind == 4 ? "a 32-bit compatibility-mode title with the same address space"
+                 : "an enhanced edition or a 64-bit Switch title",
                  G->self ? "" : " other than the game itself");
     return card;
 }
@@ -512,21 +1075,38 @@ static u64 read_host(void) {
 
 uint64_t lfs_host_title(void) {
     u64 h = 0;
-    svcGetInfo(&h, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
-    return h;
+    /* Keep the live Program ID. Donor selection also has a normalized title ID. */
+    return R_SUCCEEDED(svcGetInfo(&h, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) ? h : 0;
 }
 
-int lfs_titles(int kind, int aspace, uint64_t game, int self, uint64_t *ids, char (*names)[80], int max) {
+int lfs_donor_available(uint64_t id) {
     if (R_FAILED(nsInitialize())) return -1;
     titles_read();
+    lfs_host = read_host();
+    asked_n = 0;
+    const int available = has(id) && usable(id);
+    nsExit();
+    return available;
+}
+
+int lfs_titles(int kind, int aspace, uint64_t game, int self, int available_only, int require_known_bits, uint64_t excluded,
+               uint64_t *ids, char (*names)[80], int max) {
+    if (R_FAILED(nsInitialize())) return -1;
+    titles_read();
+    lfs_host = read_host();
+    asked_n = 0;
     lfs_aspace = aspace;
-    lfs_self = game, lfs_by_hand = 1, lfs_srs = 0;  // (this list is for choosing one by hand)
+    lfs_self = require_known_bits ? 0 : game;
+    lfs_by_hand = !require_known_bits;
+    lfs_srs = 0;
     int n = 0;
     for (int pass = 0; pass < (kind == 3 ? 2 : 1); pass++)
         for (int k = 0; k < lfs_n && n < max; k++) {
             const u64 d = lfs_ids[k];
+            if (d == excluded) continue;
             if (!listed(d) || !of_kind(kind, d, pass == 0) || (pass == 1 && of_kind(kind, d, 1))) continue;
             if (!self && folder_of(d) == folder_of(game)) continue;
+            if (available_only && !usable(d)) continue;
             ids[n] = d;
             name_of(d, names[n], sizeof names[n]);
             if (!names[n][0]) snprintf(names[n], sizeof names[n], "%016llx", (unsigned long long)d);
@@ -564,24 +1144,32 @@ static void back_up_saves(u64 donor) {
         if (R_FAILED(open_save(&users[k], 0, &fs))) continue;  // (read-only: nothing written)
         char to[192];
         user_dir(to, sizeof to, top, &users[k]);
+        copy_errors = 0;
         copy_dir(&fs, "/", to, 0);
         fsFsClose(&fs);
     }
     say("the donor's saves copied, read-only, to %s: %d\n", top, n);
 }
 
+// Keep the first failed operation for the launch dialog, including across rollback.
+static int stage_error(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    vsnprintf(why, sizeof why, format, args);
+    va_end(args);
+    return -1;
+}
+
 static int swap_in(u64 donor, const char *slot, FlowState *state) {
     char off[300];
     snprintf(off, sizeof off, "%s/nosaveswap", G->data);
     if (exists(off)) {
-        say("saves: %s disables swapping; refusing to write into the donor's live saves\n", off);
-        return -1;
+        return stage_error("Save swapping is disabled by %s.", off);
     }
     static FsSaveDataInfo users[16];
     const int n = donor_saves(donor, users, 16);
     if (n < 0) {
-        say("saves: the system's list of saves can't be read: not swapped\n");
-        return -1;
+        return stage_error("Could not read the donor's list of user saves.");
     }
     char cur[256], to[256];
     mkdir(SAVES_ROOT, 0777);
@@ -591,8 +1179,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     snprintf(cur, sizeof cur, "%s/current", to);
     rm_tree(cur);
     if (mkdir(cur, 0777)) {
-        say("saves: could not create a fresh transaction backup folder\n");
-        return -1;
+        return stage_error("Could not create the donor backup folder (%s): %s", strerror(errno), cur);
     }
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
@@ -601,115 +1188,213 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
         if (R_FAILED(open_save(&users[k], 0, &fs))) copy_errors++;
         else copy_dir(&fs, "/", to, 0), fsFsClose(&fs);
         if (copy_errors) {
-            say("saves: the donor's save of a user couldn't be copied whole (%d errors): not swapped, nothing written\n", copy_errors);
-            return -1;
+            return stage_error("Could not back up a donor profile (%d errors): %s", copy_errors, to);
         }
     }
+    if (!save_roster_write(cur, users, (unsigned)n)) {
+        return stage_error("Could not write the list of donor profiles in %s.", cur);
+    }
+    state->save_roster = 1;
     state->saves = 2;  // Until preparation finishes, restore only the donor's backup.
-    if (state_write(state)) return -1;
-    if (!is_dir(slot) && mkdir(slot, 0777)) return -1;
+    if (state_write(state)) return stage_error("Could not write the save recovery journal.");
+    const int slot_exists = save_directory(slot);
+    if (slot_exists < 0) return stage_error("Could not read the save slot: %s", slot);
+    if (!slot_exists && mkdir(slot, 0777))
+        return stage_error("Could not create the save slot (%s): %s", strerror(errno), slot);
     say("saves: %s\n", slot);
-    int given = 0, failed = 0;
-    for (int k = 0; k < n && !failed; k++) {
+    int given = 0;
+    for (int k = 0; k < n; k++) {
         FsFileSystem fs;
         char from[300];
         user_dir(from, sizeof from, slot, &users[k]);
+        const int source = save_directory(from);
+        if (source < 0) {
+            return stage_error("Could not read the profile in the game's save slot: %s", from);
+        }
         if (R_FAILED(open_save(&users[k], 1, &fs))) {
-            say("saves: the donor's save of a user can't be opened to write\n");
-            failed = 1;
-            break;
+            return stage_error("Could not open the donor save for the profile in %s.", from);
         }
         copy_errors = 0;
         if (R_FAILED(fsFsCleanDirectoryRecursively(&fs, "/"))) copy_errors++;
-        if (exists(from)) copy_in(&fs, from, "/", 0), given++;
-        if (R_FAILED(fsFsCommit(&fs))) copy_errors++;
+        if (!copy_errors && source == 1) copy_in(&fs, from, "/", 0), given++;
+        if (!copy_errors && R_FAILED(fsFsCommit(&fs))) copy_errors++;
         fsFsClose(&fs);
         if (copy_errors) {
-            say("saves: the game's save of a user went into the donor's with %d errors\n", copy_errors);
-            failed = 1;
+            return stage_error("Could not prepare the donor save (%d errors) for the profile in %s.", copy_errors, from);
         }
     }
-    if (failed) return -1;
     say("saves: %d user(s) of the donor's; their saves copied to %s, and %d given the game's from the card (the rest start anew)\n", n, cur, given);
     return 1;
 }
 
+typedef struct {
+    FlowState *state;
+    const char *destination;
+} ModCopy;
+
+static bool copy_modset(void *context, const char *root, bool flat) {
+    ModCopy *copy = context;
+    if (!copy->state->mods[0]) {
+        // Recovery owns only this staged merged tree; all source mod folders remain on the card.
+        snprintf(copy->state->mods, sizeof copy->state->mods, "%s", G->data);
+        if (state_write(copy->state) || mkdir(copy->destination, 0777)) return false;
+    }
+    mods_files = mods_errors = 0;
+    copy_tree(root, copy->destination, flat, 0);
+    say("RomFS mods: %s (%d files, %d errors)\n", root, mods_files, mods_errors);
+    return mods_errors == 0;
+}
+
 // ---------------------------------------------------------------- the game moved into the donor's place
-static int move_in(u64 folder_id, FlowState *s) {
+static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     char at[256], from[300], to[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)folder_of(folder_id));
     snprintf(from, sizeof from, "%s/exefs/main", G->home), snprintf(to, sizeof to, "%s/exefs.nsp", G->home);
     const int code = exists(from) || exists(to);
     snprintf(from, sizeof from, "%s/romfs.bin", G->home), snprintf(to, sizeof to, "%s/romfs", G->home);
     const int image = exists(G->romfs_source ? G->romfs_source : from), loose = is_dir(to);
-    if (!code || (!image && !loose)) {
-        say("the game's code or files aren't in %s (exefs/main or exefs.nsp; romfs.bin or romfs/)\n", G->home);
-        return -1;
-    }
+    if (!code) return stage_error("Missing or unreadable game code (exefs/main or exefs.nsp) in %s.", G->home);
+    if (!image && !loose && !G->romfs_source)
+        return stage_error("Missing or unreadable game data (romfs.bin or romfs/) in %s.", G->home);
     if (exists("sdmc:/kaihen/layeredfs/disabled")) say("NOTE: sdmc:/kaihen/layeredfs/disabled is there: kaiHEN won't serve the game\n");
     mkdir("sdmc:/kaihen", 0777);
     mkdir(CONTENTS, 0777);
     memset(s, 0, sizeof *s);
+    s->sdsaves = card_saves_for(donor);
+    s->stock_standin = s->sdsaves;
+    if (s->sdsaves) {
+        s->donor = donor;
+        s->save_audit_attempt = G->attempt;
+    }
     snprintf(s->home, sizeof s->home, "%s", G->home);
     if (G->romfs_source) {
-        if (!image || !switch_romfs_source(G->romfs_source)) return -1;
+        if (!image || !switch_romfs_source(G->romfs_source))
+            return stage_error("Missing or invalid imported RomFS image: %s", G->romfs_source);
         strcpy(s->romfs_source, G->romfs_source);
     }
     snprintf(s->slot, sizeof s->slot, "%s", G->saves);
     s->folder = folder_of(folder_id);
     s->romfs_dir = loose;
+    IzRomfsPaths plan;
+    if (G->confirmed_paths) {
+        iz_paths_init(&plan, G->attempt);
+        if (image) {
+            char local[320], layer[320];
+            snprintf(local, sizeof local, "%s/romfs.bin", G->home);
+            snprintf(layer, sizeof layer, "%s/romfs.layer.bin", G->home);
+            const int layer_present = listed_in(G->home, "romfs.layer.bin");
+            if (layer_present < 0) return stage_error("Could not check for the RomFS update in %s.", G->home);
+            iz_paths_image(&plan, G->romfs_source ? G->romfs_source : local, layer_present ? layer : NULL, G->whole);
+        }
+        if (loose) {
+            snprintf(to, sizeof to, "%s/romfs", G->home);
+            iz_paths_directory(&plan, to, false);
+        }
+        if (iz_modsets_visit(G->data, G->mods, iz_paths_directory, &plan, why, sizeof why) < 0) {
+            say("%s\n", why);
+            return -1;
+        }
+        if (plan.fallback) say("Using staged RomFS: %s\n", plan.fallback);
+        else {
+            s->ini_fingerprint = iz_paths_fingerprint(plan.text, plan.size);
+            if (!iz_paths_temp_available(s->ini_fingerprint)) {
+                return stage_error("The temporary RomFS configuration from an earlier launch is still present or unreadable.");
+            }
+        }
+    }
+    if (loose && !s->ini_fingerprint && G->data && *G->data) {
+        const int enabled = iz_modsets_enabled(G->data);
+        if (enabled < 0) {
+            snprintf(why, sizeof why, "Could not read modsets.enabled in the game's data folder.");
+        } else if (enabled > 0) {
+            if (G->confirmed_paths && plan.fallback)
+                snprintf(why, sizeof why, "Can't apply selected mods to this romfs/ folder: %s. Change the mod sets or use a full RomFS image.", plan.fallback);
+            else
+                snprintf(why, sizeof why, "Selected mods for a romfs/ folder need external RomFS paths in a supported session. Turn off the mod sets to play without them.");
+        }
+        if (enabled != 0) {
+            say("%s\n", why);
+            return -1;
+        }
+    }
+    s->romfs_replace = G->whole && image && !s->ini_fingerprint;
     const int present = listed_path(at);
     snprintf(to, sizeof to, "%s.kept", at);
-    if (present < 0 || listed_path(to) != 0) {
-        say("the donor's content or its previous backup could not be verified; nothing moved\n");
-        return -1;
-    }
-    snprintf(from, sizeof from, "%s/exefs", at);
-    if (present && (listed_in(at, "romfs.whole") != 0 || listed_in(at, "romfs.layer.bin") != 0 ||
-        listed_in(from, "sdk.nx2") != 0 || (listed_in(from, "main.npdm") != 0 && listed_in(at, "romfs.bin") != 0))) {
-        say("the donor folder may already contain another prepared game; restore that launch before switching games\n");
-        return -1;
+    const int backup = listed_path(to);
+    if (present < 0) return stage_error("Could not inspect the donor folder: %s", at);
+    if (backup < 0) return stage_error("Could not inspect the donor backup: %s", to);
+    if (backup) return stage_error("An earlier donor backup is still present: %s", to);
+    if (present) {
+        const int guest = iz_return_detect(s->folder);
+        if (guest < 0) return stage_error("Could not check the files in the donor folder: %s", at);
+        if (guest > 0) return stage_error("Another game appeared in the donor folder. Retry to open file recovery.");
     }
     s->kept = present;
     if (state_write(s)) {
-        say("could not prepare the donor's content journal; nothing moved\n");
-        return -1;
+        return stage_error("Could not write the donor's content recovery journal.");
     }
-    if ((s->kept && rename(at, to)) || mkdir(at, 0777)) {
+    if (s->kept && rename(at, to)) {
+        stage_error("Could not set aside the donor folder (%s): %s", strerror(errno), at);
         flow_put_back();
-        say("could not set aside the donor's content folder\n");
         return -1;
     }
-    // the whole-RomFS mark (an empty romfs.whole beside romfs.bin): made or deleted in the game's folder as the game's option
-    // says, then moved in with the rest. A kaiHEN fork serves romfs.bin with it as the game's whole RomFS, in place of the
-    // title's, instead of laying its files over the title's one by one (which a game of many files doesn't fit); stock kaiHEN
-    // ignores it. It needs a romfs.bin: a game whose files are a romfs/ folder doesn't get it.
-    snprintf(from, sizeof from, "%s/romfs.whole", G->home);
-    if (G->whole && image) {
-        FILE *mark = exists(from) ? NULL : fopen(from, "w");
-        if (mark) fclose(mark);
-        say(exists(from) ? "romfs.whole: romfs.bin is to be served as the whole RomFS (a kaiHEN fork; stock kaiHEN ignores it)\n"
-                         : "romfs.whole couldn't be made: romfs.bin is laid over the title's files\n");
+    if (mkdir(at, 0777)) {
+        stage_error("Could not create the launch folder (%s): %s", strerror(errno), at);
+        flow_put_back();
+        return -1;
+    }
+    if (s->ini_fingerprint) {
+        if (!iz_paths_install(&plan, at, s->ini_fingerprint)) {
+            stage_error("Could not publish the RomFS configuration in %s.", at);
+            flow_put_back();
+            return -1;
+        }
+        say("nx2.ini: using the original SD paths for RomFS and %u loose folders\n", plan.dirs);
     } else {
-        if (G->whole) say("romfs.whole not made: the game's files are a romfs/ folder, not a romfs.bin\n");
-        if (exists(from) && remove(from)) say("romfs.whole couldn't be deleted from %s\n", G->home);
+        // the whole-RomFS mark (an empty romfs.whole beside romfs.bin): made or deleted in the game's folder as the game's option
+        // says, then moved in with the rest. A kaiHEN fork serves romfs.bin with it as the game's whole RomFS, in place of the
+        // title's, instead of laying its files over the title's one by one (which a game of many files doesn't fit); stock kaiHEN
+        // ignores it. It needs a romfs.bin: a game whose files are a romfs/ folder doesn't get it.
+        snprintf(from, sizeof from, "%s/romfs.whole", G->home);
+        if (G->whole && image) {
+            FILE *mark = exists(from) ? NULL : fopen(from, "w");
+            if (mark) fclose(mark);
+            say(exists(from) ? "romfs.whole: romfs.bin is to be served as the whole RomFS (a kaiHEN fork; stock kaiHEN ignores it)\n"
+                             : "romfs.whole couldn't be made: romfs.bin is laid over the title's files\n");
+        } else {
+            if (G->whole) say("romfs.whole not made: the game's files are a romfs/ folder, not a romfs.bin\n");
+            if (exists(from) && remove(from)) say("romfs.whole couldn't be deleted from %s\n", G->home);
+        }
     }
     static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
-    say("Moving game executables and RomFS into the donor folder\n");
-    for (int k = 0; k < 6; k++) {
+    say(s->ini_fingerprint ? "Moving game executables into the donor folder\n" : "Moving game executables and RomFS into the donor folder\n");
+    const int move_count = s->ini_fingerprint ? 2 : 6;
+    for (int k = 0; k < move_count; k++) {
         char source[544];
         snprintf(source, sizeof source, "%s/%s", G->home, parts[k]);
         const char *part = G->romfs_source && !strcmp(parts[k], "romfs.bin") ? G->romfs_source : source;
         if (!exists(part) && part == source) continue;
         snprintf(to, sizeof to, "%s/%s", at, parts[k]);
         if (rename(part, to)) {
-            say("the game's %s not moved to %s\n", parts[k], to);
+            stage_error("Could not move %s (%s) to %s.", parts[k], strerror(errno), at);
             flow_put_back();
             return -1;
         }
         if (lfs_copied) lfs_copied(lfs_progress_context, part);
     }
-    if (G->romfs_source) say("RomFS moved from its Switch import: %s\n", G->romfs_source);
+    if (G->romfs_source && !s->ini_fingerprint) say("RomFS moved from its Switch import: %s\n", G->romfs_source);
+    // The donor's original folder is already set aside. Create the standard
+    // marker in our staged folder only; legacy journals do not own this file.
+    if (s->romfs_replace) {
+        snprintf(to, sizeof to, "%s/romfs.replace", at);
+        const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0 || close(fd)) {
+            stage_error("Could not create the whole-RomFS marker (%s): %s", strerror(errno), to);
+            flow_put_back();
+            return -1;
+        }
+        say("romfs.replace: using the full game image on supported LayeredFS sessions\n");
+    }
     // (nx2-layered's: with Whole RomFS, the game's own system resource size for main.npdm, which the modified kaiHEN serves with
     // it (the title's otherwise): an empty main.npdm.srs.<8 hex> in the exefs folder, any earlier one taken out first. Put back
     // removes it (stand_in_out))
@@ -743,34 +1428,16 @@ static int move_in(u64 folder_id, FlowState *s) {
             say("the name filter couldn't be put in: the console's is used\n");
         } else say("the name filter: the game's sdk with a filter that needs no service (ngc-sdk.nso)\n");
     }
-    // the mods, COPIED where kaiHEN's LayeredFS reads a title's mods: their files as loose files in romfs/ (kaiHEN takes them
-    // before romfs.bin's). A set laid out as AtmosphÃƒÂ¨re's (a romfs/ folder in it) gives that folder; else the set itself is the
-    // RomFS's files (nx2-flow's mods/ as the game loader reads it), less its Code/ (the game loader's hooks). Its exefs/, if it has
-    // one, isn't taken: it would be written over the game's own program. The copy is deleted when everything is put back; the
-    // set itself is never touched. Not for a game whose own files are loose: they would be mixed.
-    if (G->mods && is_dir(G->mods)) {
-        if (loose) {
-            say("the mods (%s) are not used: the game's own files are a romfs/ folder, which they would be mixed into\n", G->mods);
-        } else {
-            char src[300];
-            snprintf(src, sizeof src, "%s/romfs", G->mods);
-            const int atmosphere = is_dir(src);
-            if (!atmosphere) snprintf(src, sizeof src, "%s", G->mods);
-            snprintf(from, sizeof from, "%s/exefs", G->mods);
-            if (is_dir(from)) say("the mods' exefs/ is not used: it would be written over the game's own program\n");
-            snprintf(to, sizeof to, "%s/romfs", at);
-            snprintf(s->mods, sizeof s->mods, "%s", G->mods);
-            mods_errors = mods_files = 0;
-            if (state_write(s) || mkdir(to, 0777)) {
-                say("the mods (%s) couldn't be copied in: the game starts without them\n", G->mods);
-                s->mods[0] = 0;
-                state_write(s);
-            } else {
-                copy_tree(src, to, atmosphere ? NULL : "Code", 0);
-                say("the mods (%s%s): %d files copied to %s%s\n", src, atmosphere ? ", laid out as AtmosphÃƒÂ¨re's" : "", mods_files, to,
-                    mods_errors ? " WITH ERRORS (the card full?): some are missing" : "");
-            }
+    if (!s->ini_fingerprint && !loose) {
+        snprintf(to, sizeof to, "%s/romfs", at);
+        ModCopy copy = {s, to};
+        if (iz_modsets_visit(G->data, G->mods, copy_modset, &copy, why, sizeof why) < 0) {
+            say("%s\n", why);
+            flow_put_back();
+            return -1;
         }
+    } else if (!s->ini_fingerprint) {
+        say("RomFS mod sets apply only to a full image; leaving the game's loose files intact\n");
     }
     // the patches of the game's modules, copied where kaiHEN reads them (deleted when everything is put back)
     snprintf(from, sizeof from, "%s/exefs_patches", G->data);
@@ -783,7 +1450,7 @@ static int move_in(u64 folder_id, FlowState *s) {
             s->patches[0] = 0;
             state_write(s);
         } else {
-            copy_tree(from, PATCHES, NULL, 0);
+            copy_tree(from, PATCHES, false, 0);
             say("the patches: %d files copied to " PATCHES "%s\n", mods_files, mods_errors ? " WITH ERRORS" : "");
         }
     }
@@ -795,21 +1462,25 @@ static int move_in(u64 folder_id, FlowState *s) {
 // The title's save of each user, copied to the card first (.donor-saves/<title>/before-enlarge/<user>/; a copy that isn't whole
 // leaves that user's save as it is), then made as large as the game asks (data and journal; never smaller: fsp-srv
 // ExtendSaveDataFileSystem). For the title the last start found too small (lfs_launch's 2).
-static u64 small_donor, small_need, small_journal;
-static char small_log[300];
-
-int lfs_enlarge(char *msg, size_t size) {
+int lfs_enlarge(const LfsPreview *preview, const char *data, char *msg, size_t size) {
     msg[0] = 0;
+    if (preview->sdsaves) {
+        snprintf(msg, size, "Save resizing is not used for the selected SD account-save route.");
+        return -1;
+    }
     if (lfs_in_place()) {
         snprintf(msg, size, "Close the running game and reopen BreRun to restore the donor first.");
         return -1;
     }
-    if (!small_donor) {
-        snprintf(msg, size, "No title's save was found too small.");
+    if (!preview->small || !preview->donor || preview->need > INT64_MAX - 0x3fff ||
+        preview->need_journal > INT64_MAX - 0x3fff) {
+        snprintf(msg, size, "Could not verify the required save allocation.");
         return -1;
     }
-    const u64 donor = small_donor;
-    log_file = fopen(small_log, "a");
+    const u64 donor = preview->donor;
+    char log_path[300];
+    snprintf(log_path, sizeof log_path, "%s/layered-log.txt", data);
+    log_file = fopen(log_path, "a");
     static FsSaveDataInfo users[16];
     const int n = donor_saves(donor, users, 16);
     if (n <= 0) {
@@ -818,13 +1489,15 @@ int lfs_enlarge(char *msg, size_t size) {
         if (log_file) fclose(log_file), log_file = NULL;
         return -1;
     }
-    const u64 need = (small_need + 0x3fff) & ~0x3fffull, jneed = (small_journal + 0x3fff) & ~0x3fffull;
+    const u64 need = (preview->need + 0x3fff) & ~0x3fffull;
+    const u64 jneed = (preview->need_journal + 0x3fff) & ~0x3fffull;
     char top[160];
     snprintf(top, sizeof top, SAVES_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
     mkdir(SAVES_ROOT, 0777), mkdir(SAVES_ROOT "/.donor-saves", 0777), mkdir(top, 0777);
     strcat(top, "/before-enlarge");
     mkdir(top, 0777);
     appletBeginBlockingHomeButton(0);
+    say("Checking and enlarging donor saved data for %016llx\n", (unsigned long long)donor);
     int done = 0, bad = 0, already = 0;
     for (int k = 0; k < n; k++) {
         FsSaveDataExtraData x;
@@ -865,7 +1538,6 @@ int lfs_enlarge(char *msg, size_t size) {
              (unsigned long long)(jneed >> 10), already ? ", the others were large enough" : "", bad ? "; SOME COULDN'T BE (the game's layered-log.txt says why)" : "",
              done ? " The copies taken first are in /nx2/.donor-saves/<title>/before-enlarge/." : "");
     if (log_file) fclose(log_file), log_file = NULL;
-    small_donor = 0;
     return bad ? -1 : 0;
 }
 
@@ -873,6 +1545,12 @@ int lfs_enlarge(char *msg, size_t size) {
 // card (nx2-layered's: twice what is there, the journal one and a half times), else not known (save_note 2).
 static int save_note;
 static void need_of(const LfsGame *g) {
+    fits_forget();
+    if (card_saves_planned()) {
+        need_save = need_journal = 0;
+        save_note = 0;
+        return;
+    }
     need_save = g->save, need_journal = g->journal, save_note = 0;
     if (!need_save && !need_journal && has(g->title) && save_sizes(g->title, &need_save, &need_journal))
         say("the game's save, as its installed copy's control data asks: %llu KB, journal %llu KB\n", (unsigned long long)(need_save >> 10),
@@ -892,28 +1570,26 @@ static void need_of(const LfsGame *g) {
 }
 // (a size most games fit in, offered when the game's own isn't known: a part of the title's already larger is kept)
 static const u64 kGuess = 32ull << 20, kJGuess = 16ull << 20;
-// Whether the title's save is to be told of before the game runs in it: 1 smaller than the game's, 2 the game's size not known.
-// The title to enlarge (lfs_enlarge) is remembered with the size it would take.
-static int save_warning(u64 donor, u64 *sz, u64 *jn) {
-    *sz = *jn = 0;
-    const int known = save_sizes(donor, sz, jn);
-    if (save_note == 2) {
-        small_donor = donor, small_need = *sz > kGuess ? *sz : kGuess, small_journal = *jn > kJGuess ? *jn : kJGuess;
-        return 2;
+static void check_save_allocation(LfsPreview *preview) {
+    if (card_saves_for(preview->donor)) {
+        preview->sdsaves = 1;
+        return;
     }
-    if ((need_save || need_journal) && known && (*sz < need_save || *jn < need_journal)) {
-        small_donor = donor, small_need = need_save, small_journal = need_journal;
-        return 1;
-    }
-    return 0;
+    preview->note = save_note;
+    preview->need = save_note == 2 ? kGuess : need_save;
+    preview->need_journal = save_note == 2 ? kJGuess : need_journal;
+    preview->save_known = save_sizes(preview->donor, &preview->save, &preview->journal);
+    if (!preview->self && (!preview->save_known || preview->save < preview->need ||
+                           preview->journal < preview->need_journal))
+        preview->small = save_note == 2 ? 2 : 1;
 }
 // the saves the game plays with in its own place: the console's own, unless the game's options chose a slot for that
 static const char *self_slot(void) { return G->self_saves && G->self_saves[0] ? G->self_saves : NULL; }
 
-int lfs_preview(const LfsGame *g, LfsPreview *o) {
+static int lfs_preview_impl(const LfsGame *g, LfsPreview *o) {
     G = g;
     memset(o, 0, sizeof *o);
-    log_file = NULL;  // (nothing of this is logged)
+    if (!sd_preflight(g, o->why, sizeof o->why)) return -1;
     if (R_FAILED(nsInitialize())) {
         snprintf(o->why, sizeof o->why, "The console's list of games can't be read.");
         return -1;
@@ -922,18 +1598,23 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
     need_of(g);
     host = read_host();
     lfs_host = host;
+    asked_n = 0;
     lfs_aspace = g->aspace;
-    lfs_self = g->title;
+    lfs_self = g->require_known_bits ? 0 : g->title;
     game_npdm();
-    lfs_srs = g->whole ? 0 : game_srs;  // (Whole RomFS: the modified kaiHEN gives the game its own size)
-    lfs_by_hand = g->mode == MODE_CURRENT || g->mode == MODE_TITLE;
+    lfs_srs = (g->whole || g->native_resources) ? 0 : game_srs;  // (Whole RomFS: the modified kaiHEN gives the game its own size)
+    lfs_by_hand = !g->require_known_bits && (g->mode == MODE_CURRENT || g->mode == MODE_TITLE);
     const u64 donor = pick();
     if (!donor) {
         snprintf(o->why, sizeof o->why, "%s", why);
+        o->choose_again = g->mode == MODE_TITLE;
         nsExit();
         return -1;
     }
+    o->native_memory_small = donor_fit(donor) == IZ_DONOR_MEMORY_SMALL;
     o->donor = donor;
+    o->standin = standin_planned(donor);
+    o->sdsaves = card_saves_for(donor);
     name_of(donor, o->name, sizeof o->name);
     if (!o->name[0]) snprintf(o->name, sizeof o->name, "the title %016llx", (unsigned long long)donor);
     o->self = is_self(donor);
@@ -945,29 +1626,49 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
         o->bits = f < 0 ? 0 : (f & 1) ? 64 : 32;
     }
     game_services_missing(donor, o->services, sizeof o->services);
-    o->note = save_note;
-    small_donor = 0;
-    if (!o->self || self_slot()) {
-        u64 sz = 0, jn = 0;
-        if (o->self) save_sizes(donor, &sz, &jn);
-        else o->small = save_warning(donor, &sz, &jn);
-        o->save = sz, o->journal = jn;
-        o->need = o->small == 2 ? small_need : need_save, o->need_journal = o->small == 2 ? small_journal : need_journal;
-        if (o->small) snprintf(small_log, sizeof small_log, "%s/layered-log.txt", g->data);
-    }
+    if (!o->self || self_slot()) check_save_allocation(o);
     nsExit();
     return 0;
 }
 
-int lfs_launch(const LfsGame *g, char *msg, size_t size) {
+int lfs_preview(const LfsGame *g, LfsPreview *o) {
+    // Donor checks can stop in the preview before lfs_launch is called. Keep
+    // the same attempt's actual Loader/HEN error there, not only the UI text.
+    FILE *previous = log_file;
+    log_file = NULL;
+    char path[400];
+    if (g->data && g->data[0] && snprintf(path, sizeof path, "%s/layered-log.txt", g->data) < (int)sizeof path) {
+        if (!mkdir(g->data, 0777) || errno == EEXIST) log_file = fopen(path, "a");
+    }
+    say("\nPreview %016llx | %s (%016llx) | direct SD saves: %s\n",
+        (unsigned long long)g->attempt, g->name, (unsigned long long)g->title, g->sdsaves ? "requested" : "off");
+    const int result = lfs_preview_impl(g, o);
+    if (result < 0) say("Preview result %d: %s\n", result, o->why);
+    else say("Preview result 0: donor %016llx; save route %s\n", (unsigned long long)o->donor,
+             o->sdsaves ? "direct microSD" : "normal save swap or own installed save");
+    if (log_file) fclose(log_file);
+    log_file = previous;
+    return result;
+}
+
+int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     G = g;
     msg[0] = 0;
-    char path[300];
+    recovery_save_warning[0] = 0;
+    preview->choose_again = 0;
+    preview->return_donor = 0;
+    preview->standin = preview->sdsaves = 0;
+    char path[FS_MAX_PATH];
     mkdir(g->data, 0777);
-    snprintf(path, sizeof path, "%s/layered-log.txt", g->data);
-    log_file = fopen(path, "w");
-    say("%s (%016llx), %s, by kaiHEN's LayeredFS (BreRun)\nits files: %s\n", g->name, (unsigned long long)g->title, kind_name(g->kind), g->home);
+    const int path_size = snprintf(path, sizeof path, "%s/layered-log.txt", g->data);
+    log_file = path_size >= 0 && (size_t)path_size < sizeof path ? fopen(path, "a") : NULL;
+    say("\nLaunch %016llx | %s (%016llx), %s, by kaiHEN's LayeredFS (BreRun)\nits files: %s\n",
+        (unsigned long long)g->attempt, g->name, (unsigned long long)g->title, kind_name(g->kind), g->home);
     int result = -1;
+    if (iz_return_pending()) {
+        snprintf(msg, size, "Game file recovery is pending. Reopen BreRun to resume it.");
+        goto end;
+    }
     if (check_recovery_journals(msg, size) < 0) {
         say("%s\n", msg);
         goto end;
@@ -979,8 +1680,13 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
                      "layered-log.txt says what is left.");
             goto end;
         }
+        if (recovery_save_warning[0]) {
+            snprintf(msg, size, "%s", recovery_save_warning);
+            goto end;
+        }
     }
     if (!iz_layered_language_restore(msg, size)) goto end;
+    if (!sd_preflight(g, msg, size)) goto end;
     if (R_FAILED(nsInitialize())) {
         snprintf(msg, size, "The console's list of games can't be read: nothing was done.");
         goto end;
@@ -990,26 +1696,34 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
     host = read_host();
     lfs_host = host;
     lfs_aspace = g->aspace;
-    lfs_self = g->title;
+    lfs_self = g->require_known_bits ? 0 : g->title;
     game_npdm();
-    lfs_srs = g->whole ? 0 : game_srs;
-    lfs_by_hand = g->mode == MODE_CURRENT || g->mode == MODE_TITLE;  // (kind 4: a title of unknown kind only when chosen so)
+    lfs_srs = (g->whole || g->native_resources) ? 0 : game_srs;
+    lfs_by_hand = !g->require_known_bits && (g->mode == MODE_CURRENT || g->mode == MODE_TITLE);  // (kind 4: a title of unknown kind only when chosen so)
     asked_n = 0;
     say("titles on the console (with any game card it knows): %d; the menu runs over %016llx\n", lfs_n, (unsigned long long)host);
     const u64 donor = pick();
     if (!donor) {
+        preview->choose_again = g->mode == MODE_TITLE;
         say("no donor: %s\n", why);
         snprintf(msg, size, "%s", why);
         nsExit();
         goto end;
     }
+    preview->standin = standin_planned(donor);
+    preview->sdsaves = card_saves_for(donor);
+    say("save route: %s; stand-in %s\n", preview->sdsaves ? "account saves on microSD" :
+        is_self(donor) && !self_slot() ? "own installed save" : "save swap and restore",
+        preview->standin ? "on" : "off or inapplicable");
     char dname[256] = {0};
     name_of(donor, dname, sizeof dname);
+    if (donor && donor_fit(donor) == IZ_DONOR_MEMORY_SMALL)
+        say("the donor's native resources are below the game's request (stack %u KiB, system reserve %u KiB)\n",
+            (unsigned)(game_stack >> 10), (unsigned)(game_srs >> 10));
     if (g->language)
         say("game language: requested %.8s\n", (const char *)&g->language);
     if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
-    // a 32-bit game in place of a title whose kind can't be read (chosen by hand): asked twice before (nx2-layered's), since in
-    // place of a 64-bit title the console closes the game with an error as it starts
+    // A donor whose process type could not be read needs explicit confirmation.
     if (g->kind == 4 && !is_self(donor) && !is_32bit(donor) && !g->bits_ok) {
         say("the donor's kind can't be read: it may be 64-bit\n");
         snprintf(msg, size, "Careful: whether %s is a 32-bit game can't be read on this console. This game is 32-bit, and runs only in "
@@ -1031,50 +1745,82 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
         result = 4;
         goto end;
     }
-    u64 sz = 0, jn = 0;
-    const int warn = is_self(donor) ? 0 : save_warning(donor, &sz, &jn);
-    if (!is_self(donor))
-        say("save allocation (KiB): donor %llu data/%llu journal; game %llu data/%llu journal%s\n",
-            (unsigned long long)(sz >> 10), (unsigned long long)(jn >> 10),
-            (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10),
-            g->warned ? " (continued after warning)" : "");
-    if (warn && !g->warned) {
-        char has_[96] = "";
-        if (sz || jn) snprintf(has_, sizeof has_, " (%llu KB, journal %llu KB)", (unsigned long long)(sz >> 10), (unsigned long long)(jn >> 10));
-        if (warn == 1) {
-            say("the donor's save is smaller than the game's: %llu/%llu KB, journal %llu/%llu KB\n", (unsigned long long)(sz >> 10),
-                (unsigned long long)(need_save >> 10), (unsigned long long)(jn >> 10), (unsigned long long)(need_journal >> 10));
-            snprintf(msg, size, "%s's save%s is smaller than this game's asks for (%llu KB, journal %llu KB%s). The game saves into it and "
-                     "can't make it larger: saving may fail, or the game may close when it saves.", dname, has_,
-                     (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10),
-                     save_note == 1 ? ", as taken from its saves on the card" : "");
-        } else {
-            say("the game's save size isn't known: said before it starts (enlarging offered: %llu KB, journal %llu KB)\n",
-                (unsigned long long)(small_need >> 10), (unsigned long long)(small_journal >> 10));
-            snprintf(msg, size, "How large a save this game needs isn't known (its files have no control data, and it has no saves on the "
-                     "card yet). It saves into %s's%s: if that is too small, the game closes with an error when it saves. Enlarging "
-                     "makes it %llu MB, journal %llu MB, which most games fit in.", dname, has_, (unsigned long long)(small_need >> 20),
-                     (unsigned long long)(small_journal >> 20));
+    if (!card_saves_for(donor) && !is_self(donor)) {
+        LfsPreview allocation = {.donor = donor, .standin = standin_planned(donor)};
+        check_save_allocation(&allocation);
+        say("save allocation (KiB): donor %llu data/%llu journal; target %llu data/%llu journal%s%s\n",
+            (unsigned long long)(allocation.save >> 10), (unsigned long long)(allocation.journal >> 10),
+            (unsigned long long)(allocation.need >> 10), (unsigned long long)(allocation.need_journal >> 10),
+            allocation.note == 2 ? " (fallback)" : "", allocation.save_known ? "" : " (donor allocation unreadable)");
+        if (allocation.small) {
+            snprintf(allocation.name, sizeof allocation.name, "%s", dname);
+            *preview = allocation;
+            nsExit();
+            result = 2;
+            goto end;
         }
-        nsExit();
-        snprintf(small_log, sizeof small_log, "%s/layered-log.txt", g->data);
-        result = 2;
-        goto end;
     }
     const u64 run = run_id(donor);
+    // Inspect before the .kept check and before any new launch can touch a save.
+    if (iz_return_detect(folder_of(run)) == 1) {
+        preview->return_donor = folder_of(run);
+        nsExit();
+        result = 5;
+        snprintf(msg, size, "An earlier game's files are still in the selected donor.");
+        goto end;
+    }
     const int card_out = !usable(donor);
+    const size_t native_bytes = g->native_resources && donor_fit(donor) != IZ_DONOR_MEMORY_FITS
+        ? prepare_native_resources(g, run, donor, card_out) : 0;
+    if (g->native_resources && !g->whole && !is_self(donor) && !native_bytes && game_srs) {
+        const long long current = title_srs(run);
+        if (current >= 0 && (uint64_t)current < game_srs) {
+            nsExit();
+            snprintf(msg, size, "The donor's native memory reserve is too small. Insert its card or select a donor with a larger reserve.");
+            say("%s\n", msg);
+            goto end;
+        }
+    }
     nsExit();
     say("the donor: %016llx, %s (runs as %016llx)%s%s\n", (unsigned long long)donor, dname, (unsigned long long)run,
         is_self(donor) ? " (the game itself)" : "", card_out ? "; its game card isn't in" : "");
     // the slot the game plays with, swapped into the title's saves. In its own place the console's saves are its own, used as they
     // are unless its options chose a slot for that (nx2-layered's selfsave): then swapped as any title's, its own copied aside first
-    const char *slot = is_self(donor) ? self_slot() : g->saves;
+    const char *slot = card_saves_for(donor) ? NULL : is_self(donor) ? self_slot() : g->saves;
     if (slot) back_up_saves(donor);
+    if (card_saves_for(donor)) {
+        if (!sd_prepare_slot(g, msg, size)) goto end;
+        char snapshot[512], attempt[32];
+        snprintf(attempt, sizeof attempt, "%016llx", (unsigned long long)g->attempt);
+        say("Verifying a pre-launch copy of the selected microSD save slot\n");
+        const IzSaveBackupResult saved = iz_snapshot_layered_saves(g->saves, attempt, snapshot, sizeof snapshot);
+        if (saved == IZ_SAVE_BACKUP_ERROR) {
+            snprintf(msg, size, "The microSD save slot could not be backed up and verified. Check free space and card access. The game was not started.");
+            goto end;
+        }
+        say(saved == IZ_SAVE_BACKUP_DONE ? "pre-launch save snapshot: %s\n" : "pre-launch save snapshot: the account save slot is empty\n", snapshot);
+        say("Reading the donor's original save fingerprints; system saves are opened read-only\n");
+        if (!iz_donor_save_audit_before(g->saves, donor, g->attempt, msg, size)) goto end;
+        say("donor save audit baseline: %s/.brerun-donor-%016llx-before.tsv\n", g->saves, (unsigned long long)g->attempt);
+    }
     FlowState s;
-    if (move_in(run, &s) < 0) {
-        snprintf(msg, size, "The game couldn't be put in place: its code or files couldn't be moved (a romfs.bin of 4 GB or more needs an "
-                 "exFAT card). Nothing was started.");
+    why[0] = 0;
+    if (move_in(run, donor, &s) < 0) {
+        snprintf(msg, size, "%s", why);
         goto end;
+    }
+    if (native_bytes) {
+        char stage[256];
+        snprintf(stage, sizeof stage, CONTENTS "/%016llx", (unsigned long long)s.folder);
+        if (!iz_native_resource_plan(stage, native_memory_file, native_bytes, &s.native_edit) || state_write(&s) ||
+            !iz_native_resource_apply(stage, native_memory_file, native_bytes, &s.native_edit)) {
+            flow_put_back();
+            snprintf(msg, size, "Could not stage the native memory settings. Check the LayeredFS log before retrying.");
+            goto end;
+        }
+        say("native memory settings offered for %016llx: stack %u KiB, system reserve %u KiB\n",
+            (unsigned long long)run, (unsigned)(donor_word(native_memory_file + 0x1c) >> 10),
+            (unsigned)(donor_word(native_memory_file + 0x14) >> 10));
     }
     if (g->language) {
         char exefs[320];
@@ -1105,13 +1851,30 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
             say("game language skipped: a previous override is still present in the prepared files\n");
         }
     }
-    if (slot) {
+    if (standin_planned(donor)) {
+        char stage[256];
+        snprintf(stage, sizeof stage, CONTENTS "/%016llx", (unsigned long long)s.folder);
+        if (!sd_inject(stage, donor, s.sdsaves ? g->saves : NULL, msg, size)) {
+            flow_put_back();
+            const size_t used = strlen(msg);
+            snprintf(msg + used, size - used, "\nTo retry without the module, set Service stand-in to Off. This disables direct SD saves.");
+            goto end;
+        }
+    }
+    if (s.sdsaves) {
+        // Recovery restores executable files and audits donor saves; it never swaps them.
+        if (state_write(&s)) {
+            flow_put_back();
+            snprintf(msg, size, "Could not commit the direct-save launch journal. The game was not started.");
+            goto end;
+        }
+    } else if (slot) {
         say("Backing up donor saves and preparing the game's save slot\n");
         s.donor = folder_of(donor);
         snprintf(s.slot, sizeof s.slot, "%s", slot);
         if (swap_in(donor, slot, &s) < 0) {
             flow_put_back();
-            snprintf(msg, size, "The donor's saves could not be safely prepared. See layered-log.txt.");
+            snprintf(msg, size, "%s", why);
             goto end;
         }
         s.saves = 1;
@@ -1122,6 +1885,10 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
         }
     } else {
         say("saves: the console's own (the game runs in place of itself; no slot chosen for that): nothing swapped\n");
+    }
+    if (s.sdsaves && !sd_layered_ready(msg, size)) {
+        flow_put_back();
+        goto end;
     }
     if (card_out) {
         snprintf(msg, size, "%s is set up in place of %s, which isn't here now. In this order:\n1. Close this title: HOME, then X. Don't take "
@@ -1146,9 +1913,16 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
         result = 1;
         goto end;
     }
-    say("done: the menu ends, the system starts the donor\n");
+    say("Horizon accepted the launch request. Game startup and crashes are reported by Horizon.\n");
     result = 0;
 end:
-    if (log_file) fclose(log_file), log_file = NULL;
+    if (msg[0]) say("Result %d: %s\n", result, msg);
+    if (log_file) {
+        fclose(log_file);
+        log_file = NULL;
+        const size_t used = strlen(msg);
+        if (result < 0 && used + sizeof "\nLog: " + (size_t)path_size <= size)
+            snprintf(msg + used, size - used, "\nLog: %s", path);
+    }
     return result;
 }

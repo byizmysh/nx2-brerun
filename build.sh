@@ -5,7 +5,7 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.8.18
+version=0.9
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
 platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
@@ -34,6 +34,9 @@ mkdir -p "$output"
 output=$(cd "$output" && pwd)
 build=$(mktemp -d "$output/.build.XXXXXXXX")
 trap 'rm -r -- "$build"' EXIT
+
+standin="$project/standin/standin.nso"
+"$python" "$project/standin/verify_blob.py" "$standin"
 
 "$python" "$project/adapt_runtime.py" "$upstream" "$build/runtime"
 atlas="$build/$name-atlas.bin"
@@ -114,22 +117,38 @@ PY
 if "$release"; then
     release_name="$name-v$version"
     zip="$build/$release_name.zip"
-    "$python" - "$zip" "$nro" "$project/LICENSE" "$name" "${IZ_SWITCH1_SOURCE:-}" <<'PY'
+    "$python" - "$zip" "$nro" "$project" "$name" "${IZ_SWITCH1_SOURCE:-}" "$standin" <<'PY'
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 import sys
 
-output, program, license_file, name, switch1_source = sys.argv[1:]
+output, program, project_root, name, switch1_source, standin = sys.argv[1:]
+project = Path(project_root)
 folder = f"iz2s/modules/{name}"
 with ZipFile(output, "w", compression=ZIP_DEFLATED) as bundle:
+    bundle.write(program, f"{folder}/launcher.nro")
     bundle.write(program, f"{folder}/{name}.nro")
-    bundle.write(license_file, f"{folder}/LICENSE")
+    bundle.write(program, f"switch/{name}/{name}.nro")
+    for install_dir in (folder, f"switch/{name}"):
+        bundle.write(standin, f"{install_dir}/standin.nso")
+        bundle.write(project / "standin/LICENSE", f"{install_dir}/LICENSE-standin")
+        bundle.write(project / "standin/SAVES.md", f"{install_dir}/SAVES.md")
+        bundle.write(project / "standin/README.md", f"{install_dir}/README-standin.md")
+        bundle.write(project / "standin/upstream.json", f"{install_dir}/standin-upstream.json")
+        bundle.write(project / "CONSOLE_TEST.txt", f"{install_dir}/TEST-SD-SAVES.txt")
+    for notice in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        bundle.write(project / notice, f"{folder}/{notice}")
+    groups = ("common", "switch1") if switch1_source else ("common",)
+    for group in groups:
+        for notice in sorted((project / "licenses" / group).iterdir()):
+            bundle.write(notice, f"{folder}/{notice.relative_to(project).as_posix()}")
     if switch1_source:
         source = Path(switch1_source)
         bundle.write(source / "LICENSE", f"{folder}/LICENSE-NX-BreRun")
         bundle.write(source / "vendor/seedswap-dump/LICENSE", f"{folder}/LICENSE-SeedSwap")
 PY
     install -m 0644 "$nro" "$output/$release_name.nro"
+    install -m 0644 "$standin" "$output/standin.nso"
     install -m 0644 "$zip" "$output"
     exit 0
 fi
@@ -138,7 +157,7 @@ node "$project/package.cjs" "$platform" "$nro" "$iza" "$build/verify" "$version"
 
 cc -O2 -Wall -Wextra -DIZ_PREVIEW "${app_flags[@]}" -I"$build" -isystem "$stb" "$project/src/browser.c" \
     "$project/src/cover.c" "$project/src/settings.c" "$project/src/launch_error.c" \
-    "$project/src/switch_archive.c" "$project/src/nup_parts.c" "$project/src/nup.c" \
+    "$project/src/switch_archive.c" "$project/src/nup_parts.c" "$project/src/nup.c" "$project/src/nup_lz4b.c" \
     "$project/src/font_atlas.s" -Wa,-I"$build" -lm -o "$build/preview"
 preview_args=()
 if [[ -n ${IZ2S_PREVIEW_COVERS:-} ]]; then
@@ -154,4 +173,5 @@ with Image.open(sys.argv[1]) as preview:
 PY
 
 install -m 0644 "$nro" "$iza" "$build/preview.png" "$output"
+install -m 0644 "$standin" "$output/standin.nso"
 install -m 0644 "$brand" "$output/icon.jpg"

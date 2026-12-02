@@ -1,5 +1,6 @@
 #include "library_cache.h"
 #include "switch_archive.h"
+#include "settings.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -84,12 +85,10 @@ size_t iz_library_filter_switch1(IzLibraryEntry *entries, size_t count) {
 bool iz_library_cache_open(const char *self, char path[512]) {
     path[0] = 0;
     if (!self || strncmp(self, "sdmc:/", 6)) return false;
-    const char *slash = strrchr(self, '/');
-    if (!slash || slash - self >= 512 || !slash[1]) return false;
-    const int length = snprintf(path, 512, "%.*s/.library-cache", (int)(slash - self), self);
+    if (!iz_app_data_prepare(self) || !iz_app_data_path(self, ".library-cache", path, 512)) return false;
     struct stat st;
-    if (length > 0 && length < 512 && (!mkdir(path, 0777) ||
-        (errno == EEXIST && !stat(path, &st) && S_ISDIR(st.st_mode)))) return true;
+    if (!mkdir(path, 0777) ||
+        (errno == EEXIST && !stat(path, &st) && S_ISDIR(st.st_mode))) return true;
     path[0] = 0;
     return false;
 }
@@ -121,12 +120,14 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
     bool ok = false;
     if (fread(&head, sizeof(head), 1, file) != 1) goto done;
     const bool legacy = !memcmp(head.magic, "BRERIDX1", 8);
-    if (!legacy && memcmp(head.magic, "BRERIDX2", 8)) goto done;
+    const bool old_archive_routes = legacy || !memcmp(head.magic, "BRERIDX2", 8);
+    if (!old_archive_routes && memcmp(head.magic, "BRERIDX3", 8)) goto done;
     const size_t record_size = legacy ? offsetof(Record, display_version) : sizeof(Record);
     if (head.count > SIZE_MAX / sizeof(*list) || head.count > (LONG_MAX - sizeof(head)) / record_size ||
         !head.generation || fseek(file, 0, SEEK_END) ||
         ftell(file) != (long)(sizeof(head) + head.count * record_size) || fseek(file, sizeof(head), SEEK_SET)) goto done;
     if (head.count && !(list = calloc((size_t)head.count, sizeof(*list)))) goto done;
+    size_t kept = 0;
     for (size_t i = 0; i < head.count; ++i) {
         Record record = {0};
         if (fread(&record, record_size, 1, file) != 1 ||
@@ -137,7 +138,14 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
             ((record.flags & ARCHIVE) && (record.flags & LOOSE)) ||
             ((record.flags & SWITCH1) && (record.flags & (NUP | LOOSE | ARCHIVE | LAYERED_ONLY))) ||
             !(record.flags & (NUP | LOOSE | ARCHIVE | SWITCH1)) || (!record.bytes && !(record.flags & LAYERED_ONLY))) goto done;
-        list[i] = (IzLibraryEntry){.bytes = record.bytes, .title_id = record.title_id, .cover_offset = record.cover_offset,
+        // Old scans guessed native routing for unreadable XCI/NSP outside
+        // Games/Switch1. Their program ID was not cached: let the automatic
+        // startup scan reclassify these rows, preserving positive Switch 2 IDs.
+        const IzArchiveKind kind = iz_archive_kind(record.name, NULL);
+        if (old_archive_routes && (record.flags & ARCHIVE) &&
+            (kind == IZ_ARCHIVE_XCI || kind == IZ_ARCHIVE_NSP) &&
+            (record.title_id >> 56) != 4 && (iz_library_archive_tag(record.name) >> 56) != 4) continue;
+        list[kept] = (IzLibraryEntry){.bytes = record.bytes, .title_id = record.title_id, .cover_offset = record.cover_offset,
             /* Show legacy cards immediately and refresh their metadata during the next scan. */
             .source_key = legacy && (record.flags & NUP) ? 0 : record.source_key,
             .art_key = record.art_key, .cover_size = record.cover_size,
@@ -147,12 +155,13 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
             .archive = record.flags & ARCHIVE, .layered_only = record.flags & LAYERED_ONLY,
             .switch1 = record.flags & SWITCH1, .layered_prepared = record.flags & LAYERED_PREPARED,
             .switch2_edition = record.flags & SWITCH2_EDITION};
-        strcpy(list[i].name, record.name);
-        strcpy(list[i].title, record.title);
-        strcpy(list[i].display_version, record.display_version);
+        strcpy(list[kept].name, record.name);
+        strcpy(list[kept].title, record.title);
+        strcpy(list[kept].display_version, record.display_version);
+        ++kept;
     }
     *entries = list;
-    *count = (size_t)head.count;
+    *count = kept;
     *generation = head.generation;
     ok = true;
 done:
@@ -194,7 +203,7 @@ static bool publish(FILE *file, bool ready, const char *temporary, const char *t
 bool iz_library_cache_write(const char *dir, const IzLibraryEntry *entries, size_t count, uint64_t *generation) {
     if (!*dir || *generation == UINT64_MAX) return false;
     char path[544], temporary[544];
-    const IndexHeader head = {{'B','R','E','R','I','D','X','2'}, *generation + 1, count};
+    const IndexHeader head = {{'B','R','E','R','I','D','X','3'}, *generation + 1, count};
     snprintf(path, sizeof(path), "%s/index.%u", dir, (unsigned)(head.generation % 2));
     snprintf(temporary, sizeof(temporary), "%s/index.tmp", dir);
     FILE *file = fopen(temporary, "wb");

@@ -209,7 +209,7 @@
 +    const PkgMeta *candidate = pkg_meta(pkg, META_APPLICATION, 0);
 +    if (!candidate || pkg_meta(pkg, META_APPLICATION, 1) ||
 +        (candidate->title_id >> 56 != 1 && (!job->preview || candidate->title_id >> 56 != 4))) {
-+        error(job, "The dump must contain one 64-bit Switch application.");
++        error(job, "The dump must contain one Switch application.");
 +        goto done;
 +    }
 +    application = candidate;
@@ -270,12 +270,23 @@
      if (!stat(destination, &status) || errno != ENOENT) {
          error(job, "The matching import folder already exists but its metadata could not be verified.");
          goto done;
-@@ -403,6 +517,14 @@
+@@ -394,7 +508,7 @@
+     clear_keys(keys);
+     keys = NULL;
+     PkgProgram program;
+-    if (pkg_programs(pkg, patch_pkg, &program, 1) != 1 || program.index != 0 ||
++    if (pkg_programs(pkg, patch_pkg, &program, 1) != 1 || program.index != 0 || program.program_id != application->title_id ||
+         (patch_pkg && program.patch_entry < 0)) {
+         error(job, "Could not find the main program of this dump or its update.");
+         goto done;
+@@ -403,6 +517,16 @@
      if (!nca_open(pkg, program.base_entry, &base, job->error, sizeof job->error) ||
          (patch_pkg && !nca_open(patch_pkg, program.patch_entry, &patch, job->error, sizeof job->error))) goto done;
      if (!stage_exefs(patch_pkg ? &patch : &base, program.program_id, &exefs, job->error, sizeof job->error)) goto done;
-+    if (exefs.game_npdm_size < 0x80 || !(exefs.game_npdm[0x0c] & 1)) {
-+        error(job, "This Switch game uses a 32-bit executable. Use the LayeredFS archive path for 32-bit games.");
++    /* stage_exefs validated the NPDM and matched its program ID. */
++    job->program_flags = exefs.game_npdm[0x0c];
++    if (!job->native_layered && !(job->program_flags & 1)) {
++        error(job, "This 32-bit Switch game needs native LayeredFS and a matching 32-bit donor.");
 +        goto done;
 +    }
 +    if (job->measure) {
@@ -285,7 +296,7 @@
      if (!create_staging_directory(job, temporary)) goto done;
      staged = true;
      if (!write_exefs(job, temporary, &exefs)) goto done;
-@@ -412,13 +534,15 @@
+@@ -412,13 +536,15 @@
      const RomfsSink sink = {&parts, parts_begin, parts_write, finish_writes, parts_read, progress};
      if (!stage_romfs(&base, patch_pkg ? &patch : NULL, &sink, job->error, sizeof job->error)) goto done;
      if (!parts_close(&parts, true)) goto done;
@@ -303,7 +314,7 @@
          error(job, "Could not write the import metadata to SD.");
          goto done;
      }
-@@ -429,6 +553,11 @@
+@@ -429,6 +555,11 @@
      }
      ok = true;
  done:
@@ -315,7 +326,7 @@
      parts_close(&parts, false);
      if (staged && !ok) {
          char directory[IZ_IMPORT_PATH_CAP];
-@@ -438,10 +567,10 @@
+@@ -438,10 +569,10 @@
      stage_exefs_free(&exefs);
      nca_close(&patch);
      nca_close(&base);
@@ -432,11 +443,12 @@
  
  enum { IZ_IMPORT_PATH_CAP = 512, IZ_IMPORT_ID_SIZE = 48 };
  
-@@ -14,9 +16,14 @@
+@@ -14,9 +16,15 @@
      atomic_uint progress;
      bool succeeded;
      char error[240];
-+    bool measure;
++    bool measure, native_layered;
++    unsigned char program_flags;
 +    uint64_t required_bytes;
 +    IzSwitchArchivePreview *preview;
 +    bool preview_cover;
@@ -448,3 +460,14 @@
  bool iz_nsz_import_folder(const char *source, const unsigned char *base, const unsigned char *update,
                            char *folder, size_t capacity, bool *ready, bool *native);
  bool iz_nsz_cache_ready(const char *source, char *folder, size_t capacity, bool *native);
+--- a/vendor/seedswap-dump/dump_sections.c
++++ b/vendor/seedswap-dump/dump_sections.c
+@@ -93,7 +93,7 @@
+     const uint8_t *n = out->game_npdm;
+     size_t nn = out->game_npdm_size;
+     uint32_t aci = nn >= 0x80 ? rd32(n + 0x70) : 0, aci_size = nn >= 0x80 ? rd32(n + 0x74) : 0;
+-    if (nn < 0x80 || !(n[0x0c] & 1) || memcmp(n, "META", 4) || (uint64_t)aci + aci_size > nn || aci_size < 0x40 || memcmp(n + aci, "ACI0", 4) ||
++    if (nn < 0x80 || memcmp(n, "META", 4) || (uint64_t)aci + aci_size > nn || aci_size < 0x40 || memcmp(n + aci, "ACI0", 4) ||
+         rd64(n + aci + 0x10) != program_id) {
+         stage_exefs_free(out);
+         return fail(err, errn, "The game's main.npdm does not name this program; the dump is damaged.");

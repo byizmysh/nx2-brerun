@@ -90,6 +90,12 @@ replace("main.c", "    // the game's heap: half of what's free, 1 GB at most, in
         '        nx2_log("[nx2] The homebrew host has only %u MiB. A Switch 1 host can leave too little memory for a Switch 2 game.\\n",\n'
         '                total >> 20);\n\n'
         "    // the game's heap: half of what's free, 1 GB at most, in 2 MB steps as the kernel gives it")
+replace("main.c", "            nx2_heap_live(heap_at, heap_host, most);",
+        """            nx2_heap_live(heap_at, heap_host, most);
+            if (iz_direct_reported_mib)
+                nx2_log("[memory] Direct launch: reporting %u MiB of available heap at startup; actual heap ceiling %u MiB\\n",
+                        (u64)iz_direct_reported_mib, most >> 20);""")
+replace("main.c", '            nx2_log("[nx2] the game is told of %u MB', '            if (!iz_direct_reported_mib) nx2_log("[nx2] the game is told of %u MB')
 replace("log.c", '    mkdir("sdmc:/" NX2_TOOL, 0777);\n    mkdir("sdmc:" NX2_HOME, 0777);\n', "")
 replace("gl2.c", "static const char mine[] = NX2_NAME;", "const char *mine = NX2_NAME;")
 replace("menu2.c", '"Juego: " NX2_NAME "   (en pausa)"', "NX2_NAME")
@@ -468,8 +474,15 @@ replace("gl2.c", "void *nx2_override(const char *name) {",
     void *override = nx2_vam_override(name);
     if (!override) override = nx2_peek_override(name);
     if (override) return override;""")
+replace("svc.c", "static u64 heap_max, heap_now;",
+        """static u64 heap_max, heap_now;
+/* Based on Kupie's nx2-flow change for memory queries after initial heap sizing. */
+static u32 heap_size_called;""")
 replace("svc.c", "void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }",
-        """void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }
+        """void nx2_heap_live(u64 base, u64 host, u64 most) {
+    live_base = base, live_host = host, heap_max = most;
+    __atomic_store_n(&heap_size_called, 0, __ATOMIC_RELEASE);
+}
 
 void nx2_heap_pool(u64 mib) {
     if (!mib) mib = 1024;
@@ -494,8 +507,28 @@ replace("svc.c",
                 bytes = (bytes + 0xfffff) & ~0xfffffull;
                 if (bytes < program) program = bytes;
             }
-            r[0] = 0, r[1] = program + (total ? heap_max : nx2_vam ? heap_now : 0);
+            const u64 visible_heap = iz_visible_game_heap(live_base ? iz_direct_reported_mib : 0, heap_max);
+            const u64 charged_heap = nx2_vam ? heap_now : 0;
+            u64 reported = program + (total || charged_heap > visible_heap ? visible_heap : charged_heap);
+            /* Keep the original startup answer, and leave the VAM and loose-game paths alone. */
+            if (!total && live_base && !nx2_vam && (iz_rom_size(0) || iz_direct_reported_mib) &&
+                __atomic_load_n(&heap_size_called, __ATOMIC_ACQUIRE)) {
+                u64 kernel_total = 0, kernel_used = 0;
+                if (R_SUCCEEDED(svcGetInfo(&kernel_total, type == 7 ? 6 : 21, (Handle)r[2], 0)) &&
+                    R_SUCCEEDED(svcGetInfo(&kernel_used, type, (Handle)r[2], 0))) {
+                    const u64 available = kernel_total > kernel_used ? kernel_total - kernel_used : 0;
+                    reported = program + visible_heap - (available < visible_heap ? available : visible_heap);
+                }
+            }
+            r[0] = 0, r[1] = reported;
             return 1;""")
+replace("svc.c", """            if (!rc) heap_now = size;
+            r[0] = rc;
+            r[1] = live_base + live_host;""",
+        """            if (!rc) heap_now = size;
+            __atomic_store_n(&heap_size_called, 1, __ATOMIC_RELEASE);
+            r[0] = rc;
+            r[1] = live_base + live_host;""")
 
 # Allocate the large control-data buffer only when that diagnostic runs.
 replace("control.c", "#include <stdio.h>", "#include <stdio.h>\n#include <stdlib.h>")
@@ -538,3 +571,33 @@ replace("gl2.c", """        return nx2_audio_override(name);
     } table[]""")
 replace("gl2.c", "    return nvn ? nvn : nx2_audio_override(name);",
         "    return nvn ? nvn : nx2_audio_override(name);\n#else\n    return NULL;\n#endif")
+
+# Feed the Direct loader's optional memory learner with events already observed by this process.
+# The guest's queries, graphics calls, allocation results and thread sampling remain unchanged.
+replace("main.c", 'if (fscanf(t, "%llu", &mb) == 1 && mb >= 512) most = mb << 20;',
+        '''if (fscanf(t, "%llu", &mb) == 1 && mb >= 512) {
+                        most = mb << 20;
+                        if (iz_learn_stop()) iz_direct_reported_mib = 0;
+                    }''')
+replace("svc.c", "            const u64 visible_heap = iz_visible_game_heap(live_base ? iz_direct_reported_mib : 0, heap_max);",
+        """            const u64 visible_heap = iz_visible_game_heap(live_base ? iz_direct_reported_mib : 0, heap_max);
+            if (total && live_base) iz_learn_report_seen(visible_heap);""")
+replace("svc.c", "        const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void *)r[0], r[1]) : svcUnmapPhysicalMemory((void *)r[0], r[1]);",
+        """        const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void *)r[0], r[1]) : svcUnmapPhysicalMemory((void *)r[0], r[1]);
+        if (n == 0x2C && rc == KERNELRESULT(OutOfMemory)) iz_learn_physical_refusal();""")
+replace("svc.c", "            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);",
+        """            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);
+            if (rc == KERNELRESULT(OutOfMemory)) iz_learn_physical_refusal();""")
+replace("nvnwatch.c", "    return (void *)entries[k];\n}", """    if (watched[k].shows && !nogpu && !iz_game_nvn_native) iz_learn_present_observable();
+    return (void *)entries[k];
+}""")
+replace("nvnwatch.c", "    mark(k, n, 1, a, b, r);",
+        """    if (watched[k].shows && !nogpu) iz_learn_presented();
+    mark(k, n, 1, a, b, r);""")
+replace("loader.c", "        ThreadContext c;\n        if (R_FAILED(svcSetThreadActivity(watched, ThreadActivity_Paused))) continue;",
+        """        iz_learn_poll();
+        ThreadContext c;
+        if (R_FAILED(svcSetThreadActivity(watched, ThreadActivity_Paused))) continue;""")
+replace("loader.c", "        nx2_where(c.pc.x, &m1, &o1), nx2_where(c.lr, &m2, &o2);",
+        """        nx2_where(c.pc.x, &m1, &o1), nx2_where(c.lr, &m2, &o2);
+        if (RUNNING_ONLY) iz_learn_sample(n, !strcmp(m1, "main"), o1);""")

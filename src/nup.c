@@ -1,4 +1,5 @@
 #include "nup.h"
+#include "nup_lz4b.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -298,8 +299,9 @@ bool nup_file(const Nup *nup, uint32_t index, NupFile *out) {
     const unsigned char *p = nup->table + nup->files_at + 80 * index;
     *out = (NupFile){.name_size = iz_le32(p + 4), .size = iz_le64(p + 8),
         .offset = iz_le64(p + 16), .stored = iz_le64(p + 24), .hash = p + 32, .codec = p[64]};
-    const bool valid_payload = out->codec == 0 ? out->stored == out->size :
-        (out->codec == 1 && out->stored && out->size);
+    const bool valid_payload = out->codec == NUP_RAW ? out->stored == out->size :
+        out->size && ((out->codec == NUP_ZSTD && out->stored) ||
+                      (out->codec == NUP_LZ4B && out->stored >= NUP_LZ4B_MIN_EXTENT));
     /* A raw empty file can have no data offset. */
     const bool valid_offset = out->offset >= nup->data_at || (!out->offset && !out->size && !out->stored);
     return valid_payload && valid_offset && out->name_size &&
@@ -372,13 +374,34 @@ static bool nup_read_zstd(const NupSource *source, const NupFile *file, void *ou
     return ok && status == 0 && out.pos == out.size;
 }
 
+static bool nup_read_lz4b(const NupSource *source, const NupFile *file, unsigned char *output) {
+    NupLz4b extent;
+    if (!nup_lz4b_open(&extent, source->read, source->user, file->offset, file->stored, file->size)) return false;
+    void *scratch = malloc((size_t)1 << extent.shift);
+    if (!scratch) return false;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < extent.blocks; ++i) {
+        size_t written;
+        ok = nup_lz4b_block(&extent, i, output + ((size_t)i << extent.shift), scratch, &written);
+    }
+    free(scratch);
+    return ok;
+}
+
 bool nup_read_file(const Nup *nup, const NupFile *file, void *output, size_t bytes) {
     if (file->size != bytes || file->stored > SIZE_MAX ||
         !iz_span(file->offset, file->stored, nup->source.size)) return false;
-    if (!file->codec) {
-        if (!nup->source.read(nup->source.user, file->offset, output, bytes)) return false;
-    } else {
-        if (!nup_read_zstd(&nup->source, file, output, bytes)) return false;
+    switch (file->codec) {
+        case NUP_RAW:
+            if (file->stored != file->size || !nup->source.read(nup->source.user, file->offset, output, bytes)) return false;
+            break;
+        case NUP_ZSTD:
+            if (!nup_read_zstd(&nup->source, file, output, bytes)) return false;
+            break;
+        case NUP_LZ4B:
+            if (!nup_read_lz4b(&nup->source, file, output)) return false;
+            break;
+        default: return false;
     }
     return !file->hash || !nup->source.hash || nup->source.hash(output, bytes, file->hash);
 }

@@ -14,6 +14,7 @@ enum { IZ_LAYERED_AUTO, IZ_LAYERED_DIRECT, IZ_LAYERED_ENABLED };
 typedef struct {
     uint64_t title, save, journal, bytes;
     int kind, aspace;
+    unsigned romfs_parts;  // 0 for a whole file or a loose tree
     char name[128], version[32];
 } IzLayeredMetadata;
 
@@ -33,15 +34,19 @@ typedef struct {
     char stage[128], error[384];
 } IzLayeredProgress;
 
+typedef enum { IZ_STANDIN_AUTO, IZ_STANDIN_ON, IZ_STANDIN_OFF } IzStandinPreference;
+
 typedef struct {
     uint64_t donor;
     unsigned mode, method, slot, self_slot;
-    bool whole, ask, self, ngc;
+    bool whole, ask, self, ngc, sdsaves;
+    IzStandinPreference standin;
 } IzLayeredSettings;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+bool iz_layered_split_image(const char *path, uint64_t *size);
 bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
 bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLayeredMetadata *metadata);
 bool iz_layered_previous_switch(const char *keep, uint64_t keep_title, IzSwitchCopy *);
@@ -56,7 +61,7 @@ bool iz_layered_free_space(uint64_t *bytes);
 bool iz_layered_unpack(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                        char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
-                             const char *name, const char *replace, char *error, size_t error_size);
+                             const char *name, const char *replace, uint64_t reclaim, char *error, size_t error_size);
 void iz_layered_poll(IzLayeredProgress *progress);
 void iz_layered_cancel(void);
 void iz_layered_clear(void);

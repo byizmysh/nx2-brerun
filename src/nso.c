@@ -1,4 +1,5 @@
 #include "nso.h"
+#include "nup_lz4b.h"
 #include "settings.h"
 #include "zbic.h"
 
@@ -13,42 +14,6 @@ enum {
 typedef struct {
     uint32_t source, offset, bytes, stored;
 } Segment;
-
-static bool lz4_length(const unsigned char **it, const unsigned char *end, size_t *length) {
-    if (*length != 15) return true;
-    unsigned char extra;
-    do {
-        if (*it == end) return false;
-        extra = *(*it)++;
-        *length += extra;
-    } while (extra == 255);
-    return true;
-}
-
-bool iz_nso_lz4_decode(const void *encoded, size_t encoded_size, void *decoded, size_t size) {
-    const unsigned char *it = encoded, *end = it + encoded_size;
-    unsigned char *out = decoded;
-    size_t at = 0;
-    while (it < end) {
-        const unsigned char token = *it++;
-        size_t literal = token >> 4;
-        if (!lz4_length(&it, end, &literal) || literal > (size_t)(end - it) || literal > size - at)
-            return false;
-        memcpy(out + at, it, literal);
-        at += literal;
-        it += literal;
-        if (it == end) return at == size;
-        if (end - it < 2) return false;
-        const size_t distance = (unsigned)it[0] | (unsigned)it[1] << 8;
-        it += 2;
-        size_t match = token & 15;
-        if (!distance || distance > at || !lz4_length(&it, end, &match) || match + 4 > size - at)
-            return false;
-        match += 4;
-        for (size_t i = 0; i < match; ++i, ++at) out[at] = out[at - distance];
-    }
-    return at == size;
-}
 
 void iz_nso_close(Nx2Image *image) {
     if (image->image) free((unsigned char *)image->image - IZ_NSO_PAGE);
@@ -178,7 +143,7 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
                 reason = "A ZBIC segment of an ExeFS module could not be decoded.";
                 goto fail;
             }
-        } else if (!iz_nso_lz4_decode(source + s.source, s.stored, bytes + s.offset, s.bytes)) goto fail;
+        } else if (!iz_lz4_decode(source + s.source, s.stored, bytes + s.offset, s.bytes)) goto fail;
         if ((flags & (8u << k)) && nup->source.hash &&
             !nup->source.hash(bytes + s.offset, s.bytes, source + 160 + k * 32)) goto fail;
     }

@@ -1,11 +1,14 @@
 #include "virtual_romfs.h"
+#include "romfs_header.h"
+#include "nup_lz4b.h"
 
 #include <stdlib.h>
 #include <string.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
-enum { DATA_START = 512, MAX_DEPTH = 64, IO_BLOCK = 256 * 1024, MAX_WINDOW = 16 * 1024 * 1024 };
+enum { DATA_START = 512, MAX_DEPTH = 64, IO_BLOCK = 256 * 1024, MAX_WINDOW = 16 * 1024 * 1024,
+       LZ4B_CACHE_BLOCKS = 16 };
 
 typedef struct {
     const char *name;
@@ -25,6 +28,20 @@ typedef struct {
     NupFile file;
 } Span;
 
+typedef struct {
+    const Span *span;
+    uint32_t index;
+    size_t size;
+    unsigned char data[NUP_LZ4B_MAX_BLOCK];
+} Lz4bBlock;
+
+typedef struct {
+    const Span *span;
+    NupLz4b extent;
+    unsigned next;
+    Lz4bBlock slots[LZ4B_CACHE_BLOCKS];
+} Lz4bCache;
+
 struct VirtualRomReader {
     unsigned char *input, *block, *raw;
     void *workspace;
@@ -34,6 +51,7 @@ struct VirtualRomReader {
     uint64_t compressed_at, decoded, cached_at;
     const VirtualRomFs *image;
     const Span *current;
+    Lz4bCache *lz4b;
 };
 
 struct VirtualRomFs {
@@ -190,6 +208,7 @@ static void virtual_rom_reader_close(VirtualRomReader *reader) {
     free(reader->block);
     free(reader->raw);
     free(reader->workspace);
+    free(reader->lz4b);
     free(reader);
 }
 
@@ -243,9 +262,9 @@ static VirtualRomFs *virtual_romfs_open(const Nup *nup, const NupPackage *const 
 
     reason = "Not enough memory for the RomFS read buffers.";
     for (size_t k = 0; k < rom->count; ++k) {
-        if (!rom->spans[k].file.codec) continue;
-        if (!reader_prepare_zstd(reader)) goto fail;
-        break;
+        const unsigned codec = rom->spans[k].file.codec;
+        if (codec == NUP_ZSTD && !reader_prepare_zstd(reader)) goto fail;
+        if (codec == NUP_LZ4B && !reader->lz4b && !(reader->lz4b = calloc(1, sizeof(*reader->lz4b)))) goto fail;
     }
     return rom;
 
@@ -364,11 +383,51 @@ static bool decode_block(VirtualRomFs *rom, const Span *span, uint64_t offset) {
     return true;
 }
 
+/* The console serializes RomFS reads across the base game and its add-ons. */
+static bool lz4b_payload(VirtualRomFs *rom, const Span *span, uint64_t offset, unsigned char *out, size_t bytes) {
+    VirtualRomReader *reader = rom->reader;
+    Lz4bCache *cache = reader->lz4b;
+    if (cache->span != span) {
+        const NupFile *file = &span->file;
+        const NupSource *source = &rom->nup->source;
+        if (!nup_lz4b_open(&cache->extent, source->read, source->user, file->offset, file->stored, file->size))
+            return false;
+        cache->span = span;
+    }
+    const size_t block_size = (size_t)1 << cache->extent.shift;
+    while (bytes) {
+        const uint32_t index = (uint32_t)(offset >> cache->extent.shift);
+        Lz4bBlock *block = NULL;
+        for (size_t i = 0; i < LZ4B_CACHE_BLOCKS; ++i) {
+            if (cache->slots[i].span == span && cache->slots[i].index == index) {
+                block = &cache->slots[i];
+                break;
+            }
+        }
+        if (!block) {
+            block = &cache->slots[cache->next++ % LZ4B_CACHE_BLOCKS];
+            block->span = NULL;
+            if (!nup_lz4b_block(&cache->extent, index, block->data, reader->raw, &block->size)) return false;
+            block->span = span;
+            block->index = index;
+        }
+        const size_t within = (size_t)(offset & (block_size - 1));
+        if (within >= block->size) return false;
+        const size_t take = min_size(block->size - within, bytes);
+        memcpy(out, block->data + within, take);
+        out += take;
+        offset += take;
+        bytes -= take;
+    }
+    return true;
+}
+
 static bool payload(VirtualRomFs *rom, const Span *span, uint64_t offset,
                     unsigned char *out, size_t bytes) {
     VirtualRomReader *reader = rom->reader;
     const NupFile *file = &span->file;
-    if (!file->codec) {
+    if (file->codec == NUP_LZ4B) return lz4b_payload(rom, span, offset, out, bytes);
+    if (file->codec == NUP_RAW) {
         while (bytes) {
             const size_t take = min_size(bytes, IO_BLOCK);
             if (!rom->nup->source.read(rom->nup->source.user, file->offset + offset, reader->raw, take))

@@ -10,7 +10,7 @@ enum { IZ_LOG_EXPORT_NAME_CAP = 128 };
 typedef struct {
     char *text;
     size_t lines, longest_line;
-    bool cropped;
+    bool cropped, tail_unavailable;
 } IzDiagnosticLog;
 
 bool iz_read_diagnostic_log(const char *path, IzDiagnosticLog *, const char **error);

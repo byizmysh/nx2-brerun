@@ -1,5 +1,6 @@
 #include "language.h"
 #include "../nso.h"
+#include "../nup_lz4b.h"
 #include "../settings.h"
 
 #include <switch.h>
@@ -86,7 +87,7 @@ static unsigned char *decode_segment(const NsoFile *nso, unsigned index) {
     if (!bytes) return NULL;
     bool ok = true;
     if (nso->flags & (1u << index))
-        ok = iz_nso_lz4_decode(nso->bytes + seg.file, seg.stored, bytes, seg.size);
+        ok = iz_lz4_decode(nso->bytes + seg.file, seg.stored, bytes, seg.size);
     else memcpy(bytes, nso->bytes + seg.file, seg.size);
     if (ok && (nso->flags & (8u << index))) {
         unsigned char digest[32];

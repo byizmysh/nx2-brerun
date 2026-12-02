@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Publish a completed config file on FAT, retaining a recovery copy between renames. */
+bool iz_finish_config(const char *path, const char *previous, const char *temporary, bool active, bool ok);
+
 #define IZ_SPORTS_RESORT_TITLE_ID UINT64_C(0x04008e001f098000)
 #define IZ_OCARINA_TITLE_ID UINT64_C(0x0400486024dec000)
 
@@ -14,6 +17,9 @@ enum {
     IZ_ROOM_OVERHEAD_MIB = 168,
     IZ_EXEFS_MIN_MIB = 96,
     IZ_EXEFS_MAX_MIB = IZ_ROOM_MAX_MIB - IZ_ROOM_OVERHEAD_MIB,
+    IZ_REPORTED_MIN_MIB = 2048,
+    IZ_REPORTED_MAX_MIB = 12288,
+    IZ_REPORTED_STEP_MIB = 128,
     IZ_SPLIT_MAX_MIB = 4000
 };
 
@@ -46,16 +52,28 @@ typedef enum {
 typedef struct {
     IzGameLanguage language;
     unsigned save_slot;
-    bool auto_clean;
+    bool auto_clean, progress_screens;
 } IzLibrarySettings;
 
 typedef struct {
-    unsigned room, exefs_budget;
+    bool enabled;
+    unsigned next, good_mask, blocked;
+} IzLearnedMemory;
+
+typedef struct {
+    IzLearnedMemory learned;
+    unsigned room, exefs_budget, reported_mib;
     IzGameLanguage language;
     bool native_nvn, dlc_enabled;
 } IzGameSettings;
 
 bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);
+/* Logical app data follows the SD installation marker; executable paths stay literal. */
+const char *iz_install_root(void);
+bool iz_app_data_path(const char *self, const char *leaf, char *, size_t);
+bool iz_app_data_prepare(const char *self);
+bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, const char *suffix,
+                        bool layered_compat, char *, size_t);
 bool iz_find_import_keys(const char *self, char *, size_t);
 bool iz_game_data_path(const char *self, uint64_t title, char *, size_t);
 bool iz_game_save_path(const char *self, uint64_t title, char *, size_t);
@@ -67,6 +85,11 @@ bool iz_switch1_legacy_location(uint64_t title, char *, size_t);
 bool iz_switch1_save_source(const char *self, uint64_t title, char *, size_t);
 bool iz_switch1_data_path(const char *self, uint64_t title, char *, size_t);
 unsigned iz_switch1_room(const char *self, uint64_t title);
+bool iz_direct_memory_settings(const char *self, uint64_t title, unsigned *manual, IzLearnedMemory *learned);
+bool iz_update_game_learning(const char *self, uint64_t title, const IzLearnedMemory *expected, const IzLearnedMemory *next);
+IzLearnedMemory iz_game_learned_memory(const char *self, uint64_t title);
+unsigned iz_game_reported_mib(const char *self, uint64_t title);
+unsigned iz_step_reported_mib(unsigned current, int delta);
 unsigned iz_game_exefs_budget(const char *self, uint64_t title);
 unsigned iz_room_for_exefs(unsigned room, unsigned budget);
 bool iz_game_dlc(const char *self, uint64_t title);
@@ -76,6 +99,7 @@ IzGameLanguage iz_switch1_game_language(const char *self, uint64_t title);
 IzGameSettings iz_default_game_settings(uint64_t title, bool switch1);
 IzGameSettings iz_load_game_settings(const char *self, uint64_t title, bool switch1);
 bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const IzGameSettings *);
+bool iz_layered_progress_screens(void);
 IzLibrarySettings iz_load_library_settings(void);
 bool iz_save_library_settings(const IzLibrarySettings *);
 const char *iz_game_language_label(IzGameLanguage);

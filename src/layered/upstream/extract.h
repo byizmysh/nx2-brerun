@@ -36,7 +36,9 @@ bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std:
 
 /// Stage an existing Switch NSZ import for a native LayeredFS launch.
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
-                 const char* name, const char* replace, std::string& error);
+                 const char* name, const char* replace, std::uint64_t reclaim, std::string& error);
+/// Whether the main module of a verified 64-bit Switch import has a Switch 2 code header.
+bool SwitchEditionProgram(const std::string& imported);
 struct SwitchCopy {
     std::string folder, name;
     std::uint64_t title{};
