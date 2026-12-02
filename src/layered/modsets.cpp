@@ -80,6 +80,17 @@ bool directory(const std::string &path) {
     struct stat s{};
     return !lstat(path.c_str(), &s) && S_ISDIR(s.st_mode);
 }
+// Both profile selection and launch must resolve the pack currently on the card.
+const char *resource_directory(const std::string &root, std::string &path, bool &flat) {
+    path = root;
+    if (!directory(path)) return "Missing or unreadable mod folder";
+    path += "/romfs";
+    struct stat st{};
+    flat = lstat(path.c_str(), &st) != 0;
+    if ((flat && errno != ENOENT) || (!flat && !S_ISDIR(st.st_mode))) return "Invalid RomFS folder";
+    if (flat) path = root;
+    return nullptr;
+}
 } // namespace
 
 int iz_modsets_enabled(const char *data) {
@@ -109,18 +120,13 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
     for (const auto &name : order) roots.emplace_back(std::string(data) + "/modsets/" + name);
     if (roots.empty() && fallback && *fallback) roots.emplace_back(fallback);
     for (const auto &root : roots) {
-        if (!directory(root)) {
-            std::snprintf(error, capacity, "Missing or unreadable mod folder: %s", root.c_str());
+        std::string path;
+        bool flat;
+        if (const char *why = resource_directory(root, path, flat)) {
+            std::snprintf(error, capacity, "%s: %s", why, path.c_str());
             return -1;
         }
-        const std::string romfs = root + "/romfs";
-        struct stat st{};
-        const bool flat = lstat(romfs.c_str(), &st) != 0;
-        if ((flat && errno != ENOENT) || (!flat && !S_ISDIR(st.st_mode))) {
-            std::snprintf(error, capacity, "Invalid RomFS folder: %s", romfs.c_str());
-            return -1;
-        }
-        if (!visit(context, flat ? root.c_str() : romfs.c_str(), flat)) {
+        if (!visit(context, path.c_str(), flat)) {
             if (!error[0]) std::snprintf(error, capacity, "Could not apply mod folder: %s", root.c_str());
             return -1;
         }
@@ -377,8 +383,13 @@ bool iz_modprofile_apply(int row) {
     std::vector<std::string> order;
     int slot = 0;
     if (!read_selection(profile_root() + "/" + profiles[row], names, &order, &slot, true)) return false;
-    for (const auto &name : names) if (!editor.installed.count(name)) return false;
+    for (const auto &name : names) {
+        std::string path;
+        bool flat;
+        if (resource_directory(editor.folder + "/modsets/" + name, path, flat)) return false;
+    }
     if (!write_selection(editor.folder, order, names, slot)) return false;
+    editor.installed.insert(names.begin(), names.end());
     for (const auto &name : editor.installed) if (!names.count(name)) order.push_back(name);
     editor.rows.swap(order); editor.enabled.swap(names); editor.bound_slot = slot;
     return true;

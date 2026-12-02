@@ -76,6 +76,25 @@ int main(int argc, char **argv) {
     assert(iz_modsets_binding(argv[1]) == 3 && iz_modsets_enabled(argv[1]) == 2);
     assert(iz_modsets_summary(argv[1], &summary) && std::string(summary.profile) == "Story");
     assert(iz_modprofile_apply(0) && iz_modsets_binding(argv[1]) == 0 && iz_modsets_enabled(argv[1]) == 1);
+    // The card can change while the profile list remains open. A stale
+    // installation or an invalid RomFS root must not replace Plain or its slot.
+    fs::rename(b, data/"held-pack");
+    assert(!iz_modprofile_apply(1));
+    assert(iz_modsets_summary(argv[1], &summary) && summary.slot == 0 &&
+           std::string(summary.profile) == "Plain" && std::string(summary.names) == "A");
+    // Refresh while the pack is absent; the subsequent retry should see
+    // the restored pack without closing and reopening the profile list.
+    assert(iz_modsets_edit(argv[1]) && iz_modprofiles_list());
+    fs::rename(data/"held-pack", b);
+    fs::rename(b/"romfs", b/"held-romfs");
+    file(b/"romfs", "not a directory");
+    assert(!iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 0);
+    fs::remove(b/"romfs"); fs::rename(b/"held-romfs", b/"romfs");
+    assert(iz_modprofile_apply(1) && iz_modsets_summary(argv[1], &summary));
+    assert(summary.slot == 3 && std::string(summary.profile) == "Story" && std::string(summary.names) == "B, A");
+    assert(!iz_modset_missing(0) && !iz_modset_missing(1));
+    assert(iz_modfiles_read(argv[1], 1) && status("ui/font.bin") == "Active winner: A");
+    assert(iz_modprofile_apply(0));
     file(data/"modsets.profiles/Story/modsets.enabled", "/slot=7\nMissing\n");
     assert(!iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 0 && iz_modsets_enabled(argv[1]) == 1);
     assert(iz_modprofile_save(iz_modprofile_name(1), 9, true));
