@@ -4,6 +4,11 @@ import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
+browser = (repo/'src/browser.c').read_text()
+open_screen = browser.split('static void open_diagnostic_log(', 1)[1].split('static bool check_switch_image(', 1)[0]
+assert 'b->diagnostic == DIAG_LAST_GAME ? iz_read_last_launch_log(path, &b->log, &error)' in ' '.join(open_screen.split())
+export_screen = browser.split('static bool update_diagnostics(', 1)[1].split('const int step =', 1)[0]
+assert 'b->diagnostic == DIAG_LAST_GAME ? iz_export_diagnostic_view(&b->log,' in ' '.join(export_screen.split())
 with tempfile.TemporaryDirectory() as scratch:
     tmp = Path(scratch)
     flags = ['-Isrc','-Wall','-Wextra','-ffunction-sections','-fdata-sections','-O1']

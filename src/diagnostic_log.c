@@ -93,6 +93,41 @@ fail:
     return false;
 }
 
+static void measure_log(IzDiagnosticLog *log) {
+    size_t width = 0;
+    log->lines = 1;
+    log->longest_line = 0;
+    for (const char *p = log->text; *p; ++p) {
+        if (*p == '\n') { if (p[1]) ++log->lines; width = 0; }
+        else if (++width > log->longest_line) log->longest_line = width;
+    }
+}
+
+bool iz_read_last_launch_log(const char *path, IzDiagnosticLog *log, const char **error) {
+    if (!iz_read_diagnostic_log(path, log, error)) return false;
+    if (log->cropped || log->tail_unavailable || strncmp(log->text, "Attempt ", 8)) return true;
+
+    // Older reports could end with a neighbouring process sample after an explicit refusal.
+    // The writer puts request, outcome and sample in the last three lines, after all mods.
+    char *request = NULL, *outcome = NULL, *sample = NULL;
+    for (char *line = log->text; line && *line;) {
+        request = outcome;
+        outcome = sample;
+        sample = line;
+        char *end = strchr(line, '\n');
+        line = end ? end + 1 : NULL;
+    }
+    static const char refused[] = "Horizon declined the launch request.\n";
+    static const char pid[] = "Host sample: PID ";
+    if (request && !strncmp(request, refused, sizeof refused - 1) &&
+        !strncmp(sample, pid, sizeof pid - 1) &&
+        (!strncmp(outcome, "The host ", 9) || !strncmp(outcome, "Game outcome unconfirmed.", 25))) {
+        *outcome = '\0';
+        measure_log(log);
+    }
+    return true;
+}
+
 bool iz_append_diagnostic_note(IzDiagnosticLog *log, const char *note) {
     if (!log || !log->text || !note || !*note || log->cropped || log->tail_unavailable) return false;
     const size_t have = strlen(log->text), extra = strlen(note);
@@ -103,13 +138,7 @@ bool iz_append_diagnostic_note(IzDiagnosticLog *log, const char *note) {
     if (pos && text[pos-1] != '\n') text[pos++] = '\n';
     memcpy(text + pos, note, extra + 1);
     log->text = text;
-    size_t width = 0;
-    log->lines = 1;
-    log->longest_line = 0;
-    for (const char *p = text; *p; ++p) {
-        if (*p == '\n') { if (p[1]) ++log->lines; width = 0; }
-        else if (++width > log->longest_line) log->longest_line = width;
-    }
+    measure_log(log);
     return true;
 }
 

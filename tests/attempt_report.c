@@ -89,6 +89,47 @@ int main(int argc, char **argv) {
     assert(iz_write_launch_observation(&game,&preview,0x23,&base,&now,"Final.",mods,true));
     read_report(path,report);
     assert(!iz_observe_return(report,game.title,23,&now,note,sizeof note));
+    now.event.overlay_result = 0;
+    // A neighbouring launch of this same Program ID can advance every host
+    // counter even when Horizon declined BreRun's own request.
+    assert(iz_write_launch_observation(&game,&preview,0x23,&base,&now,
+        "Horizon declined the launch request.",mods,false));
+    read_report(path,report);
+    assert(strstr(report,"Horizon declined") && !strstr(report,"published RomFS") &&
+           !strstr(report,"Host sample: PID") && !strstr(report,"Host baseline v1"));
+    assert(!iz_observe_return(report,game.title,23,&now,note,sizeof note));
+    // Recreate the bytes written by the old reporter when a neighbouring process resumed.
+    const char *release_mod = "Selected sets in priority order (last wins): 1\n  1. Horizon declined the launch request.";
+    const char *requests[] = {"Horizon declined the launch request.", "Horizon accepted the launch request."};
+    for (int accepted = 0; accepted <= 1; ++accepted) {
+        assert(iz_write_launch_observation(&game,&preview,0x23,&base,&now,requests[accepted],release_mod,true));
+        read_report(path, report);
+        assert(strstr(report,"Host sample: PID 11") && strstr(report,"The host published RomFS"));
+        view = (IzDiagnosticLog){0};
+        assert(iz_read_last_launch_log(path,&view,&why));
+        assert(strstr(view.text,"  1. Horizon declined the launch request.\n"));
+        assert(strstr(view.text, accepted ? "\nHorizon accepted the launch request.\n" :
+                                          "\nHorizon declined the launch request.\n"));
+        if (!accepted) {
+            assert(view.text[strlen(view.text)-1] == '\n');
+            size_t lines = 0, longest = 0, width = 0;
+            for (const char *c = view.text; *c; ++c) {
+                if (*c == '\n') { ++lines; if (width > longest) longest = width; width = 0; }
+                else ++width;
+            }
+            assert(lines == view.lines && longest == view.longest_line);
+        }
+        assert((strstr(view.text,"Host sample: PID 11") != NULL) == accepted);
+        assert((strstr(view.text,"The host published RomFS") != NULL) == accepted);
+        assert(iz_export_diagnostic_view(&view,"exports","Fixture","Last launch",name));
+        snprintf(exported,sizeof exported,"exports/%s",name);
+        read_report(exported,shown);
+        assert(!strcmp(shown,view.text));
+        read_report(path,shown);
+        assert(!strcmp(shown,report));
+        if (accepted) assert(!strcmp(view.text,report));
+        free(view.text);
+    }
     assert(iz_write_launch_observation(&game,&preview,0x23,&base,NULL,"Declined.",mods,false));
     read_report(path,report);
     assert(!iz_observe_return(report,game.title,23,&now,note,sizeof note));

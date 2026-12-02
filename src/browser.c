@@ -3474,7 +3474,10 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
         else found = iz_game_data_path(self, game->title_id, path, room);
         if (found) strcat(path, filename);
     }
-    if (!found || !iz_read_diagnostic_log(path, &b->log, &error)) {
+    const bool opened = found && (b->diagnostic == DIAG_LAST_GAME
+        ? iz_read_last_launch_log(path, &b->log, &error)
+        : iz_read_diagnostic_log(path, &b->log, &error));
+    if (!opened) {
         b->diagnostic_status = error;
         b->diagnostic_ok = false;
         return;

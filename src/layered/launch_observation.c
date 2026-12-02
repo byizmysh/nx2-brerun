@@ -86,7 +86,10 @@ bool iz_observe_return(const char *report, uint64_t game, uint64_t viewer_pid,
 
 bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, uint64_t program,
                                  const IzLaunchObservation *before, const IzLaunchObservation *after,
-                                 const char *request_state, const char *mod_request, bool review_later) {
+                                 const char *request_state, const char *mod_request, bool allow_host_evidence) {
+    // A neighbouring launch can produce a matching Program ID and new PID even
+    // when Horizon explicitly declined this request.
+    if (!allow_host_evidence) after = NULL;
     char path[512], tmp[512], prev[512];
     const int n = snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,g->data);
     if (n < 0 || (size_t)n + sizeof ".previous" > sizeof path) return false;
@@ -112,7 +115,7 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
             (unsigned long long)g->attempt, (unsigned long long)g->title,
             (unsigned long long)preview->donor,(unsigned long long)program,
             (unsigned long long)g->recovery_nonce,g->data,route, slot ? slot+1 : own ? "none" : "unavailable",
-            review_later && preview->donor && program && preview->sdsaves ? "confirm play and closure" : "unavailable",
+            allow_host_evidence && preview->donor && program && preview->sdsaves ? "confirm play and closure" : "unavailable",
             kit, IZ_MOD_REPORT_CAP-1,
             mod_request, request_state, iz_match_launch_observation(program,before,after));
     if (after && after->valid) {
@@ -121,7 +124,7 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
                 (unsigned long long)e->process_id,(unsigned long long)e->program_id,
                 e->stage,e->overlay_result,e->files,e->route);
     }
-    if (review_later && before && before->valid && program && g->attempt &&
+    if (allow_host_evidence && before && before->valid && program && g->attempt &&
         (!after || !after->valid || !matching_process(program,before,after) ||
          (after->event.resumed == before->event.resumed && !after->event.overlay_result))) {
         fprintf(f, "Host baseline v1 %016" PRIx64 " %016" PRIx64 " %016" PRIx64 " %016" PRIx64
