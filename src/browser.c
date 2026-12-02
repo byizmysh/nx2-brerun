@@ -2379,8 +2379,7 @@ static void move_game(Browser *b, int horizontal, int vertical) {
     if (!b->count) return;
     const size_t current_row = b->selected / GAME_COLUMNS;
     if (horizontal) {
-        const size_t column = b->selected % GAME_COLUMNS;
-        if (horizontal < 0 ? !column : column + 1 == GAME_COLUMNS || b->selected + 1 == b->count) return;
+        if (horizontal < 0 ? b->selected == 0 : b->selected + 1 == b->count) return;
         const size_t next = horizontal < 0 ? b->selected - 1 : b->selected + 1;
         b->library_column = next % GAME_COLUMNS;
         select_entry(b, next);
@@ -2408,7 +2407,7 @@ static u64 menu_buttons(bool *ready, u64 held, u64 down) {
 static const u64 grid_up = HidNpadButton_Up | HidNpadButton_StickLUp;
 static const u64 grid_down = HidNpadButton_Down | HidNpadButton_StickLDown;
 
-typedef struct { u64 direction, next; } GridRepeat;
+#include "grid_navigation.h"
 
 static bool update_grid_scroll(Browser *b, uint64_t now) {
     const double max = (double)grid_max(b);
@@ -2434,24 +2433,6 @@ static bool update_grid_scroll(Browser *b, uint64_t now) {
     return previous != b->scroll;
 }
 
-static u64 repeat_grid(const Browser *b, GridRepeat *repeat, bool ready, u64 held, u64 pressed) {
-    const bool up = held & grid_up, down = held & grid_down;
-    const u64 direction = up != down ? (up ? HidNpadButton_Up : HidNpadButton_Down) : 0;
-    if (!ready || !library_game(b) || b->dialog != DIALOG_NONE || !direction ||
-        (held & ~(grid_up | grid_down))) {
-        *repeat = (GridRepeat){0};
-        return pressed;
-    }
-    const u64 now = armTicksToNs(armGetSystemTick());
-    if (pressed || repeat->direction != direction) {
-        *repeat = (GridRepeat){.direction = direction, .next = now + 280000000};
-    } else if (now >= repeat->next) {
-        repeat->next = now + 135000000;
-        const size_t row = b->selected / GAME_COLUMNS;
-        if (up ? row > 0 : row + 1 < game_rows(b->count)) return direction;
-    }
-    return pressed;
-}
 
 typedef struct {
     IzTransfer receiver;
@@ -3629,15 +3610,17 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         padUpdate(&pad);
         const u64 held = padGetButtons(&pad);
         const u64 pressed = menu_buttons(&controls_ready, held, padGetButtonsDown(&pad));
-        u64 keys = repeat_grid(&b, &repeat, controls_ready, held, pressed);
         const uint64_t now = armTicksToNs(armGetSystemTick());
-        const u64 navigation = grid_up | grid_down | HidNpadButton_Left | HidNpadButton_Right |
-            HidNpadButton_StickLLeft | HidNpadButton_StickLRight | HidNpadButton_L | HidNpadButton_R;
+        const bool in_grid = b.dialog == DIALOG_NONE && library_game(&b);
+        u64 keys = repeat_grid(&repeat, controls_ready && in_grid, held, pressed,
+                               padGetStickPos(&pad,0), padGetStickPos(&pad,1), now);
+        const u64 navigation = HidNpadButton_AnyLeft | HidNpadButton_AnyRight | HidNpadButton_AnyUp |
+            HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R;
 #ifdef IZ_BRERUN_TEST_INSTALL
         const bool navigation_input = b.dialog == DIALOG_NONE && library_game(&b) && (keys & navigation);
         const size_t selection_before = b.selected;
 #endif
-        if (b.dialog == DIALOG_NONE && library_game(&b) && (held & navigation))
+        if (in_grid && ((held & navigation) || repeat.direction))
             resume_library_io = now + IZ_CARD_SETTLE_NS;
         const bool library_idle = !library_game(&b) || now >= resume_library_io;
         if (keys == HidNpadButton_Plus && b.dialog < DIALOG_LAYERED &&
