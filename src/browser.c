@@ -3585,6 +3585,8 @@ static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
     return true;
 }
 
+#include "library_performance.h"
+
 int iz_browser(const char *self, const IzLaunchError *error) {
     u64 console_language = 0;
     if (R_SUCCEEDED(setInitialize())) {
@@ -3636,6 +3638,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     NetworkTransfer network = {0};
     GridRepeat repeat = {0};
     uint64_t resume_library_io = 0;
+#ifdef IZ_BRERUN_TEST_INSTALL
+    IzNavigationTimes timings = {0};
+#endif
     bool dirty = true, go = true, controls_ready = false, first_frame = true;
     bool initial_scan = true;
     if ((b.layered.support.usable && lfs_in_place()) || iz_return_pending() || lfs_language_pending())
@@ -3652,6 +3657,10 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         const uint64_t now = armTicksToNs(armGetSystemTick());
         const u64 navigation = grid_up | grid_down | HidNpadButton_Left | HidNpadButton_Right |
             HidNpadButton_StickLLeft | HidNpadButton_StickLRight | HidNpadButton_L | HidNpadButton_R;
+#ifdef IZ_BRERUN_TEST_INSTALL
+        const bool navigation_input = b.dialog == DIALOG_NONE && library_game(&b) && (keys & navigation);
+        const size_t selection_before = b.selected;
+#endif
         if (b.dialog == DIALOG_NONE && library_game(&b) && (held & navigation))
             resume_library_io = now + IZ_CARD_SETTLE_NS;
         const bool library_idle = !library_game(&b) || now >= resume_library_io;
@@ -3700,7 +3709,14 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             else warm_next_cover(&b);
         }
         if (go && dirty) {
+#ifdef IZ_BRERUN_TEST_INSTALL
+            const bool measure = navigation_input && b.dialog == DIALOG_NONE && selection_before != b.selected;
+            const uint64_t draw_start = measure ? armTicksToNs(armGetSystemTick()) : 0;
+#endif
             draw(&b);
+#ifdef IZ_BRERUN_TEST_INSTALL
+            const uint64_t draw_end = measure ? armTicksToNs(armGetSystemTick()) : 0;
+#endif
             u32 stride = 0;
             unsigned char *output = framebufferBegin(&fb, &stride);
             if (output) {
@@ -3719,6 +3735,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
                                b.brand.pixels + (size_t)row * row_bytes, row_bytes);
                 }
                 framebufferEnd(&fb);
+#ifdef IZ_BRERUN_TEST_INSTALL
+                if (measure) iz_navigation_sample(&timings,now,draw_start,draw_end,armTicksToNs(armGetSystemTick()));
+#endif
             }
             dirty = false;
         } else if (go) svcSleepThread(16000000);
@@ -3730,6 +3749,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         }
     }
     card_worker_join(&b.card);
+#ifdef IZ_BRERUN_TEST_INSTALL
+    iz_navigation_report(&timings,self);
+#endif
     if (b.layered_work.active) {
         if (b.layered_work.action == LAYERED_BUILD_IMAGE) atomic_store(&b.layered_work.stop_preparing,true);
         join_layered_work(&b.layered_work);
