@@ -5,7 +5,7 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.9.0-26
+version=0.9.0-27
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
 platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
@@ -155,6 +155,17 @@ PY
     install -m 0644 "$nro" "$output/$release_name.nro"
     install -m 0644 "$standin" "$output/standin.nso"
     install -m 0644 "$zip" "$output"
+    "$python" - "$project/tools" "$output/nx2-brerun-update.pyz" <<'PY'
+from pathlib import Path
+import sys
+from zipfile import ZIP_DEFLATED, ZipFile
+
+tools, output = map(Path, sys.argv[1:])
+with ZipFile(output, "w", compression=ZIP_DEFLATED) as app:
+    for module in ("release_manifest.py", "sd_update.py"):
+        app.write(tools / module, module)
+    app.writestr("__main__.py", "from sd_update import main\nmain()\n")
+PY
     exit 0
 fi
 iza="$build/$name.iza"
