@@ -288,6 +288,66 @@ def install(archive, root):
             return f"Installed and verified {manifest['version']} for IZ2S and kaiHEN."
 
 
+def verify_system(root):
+    root = root.resolve(strict=True)
+    manifest = card_path(root, 'kaihen/system.json')
+    with manifest.open('rb') as stream:
+        raw = stream.read(512 * 1024 + 1)
+    if len(raw) > 512 * 1024:
+        raise ValueError('kaihen/system.json exceeds 512 KiB.')
+    doc = json.loads(raw)
+    def label(value):
+        if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,126}', value):
+            raise ValueError('Invalid component name or version in kaihen/system.json.')
+        return value
+
+    if not isinstance(doc, dict):
+        raise ValueError('Invalid kaiHEN system manifest.')
+    version = label(doc.get('version'))
+    components = doc.get('components')
+    if not isinstance(components, list) or not components:
+        raise ValueError('No component list in kaihen/system.json.')
+    lines = [f'kaiHEN libraries on this card, manifest {version}']
+    problems = []
+    seen = set()
+    component_names = set()
+    for component in components:
+        if not isinstance(component, dict) or not isinstance(component.get('files'), list) or not component['files']:
+            raise ValueError('Missing component file list in kaihen/system.json.')
+        name = label(component.get('name'))
+        if name.lower() in component_names:
+            raise ValueError(f'Duplicate component in kaihen/system.json: {name}')
+        component_names.add(name.lower())
+        component_name = name + ' ' + label(component.get('version'))
+        for item in component['files']:
+            if not isinstance(item, dict):
+                raise ValueError('Invalid library entry in kaihen/system.json.')
+            name, size, expected = (item.get(key) for key in ('path','size','sha256'))
+            if (not isinstance(name, str) or not re.fullmatch(r'kaihen/lib/[A-Za-z0-9][A-Za-z0-9._+-]{0,254}',name)
+                    or name.lower() in seen or name.endswith('.') or type(size) is not int or size < 0
+                    or not isinstance(expected, str) or not re.fullmatch('[a-fA-F0-9]{64}',expected)):
+                raise ValueError('Invalid or duplicate library entry in kaihen/system.json.')
+            seen.add(name.lower())
+            try:
+                path = card_path(root,name)
+                if path.stat().st_size != size:
+                    issue = 'size mismatch'
+                elif digest(path) != expected.lower():
+                    issue = 'SHA-256 mismatch'
+                else:
+                    continue
+            except FileNotFoundError:
+                issue = 'missing'
+            except (OSError,ValueError) as error:
+                issue = str(error)
+            problems.append(f'{component_name}, {name}: {issue}')
+        lines.append(f'{component_name}: {len(component["files"])} listed')
+    if problems:
+        raise ValueError('\n'.join(lines + problems))
+    lines.append(f'Shared libraries verified against system.json: {len(seen)}.')
+    return '\n'.join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest='command', required=True)
@@ -298,12 +358,16 @@ def main():
     undo.add_argument('card', type=Path)
     verify = subs.add_parser('verify', help='verify the package without a microSD')
     verify.add_argument('archive', type=Path)
+    system = subs.add_parser('verify-system', help='check the installed shared libraries against kaihen/system.json')
+    system.add_argument('card',type=Path)
     args = parser.parse_args()
     try:
         if args.command == 'install':
             print(install(args.archive, args.card))
         elif args.command == 'rollback':
             print(rollback(args.card))
+        elif args.command == 'verify-system':
+            print(verify_system(args.card))
         else:
             with zipfile.ZipFile(args.archive) as z:
                 doc = read_manifest(z)
