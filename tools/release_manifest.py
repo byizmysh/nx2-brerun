@@ -8,6 +8,8 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 
 MANIFEST_NAME = "nx2-brerun-package.json"
+LEGACY_SCHEMA = 1
+PACKAGE_SCHEMA = 2
 IZ2S_ROOT = "iz2s/modules/nx2-brerun"
 KAIHEN_ROOT = "switch/nx2-brerun"
 SHARED_FILES = (
@@ -27,28 +29,33 @@ SWITCH1_LICENSES = (
 JSON_LIMIT = 128 * 1024
 
 
-def package_paths(switch1: bool = True) -> set:
+def package_paths(switch1: bool = True, schema: int = PACKAGE_SCHEMA) -> set:
     """Only these files may be installed or replaced by this package format."""
     paths = {f"{root}/{name}" for root in (IZ2S_ROOT, KAIHEN_ROOT) for name in SHARED_FILES}
-    names = ["launcher.nro", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+    names = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
     names.extend("licenses/common/" + name for name in COMMON_LICENSES)
     if switch1:
         names.extend(("LICENSE-NX-BreRun", "LICENSE-SeedSwap"))
         names.extend("licenses/switch1/" + name for name in SWITCH1_LICENSES)
+    if schema == PACKAGE_SCHEMA:
+        names.append("THIRD_PARTY_LICENSES.txt")
+        paths.update(f"{KAIHEN_ROOT}/{name}" for name in names)
     paths.update(f"{IZ2S_ROOT}/{name}" for name in names)
+    paths.add(f"{IZ2S_ROOT}/launcher.nro")
     return paths
 
 
 def validate_manifest(doc) -> None:
     if not isinstance(doc, dict) or set(doc) != {"schema", "version", "files"}:
         raise ValueError("Invalid BreRun package manifest")
-    if type(doc["schema"]) is not int or doc["schema"] != 1:
+    schema = doc["schema"]
+    if type(schema) is not int or schema not in (LEGACY_SCHEMA, PACKAGE_SCHEMA):
         raise ValueError("Unsupported BreRun package schema")
     version = doc["version"]
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-[0-9]{1,6})?", version):
         raise ValueError("Invalid BreRun package version")
     files = doc["files"]
-    if not isinstance(files, dict) or set(files) not in (package_paths(False), package_paths(True)):
+    if not isinstance(files, dict) or set(files) not in (package_paths(False, schema), package_paths(True, schema)):
         raise ValueError("Package includes unknown files or lacks part of an install layout")
     for path, entry in files.items():
         if not isinstance(entry, dict) or set(entry) != {"size", "sha256"}:
@@ -57,9 +64,12 @@ def validate_manifest(doc) -> None:
             raise ValueError(f"Invalid file size for {path}")
         if not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
             raise ValueError(f"Invalid SHA-256 for {path}")
-    for name in SHARED_FILES:
-        if files[f"{IZ2S_ROOT}/{name}"] != files[f"{KAIHEN_ROOT}/{name}"]:
-            raise ValueError(f"Install layouts disagree on {name}")
+    kaihen = KAIHEN_ROOT + "/"
+    for path, entry in files.items():
+        if path.startswith(kaihen):
+            name = path[len(kaihen):]
+            if files[f"{IZ2S_ROOT}/{name}"] != entry:
+                raise ValueError(f"Install layouts disagree on {name}")
     if files[f"{IZ2S_ROOT}/launcher.nro"] != files[f"{IZ2S_ROOT}/nx2-brerun.nro"]:
         raise ValueError("The IZ2S launcher aliases differ")
 
@@ -145,7 +155,7 @@ def write_manifest(bundle: ZipFile, version: str) -> dict:
     if MANIFEST_NAME in entries:
         raise ValueError("The package already has a manifest")
     files = {path: _file_record(bundle, path) for path in sorted(entries)}
-    manifest = {"schema": 1, "version": version, "files": files}
+    manifest = {"schema": PACKAGE_SCHEMA, "version": version, "files": files}
     validate_manifest(manifest)
     _verify_module(bundle, files)
     data = json.dumps(manifest, indent=2, sort_keys=True) + "\n"

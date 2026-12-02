@@ -11,7 +11,7 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=0.9.0-86
+version=0.9.0-87
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
@@ -151,16 +151,16 @@ with ZipFile(output, "w", compression=ZIP_DEFLATED) as bundle:
         bundle.write(project / "standin/README.md", f"{install_dir}/README-standin.md")
         bundle.write(project / "standin/upstream.json", f"{install_dir}/standin-upstream.json")
         bundle.write(project / "CONSOLE_TEST.txt", f"{install_dir}/TEST-SD-SAVES.txt")
-    for notice in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
-        bundle.write(project / notice, f"{folder}/{notice}")
-    groups = ("common", "switch1") if switch1_source else ("common",)
-    for group in groups:
-        for notice in sorted((project / "licenses" / group).iterdir()):
-            bundle.write(notice, f"{folder}/{notice.relative_to(project).as_posix()}")
-    if switch1_source:
-        source = Path(switch1_source)
-        bundle.write(source / "LICENSE", f"{folder}/LICENSE-NX-BreRun")
-        bundle.write(source / "vendor/seedswap-dump/LICENSE", f"{folder}/LICENSE-SeedSwap")
+        for notice in ("LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt"):
+            bundle.write(project / notice, f"{install_dir}/{notice}")
+        groups = ("common", "switch1") if switch1_source else ("common",)
+        for group in groups:
+            for notice in sorted((project / "licenses" / group).iterdir()):
+                bundle.write(notice, f"{install_dir}/{notice.relative_to(project).as_posix()}")
+        if switch1_source:
+            source = Path(switch1_source)
+            bundle.write(source / "LICENSE", f"{install_dir}/LICENSE-NX-BreRun")
+            bundle.write(source / "vendor/seedswap-dump/LICENSE", f"{install_dir}/LICENSE-SeedSwap")
     write_manifest(bundle, version)
 PY
     install -m 0644 "$nro" "$output/$release_name.nro"

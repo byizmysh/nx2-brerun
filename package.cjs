@@ -16,6 +16,22 @@ const app = {
   id, format: 'izlauncher.nro-app', abi: 1, target: 'switch2', program: programName,
 };
 
+async function licenseFiles() {
+  const paths = ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.txt'];
+  const switch1 = process.env.IZ_SWITCH1_SOURCE;
+  for (const group of switch1 ? ['common', 'switch1'] : ['common']) {
+    const folder = `licenses/${group}`;
+    for (const name of (await fs.readdir(path.join(__dirname, folder))).sort())
+      paths.push(`${folder}/${name}`);
+  }
+  const files = await Promise.all(paths.map(async name => ({name, bytes: await fs.readFile(path.join(__dirname, name))})));
+  if (switch1) {
+    files.push({name: 'LICENSE-NX-BreRun', bytes: await fs.readFile(path.join(switch1, 'LICENSE'))});
+    files.push({name: 'LICENSE-SeedSwap', bytes: await fs.readFile(path.join(switch1, 'vendor/seedswap-dump/LICENSE'))});
+  }
+  return files;
+}
+
 async function main() {
   const nro = await fs.readFile(nroPath);
   const metadata = await validator.metadata(nro.length, (at, n) => nro.subarray(at, at + n));
@@ -29,7 +45,7 @@ async function main() {
     requires: {platformApi: 1, shell: 'izlauncher', consoleAbi: 1},
     switch: {entry: 'switch/app.json', downloadName: id + '.iza', abi: 1,
       files: ['switch/app.json', programEntry]},
-    dependencies: [], settingsSchema: [], license: 'MIT',
+    dependencies: [], settingsSchema: [], license: 'GPL-2.0-only',
   };
 
   const files = [
@@ -37,7 +53,7 @@ async function main() {
     {name: 'switch/app.json', bytes: Buffer.from(JSON.stringify(app))},
     {name: programEntry, bytes: nro},
     {name: 'README.md', bytes: await fs.readFile(path.join(__dirname, 'README.md'))},
-    {name: 'LICENSE', bytes: await fs.readFile(path.join(__dirname, 'LICENSE'))},
+    ...await licenseFiles(),
   ];
   const checksums = Object.fromEntries(files.map(file => [file.name, archive.sha(file.bytes)]));
   files.push({name: 'checksums.json', bytes: Buffer.from(JSON.stringify({algorithm: 'sha256', files: checksums}))});

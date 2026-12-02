@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import BadZipFile, ZipFile
 
-from series_release_manifest import release_files, seal, IZ, KAI
+from series_release_manifest import release_files, seal, IZ, KAI, package
 import sd_update as updater
 
 
@@ -81,6 +81,17 @@ class UpdateTest(unittest.TestCase):
         self.assert_payload(self.original)
         updater.rollback(self.card)
         self.assert_payload(self.original)
+
+    def test_update_and_rollback_preserve_the_old_license_layout(self):
+        old = self.root/'old.zip'
+        earlier = release_files(schema=package.LEGACY_SCHEMA)
+        old.write_bytes(seal(earlier, package.LEGACY_SCHEMA)[0])
+        updater.install(old, self.card)
+        self.assert_payload(earlier)
+        updater.install(self.archive, self.card)
+        self.assert_payload(self.files)
+        updater.rollback(self.card)
+        self.assert_payload(earlier)
 
     def test_truncated_archive_and_incomplete_stage_keep_original(self):
         raw = self.archive.read_bytes()
