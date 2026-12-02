@@ -1,0 +1,186 @@
+"""Exercise the actual slot picker, installation routes and D-pad actions on a synthetic card."""
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+src = (root / "src/browser.c").read_text()
+
+
+def section(first, following, after=0):
+    start = src.index(first, after)
+    return src[start:src.index(following, start)]
+
+
+host = r'''
+#define _DEFAULT_SOURCE
+#include "library_cache.h"
+#include "settings.h"
+#include "install_layout.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+typedef unsigned Result;
+typedef struct {pthread_t id;void (*fn)(void*);void *arg;} Thread;
+typedef IzLibraryEntry Entry;
+enum {SWITCH_SAVE_FOLDERS=28, VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES};
+enum {DIALOG_NONE,DIALOG_OPTIONS,DIALOG_SWITCH_SAVES,DIALOG_SAVE_HISTORY};
+enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,grid_up=8,grid_down=16};
+enum {HOLD=1,DELAY=2};
+#define R_SUCCEEDED(rc) (!(rc))
+#define R_FAILED(rc) (!!(rc))
+#define OLD "0100101000001000"
+#define NEW "0100101000002000"
+#define OLD_ID UINT64_C(0x0100101000001000)
+#define NEW_ID UINT64_C(0x0100101000002000)
+static pthread_t controller;
+static atomic_int delay_next;
+static atomic_bool in_read,release_read;
+static bool deny_start;
+static uint64_t nanos(void){
+    struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;
+}
+int __real_lstat(const char *p,struct stat *st);
+int __wrap_lstat(const char *p,struct stat *st){
+    assert(!pthread_equal(pthread_self(),controller));
+    if(strstr(p,OLD)){
+        const int mode=atomic_exchange(&delay_next,0);
+        if(mode==HOLD){
+            atomic_store(&in_read,true);while(!atomic_load(&release_read))usleep(1000);
+        } else if(mode==DELAY)usleep(120000);
+    }
+    return __real_lstat(p,st);
+}
+static void *launch(void *arg){Thread *t=arg;t->fn(t->arg);return NULL;}
+static Result threadCreate(Thread *t,void (*fn)(void*),void *arg,void *s,unsigned size,int p,int c){
+    (void)s;(void)size;(void)p;(void)c;t->fn=fn;t->arg=arg;return deny_start;
+}
+static Result threadStart(Thread *t){return pthread_create(&t->id,NULL,launch,t);}
+static void threadWaitForExit(Thread *t){assert(!pthread_join(t->id,NULL));}
+static void threadClose(Thread *t){(void)t;}
+'''
+folder_type = section("typedef struct { char path[512], label[64]; } SwitchSaveFolder;", "#ifndef IZ_PREVIEW")
+worker_type = section("// Only the reader writes the discovered folders", "typedef enum { LAYERED_RESTORE")
+browser = r'''
+typedef struct {
+    SaveSlotReader *slot_reader;
+    const char *self;
+    Entry options_game;
+    int view,save_return_view,dialog;
+    bool switch_saves_active,switch_saves_loading;
+    size_t switch_save_count,switch_save_cursor;
+    SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
+    char save_title[128],return_game[512],save_root[512],save_path[512],notice[256];
+} Browser;
+static bool join_path(char dst[512],const char *base,const char *leaf){
+    return snprintf(dst,512,"%s/%s",base,leaf)<512;
+}
+static const char *display_name(const Entry *e){return e->name;}
+static void notice(Browser *b,const char *s){snprintf(b->notice,sizeof b->notice,"%s",s);}
+static const char *ui_label(const char *s){return s;}
+static void open_save_history(Browser *b,const char *self){assert(self==b->self);b->dialog=DIALOG_SAVE_HISTORY;}
+static void switch_view(Browser *b,void *s,int v){(void)s;b->view=v;}
+'''
+selector = section("static bool add_switch_save_folder(", '#include "save_history_switch.inc"')
+keys = section('    if (b->dialog == DIALOG_SWITCH_SAVES) {', '    if (b->dialog == DIALOG_SWITCH_CONTENT)',
+               src.index('    if (!keys) return false;', src.index('if (b->dialog == DIALOG_SAVE_HISTORY) {\n        const unsigned previous')))
+controls = 'static bool key(Browser *b,unsigned keys){const char *self=b->self;void *scan=NULL;\n'+keys+'return false;}\n'
+cases = r'''
+static void game(Browser *b,uint64_t id,bool switch1,const char *name){
+    b->options_game=(Entry){.title_id=id,.switch1=switch1};
+    strcpy(b->options_game.name,name);open_saves(b);
+    assert(b->dialog==DIALOG_SWITCH_SAVES && b->switch_saves_loading && b->switch_saves_active &&
+        !b->switch_save_count && !b->switch_save_cursor && !strcmp(b->save_title,name));
+}
+static double wait_list(Browser *b){
+    uint64_t worst=0;
+    for(unsigned i=0;i<5000 && b->switch_saves_loading;++i){
+        uint64_t t=nanos();poll_save_slots(b);uint64_t elapsed=nanos()-t;if(elapsed>worst)worst=elapsed;
+        usleep(1000);
+    }
+    assert(!b->switch_saves_loading);return worst/1e6;
+}
+static void held_game(Browser *b){
+    atomic_store(&delay_next,HOLD);atomic_store(&in_read,false);atomic_store(&release_read,false);
+    game(b,OLD_ID,false,"Previous");
+    for(unsigned i=0;i<5000 && !atomic_load(&in_read);++i){poll_save_slots(b);usleep(1000);}
+    assert(atomic_load(&in_read) && !b->switch_save_count);
+}
+static void expect(Browser *b,size_t i,const char *path,const char *label){
+    assert(i<b->switch_save_count && !strcmp(b->switch_saves[i].path,path) && !strcmp(b->switch_saves[i].label,label));
+}
+int main(void){
+    controller=pthread_self();Browser b={.self=KAIHEN_APP_ROOT "/launcher.nro",.view=VIEW_LIBRARY};
+    atomic_store(&delay_next,DELAY);uint64_t t=nanos();game(&b,OLD_ID,false,"Old");double enter=(nanos()-t)/1e6;
+    double worst=wait_list(&b);double elapsed=(nanos()-t)/1e6;
+    assert(enter<55 && worst<55 && elapsed>=100);
+    assert(b.switch_save_count==3);
+    expect(&b,0,KAIHEN_APP_ROOT "/nup-" OLD "/save","Direct-loader save");
+    expect(&b,1,KAIHEN_APP_ROOT "/nup-" OLD "/save-lfs","LayeredFS slot 1");
+    expect(&b,2,KAIHEN_APP_ROOT "/nup-" OLD "/save-lfs-5","LayeredFS slot 5");
+    assert(key(&b,grid_down) && b.switch_save_cursor==1);
+    assert(key(&b,HidNpadButton_A) && b.view==VIEW_SAVES && b.dialog==DIALOG_NONE &&
+        !strcmp(b.save_path,KAIHEN_APP_ROOT "/nup-" OLD "/save-lfs") && !strcmp(b.save_root,b.save_path));
+    b.view=VIEW_FILES;
+    held_game(&b);t=nanos();assert(key(&b,HidNpadButton_B) && b.dialog==DIALOG_OPTIONS && !b.switch_saves_active);
+    game(&b,NEW_ID,true,"New");assert(b.save_return_view==VIEW_FILES);
+    for(unsigned i=0;i<10000;++i){poll_save_slots(&b);assert(!b.switch_save_count);}
+    double back=(nanos()-t)/1e6;assert(back<55);
+    atomic_store(&release_read,true);wait_list(&b);
+    expect(&b,0,KAIHEN_APP_ROOT "/nsz-" NEW "/save","Compatibility mode");
+    expect(&b,1,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-1","LayeredFS slot 1");
+    expect(&b,2,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-9","LayeredFS slot 9");
+    expect(&b,3,KAIHEN_APP_ROOT "/nsz-" NEW "/save-lfs-3","LayeredFS slot 3 (earlier folder)");
+#ifdef IZ_BRERUN_TEST_INSTALL
+    assert(b.switch_save_count==4);
+#else
+    expect(&b,4,"sdmc:/iz2s/modules/nx-brerun/nsz-" NEW "/save-lfs-4","LayeredFS slot 4 (earlier folder)");
+    assert(b.switch_save_count==5);
+#endif
+    // History stays accessible while looking for slots; returning starts a fresh search.
+    held_game(&b);assert(key(&b,HidNpadButton_X) && b.dialog==DIALOG_SAVE_HISTORY);
+    atomic_store(&release_read,true);
+    for(unsigned i=0;b.slot_reader && i<5000;++i){poll_save_slots(&b);usleep(1000);}
+    assert(!b.slot_reader && !b.switch_save_count);
+    b.dialog=DIALOG_SWITCH_SAVES;wait_list(&b);assert(b.switch_save_count==3);
+    assert(key(&b,HidNpadButton_B));game(&b,0,false,"Missing");wait_list(&b);
+    assert(b.dialog==DIALOG_OPTIONS && !b.switch_save_count && strstr(b.notice,"locate"));
+    deny_start=true;game(&b,NEW_ID,true,"OOM");wait_list(&b);
+    assert(!b.slot_reader && b.dialog==DIALOG_OPTIONS && strstr(b.notice,"start"));
+    deny_start=false;game(&b,UINT64_C(0x0100101000003000),false,"Empty");wait_list(&b);
+    assert(b.dialog==DIALOG_SWITCH_SAVES && !b.switch_save_count && !b.slot_reader);
+    printf("120 ms lookup: picker entry %.3f ms, worst UI poll %.3f ms, discovery %.1f ms; back/new game/10k polls %.3f ms.\n",
+           enter,worst,elapsed,back);
+}
+'''
+source = host + folder_type + worker_type + browser + selector + controls + cases
+with tempfile.TemporaryDirectory() as temp:
+    tmp = Path(temp)
+    (tmp / "selector.c").write_text(source)
+    for install in ("nx2-brerun", "nx2-brerun-test"):
+        card = tmp / install
+        for layout in ("nx2-brerun", "nx2-brerun-test"):
+            base = card / "sdmc:/switch" / layout
+            for slot in ("save", "save-lfs", "save-lfs-5", "save-lfs-10"):
+                (base / "nup-0100101000001000" / slot).mkdir(parents=True)
+            for slot in ("save", "save-lfs-3"):
+                (base / "nsz-0100101000002000" / slot).mkdir(parents=True)
+            for slot in ("save-lfs", "save-lfs-1", "save-lfs-9"):
+                (base / "nsz-0100101000002000-layeredfs" / slot).mkdir(parents=True)
+        (card / "sdmc:/iz2s/modules/nx-brerun/nsz-0100101000002000/save-lfs-4").mkdir(parents=True)
+        flags = ["-DIZ_BRERUN_TEST_INSTALL"] if install.endswith("-test") else []
+        subprocess.run([os.environ.get("CC", "cc"), "-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror",
+                        "-ffunction-sections", "-fdata-sections", "-DIZ_HAS_SWITCH1", *flags,
+                        *shlex.split(os.environ.get("CFLAGS", "")), "-pthread", "-Isrc", tmp / "selector.c",
+                        "src/settings.c", "src/save_backup.c", "-Wl,--gc-sections,--wrap=lstat", "-o", tmp / "picker"],
+                       cwd=root, check=True)
+        subprocess.run([tmp / "picker"], cwd=card, check=True, timeout=20)
+print("Slot picker passed both installation roots, slot order, cancellation, stale games, history, errors and empty results.")

@@ -94,6 +94,16 @@ typedef IzLibraryEntry Entry;
 typedef struct { size_t entry; bool marked; } Duplicate;
 typedef struct { char path[512], label[64]; } SwitchSaveFolder;
 #ifndef IZ_PREVIEW
+// Only the reader writes the discovered folders until done is published.
+typedef struct {
+    Thread thread;
+    atomic_bool done, cancel;
+    const char *self;
+    uint64_t title;
+    bool switch1, resolved;
+    size_t count;
+    SwitchSaveFolder folders[SWITCH_SAVE_FOLDERS];
+} SaveSlotReader;
 typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_SPACE, LAYERED_ENLARGE, LAYERED_LAUNCH,
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE, LAYERED_RETURN_SNAPSHOT } LayeredAction;
 typedef struct {
@@ -209,6 +219,10 @@ typedef struct {
     char save_root[512], save_path[512], return_game[512], save_title[128];
     SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
     size_t switch_save_count, switch_save_cursor;
+    bool switch_saves_loading;
+#ifndef IZ_PREVIEW
+    SaveSlotReader *slot_reader;
+#endif
     IzSaveHistory history;
     IzSaveProfiles history_profiles;
     unsigned history_slot, history_active;
@@ -1156,7 +1170,8 @@ static void draw_switch_saves(const Browser *b) {
     text(524, 100, "Saved data", TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 172, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
     if (!b->switch_save_count) {
-        text(524, 280, "No saved data on the SD card yet.", MUTED, PANEL, BODY_TEXT, 872);
+        text(524, 280, ui_label(b->switch_saves_loading ? "Reading…" : "No saved data on the SD card yet."),
+             MUTED, PANEL, BODY_TEXT, 872);
         return;
     }
     const size_t first = b->switch_save_cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;
@@ -2831,70 +2846,126 @@ static void switch_view(Browser *b, Scan *scan, View view) {
     scan_begin(b, scan);
 }
 
-static bool add_switch_save_folder(Browser *b, const char *root, const char *leaf, const char *label) {
-    if (b->switch_save_count >= SWITCH_SAVE_FOLDERS) return false;
-    SwitchSaveFolder *entry = &b->switch_saves[b->switch_save_count];
+static bool add_switch_save_folder(SaveSlotReader *reader, const char *root, const char *leaf, const char *label) {
+    if (atomic_load(&reader->cancel) || reader->count >= SWITCH_SAVE_FOLDERS) return false;
+    SwitchSaveFolder *entry = &reader->folders[reader->count];
     struct stat st;
     if (!join_path(entry->path, root, leaf) || lstat(entry->path, &st) || !S_ISDIR(st.st_mode)) return false;
     snprintf(entry->label, sizeof entry->label, "%s", label);
-    ++b->switch_save_count;
+    ++reader->count;
     return true;
 }
 
-static void add_layered_slots(Browser *b, const char *root, bool older) {
+static void add_layered_slots(SaveSlotReader *reader, const char *root, bool older) {
     if (!root[0]) return;
     for (unsigned slot = 1; slot <= 9; ++slot) {
         char leaf[24], label[64];
         snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
         snprintf(label, sizeof label, "LayeredFS slot %u%s", slot, older ? " (earlier folder)" : "");
-        if (!add_switch_save_folder(b, root, leaf, label) && slot == 1)
-            add_switch_save_folder(b, root, "save-lfs", label);
+        if (!add_switch_save_folder(reader, root, leaf, label) && slot == 1)
+            add_switch_save_folder(reader, root, "save-lfs", label);
     }
 }
 
 #ifdef IZ_HAS_SWITCH1
-static void switch_save_locations(const char *self, uint64_t title, char roots[3][512]) {
+static void switch_save_locations(const char *self, uint64_t title, char roots[3][512], const atomic_bool *cancel) {
     memset(roots, 0, 3 * sizeof *roots);
-    iz_switch1_data_location(self, title, roots[0], sizeof roots[0]);
-    iz_switch1_layered_location(self, title, roots[1], sizeof roots[1]);
-    iz_switch1_legacy_location(title, roots[2], sizeof roots[2]);
+    if (!cancel || !atomic_load(cancel)) iz_switch1_data_location(self, title, roots[0], sizeof roots[0]);
+    if (!cancel || !atomic_load(cancel)) iz_switch1_layered_location(self, title, roots[1], sizeof roots[1]);
+    if (!cancel || !atomic_load(cancel)) iz_switch1_legacy_location(title, roots[2], sizeof roots[2]);
 }
 #endif
 
-static void open_saves(Browser *b, Scan *scan, const char *self) {
-    const Entry *entry = &b->options_game;
-    (void)scan;
-    b->save_return_view = b->view;
-    b->dialog = DIALOG_NONE;
-    snprintf(b->save_title, sizeof(b->save_title), "%.127s", display_name(entry));
+static void read_save_slots(void *context) {
+    SaveSlotReader *reader = context;
 #ifdef IZ_HAS_SWITCH1
-    if (entry->switch1) {
+    if (reader->switch1) {
         char roots[3][512];
-        switch_save_locations(self, entry->title_id, roots);
+        switch_save_locations(reader->self, reader->title, roots, &reader->cancel);
         const char *direct = roots[0], *layered = roots[1], *legacy = roots[2];
-        b->switch_save_count = b->switch_save_cursor = 0;
-        if ((!direct[0] || !add_switch_save_folder(b, direct, "save", "Compatibility mode")) && legacy[0])
-            add_switch_save_folder(b, legacy, "save", "Compatibility mode (earlier folder)");
-        add_layered_slots(b, layered, false);
-        add_layered_slots(b, direct, true);
-        add_layered_slots(b, legacy, true);
-        strcpy(b->return_game, entry->name);
-        b->switch_saves_active = true;
-        b->dialog = DIALOG_SWITCH_SAVES;
-        return;
-    }
+        if ((!direct[0] || !add_switch_save_folder(reader, direct, "save", "Compatibility mode")) && legacy[0])
+            add_switch_save_folder(reader, legacy, "save", "Compatibility mode (earlier folder)");
+        add_layered_slots(reader, layered, false);
+        add_layered_slots(reader, direct, true);
+        add_layered_slots(reader, legacy, true);
+        reader->resolved = true;
+    } else
 #endif
-    char root[512];
-    if (!iz_game_data_path(self, entry->title_id, root, sizeof root)) {
-        b->dialog = DIALOG_OPTIONS;
-        notice(b, "Could not locate this game's saved data.");
-        return;
+    {
+        char root[512];
+        reader->resolved = iz_game_data_path(reader->self, reader->title, root, sizeof root);
+        if (reader->resolved) {
+            add_switch_save_folder(reader, root, "save", "Direct-loader save");
+            add_layered_slots(reader, root, false);
+        }
     }
-    b->switch_save_count = b->switch_save_cursor = 0;
-    add_switch_save_folder(b, root, "save", "Direct-loader save");
-    add_layered_slots(b, root, false);
+    atomic_store_explicit(&reader->done, true, memory_order_release);
+}
+
+static void cancel_save_slots(Browser *b) {
+    if (b->slot_reader) atomic_store(&b->slot_reader->cancel, true);
+}
+
+static void close_save_reader(Browser *b) {
+    threadWaitForExit(&b->slot_reader->thread);
+    threadClose(&b->slot_reader->thread);
+    free(b->slot_reader);
+    b->slot_reader = NULL;
+}
+
+static bool save_slots_error(Browser *b, const char *reason) {
+    b->switch_saves_loading = b->switch_saves_active = false;
+    b->dialog = DIALOG_OPTIONS;
+    notice(b, ui_label(reason));
+    return true;
+}
+
+static bool poll_save_slots(Browser *b) {
+    const bool wanted = b->dialog == DIALOG_SWITCH_SAVES && b->switch_saves_loading;
+    SaveSlotReader *reader = b->slot_reader;
+    if (reader) {
+        if (!atomic_load_explicit(&reader->done, memory_order_acquire)) return false;
+        const bool current = wanted && !atomic_load(&reader->cancel) && reader->title == b->options_game.title_id &&
+            reader->switch1 == b->options_game.switch1;
+        if (current) {
+            if (reader->resolved) {
+                b->switch_save_count = reader->count;
+                memcpy(b->switch_saves, reader->folders, reader->count * sizeof *reader->folders);
+                b->switch_saves_loading = false;
+            } else save_slots_error(b, "Could not locate this game's saved data.");
+        }
+        close_save_reader(b);
+        if (current) return true;
+    }
+    if (!wanted) return false;
+    reader = calloc(1, sizeof *reader);
+    if (!reader) return save_slots_error(b, "Could not start the save folder scan.");
+    reader->self = b->self;
+    reader->title = b->options_game.title_id;
+    reader->switch1 = b->options_game.switch1;
+    atomic_init(&reader->done, false);
+    atomic_init(&reader->cancel, false);
+    Result rc = threadCreate(&reader->thread, read_save_slots, reader, NULL, 0x20000, 0x32, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&reader->thread);
+        if (R_FAILED(rc)) threadClose(&reader->thread);
+    }
+    if (R_FAILED(rc)) {
+        free(reader);
+        return save_slots_error(b, "Could not start the save folder scan.");
+    }
+    b->slot_reader = reader;
+    return false;
+}
+
+static void open_saves(Browser *b) {
+    cancel_save_slots(b);
+    const Entry *entry = &b->options_game;
+    b->save_return_view = b->view;
+    snprintf(b->save_title, sizeof b->save_title, "%.127s", display_name(entry));
     strcpy(b->return_game, entry->name);
-    b->switch_saves_active = true;
+    b->switch_save_count = b->switch_save_cursor = 0;
+    b->switch_saves_loading = b->switch_saves_active = true;
     b->dialog = DIALOG_SWITCH_SAVES;
 }
 
@@ -3040,7 +3111,7 @@ static void delete_all_saves(Browser *b, const char *self) {
 #ifdef IZ_HAS_SWITCH1
     if (b->options_game.switch1) {
         char roots[3][512];
-        switch_save_locations(self, b->options_game.title_id, roots);
+        switch_save_locations(self, b->options_game.title_id, roots, NULL);
         for (size_t i = 0; i < sizeof roots / sizeof *roots; ++i) {
             if (!clear_game_save_dirs(sd, roots[i], &cleared)) ok = false;
         }
@@ -3661,9 +3732,11 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     if (!keys) return false;
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         if (keys & HidNpadButton_B) {
-            b->switch_saves_active = false;
+            cancel_save_slots(b);
+            b->switch_saves_loading = b->switch_saves_active = false;
             b->dialog = DIALOG_OPTIONS;
         } else if (keys & HidNpadButton_X) {
+            cancel_save_slots(b);
             open_save_history(b, self);
         } else if ((keys & grid_up) && b->switch_save_cursor) --b->switch_save_cursor;
         else if ((keys & grid_down) && b->switch_save_cursor + 1 < b->switch_save_count) ++b->switch_save_cursor;
@@ -3716,7 +3789,7 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     if (b->dialog == DIALOG_OPTIONS) {
         const Entry *game = &b->options_game;
         if (keys & HidNpadButton_A) {
-            if (b->game_option == GAME_OPTION_SAVES) open_saves(b, scan, self);
+            if (b->game_option == GAME_OPTION_SAVES) open_saves(b);
             else if (b->game_option == GAME_OPTION_UPDATES) {
                 if (game->switch1) open_switch_content(b, game);
                 else {
@@ -4019,6 +4092,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
                 if (!moving || b.selected != previous) dirty = true;
             }
         }
+        if ((b.slot_reader || b.switch_saves_loading) && poll_save_slots(&b)) dirty = true;
         if (update_grid_scroll(&b, now)) dirty = true;
         if (update_game_card(&b, self, now, library_idle)) dirty = true;
         if (!first_frame && go && b.dialog == DIALOG_NONE) {
@@ -4069,6 +4143,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
 #ifdef IZ_BRERUN_TEST_INSTALL
     if (pending_navigation) ++timings.undrawn;
 #endif
+    if (b.slot_reader) { cancel_save_slots(&b); close_save_reader(&b); }
     stop_library_scan(&b, &library_scan);
     stop_cached_covers(&b.cached_covers);
     stop_cover_worker(&b.cover_worker);
