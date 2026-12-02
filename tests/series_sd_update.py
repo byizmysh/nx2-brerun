@@ -3,6 +3,8 @@ from contextlib import contextmanager
 import errno
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -225,6 +227,154 @@ class UpdateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             updater.rollback(self.card)
         self.assert_payload(self.files)
+
+    def test_repair_missing_installed_files_retains_the_original_rollback(self):
+        names = [f'{IZ}/launcher.nro', f'{KAI}/nx2-brerun.nro']
+        self.write(names[1], b'previous kaiHEN')
+        updater.install(self.archive, self.card)
+        base = self.card/updater.CONTROL
+        pointer = updater.current(base)
+        txn = base / pointer['id']
+        backups = {p.name: updater.digest(p) for p in txn.glob('old-*')}
+        for name in names:
+            (self.card/name).unlink()
+        def partial(stream, path):
+            path.write_bytes(b'partial')
+            raise OSError(errno.ENOSPC, 'full')
+        with patch.object(updater, 'transfer', partial), self.assertRaises(OSError):
+            updater.install(self.archive, self.card)
+        self.assertTrue(all(not (self.card/n).exists() for n in names))
+        # Interrupt between the two promotions, then replay from the same package.
+        with self.assertRaises(Interrupted), stop_after(lambda src, dst: Path(src).name.startswith('new-'), 1):
+            updater.install(self.archive, self.card)
+        self.assertIn('restored', updater.install(self.archive, self.card))
+        self.assertIn('already installed', updater.install(self.archive, self.card))
+        self.assert_payload(self.files)
+        self.assertEqual(updater.current(base), pointer)
+        self.assertEqual({p.name: updater.digest(p) for p in txn.glob('old-*')}, backups)
+        updater.rollback(self.card)
+        self.assert_payload(self.original)
+
+    def test_rollback_restores_missing_file_on_restart(self):
+        name = f'{KAI}/nx2-brerun.nro'
+        self.write(name, b'previous kaiHEN')
+        updater.install(self.archive, self.card)
+        with self.assertRaises(Interrupted), stop_after(lambda src, dst: Path(src).name.startswith('old-'), 1):
+            updater.rollback(self.card)
+        self.assertEqual((self.card/name).read_bytes(), self.files[name])
+        (self.card/name).unlink()
+        updater.rollback(self.card)
+        updater.rollback(self.card)
+        self.assert_payload(self.original)
+
+    def test_partial_repair_releases_space_for_rollback(self):
+        name = f'{IZ}/launcher.nro'
+        updater.install(self.archive, self.card)
+        (self.card/name).unlink()
+        def partial(stream, path):
+            path.write_bytes(stream.read(4))
+            raise OSError(errno.ENOSPC, 'full')
+        with patch.object(updater, 'transfer', partial), self.assertRaises(OSError):
+            updater.install(self.archive, self.card)
+        base = self.card/updater.CONTROL
+        txn = base/updater.current(base)['id']
+        staged = txn/f'new-{sorted(self.files).index(name)}'
+        self.assertEqual(staged.stat().st_size, 4)
+        write = updater.atomic_bytes
+        def write_on_full_card(path, data):
+            if staged.exists() and path.name == 'current.json':
+                raise OSError(errno.ENOSPC, 'full')
+            write(path, data)
+        with patch.object(updater, 'atomic_bytes', write_on_full_card):
+            updater.rollback(self.card)
+        self.assert_payload(self.original)
+        self.assertFalse(staged.exists())
+
+    def test_missing_live_file_with_unusable_backup_stops_before_writing(self):
+        first, second = f'{IZ}/launcher.nro', f'{KAI}/nx2-brerun.nro'
+        self.write(second, b'previous kaiHEN')
+        updater.install(self.archive, self.card)
+        base = self.card/updater.CONTROL
+        txn = base/updater.current(base)['id']
+        backup = txn/f'old-{sorted(self.files).index(second)}'
+        (self.card/first).unlink()
+        (self.card/second).unlink()
+        backup.unlink()
+        for contents in (None, b'damaged backup', self.original[second]):
+            if contents is not None:
+                backup.write_bytes(contents)
+            if contents == self.original[second]:
+                updater.rollback(self.card)
+                self.assert_payload(self.original)
+            else:
+                with self.assertRaises(ValueError) as error:
+                    updater.rollback(self.card)
+                self.assertIn(second, str(error.exception))
+                self.assertFalse((self.card/first).exists())
+                self.assertEqual(updater.current(base)['phase'], 'installed')
+
+    def test_verified_rollback_rechecks_restored_files_on_each_request(self):
+        name = f'{IZ}/launcher.nro'
+        updater.install(self.archive, self.card)
+        updater.rollback(self.card)
+        (self.card/name).unlink()
+        with self.assertRaises(ValueError) as error:
+            updater.rollback(self.card)
+        self.assertIn(name, str(error.exception))
+        # Even exact new package bytes are outside a completed rollback.
+        (self.card/name).write_bytes(self.files[name])
+        with self.assertRaises(ValueError):
+            updater.rollback(self.card)
+        self.assertEqual((self.card/name).read_bytes(), self.files[name])
+        (self.card/name).write_bytes(self.original[name])
+        updater.rollback(self.card)
+        self.assert_payload(self.original)
+
+    def test_manual_edit_blocks_repair_of_other_missing_file(self):
+        missing, edited = f'{IZ}/launcher.nro', f'{KAI}/nx2-brerun.nro'
+        updater.install(self.archive, self.card)
+        (self.card/missing).unlink()
+        (self.card/edited).write_bytes(b'manually installed build')
+        for action in (lambda: updater.install(self.archive, self.card), lambda: updater.rollback(self.card)):
+            with self.assertRaises(ValueError) as error:
+                action()
+            self.assertIn(edited, str(error.exception))
+            self.assertFalse((self.card/missing).exists())
+            self.assertEqual((self.card/edited).read_bytes(), b'manually installed build')
+            self.assertEqual(self.save.read_bytes(), b'current progress')
+
+    def test_cli_script_and_zipapp_report_verified_results(self):
+        source = Path(updater.__file__).resolve()
+        pyz = self.root/'updater.pyz'
+        with ZipFile(pyz, 'w') as archive:
+            for path in (source, source.with_name('release_manifest.py')):
+                archive.write(path, path.name)
+            archive.writestr('__main__.py', 'from sd_update import main\nmain()\n')
+        def cli(tool, *args, status=0):
+            run = subprocess.run([sys.executable, '-B', tool, *args, self.card],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, status, run.stdout + run.stderr)
+            return run.stdout + run.stderr
+
+        iz, kai = f'{IZ}/launcher.nro', f'{KAI}/nx2-brerun.nro'
+        self.write(kai, b'previous kaiHEN')
+        cli(source, 'install', self.archive)
+        for name in (iz, kai):
+            (self.card/name).unlink()
+        self.assertIn('restored', cli(pyz, 'install', self.archive))
+        self.assert_payload(self.files)
+        cli(source, 'install', self.archive)
+        (self.card/iz).unlink()
+        (self.card/kai).write_bytes(b'manual')
+        self.assertIn(kai, cli(pyz, 'rollback', status=1))
+        self.assertEqual((self.card/kai).read_bytes(), b'manual')
+        self.assertFalse((self.card/iz).exists())
+        (self.card/kai).unlink()
+        cli(pyz, 'rollback')
+        self.assert_payload(self.original)
+        cli(source, 'rollback')
+        (self.card/kai).unlink()
+        self.assertIn(kai, cli(pyz, 'rollback', status=1))
 
     def test_other_updater_or_symlink(self):
         if updater.os.name == 'posix':

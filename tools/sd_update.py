@@ -184,39 +184,86 @@ def stage(root, txn, bundle, manifest):
     return record
 
 
-def apply(root, base, txn, record, restore):
+def apply(root, base, txn, record, restore, *, finalized=False):
+    """Apply a transaction, or verify and fill missing files for a completed one."""
     entries = record['manifest']['files']
     desired = {}
+    changed = False
     for i, name in enumerate(sorted(entries)):
         new, old = entries[name]['sha256'], record['before'][name]
-        expect = old if restore else new
+        expect, alternate = (old, new) if restore else (new, old)
         src = txn / (('old-' if restore else 'new-') + str(i))
         actual = digest(card_path(root, name))
-        if actual not in (new, old):
+        # A finished transaction can fill holes, but no longer owns any other
+        # bytes found on the card. Rollback may also encounter a missing live
+        # directory entry while applying an unfinished transaction.
+        allowed = {expect}
+        if not finalized:
+            allowed.add(alternate)
+        if finalized or restore:
+            allowed.add(None)
+        if actual not in allowed:
             raise ValueError(f'File changed outside this update: {name}')
-        # A previous invocation may already have renamed this exact file.
-        if actual != expect and expect is not None and (not checked(src) or digest(src) != expect):
+        needs_source = actual != expect and expect is not None
+        if needs_source and (not checked(src) or digest(src) != expect):
+            if restore:
+                raise ValueError(f'Previous file is missing or damaged in the backup: {name}')
             raise ValueError(f'Damaged staged copy: {name}')
-        desired[name] = src, expect, old if not restore else new
-    publish(base, txn, 'rolling-back' if restore else 'installing')
-    for name, (src, expect, alternate) in desired.items():
+        if actual != expect:
+            changed = True
+        desired[name] = src, expect, allowed, needs_source
+    if finalized and not changed:
+        return
+    if not finalized:
+        publish(base, txn, 'rolling-back' if restore else 'installing')
+    for name, (src, expect, allowed, verified_source) in desired.items():
         dst = card_path(root, name, create=expect is not None)
         actual = digest(dst)
         if actual == expect:
             continue
-        if actual != alternate:
+        if actual not in allowed:
             raise ValueError(f'File changed during update: {name}')
         if expect is None:
             dst.unlink()
         else:
+            if not verified_source and (not checked(src) or digest(src) != expect):
+                raise ValueError(f'File changed during update and its verified copy is unavailable: {name}')
             # Both paths are on this card. Promotion needs no second copy or free space.
             os.replace(src, dst)
             sync_dir(txn)
         sync_dir(dst.parent)
-    for name, (_, expect, _) in desired.items():
+    for name, (_, expect, _, _) in desired.items():
         if digest(card_path(root, name)) != expect:
             raise ValueError(f'Final verification failed: {name}')
-    publish(base, txn, 'restored' if restore else 'installed')
+    if not finalized:
+        publish(base, txn, 'restored' if restore else 'installed')
+
+
+def repair_installed(root, base, txn, record, bundle):
+    entries = record['manifest']['files']
+    missing = []
+    for i, name in enumerate(sorted(entries)):
+        expected = entries[name]['sha256']
+        actual = digest(card_path(root, name))
+        if actual == expected:
+            continue
+        if actual is not None:
+            raise ValueError(f'Installed file changed outside this update: {name}. The rollback copy was retained.')
+        missing.append((name, txn/f'new-{i}', expected))
+    if not missing:
+        return False
+
+    # Reuse the installed transaction so a repair does not replace its rollback
+    # point. Only new-* files are disposable. A partial write can be retried.
+    for name, staged, expected in missing:
+        if checked(staged):
+            if digest(staged) == expected:
+                continue
+            staged.unlink()
+        with bundle.open(name) as stream:
+            transfer(stream, staged)
+    apply(root, base, txn, record, False, finalized=True)
+    return True
 
 
 def discard_staged(txn, restored=False):
@@ -314,8 +361,11 @@ def rollback(root):
             return 'No recorded update.'
         txn = base / state['id']
         record = read_record(txn)
-        if state['phase'] != 'restored':
-            apply(root, base, txn, record, True)
+        if state['phase'] == 'installed':
+            # An interrupted in-place repair can leave a partial package file
+            # on a full card. Release it before writing the rollback receipt.
+            discard_staged(txn)
+        apply(root, base, txn, record, True, finalized=state['phase'] == 'restored')
         discard_staged(txn, restored=True)
         collect(base, txn.name)
         return 'Previous installation restored.'
@@ -334,12 +384,11 @@ def install(archive, root):
                 if state['phase'] in ('installing', 'rolling-back'):
                     apply(root, base, previous, record, True)
                 elif state['phase'] == 'installed' and record['manifest'] == manifest:
-                    if all(digest(card_path(root, n)) == e['sha256']
-                           for n, e in manifest['files'].items()):
-                        discard_staged(previous)
-                        collect(base, previous.name)
-                        return 'This release is already installed and verified.'
-                    raise ValueError('Installed files have changed since this update. The rollback copy was retained.')
+                    repaired = repair_installed(root, base, previous, record, bundle)
+                    discard_staged(previous)
+                    collect(base, previous.name)
+                    return ('Missing package files restored. Installation verified.' if repaired else
+                            'This release is already installed and verified.')
             collect(base, state['id'] if state else None)
             txn = base / ('txn-' + uuid.uuid4().hex)
             pointer = base/'preparing.json'
