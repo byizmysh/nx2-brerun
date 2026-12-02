@@ -145,14 +145,8 @@ bool context(const char *data,uint64_t title,const char *pack,Context &c) {
     if (!data || !*data || !pack || !component(pack) || std::strlen(pack)>=sizeof(IzHomePack::pack) || kind(data)!=Kind::dir)
         return c.fail("Choose a card-safe named pack belonging to this game.");
     if (!journals_clear()) return c.fail("Finish the pending LayeredFS donor recovery before changing HOME resources.");
-    const auto status=read_text("sdmc:/kaihen/layeredfs/status.txt");
-    const string prefix="LayeredFS: on\nLast game: mods read from sdmc:/kaihen/contents/";
-    uint64_t id=0;
-    if(status.compare(0,prefix.size(),prefix) || status.size()<prefix.size()+18 ||
-        status.compare(prefix.size()+16,2,"/ ") || !parse_id(status.substr(prefix.size(),16),id) ||
-        (id&0xfff) || ((id>>56)!=1 && (id>>56)!=4) ||
-        (id & UINT64_C(0x00fffffffffff000))!=(title & UINT64_C(0x00fffffffffff000)) ||
-        !iz_home_installed(title,id))
+    const uint64_t id=iz_home_confirmed_program();
+    if (!id || ((id ^ title) & UINT64_C(0x00fffffffffff000)) || !iz_home_installed(title,id))
         return c.fail("Launch this installed game from HOME, close it and reopen BreRun. Its confirmed kaiHEN Program ID and installed record are required.");
     c.id=id; c.pack=pack; c.target="sdmc:/kaihen/contents/"+hex(id)+"/romfs";
     c.source=string(data)+"/modsets/"+pack+"/romfs";
@@ -322,6 +316,15 @@ bool apply(const Context &c,const Plan &p,bool active) {
     return true;
 }
 }
+uint64_t iz_home_confirmed_program(void) {
+    const auto status=read_text("sdmc:/kaihen/layeredfs/status.txt");
+    const string prefix="LayeredFS: on\nLast game: mods read from sdmc:/kaihen/contents/";
+    uint64_t id=0;
+    if(status.compare(0,prefix.size(),prefix) || status.size()<prefix.size()+18 ||
+        status.compare(prefix.size()+16,2,"/ ") || !parse_id(status.substr(prefix.size(),16),id) ||
+        (id&0xfff) || ((id>>56)!=1 && (id>>56)!=4)) return 0;
+    return id;
+}
 bool iz_home_resource_review(const char *data,uint64_t title,const char *pack,IzHomePack *out,char *error,size_t room) {
     Context c{}; c.msg=error; c.room=room;
     if(!out || !context(data,title,pack,c)) return false;
@@ -333,11 +336,18 @@ bool iz_home_resource_review(const char *data,uint64_t title,const char *pack,Iz
 }
 bool iz_home_resource_change(const char *data,uint64_t title,const IzHomePack *review,char *error,size_t room) {
     Context c{}; c.msg=error; c.room=room;
-    if(!review || !context(data,title,review->pack,c)) return false;
+    if (!review) return false;
+    if (review->version_bound && (iz_home_confirmed_program() != review->revision.program ||
+            !iz_home_version_matches(title, &review->revision)))
+        return c.fail("The installed revision changed or could not be verified. Select it again.");
+    if (!context(data,title,review->pack,c)) return false;
     Plan p; bool active=false;
     if(!list(c,p,active) || !staging_space(c,p,active)) return false;
     if(active!=review->enabled || review->program!=c.id || review->bytes!=p.total ||
        review->files!=p.files.size() || review->catalog!=signature(p)) return c.fail("The HOME target or resource pack changed. Review it again.");
+    if (review->version_bound && (c.id != review->revision.program || iz_home_confirmed_program() != c.id ||
+            !iz_home_version_matches(title, &review->revision)))
+        return c.fail("The installed revision changed or could not be verified. Select it again.");
     const bool ok=apply(c,p,active);
     return recover(c) && ok;
 }

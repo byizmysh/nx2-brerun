@@ -112,6 +112,10 @@ static void layered_back(Browser *b) {
     const bool back = iz_layered_back(l);
     if (!back || l->screen == IZ_LFS_CLEAN_CONFIRM) layered_end_clean(l);
     if (back && !(l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
+    if (l->home_catalog) {
+        iz_home_catalog_close();
+        l->home_catalog = false;
+    }
     if (b->layered_options.active) close_layered_options_editor(b);
     else b->dialog = b->layered_parent;
 }
@@ -161,6 +165,22 @@ static bool layered_donor_progress(LayeredAction action) {
     return action == LAYERED_RESTORE || action == LAYERED_LAUNCH || action == LAYERED_ENLARGE;
 }
 
+static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHomeRevision *row) {
+    const bool switch1 = (row->program >> 56) == 1;
+    struct stat status;
+    if (!iz_app_data_prepare(self) ||
+        !iz_layered_game_data(self, row->program, switch1, l->data, sizeof l->data) ||
+        (mkdir(l->data, 0777) && errno != EEXIST) ||
+        lstat(l->data, &status) || !S_ISDIR(status.st_mode)) {
+        snprintf(l->message, sizeof l->message, "Could not open this game's data folder.");
+        return false;
+    }
+    if (!iz_home_recover_game(l->data, l->home_application, l->message, sizeof l->message) ||
+        !iz_modarchive_recover(l->data, l->message, sizeof l->message)) return false;
+    l->id = l->home_application;
+    return true;
+}
+
 static void run_layered_work(void *argument) {
     Browser *b = argument;
     LayeredWork *work = &b->layered_work;
@@ -176,9 +196,33 @@ static void run_layered_work(void *argument) {
             l->message[0] = 0;
             iz_patch_catalog_scan(l->data,l->folder);
             break;
+        case LAYERED_HOME_PACKS:
+            work->result = prepare_home_packs(l, work->self, &l->home_revision);
+            break;
+        case LAYERED_HOME_TITLES:
+            work->result = iz_home_titles_refresh();
+            break;
+        case LAYERED_HOME_VERSIONS:
+            work->result = iz_home_versions_refresh(l->home_application);
+            l->home_observed = iz_home_confirmed_program();
+            break;
         case LAYERED_HOME_REVIEW:
             l->message[0] = 0;
+            if (l->home_catalog && (iz_home_confirmed_program() != l->home_revision.program ||
+                    !iz_home_version_matches(l->home_application, &l->home_revision))) {
+                snprintf(l->message, sizeof l->message, "Open this edition from HOME, close it and refresh the installed revisions. The selected revision and reported Program ID must both match.");
+                break;
+            }
             work->result = iz_home_resource_review(l->data, l->id, iz_modset_name(l->cursor), &l->home_pack, l->message, sizeof l->message);
+            if (work->result && l->home_catalog) {
+                if (l->home_pack.program != l->home_revision.program) {
+                    snprintf(l->message, sizeof l->message, "The reported HOME game changed. Refresh the installed revisions.");
+                    work->result = 0;
+                } else {
+                    l->home_pack.revision = l->home_revision;
+                    l->home_pack.version_bound = true;
+                }
+            }
             break;
         case LAYERED_HOME_CHANGE:
             l->message[0] = 0;
@@ -556,6 +600,18 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             iz_layered_show(l,IZ_LFS_PATCHES);
             l->cursor = 0;
             break;
+        case LAYERED_HOME_PACKS:
+            if (!work->result) iz_layered_show(l, IZ_LFS_MESSAGE);
+            else if (!iz_modsets_edit(l->data)) layered_note(l, "Could not read the resource packs.");
+            else { iz_layered_show(l, IZ_LFS_HOME_PACKS); l->cursor = 0; }
+            break;
+        case LAYERED_HOME_TITLES:
+        case LAYERED_HOME_VERSIONS:
+            iz_layered_show(l, work->action == LAYERED_HOME_TITLES ? IZ_LFS_HOME_TITLES : IZ_LFS_HOME_VERSIONS);
+            l->cursor = 0;
+            l->message[0] = 0;
+            if (!work->result) snprintf(l->message, sizeof l->message, "System records could not be read completely. Press X to retry.");
+            break;
         case LAYERED_HOME_REVIEW:
             iz_layered_show(l, work->result ? IZ_LFS_HOME_CONFIRM : IZ_LFS_MESSAGE);
             break;
@@ -737,6 +793,29 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
     if (l->cursor != IZ_LAYERED_ASK_ROW) layered_settings_changed(l);
 }
 
+static void open_home_catalog(Browser *b, const char *self) {
+    IzLayeredSession *l = &b->layered;
+    b->layered_parent = b->dialog;
+    b->layered_options.active = false;
+    l->home_catalog = true;
+    l->history_count = 0;
+    l->screen = IZ_LFS_HOME_TITLES;
+    l->cursor = 0;
+    l->nsz = false;
+    l->settings_only = true;
+    l->clean_once = false;
+    l->name[0] = l->message[0] = 0;
+    b->dialog = DIALOG_LAYERED;
+    start_layered_work(b, self, LAYERED_HOME_TITLES);
+}
+
+static void open_mod_inbox(IzLayeredSession *l) {
+    l->message[0] = 0;
+    if (iz_modarchives_list(l->data, l->message, sizeof l->message)) {
+        iz_layered_show(l, IZ_LFS_MODZIP); l->cursor = 0;
+    } else iz_layered_show(l, IZ_LFS_MESSAGE);
+}
+
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
@@ -803,6 +882,40 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         else layered_back(b);
         return true;
     }
+    if (l->screen == IZ_LFS_HOME_TITLES || l->screen == IZ_LFS_HOME_VERSIONS || l->screen == IZ_LFS_HOME_PACKS) {
+        const bool games = l->screen == IZ_LFS_HOME_TITLES;
+        const bool versions = l->screen == IZ_LFS_HOME_VERSIONS;
+        const int count = games ? iz_home_titles_count() : versions ? iz_home_versions_count() : iz_modsets_count();
+        if ((keys & grid_up) && l->cursor > 0) --l->cursor;
+        else if ((keys & grid_down) && l->cursor + 1 < count) ++l->cursor;
+        else if (keys & HidNpadButton_X) {
+            if (games || versions) start_layered_work(b, self, games ? LAYERED_HOME_TITLES : LAYERED_HOME_VERSIONS);
+            else {
+                l->cursor = 0;
+                l->message[0] = 0;
+                if (!iz_modsets_edit(l->data)) layered_note(l, "Could not refresh the resource packs.");
+            }
+        } else if ((keys & HidNpadButton_A) && count) {
+            l->message[0] = 0;
+            if (games) {
+                const IzHomeTitle *title = iz_home_title_at(l->cursor);
+                l->home_application = title->id;
+                snprintf(l->name, sizeof l->name, "%s", title->name);
+                start_layered_work(b, self, LAYERED_HOME_VERSIONS);
+            } else if (versions) {
+                if (!iz_home_version_current(l->cursor)) {
+                    layered_note(l, iz_home_versions_have_base() ? "HOME loads the current installed revision for its Program ID. Select a current entry." :
+                        "No installed base game was reported. Check the game or card and refresh the revisions.");
+                } else {
+                    l->home_revision = *iz_home_version_at(l->cursor);
+                    start_layered_work(b, self, LAYERED_HOME_PACKS);
+                }
+            } else start_layered_work(b, self, LAYERED_HOME_REVIEW);
+        } else if (!games && !versions && (keys & HidNpadButton_Minus)) {
+            open_mod_inbox(l);
+        }
+        return keys != 0;
+    }
     if (l->screen == IZ_LFS_PATCHES) {
         const int count = iz_patch_catalog_count();
         if ((keys & grid_up) && l->cursor > 0) --l->cursor;
@@ -828,10 +941,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Minus)) {
-        l->message[0] = 0;
-        if (iz_modarchives_list(l->data, l->message, sizeof l->message)) {
-            iz_layered_show(l, IZ_LFS_MODZIP); l->cursor = 0;
-        } else iz_layered_show(l, IZ_LFS_MESSAGE);
+        open_mod_inbox(l);
         return true;
     }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {

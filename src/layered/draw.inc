@@ -24,6 +24,9 @@ static const char *const layered_actions[] = {
     [LAYERED_RETURN_FILES] = "Returning game files",
     [LAYERED_PATCH_CHANGE] = "Saving the game-local patch selection",
     [LAYERED_PATCH_CATALOG] = "Reading installed patch files and game Build IDs",
+    [LAYERED_HOME_TITLES] = "Reading installed games",
+    [LAYERED_HOME_VERSIONS] = "Reading installed revisions",
+    [LAYERED_HOME_PACKS] = "Opening the installed game resource packs",
     [LAYERED_HOME_REVIEW] = "Reviewing installed game resources",
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
     [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
@@ -92,9 +95,9 @@ static void draw_layered(const Browser *b) {
     const bool launch = l->nsz && !l->settings_only;
     const int x = 524, width = 872;
     rounded_panel(464, 73, 992, 878, 24, PANEL, 0x111a2a);
-    text(x, 100, launch ? "Launch with LayeredFS" : l->nsz ? "LayeredFS settings" : "Launch settings",
+    text(x, 100, l->home_catalog ? ui_label("Installed game mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
          TEXT, PANEL, TITLE_TEXT, width);
-    text(x, 172, l->name, MUTED, PANEL, BODY_TEXT, width);
+    text(x, 172, l->screen == IZ_LFS_HOME_TITLES ? ui_label("Console library") : l->name, MUTED, PANEL, BODY_TEXT, width);
     if (l->screen == IZ_LFS_RETURN_SELECT || l->screen == IZ_LFS_RETURN_CONFIRM) {
         char label[144];
         snprintf(label, sizeof label, "Return the game files left in donor %016llx", (unsigned long long)l->return_donor);
@@ -136,11 +139,47 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_HOME_TITLES || l->screen == IZ_LFS_HOME_VERSIONS || l->screen == IZ_LFS_HOME_PACKS) {
+        const bool games = l->screen == IZ_LFS_HOME_TITLES;
+        const bool versions = l->screen == IZ_LFS_HOME_VERSIONS;
+        const int count = games ? iz_home_titles_count() : versions ? iz_home_versions_count() : iz_modsets_count();
+        text(x, 227, games ? ui_label("Installed applications") : versions ? ui_label("Installed content revisions") : ui_label("Resource packs for HOME"), TEAL, PANEL, BODY_TEXT, width);
+        const int first = l->cursor / 5 * 5;
+        for (int i = first; i < count && i < first + 5; ++i) {
+            char label[144], value[100];
+            if (games) {
+                const IzHomeTitle *title = iz_home_title_at(i);
+                snprintf(label, sizeof label, "%s", title->name);
+                snprintf(value, sizeof value, "%016llX", (unsigned long long)title->id);
+            } else if (versions) {
+                const IzHomeRevision *row = iz_home_version_at(i);
+                snprintf(label, sizeof label, "%s v%u", row->patch ? "Update" : "Base", row->version);
+                snprintf(value, sizeof value, "%016llX  %s", (unsigned long long)row->program,
+                    !iz_home_version_current(i) ? "Other content" : row->program == l->home_observed ? "Current / HOME seen" : "Current");
+            } else {
+                snprintf(label, sizeof label, "%s", iz_modset_name(i));
+                snprintf(value, sizeof value, "%s", iz_modset_missing(i) ? "Folder missing" : "");
+            }
+            game_menu_row(294 + 64*(i-first), label, value, i==l->cursor, false);
+        }
+        if (!count) layered_text(350, games ? "No HOME applications were found." :
+            versions ? "No installed base or update metadata is available." : "No local packs yet. Add each pack under modsets/<name>/romfs/.", MUTED);
+        if (games) layered_text(715, "Choose an installed game. Game files in your BreRun library are optional.", MUTED);
+        else if (versions && count && !iz_home_versions_have_base()) layered_text(715, "No installed base was reported for these updates. Check the game or card and press X to refresh.", GOLD);
+        else if (versions) layered_text(715, "Current is the newest installed revision for that Program ID. HOME seen means LayeredFS last reported that program. Older revisions are listed for reference.", MUTED);
+        else layered_text(705, l->data, TEAL);
+        if (l->message[0]) layered_text(848, l->message, GOLD);
+        return;
+    }
     if (l->screen == IZ_LFS_HOME_CONFIRM) {
-        text(x, 227, "Installed game resources for HOME", TEAL, PANEL, BODY_TEXT, width);
+        text(x, 227, ui_label("Installed game resources for HOME"), TEAL, PANEL, BODY_TEXT, width);
         char detail[256];
         snprintf(detail, sizeof detail, "%s  ·  Program ID %016llx  ·  %u files", l->home_pack.pack, (unsigned long long)l->home_pack.program, l->home_pack.files);
         layered_text(306, detail, TEXT);
+        if (l->home_pack.version_bound) {
+            snprintf(detail, sizeof detail, "Installed %s v%u", l->home_pack.revision.patch ? "update" : "base", l->home_pack.revision.version);
+            layered_text(374, detail, TEAL);
+        }
         layered_text(442, l->home_pack.enabled ? "Remove this pack's verified files from the installed game?" :
             "Apply this resource pack to the installed game? It will be active when you start the game from HOME.", GOLD);
         return;

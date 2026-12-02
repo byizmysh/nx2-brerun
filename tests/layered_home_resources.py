@@ -25,6 +25,12 @@ with tempfile.TemporaryDirectory() as tmp:
         r=subprocess.run([exe,action],cwd=card,capture_output=True,text=True,env=env)
         assert r.returncode==code,(action,cut,r.stdout,r.stderr)
         return r.stdout
+    assert 'revision' in run('versioned',1,fault={'BRERUN_NEW_REVISION':'1'})
+    assert not (target/'shared/text').exists() and (target/'shared/manual').read_text()=='manual'
+    run('versioned')
+    assert (target/'shared/text').read_text()=='translation' and (target/'shared/manual').read_text()=='manual'
+    run('versioned')
+    assert not (target/'shared/text').exists() and (target/'shared/manual').read_text()=='manual'
     run(code=1,installed=False)
     write(status, status_line.replace('040013','040014')); run(code=1)
     write(status,status_line)

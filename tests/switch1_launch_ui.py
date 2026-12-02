@@ -87,6 +87,7 @@ int iz_layered_archive_games(const char *p,const char *k,IzLayeredArchiveEntry *
 bool iz_layered_switch_size(const char *p,uint64_t r,uint64_t *b) { (void)p;*b=r;return true; }
 bool iz_layered_free_space(uint64_t *b) { *b=999;return true; }
 bool iz_layered_previous_switch(const char *p,uint64_t i,IzSwitchCopy *c) { (void)p;(void)i;(void)c;return false; }
+void iz_home_catalog_close(void) { assert(0); }
 static void close_layered_options_editor(Browser *b) { (void)b; assert(0); }
 static void appletSetAutoSleepDisabled(bool disabled) { assert(!disabled); }
 bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancelled) {

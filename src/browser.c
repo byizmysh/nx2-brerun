@@ -62,7 +62,7 @@ enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_SAVES, GAME_OPTION_
        GAME_OPTION_COMPATIBILITY, GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
 enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_REPORTED, GAME_SETTING_NATIVE_NVN,
        GAME_SETTING_RESET };
-enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_SETTING_COUNT };
+enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_HOME_MODS, GLOBAL_SETTING_COUNT };
 enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
 enum { DIAG_IMAGE, DIAG_LAST_GAME, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
        DIAG_RESTORE_LOG, DIAG_PREPARE, DIAG_SUPPORT, DIAG_DONORS, DIAG_TIMING, DIAG_SCAN,
@@ -88,7 +88,7 @@ typedef struct { size_t entry; bool marked; } Duplicate;
 typedef struct { char path[512], label[64]; } SwitchSaveFolder;
 #ifndef IZ_PREVIEW
 typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_ENLARGE, LAYERED_LAUNCH,
-               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE } LayeredAction;
+               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE } LayeredAction;
 typedef struct {
     Thread thread;
     atomic_bool finished;
@@ -651,6 +651,13 @@ static void draw_footer(const Browser *b) {
         const IzLayeredScreen screen = b->layered.screen;
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" : "Back");
+        if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
+            next = shortcut(next, "D-pad", "Choose");
+            next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
+            next = shortcut(next, "X", "Refresh");
+            if (screen == IZ_LFS_HOME_PACKS) shortcut(next, "Minus", "Import ZIP");
+            return;
+        }
         if (screen == IZ_LFS_PATCHES) {
             next = shortcut(next, "D-pad", "Browse patches");
             if (iz_patch_catalog_count()) next = shortcut(next, "A", "Details");
@@ -755,7 +762,7 @@ static void draw_footer(const Browser *b) {
             b->dialog == DIALOG_GLOBAL_LANGUAGE || b->dialog == DIALOG_CONFIRM_GLOBAL;
         const char *action = select ? "Select" :
             confirm_delete ? "Delete" : reset ? "Reset" :
-            toggle || (b->dialog == DIALOG_GLOBAL_SETTINGS && b->global_setting != GLOBAL_LANGUAGE) ? "Change" : "Open";
+            toggle || (b->dialog == DIALOG_GLOBAL_SETTINGS && b->global_setting != GLOBAL_LANGUAGE && b->global_setting != GLOBAL_HOME_MODS) ? "Change" : "Open";
         int next = shortcut(64, "A", action);
         next = shortcut(next, "B", "Back");
         if (!confirm_delete) next = shortcut(next, "D-pad", "Choose");
@@ -953,7 +960,7 @@ static void draw_language_picker(const Browser *b, const Entry *current) {
 }
 
 static void draw_global_settings(const Browser *b) {
-    rounded_panel(464, 234, 992, 588, 24, PANEL, 0x111a2a);
+    rounded_panel(464, 234, 992, 652, 24, PANEL, 0x111a2a);
     text(524, 276, b->dialog == DIALOG_CONFIRM_GLOBAL ? ui_label("Save global settings?") : ui_label("Global settings"),
          TEXT, PANEL, TITLE_TEXT, 872);
     rect(524, 343, 872, 1, OUTLINE);
@@ -976,12 +983,13 @@ static void draw_global_settings(const Browser *b) {
                   b->global_setting == GLOBAL_PROGRESS, false);
     game_menu_row(632, ui_label("External RomFS paths (this session)"), b->draft_paths ? "On" : "Off",
                   b->global_setting == GLOBAL_PATHS, false);
+    game_menu_row(695, ui_label("Installed game mods"), ui_label("Choose a HOME game and revision"), b->global_setting == GLOBAL_HOME_MODS, false);
     if (b->global_setting == GLOBAL_PROGRESS)
-        text(524, 700, "Choose how donor preparation and restoration are shown.", MUTED, PANEL, FOOTER_TEXT, 872);
+        text(524, 763, "Choose how donor preparation and restoration are shown.", MUTED, PANEL, FOOTER_TEXT, 872);
     else if (b->global_setting == GLOBAL_PATHS)
-        text(524, 700, b->known_paths_file ? "Compatible fork on SD. Enable if active in this session." :
+        text(524, 763, b->known_paths_file ? "Compatible fork on SD. Enable if active in this session." :
              "Enable only when the active kaiHEN fork supports nx2.ini.", MUTED, PANEL, FOOTER_TEXT, 872);
-    if (global_settings_dirty(b)) text(524, 750, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
+    if (global_settings_dirty(b)) text(524, 823, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
 }
 
 static void draw_switch_saves(const Browser *b) {
@@ -3215,7 +3223,9 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return true;
     }
     if (b->dialog >= DIALOG_GLOBAL_SETTINGS) {
-        update_global_settings(b, keys);
+        if (b->dialog == DIALOG_GLOBAL_SETTINGS && b->global_setting == GLOBAL_HOME_MODS && (keys & HidNpadButton_A))
+            open_home_catalog(b, self);
+        else update_global_settings(b, keys);
         return true;
     }
     if (b->dialog >= DIALOG_SETTINGS && b->dialog <= DIALOG_CONFIRM_SETTINGS) {
