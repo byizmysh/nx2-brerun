@@ -1,0 +1,257 @@
+# NX2 BreRun
+
+<img src="assets/icon.png" width="176" alt="NX2 BreRun app icon">
+
+Homebrew launcher for Nintendo Switch 2. Run Switch 2 backups in NUP format and Switch 1 backups in NSZ, NSP, and XCI formats from the microSD card.
+
+## Install on Switch 2
+
+Extract `nx2-brerun-v0.9.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
+
+Native Switch 1 launches use an active LayeredFS session. Writing account saves directly to microSD also requires compatible RO/HEN filesystem access, as provided by kaiHEN 20261201. The launch screen shows the save route available for the selected game and donor. [Account saves on microSD](#account-saves-on-microsd)
+
+### Updating an existing installation
+
+If you last launched a game through LayeredFS, close the game and reopen the current BreRun build to restore the donor before replacing the NRO. Leave existing game folders in place, including the matching `.nxbrerun` imports beside their archives. BreRun checks both standard installation folders for existing per-game data and reuses the folder containing saved progress. When both layouts already hold saves for the game, the layout selected by the marker takes priority. BreRun copies data from the older NX BreRun location when it first accesses a Switch game without a local data folder.
+
+### [IZ2S](https://github.com/byizmysh/IZ2S-Platform) Launcher
+
+IZ2S versions look for either `launcher.nro` or `nx2-brerun.nro` in the module folder. The ZIP supplies the same program under both names.
+
+1. Extract `nx2-brerun-v0.9.zip` into the **root of the SD card**. Keep the directory structure from the archive.
+2. Check that `SD:/iz2s/modules/nx2-brerun/` contains the NRO and `standin.nso`.
+3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
+
+For a manual update, replace the NRO filename used by your IZ2S menu and copy the matching `standin.nso` into the same module folder. If both NRO names are present, update both.
+
+### kaiHEN and Homebrew Menu
+
+1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
+2. Copy `nx2-brerun-v0.9.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+3. Copy the matching `standin.nso` to `SD:/switch/nx2-brerun/standin.nso`.
+4. Open **NX2 BreRun** in Homebrew Menu.
+
+## Add games
+
+Press **X** in the library to refresh. BreRun keeps entries from readable folders when a scan is partial and writes the scan result and available reasons for skipped archives to `library-scan.log` under the selected data root.
+
+| Game or format | Where to put it | Launch method |
+| --- | --- | --- |
+| Switch 2 NUP, including split dumps | `SD:/Games/` or another library folder below | Press **A** to stream the archive with the direct loader. |
+| Switch 1 NSZ, NSP, or XCI base dump, including numbered parts | Any library folder listed below | Press **A** and choose an installed donor on the first launch. BreRun remembers your choice for this game. |
+| Extracted ExeFS and RomFS | A game subfolder of a library folder | The available launch method depends on the game's files and platform. |
+
+- In both Homebrew Menu and IZ2S, the library scans `SD:/Games/`, `SD:/nx2-relink/`, `SD:/iz2s/modules/nx2-brerun/`, `SD:/nx2-flow/games/`, `SD:/nx2-brerun/games/`, `SD:/nx2/`, `SD:/switch/nx2-brerun/`, and `SD:/switch/nx2-relink/`, including subfolders. `SD:/nx2-flow/games/` can hold one shared set of NUPs for both launchers.
+- Keep consecutive parts of a split dump together and use the same naming pattern for every part. Supported examples include `game.nup.001`, `game.nup.aa`, `game.nup.part1`, `game.part1.nup`, `game.001.nup`, `game.nu0`, and `00`, `01` in a game folder.
+- When the archive header is readable and data is missing, the sidebar marks the entry **Incomplete NUP** and shows a message to check the transfer and split parts.
+- A game folder can contain `romfs.bin` or `romfs.bin.00`, `romfs.bin.01`, and the remaining consecutive parts. A prepared LayeredFS folder can also hold the image as `romfs.bin/00`, `romfs.bin/01`, and so on. To launch it, the same folder needs the original executable modules and `main.npdm` inside `exefs/`.
+- The scanner finds NUPs by their headers and skips `.nro` files. The library loads artwork from NUPs and supported NSP, NSZ and XCI archives automatically, before the first launch or import. Reading encrypted archive metadata requires your own `prod.keys`. The library also checks for installed artwork with the same title ID. An image beside a dump, such as `game.nup.jpg` or `game.nsp.png`, or `cover.jpg`, `cover.png`, `icon.jpg`, or `icon.png` in an unpacked folder can supply missing artwork. Use `title.txt` in an unpacked folder to set the display name.
+- The library shows the Title ID and display version from NUP metadata. It can read titles from both legacy and compressed NACP records. If the dump provides only a numeric package version, the library shows that number as a NUP version. The game receives the display version when one is present. An update-only NUP uses the base game's save folder, and a dump with missing package IDs can get its ID from `main.npdm`.
+- Cards show the platform in the left badge and the format in the right badge. Switch 1 uses a muted red and Switch 2 uses blue. The sidebar retains the full format and status, such as **ExeFS + RomFS** or **Split NUP**. For an archive without a recognizable platform, the badge reads **Unknown**.
+
+### Compressed NUPs
+
+BreRun reads raw, Zstandard, and LZ4B entries in NUP v1. LZ4B entries use independently compressed blocks. A read can start at the requested block, including in an add-on or a split NUP.
+
+Use the upstream [nx2-flow repacker](https://github.com/Olmectron/nx2-flow/blob/v0.4.1-pre2/tools/nup_compress_lz4b.py) on a PC. It requires Python and the `lz4` package and accepts a single NUP with raw or LZ4B entries. To verify the repacked output before copying it to the card, run:
+
+```sh
+python nup_compress_lz4b.py original.nup compressed.nup --verify
+```
+
+On FAT32, pack the NUP first and then split the output as described below. Keep all parts in the same folder.
+
+### Split a large NUP for a FAT32 microSD card
+
+Set the split size to **4000 MiB** (4,194,304,000 bytes) so each part fits below the FAT32 limit of 4 GiB. [FAT32 file size limits](https://learn.microsoft.com/en-us/windows/win32/fileio/filesystem-functionality-comparison#limits)
+
+1. Open **7-Zip File Manager** (`7zFM.exe`), browse to the original `.nup` file, and select it.
+2. Choose **File → Split file…**, pick an output folder, and enter `4194304000` in **Split to volumes, bytes**. This produces raw segments such as `Game.nup.001` and `Game.nup.002`. [7-Zip split-file example](https://www.7-zip.org/recover.html)
+3. Copy every part into the same folder, for example `SD:/Games/Game/`. Keep the full filenames, including the consecutive number suffixes.
+4. Open BreRun or press **X** in the library to rescan. BreRun displays the parts as one game and reads them directly.
+
+WinRAR's volume option creates an archive. If the original NUP is inside a multi-volume RAR, extract it on your computer starting with `.part1.rar`, then split the extracted `.nup` with the steps above. [WinRAR volume extraction](https://www.rarlab.com/rar_file.htm)
+
+## Direct-loader saves and diagnostics
+
+- For NUPs and unpacked games launched through the NX2 runtime, BreRun creates `nup-<title-id>/` under the selected data root. Logs are in that directory and saved data is in its `save/` subdirectory. Switch 1 games use the paths in the Switch section below.
+- If a game fails during launch preparation, BreRun shows the failing step and any available details. ExeFS errors include the affected module, the applied limits, and the memory needed for the failing check. These reports are appended to `launch-errors.log` under the selected data root. For crashes after the runtime starts, check the game's `nup-<title-id>/log.txt` and `crash.txt` when present.
+- Open **Y → Options → Diagnostics** to check an image and read its game log or crash report on the console. The image check covers the NUP index and total size, or the RomFS layout and ExeFS headers for a loose game. The **Launch errors for all games** view reads the shared log, and the Diagnostics screen also shows information about the current homebrew session.
+- Press **X** while viewing a diagnostic log to export the full file to `nx2-brerun-logs/` under the selected data root. The exported filename includes the game title, log type, and UTC timestamp.
+
+| Card layout | Default location for new saves |
+| --- | --- |
+| **Without an IZ2S marker** | `SD:/switch/nx2-brerun/nup-<title-id>/save/` |
+| **With a valid IZ2S marker** | `SD:/iz2s/modules/nx2-brerun/nup-<title-id>/save/` |
+
+Existing saves in either standard layout can stay in their original game folder.
+
+Games that use CacheStorage keep it in `nup-<title-id>/cache/<index>/`, next to `save/`. The index is written as four hexadecimal digits, for example `cache/0000/`.
+
+## Browse, back up, and delete saved data
+
+Select a game and press **Y** to open **Options**, then choose **Saved data**. The list shows the contents of the game's direct-loader save or its available Compatibility mode and LayeredFS save folders. Use up and down to move, **A** to open a folder, and **B** to go back. To delete an entry, select it, press **Y**, and confirm with **A**. Deleting a folder also deletes its contents.
+
+Choose **Back up saved data** in **Y → Options** to copy the game's `save/` contents to a dated folder under `nup-<title-id>/backups/`. The folder name uses UTC. BreRun publishes the backup folder after copying and flushing its files to the SD card.
+
+When a game explicitly requests saved data for another title, a read-only request can open the other title’s existing `save/` folder under the running game’s data root. A write request or a missing save returns the game's usual save-data-not-found result.
+
+In the game's **Y** menu, choose **Delete game image** to remove the selected dump and all matching numbered parts, including parts after a gap. For an unpacked game, the action removes its RomFS data. Choose **Delete saved data** to clear the game's saves, including Compatibility mode saves and LayeredFS slots. Each action has its own confirmation. Game image deletion leaves saved data and separately stored updates or imports in place.
+
+The library shows four cards per row. Move up or down with the D-pad or left stick to scroll, or press **L / R** to skip two rows. BreRun shows its cached games and cover thumbnails while it checks the game directories listed above. Press **X** to refresh.
+
+Press **−** in the game library to open **Files**. The file browser uses a list. Use **Y** there to toggle the game filter. Press **+** in BreRun to return to the launcher.
+
+## Transfer over the local network
+
+1. In the game library or **Files**, press **ZR** to open **Transfers**.
+2. Open the displayed address in a browser on the same network. Enter the code, select `.nup`, `.nsp`, or `.nsz` files, and press **Send files**. For a previously split NSP or NSZ, select all its numbered parts together. Select one file or queue several files. The browser sends one archive at a time.
+3. Press **B** to hide **Transfers** while the receiver runs in BreRun. Press **ZR** to see progress. Games appear in the library after their transfer completes.
+
+To pause and keep the received data, press **X** during a transfer on the console or **Pause** in the browser. To free the space taken by a partial transfer, press **Y**, then **A** on the console, or select the file and use **Cancel transfer** in the browser. Completed uploads stay in `SD:/Games/`.
+
+To resume a paused or interrupted transfer, open **Transfers**, enter the current code in the browser, and select the same file or set of parts. The browser checks the saved position before continuing. Use **R** on the console to move between paused transfers. Press **L** on the transfer screen to stop the receiver. The receiver also stops when you exit BreRun or launch a game. Saved progress remains on the card.
+
+If the card refuses a single file of 4 GiB or more, BreRun splits it into parts of up to 4000 MiB. For example, `Game.nup` becomes `SD:/Games/Game/001`, `002`, and so on. `Game.nsp` becomes `SD:/Games/Game.nsp/Game.nsp.001`, `Game.nsp.002`, and so on. NSZ uses the same layout with its own extension. BreRun scans each resulting set as one archive. To force a different part size, add `split=2000` to `menu.cfg` under the selected data root, for example. Use a value from 1 to 4000 MiB, or use 0 for automatic splitting. Existing entries are protected from replacement.
+
+Automatic splitting happens in BreRun's browser-based **Transfers**. The IZ2S FTP server writes one file per upload. To use an FTP client with FAT32, split large archives on the computer first and upload every part into the same game folder.
+
+## Loader room
+
+Select a game and open **Y → Options → Game settings → Loader room**. Use left or right to choose a value from 384 to 2048 MiB. A larger reserve gives the loader more memory and leaves less for the running game.
+
+Open **ExeFS budget** in **Game settings** to set a separate per-game limit for executable modules. **Auto** keeps the original 96 MiB limit per module, with a combined budget of Loader room minus 168 MiB. A manual budget starts at 96 MiB. Use left or right to adjust it in 8 MiB steps and **L / R** for 128 MiB steps. When a manual budget needs more space, BreRun raises Loader room to the required minimum. Both settings are applied when you confirm **Save changes**.
+
+Press **B** to go back one screen. When leaving **Game settings** with pending changes, choose **Save changes** or **Discard changes**. Saved values take effect at the next launch. BreRun stores them in `nup-<title-id>/loader.cfg` under the selected data root.
+
+Choose **Reset to defaults** to restore all settings for the selected game. Press **B**, then choose **Save changes** to apply the reset.
+
+### Game-reported memory
+
+For direct NUP launches, **Y → Game settings → Game-reported memory** changes how much memory the game sees. Choose **Auto** or 2048–12288 MiB in steps of 128 MiB. **L / R** moves by 1024 MiB. Physical allocations still depend on the host. On **Auto**, press **X** to toggle **Learn at startup (experimental)**. It starts off. After a repeatable stall before the first frame, the loader can try 8992 or 9600 MiB on a subsequent start. A manual value pauses learning.
+
+## Game language
+
+Open **Language** in **Game settings**. Use the D-pad or left stick to highlight a language and press **A** to return to the settings list. **Global default** follows the launcher's default and **System** uses the console's language. Direct and compatibility launches apply the selection when the game supports the chosen translation. Switch 1 games launched through LayeredFS use the same language setting. BreRun passes it to the game's Switch 1 SDK when the standard language function can be found. Games can also have their own saved language setting. If the SDK cannot accept the override, the game launches with its usual language and BreRun records the reason in the LayeredFS log. Close the game and reopen BreRun to restore the original executables before opening the donor or switching to another launcher.
+
+## Global settings
+
+Press the right stick in the library to set the default language, initial LayeredFS save slot, prepared-copy replacement prompt and **LayeredFS progress screens** (Compact or Detailed). **External RomFS paths (this session)** can read the original image, update layer and mod directories in place on hosts that support `nx2.ini`. Press **B** and choose **Save changes** or **Discard changes**.
+
+## Add-on content
+
+BreRun reads up to 64 add-ons bundled in the same NUP as the game. When an add-on has multiple layers, later versions override earlier files. The game and its add-ons are read directly from the archive, including split NUPs.
+
+Add-on content is enabled by default. Select the game and open **Y → Game settings → Add-on content**. Press **A** to toggle it, then press **B** and choose **Save changes**. BreRun saves the choice as `dlc=on` or `dlc=off` in the game's `loader.cfg`.
+
+## Native NVN
+
+Select a game, open **Y → Game settings**, and toggle **Native NVN** to try running with the game's graphics driver calls unmonitored. Press **B** and choose **Save changes** to apply it on the next launch. BreRun stores the choice as `nvnnative=on` or `nvnnative=off` in `loader.cfg`. While enabled, the runtime does not record FPS in the game log.
+
+## Nintendo Switch games on Switch 2
+
+1. **Set up the key file.** BreRun first looks for your console's `prod.keys` in the selected data root. It then checks `SD:/iz2s/modules/nx2-brerun/prod.keys`, `SD:/switch/nx2-brerun/prod.keys`, and `SD:/switch/prod.keys`. One copy is enough for both IZ2S and Homebrew Menu.
+2. Put your base dump in any of the eight library folders listed above or one of their subfolders. `SD:/Games/Switch1/` also works. The importer supports NSZ, NSP, and XCI containing one Switch 1 base game. Native LayeredFS can also prepare 32-bit games with a compatible 32-bit donor and matching address space. The experimental compatibility loader requires a 64-bit game. For FAT32, use the same 7-Zip **File → Split file…** workflow described above. Keep parts together with consecutive suffixes such as `Game.nsz.001`, `Game.nsz.002`, or `Game.nsp.00`, `Game.nsp.01`. BreRun reads the parts as one archive and shows one card.
+3. To supply an update, name it `Game.nsz.update.nsz`, `Game.nsp.update.nsp`, or `Game.xci.update.nsp` and place it beside the matching base dump. If the update is split, use the same name followed by `.001`, `.002`, and so on. BreRun checks the title ID and version. An XCI can also supply a matching update from the cartridge image.
+4. Select a **Switch 1** game in the library and press **A** to start with its saved settings. The first start prepares ExeFS and RomFS in a `.nxbrerun` folder beside the archive. Press **B** to cancel preparation. Later launches reuse the matching import. To change the donor or save slot, open **Y → LayeredFS settings** and press **X** to save your choice.
+
+BreRun reads the cover from a Switch 1 archive before import when your console keys are available. Open **Y → Game settings → Updates & add-ons** to see the attached update and whether it is already applied to the current import. The library shows the base game as a single card. The library favors a ready import when it finds duplicate entries for the same title. Use **Files** to select a specific archive.
+
+Press **Y → Saved data** to browse compatibility-mode saves and LayeredFS slots in one list. Within `nsz-<title-id>/` under the selected data root, **Compatibility mode (experimental)** uses `save/`, and **LayeredFS** uses `save-lfs-<slot>/`. **Game settings** contains the game's language and compatibility settings.
+
+### Switch graphics and shader preparation
+
+When the session supplies the legacy `nvdrv` service, the runtime can use the game's native graphics path. Other supported sessions use the OpenGL ES compatibility adapter. BreRun can prepare shaders on the console before starting a game, reuse translations from its cache, or use a matching `shaders.bin`. Put an existing compatible pack beside `romfs.bin` in the import folder. **Preparing shaders** appears when advance preparation is selected. Shaders can also be translated when the game first uses them.
+
+Compatibility varies by game, session, and shader coverage.
+
+## LayeredFS
+
+A donor is an installed game that supplies the process for a LayeredFS launch. On the first launch of each Switch 1 game, pick a compatible installed donor. BreRun saves your selection for later launches. Games with an older automatic preference also prompt for a donor once. If donor preparation fails, the error shows the reason and **A → Choose another donor** returns to the list. You can also change the selection from the library with **Y → LayeredFS settings → Donor**. Civilization VII follows the same compatibility rules as other donors. The Switch 1 donor list filters installed Switch 2 Editions even when HOME lists them under a Switch 1 application ID.
+
+The first three Switch 1 launch settings are **Donor**, **Saves on the card** and **Save slot**. Mod sets and prepared copies follow them. The slot is shared by the direct and legacy save routes. Reopen BreRun after a session to complete restoration.
+
+If files from an earlier game remain in a donor and the launch record is missing, BreRun offers to return the files. Review the suggested game folder, select another available folder, or create a new one. Confirm the destination with **A**. BreRun restores any donor mods set aside by that session. You can press **B** before confirming, or reopen BreRun to resume an interrupted return. Recovery moves game files and leaves saved progress in place.
+
+If preparation fails, the error screen identifies the operation that failed and shows the path to the LayeredFS log when available. For a Switch 1 game, **Choose another donor** opens the installed games list. If the game closes immediately after launch with **Service stand-in** enabled, you can turn it off for that game and retry. This also turns off direct microSD account saves for that launch.
+
+On the direct microSD save route, an unreadable donor process record can be tried. BreRun still checks known incompatibilities. Direct account saves use space on the card. On the save-exchange route, a donor with insufficient allocation can be backed up and resized from the confirmation screen.
+
+Press **B** to return to the previous screen. Press **Y** on a LayeredFS launch screen to open the full game options menu, then **B** to return to that screen. The menu shows **LayeredFS settings**, **Game settings**, **Saved data**, **Diagnostics**, and **Compatibility mode (experimental)** where applicable.
+
+### RomFS mod sets
+
+Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → LayeredFS settings → RomFS mod sets**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. When they contain the same path, the set whose name sorts last supplies that file. With all sets off, BreRun uses the ordinary `mods/` folder.
+
+### Prepared files and recovery reports
+
+With a single imported `romfs.bin`, BreRun prepares a small ExeFS copy and temporarily moves RomFS to the donor. When you reopen BreRun after closing the game, it returns RomFS to the import and restores the staged donor files. Use the same BreRun build to restore the donor before switching to an older build.
+
+When an import has sibling files named `romfs.bin.00`, `romfs.bin.01`, and so on, BreRun needs space to prepare the LayeredFS image. For images of 4 GiB or more it tries a regular file, then the Switch filesystem's concatenation format. If the card cannot create either, BreRun writes `romfs.bin/00`, `romfs.bin/01`, and so on, in parts of up to 4000 MiB. A matching import that already has this part directory can be reused directly. Keep all parts together in order. kaiHEN 20261201 supports up to 64 parts in this layout. Before preparing another Switch game, BreRun shows the selected donor and the previous eligible prepared copy. Choose **Replace previous copy** or **Keep both copies**. If there is enough space, BreRun prepares the new copy before removing the previous one. Turn on **Keep prepared copy** in the game's **LayeredFS settings** and press **X** to protect that title's prepared files. Each preparation step shows the additional space needed and the free space on the microSD before copying. The Switch 1 cards show **Ready**, **Prepare files**, or **Import needed**. Once copying has started, the preparation screen estimates the time remaining as progress is measured.
+
+Keep the original NSZ, NSP, or XCI for the Switch 1 library entry. BreRun uses it to locate the matching import. The archive and its extracted import both occupy space. Their sizes can differ, especially for compressed NSZ files. Saved data and imports are stored outside the LayeredFS cache.
+
+Use **Y → Diagnostics** to check a Switch 1 archive and view or export its logs. **LayeredFS preparation and launch** tracks import, preparation, save resizing, and the launch request, including the last completed step. `layered-status.txt` under the selected data root reports session support. The game's `layered-log.txt` records the selected donor, save allocation, and launch request. Compatibility depends on the game and the donor, whose original system permissions still apply. With **Whole RomFS** enabled, official kaiHEN 20261201 supports replacing the donor’s complete RomFS using the `romfs.replace` marker. On a host that ignores replacement markers, `romfs.bin` overlays the donor’s files. The separate **External RomFS paths (this session)** option requires a compatible kaiHEN fork that reads `nx2.ini`. [kaiHEN LayeredFS documentation](https://github.com/ouncebrew/kaihen/blob/20261201/layeredfs/README.md#what-a-mod-can-replace)
+
+### Account saves on microSD
+
+For a Switch 1 game the usual path is `nsz-<title-id>/save-lfs-<slot>/<profile-UID>/` under the selected data root. The UID is the Switch user's 32-digit hexadecimal ID. Two games sharing a donor keep separate directories. BreRun reuses existing slots and recognized older per-game directories.
+
+The ZIP includes the same `standin.nso` in both layouts. The module runs in the game and writes account saves to the selected slot during play. It writes no BreRun diagnostic log during gameplay.
+
+**Service stand-in** defaults to On for 64-bit Switch 1 games. Switch 2 games and Switch 2 Editions launched through LayeredFS default to Off. To try direct saves for one of them, turn on both **Service stand-in** and **Saves on the card**. The module is unavailable for 32-bit games. Turning it off disables direct SD account saves for that launch.
+
+A game running over a different donor uses the selected microSD slot for account saves when both options and the module are available. Other save requests can reach the donor's system saves. With direct saves off or unavailable, BreRun uses its existing donor swap and recovery. Over the game's own installed copy, its existing system-save or self-slot setting applies. The direct NUP loader uses its own save path.
+
+Before a direct SD launch, BreRun backs up the slot's profile directories under `save-lfs-<slot>.backups/` and verifies the copy. A power cut during an in-game write can leave a partial save on microSD. The backup contains the state from before the game started.
+
+After a direct SD session, reopen BreRun to restore the staged files. BreRun compares the donor's save directories and file hashes with the pre-launch record. `SAME` in `SD:/nx2-flow/layered-restore.txt` means the logical donor files matched at both checks. To check the game's progress, make a recognizable save and load it with the same profile and slot. The ZIP includes the full test in `TEST-SD-SAVES.txt`.
+
+## Advanced direct-loader options
+
+The direct loader also supports matching `mods/Code/*.nxh` code mods.
+Place an empty `hooks.off` file in the game's data directory to turn
+them off. On a host with no system resource, the loader can provide
+address regions from a reserved heap pool. The optional `vam` file
+specifies its size in MiB, or zero to turn it off.
+
+## Build from source on Linux
+
+Install Bash, Python 3 with Pillow, GNU Make, Patch, and the [devkitPro toolchain with ounce-devkit](https://github.com/ouncebrew/ounce-devkit). The SDK directory must contain devkitA64, libounce, the Switch 2 EGL/GLES libraries, and the `nacptool` and `elf2nro` tools. Install Noto Sans Regular, Noto Sans Bold, and Noto Sans CJK Bold. The default font paths match Arch Linux. Use `IZ2S_REGULAR_FONT`, `IZ2S_UI_FONT`, and `IZ2S_CJK_FONT` for other paths.
+
+Prepare the following sources on your build machine.
+
+- Extract [nx2-relink v0.1.12](https://github.com/Olmectron/nx2-relink/releases/tag/v0.1.12). `NX2_RELINK_SOURCE` must point to the directory with its `runtime/` subdirectory.
+- For the full release with Switch support, also extract [nx2-flow v0.2.6](https://github.com/Olmectron/nx2-flow/releases/tag/v0.2.6). Point `NX2_FLOW_SOURCE` to the directory containing `loader/runtime/`.
+- Prepare the NX BreRun `0.1.92-r129` source snapshot and the devkitA64 Maxwell compiler archive built with the r126 toolchain inputs. The full build also links the Switch portlibs for LZ4, FFmpeg, dav1d and zlib. If the FFmpeg prefix differs from `$DEVKITPRO/portlibs/switch`, set `NXBR_MOVIE_FFMPEG` to the matching prefix with `include/` and `lib/`.
+- Extract [Zstandard v1.5.7](https://github.com/meta/zstd/releases/tag/v1.5.7). Set `ZSTD_SRC` to its source directory.
+- Put [`stb_image.h` v2.30](https://github.com/nothings/stb/blob/master/stb_image.h) in a directory of your choice and set `IZ2S_STB_INCLUDE` to that directory.
+
+From the repository root, substitute your paths and run the following commands.
+
+```bash
+export DEVKITPRO=/opt/devkitpro
+export NX2_RELINK_SOURCE=/path/to/nx2-relink-0.1.12
+export NX2_FLOW_SOURCE=/path/to/nx2-flow-0.2.6
+export IZ_SWITCH1_SOURCE=/path/to/nx-brerun-0.1.92-r129
+export NXBR_NATIVE_SHADER_COMPILER=/path/to/r126/libnxbr_maxwell.a
+export IZ2S_STB_INCLUDE=/path/to/stb-headers
+export IZ2S_PYTHON=python3
+ZSTD_SRC=/path/to/zstd-1.5.7
+toolchain="$DEVKITPRO/devkitA64/bin/aarch64-none-elf"
+
+make -C "$ZSTD_SRC/lib" libzstd.a \
+  CC="$toolchain-gcc" AR="$toolchain-ar" \
+  CFLAGS="-O2 -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE" \
+  ZSTD_LIB_COMPRESSION=0 ZSTD_NO_ASM=1 ZSTD_LEGACY_SUPPORT=0
+
+export IZ2S_ZSTD_INCLUDE="$ZSTD_SRC/lib"
+export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
+./build.sh --release
+```
+
+Use a clean output directory. The release build writes `nx2-brerun-v0.9.nro` and `nx2-brerun-v0.9.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
+
+## License notices
+
+The license notices and dependency inventory are available with the source. [LICENSE](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

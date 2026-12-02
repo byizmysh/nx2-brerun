@@ -1,0 +1,473 @@
+--- a/src/nsz_import.c
++++ b/src/nsz_import.c
+@@ -82,31 +82,53 @@
+ }
+ 
+ static int read_dump(void *user, uint64_t off, void *data, size_t bytes) {
+-    FILE *file = user;
+-    return off <= INT64_MAX && !fseeko(file, (off_t)off, SEEK_SET) && fread(data, 1, bytes, file) == bytes ? 0 : -1;
+-}
+-
+-bool iz_nsz_source_id(FILE *file, unsigned char id[IZ_IMPORT_ID_SIZE], uint64_t *size) {
+-    struct stat st;
+-    if (fstat(fileno(file), &st) || !S_ISREG(st.st_mode) || st.st_size < 16) return false;
++    return iz_archive_read(user, off, data, bytes) ? 0 : -1;
++}
++
++bool iz_nsz_source_id(IzSwitchArchive *archive, unsigned char id[IZ_IMPORT_ID_SIZE], uint64_t *size) {
++    const uint64_t length = iz_archive_size(archive);
++    if (length < 16) return false;
+     unsigned char sample[8192];
+-    const size_t window = st.st_size < 4096 ? (size_t)st.st_size : 4096;
+-    if (read_dump(file, 0, sample, window) || memcmp(sample, "PFS0", 4) ||
+-        read_dump(file, (uint64_t)st.st_size - window, sample + window, window)) return false;
+-    memcpy(id, "NXBRNSZ1", 8);
+-    const uint64_t length = (uint64_t)st.st_size;
++    const size_t window = length < 4096 ? (size_t)length : 4096;
++    if (read_dump(archive, 0, sample, window)) return false;
++    if (!memcmp(sample, "PFS0", 4)) memcpy(id, "NXBRNSZ1", 8);
++    else {
++        if (window < 0x104) return false;
++        if (memcmp(sample + 0x100, "HEAD", 4)) {
++            if (length < 0x1000 + window || read_dump(archive, 0x1000, sample, window) ||
++                memcmp(sample + 0x100, "HEAD", 4)) return false;
++        }
++        memcpy(id, "NXBRXCI1", 8);
++    }
++    if (read_dump(archive, length - window, sample + window, window)) return false;
+     for (unsigned i = 0; i < 8; ++i) id[8 + i] = (unsigned char)(length >> (8 * i));
+-    fsha256(sample, 2 * window, id + 16);
++    if (archive->parts.count == 1) {
++        fsha256(sample, 2 * window, id + 16);
++    } else {
++        FastSha256 hash;
++        fsha256_init(&hash);
++        fsha256_update(&hash, sample, 2 * window);
++        uint64_t begin = 0;
++        for (unsigned i = 0; i < archive->parts.count; ++i) {
++            const uint64_t end = archive->parts.ends[i];
++            const size_t take = end - begin < 4096 ? (size_t)(end - begin) : 4096;
++            if (read_dump(archive, begin, sample, take) || read_dump(archive, end - take, sample + take, take)) return false;
++            fsha256_update(&hash, &end, sizeof end);
++            fsha256_update(&hash, sample, 2 * take);
++            begin = end;
++        }
++        fsha256_final(&hash, id + 16);
++    }
+     if (size) *size = length;
+     return true;
+ }
+ 
+-static bool same_input(const char *path, const unsigned char *expected) {
++static bool same_input(const IzSwitchArchive *original, const unsigned char *expected) {
++    IzSwitchArchive current;
+     unsigned char actual[IZ_IMPORT_ID_SIZE];
+-    FILE *file = fopen(path, "rb");
+-    if (!file) return false;
+-    const bool same = iz_nsz_source_id(file, actual, NULL) && !memcmp(actual, expected, sizeof actual);
+-    fclose(file);
++    const bool same = iz_archive_open(&current, original->path) && current.stamp == original->stamp &&
++        iz_nsz_source_id(&current, actual, NULL) && !memcmp(actual, expected, sizeof actual);
++    iz_archive_close(&current);
+     return same;
+ }
+ 
+@@ -156,7 +178,20 @@
+         return error(parts->job, "Could not open the SD filesystem for RomFS.");
+ #endif
+     parts->length = length;
+-    parts->width = length < (UINT64_C(4) << 30) ? length : PART_BYTES;
++#ifdef __SWITCH__
++    if (length > UINT32_MAX) {
++        char path[IZ_IMPORT_PATH_CAP];
++        parts->count = 1;
++        if (!part_path(parts, 0, path)) return error(parts->job, "The RomFS path is too long.");
++        Result rc = fsFsCreateFile(parts->sd, path + 5, (s64)length, 0);
++        if (R_FAILED(rc)) rc = fsFsCreateFile(parts->sd, path + 5, (s64)length, FsCreateOption_BigFile);
++        if (R_SUCCEEDED(rc)) {
++            parts->width = length;
++            return true;
++        }
++    }
++#endif
++    parts->width = length <= UINT32_MAX ? length : PART_BYTES;
+     parts->count = (unsigned)((length + parts->width - 1) / parts->width);
+     for (unsigned i = 0; i < parts->count; ++i) {
+         char path[IZ_IMPORT_PATH_CAP];
+@@ -321,21 +356,76 @@
+         if (*ctl.name) write_file(folder, "title.txt", ctl.name, strcspn(ctl.name, "\r\n"));
+         if (*ctl.display_version) write_file(folder, "version.txt", ctl.display_version, strcspn(ctl.display_version, "\r\n"));
+         if (ctl.icon && ctl.icon_size) write_file(folder, "icon.jpg", ctl.icon, ctl.icon_size);
++        const uint64_t allocation[] = {ctl.save_user, ctl.save_user_journal};
++        if ((allocation[0] || allocation[1]) &&
++            allocation[0] <= INT64_MAX - 0x3fff && allocation[1] <= INT64_MAX - 0x3fff)
++            write_file(folder, IZ_SWITCH_SAVE_ALLOCATION_FILE, allocation, sizeof allocation);
++    }
++    pkg_control_free(&ctl);
++}
++
++static bool measure_begin(void *context, uint64_t length) {
++    IzNszImport *job = context;
++    if (length && length <= INT64_MAX - job->required_bytes) job->required_bytes += length;
++    return false;  // Stop the parser before it writes the RomFS.
++}
++
++static bool measure_progress(void *context, uint64_t done, uint64_t total) {
++    IzNszImport *job = context;
++    return !atomic_load_explicit(&job->cancelled, memory_order_relaxed);
++}
++
++static bool measure_import(IzNszImport *job, Nca *base, Nca *patch, const StageExefs *exefs) {
++    uint64_t size = exefs->game_npdm_size;
++    for (int i = 0; i < exefs->count; ++i) size += exefs->files[i].size;
++    job->required_bytes = size;
++    const RomfsSink sink = {.user = job, .begin = measure_begin, .progress = measure_progress};
++    stage_romfs(base, patch, &sink, job->error, sizeof job->error);
++    if (job->required_bytes > size && !atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
++        job->error[0] = 0;
++        return true;
++    }
++    return false;
++}
++
++static void read_archive_preview(IzNszImport *job, Pkg *base, Pkg *patch,
++                                 const PkgMeta *application, const PkgMeta *update, bool separate_update) {
++    IzSwitchArchivePreview *preview = job->preview;
++    preview->title = application->title_id;
++    PkgProgram program;
++    if (pkg_programs(base, patch, &program, 1) == 1) {
++        const uint64_t updated = program.patch_entry >= 0 ? patch->entries[program.patch_entry].program_id : 0;
++        preview->program_id = updated ? updated : program.program_id;
++    }
++    preview->update_version = update ? update->version : 0;
++    preview->embedded_update = update && !separate_update;
++    PkgControl ctl = {0};
++    if (pkg_control(base, patch, 0, &ctl) &&
++        ctl.save_user <= INT64_MAX - 0x3fff && ctl.save_user_journal <= INT64_MAX - 0x3fff) {
++        preview->save_size = ctl.save_user;
++        preview->save_journal = ctl.save_user_journal;
++    }
++    if (job->preview_cover) {
++        if (!ctl.icon && patch) {
++            pkg_control_free(&ctl);
++            ctl = (PkgControl){0};
++            pkg_control(base, NULL, 0, &ctl);
++        }
++        preview->icon = ctl.icon;
++        preview->icon_size = ctl.icon_size;
++        ctl.icon = NULL;
+     }
+     pkg_control_free(&ctl);
+ }
+ 
+ static bool import_dump(IzNszImport *job) {
+     char destination[IZ_IMPORT_PATH_CAP], temporary[IZ_IMPORT_PATH_CAP], update[IZ_IMPORT_PATH_CAP];
+-    const char *dot = strrchr(job->source, '.');
+-    if (!dot || strcasecmp(dot, ".nsz") || !strrchr(job->source, '/')) return error(job, "Select a base NSZ dump.");
+-    const size_t name_length = strlen(job->source);
+-    if (name_length + sizeof ".nxbrerun" > sizeof destination || name_length + sizeof ".update.nsz" > sizeof update)
+-        return error(job, "The dump's path is too long.");
+-    snprintf(update, sizeof update, "%s.update.nsz", job->source);
+-    struct stat status;
+-    FILE *input = fopen(job->source, "rb"), *patch_file = NULL;
++    if (!iz_switch_dump_extension(job->source) || !strrchr(job->source, '/'))
++        return error(job, "Select a base NSZ, NSP or XCI dump or its first part.");
++    IzSwitchArchive input = {0}, patch_input = {0};
++    bool patched = false;
+     Pkg *pkg = NULL, *patch_pkg = NULL;
++    const PkgMeta *application = NULL;
+     Nca base = {0}, patch = {0};
+     StageExefs exefs = {0};
+     ImportParts parts = {.job = job, .folder = temporary};
+@@ -343,8 +433,8 @@
+     char *keys = NULL;
+     unsigned char identity[IZ_IMPORT_ID_SIZE + 1], update_id[IZ_IMPORT_ID_SIZE];
+     uint64_t file_size, patch_size;
+-    if (!input || !iz_nsz_source_id(input, identity, &file_size)) {
+-        error(job, "Could not read the selected NSZ dump.");
++    if (!iz_archive_open(&input, job->source) || !iz_nsz_source_id(&input, identity, &file_size)) {
++        error(job, "Could not read the Switch dump. Check that all parts are present and numbered consecutively.");
+         goto done;
+     }
+     keys = load_keys(job->keys_path);
+@@ -352,33 +442,56 @@
+         error(job, "Your console's prod.keys file is missing or unreadable at SD:/switch/prod.keys.");
+         goto done;
+     }
+-    pkg = pkg_open(read_dump, input, file_size, keys, job->error, sizeof job->error);
++    pkg = pkg_open(read_dump, &input, file_size, keys, job->error, sizeof job->error);
+     if (!pkg) goto done;
+-    const PkgMeta *application = pkg_meta(pkg, META_APPLICATION, 0);
+-    if (!application || pkg_meta(pkg, META_APPLICATION, 1)) {
+-        error(job, "The NSZ must contain a single base application.");
+-        goto done;
+-    }
+-    patch_file = fopen(update, "rb");
+-    if (patch_file) {
+-        if (!iz_nsz_source_id(patch_file, update_id, &patch_size)) {
+-            error(job, "Could not read the adjacent NSZ update.");
++    const PkgMeta *candidate = pkg_meta(pkg, META_APPLICATION, 0);
++    if (!candidate || pkg_meta(pkg, META_APPLICATION, 1) ||
++        (candidate->title_id >> 56 != 1 && (!job->preview || candidate->title_id >> 56 != 4))) {
++        error(job, "The dump must contain one Switch application.");
++        goto done;
++    }
++    application = candidate;
++    const PkgMeta *selected_update = NULL;
++    const int update_status = iz_archive_find_update(job->source, update);
++    if (update_status < 0) {
++        error(job, "Could not locate the adjacent update. Check that its first part is present.");
++        goto done;
++    }
++    patched = update_status > 0;
++    if (patched) {
++        if (!iz_archive_open(&patch_input, update) || !iz_nsz_source_id(&patch_input, update_id, &patch_size)) {
++            error(job, "Could not read the adjacent update. Check that all parts are present and numbered consecutively.");
+             goto done;
+         }
+-        patch_pkg = pkg_open(read_dump, patch_file, patch_size, keys, job->error, sizeof job->error);
++        patch_pkg = pkg_open(read_dump, &patch_input, patch_size, keys, job->error, sizeof job->error);
+         if (!patch_pkg) goto done;
+         const PkgMeta *meta = pkg_meta(patch_pkg, META_PATCH, 0);
+         if (!meta || pkg_meta(patch_pkg, META_PATCH, 1) || meta->other_id != application->title_id ||
+             meta->version <= application->version) {
+-            error(job, "The adjacent NSZ update must belong to this application and be newer.");
++            error(job, "The adjacent update must belong to this application and be newer.");
+             goto done;
+         }
+-    } else if (errno != ENOENT) {
+-        error(job, "Could not open the adjacent NSZ update.");
++        selected_update = meta;
++    }
++    if (!patched && !memcmp(identity, "NXBRXCI1", 8)) {
++        const PkgMeta *entry;
++        for (int index = 0; (entry = pkg_meta(pkg, META_PATCH, index)); ++index) {
++            if (entry->other_id != application->title_id || entry->version <= application->version) continue;
++            if (patch_pkg) {
++                error(job, "This cartridge has several matching updates. Supply the intended update beside the dump.");
++                goto done;
++            }
++            patch_pkg = pkg;
++            selected_update = entry;
++        }
++    }
++    if (job->preview) {
++        read_archive_preview(job, pkg, patch_pkg, application, selected_update, patched);
++        ok = true;
+         goto done;
+     }
+     bool ready;
+-    if (!iz_nsz_import_folder(job->source, identity, patch_pkg ? update_id : NULL,
++    if (!iz_nsz_import_folder(job->source, identity, patched ? update_id : NULL,
+                               destination, sizeof destination, &ready, NULL)) {
+         error(job, "Could not locate the import folder for this dump and update.");
+         goto done;
+@@ -387,6 +500,7 @@
+         error(job, "A matching import is already present. Check its RomFS and ExeFS in the library.");
+         goto done;
+     }
++    struct stat status;
+     if (!stat(destination, &status) || errno != ENOENT) {
+         error(job, "The matching import folder already exists but its metadata could not be verified.");
+         goto done;
+@@ -394,7 +508,7 @@
+     clear_keys(keys);
+     keys = NULL;
+     PkgProgram program;
+-    if (pkg_programs(pkg, patch_pkg, &program, 1) != 1 || program.index != 0 ||
++    if (pkg_programs(pkg, patch_pkg, &program, 1) != 1 || program.index != 0 || program.program_id != application->title_id ||
+         (patch_pkg && program.patch_entry < 0)) {
+         error(job, "Could not find the main program of this dump or its update.");
+         goto done;
+@@ -403,6 +517,16 @@
+     if (!nca_open(pkg, program.base_entry, &base, job->error, sizeof job->error) ||
+         (patch_pkg && !nca_open(patch_pkg, program.patch_entry, &patch, job->error, sizeof job->error))) goto done;
+     if (!stage_exefs(patch_pkg ? &patch : &base, program.program_id, &exefs, job->error, sizeof job->error)) goto done;
++    /* stage_exefs validated the NPDM and matched its program ID. */
++    job->program_flags = exefs.game_npdm[0x0c];
++    if (!job->native_layered && !(job->program_flags & 1)) {
++        error(job, "This 32-bit Switch game needs native LayeredFS and a matching 32-bit donor.");
++        goto done;
++    }
++    if (job->measure) {
++        ok = measure_import(job, &base, patch_pkg ? &patch : NULL, &exefs);
++        goto done;
++    }
+     if (!create_staging_directory(job, temporary)) goto done;
+     staged = true;
+     if (!write_exefs(job, temporary, &exefs)) goto done;
+@@ -412,13 +536,15 @@
+     const RomfsSink sink = {&parts, parts_begin, parts_write, finish_writes, parts_read, progress};
+     if (!stage_romfs(&base, patch_pkg ? &patch : NULL, &sink, job->error, sizeof job->error)) goto done;
+     if (!parts_close(&parts, true)) goto done;
+-    if (!same_input(job->source, identity) || (patch_pkg ? !same_input(update, update_id) : (!stat(update, &status) || errno != ENOENT))) {
++    char current_update[IZ_IMPORT_PATH_CAP];
++    if (!same_input(&input, identity) || iz_archive_find_update(job->source, current_update) != update_status ||
++        (patched && (strcmp(update, current_update) || !same_input(&patch_input, update_id)))) {
+         error(job, "The dump or its update changed during import.");
+         goto done;
+     }
+     identity[IZ_IMPORT_ID_SIZE] = 1;  // The launcher has an on-console NVN compiler.
+     if (!write_file(temporary, "source.id", identity, sizeof identity) ||
+-        (patch_pkg && !write_file(temporary, "update.id", update_id, sizeof update_id))) {
++        (patched && !write_file(temporary, "update.id", update_id, sizeof update_id))) {
+         error(job, "Could not write the import metadata to SD.");
+         goto done;
+     }
+@@ -429,6 +555,11 @@
+     }
+     ok = true;
+ done:
++    if (!ok && job->preview && job->preview_cover && application) {
++        read_archive_preview(job, pkg, NULL, application, NULL, false);
++        job->error[0] = 0;
++        ok = true;
++    }
+     parts_close(&parts, false);
+     if (staged && !ok) {
+         char directory[IZ_IMPORT_PATH_CAP];
+@@ -438,10 +569,10 @@
+     stage_exefs_free(&exefs);
+     nca_close(&patch);
+     nca_close(&base);
+-    pkg_close(patch_pkg);
++    if (patch_pkg != pkg) pkg_close(patch_pkg);
+     pkg_close(pkg);
+-    if (patch_file) fclose(patch_file);
+-    if (input) fclose(input);
++    iz_archive_close(&patch_input);
++    iz_archive_close(&input);
+     clear_keys(keys);
+     return ok;
+ }
+--- a/src/nsz_cache.c
++++ b/src/nsz_cache.c
+@@ -6,6 +6,10 @@
+ #include <string.h>
+ #include <strings.h>
+ #include <sys/stat.h>
++
++bool iz_switch_dump_extension(const char *path) {
++    return iz_archive_first(path);
++}
+ 
+ static bool import_matches(const char *folder, const unsigned char *base, const unsigned char *update,
+                            bool *native) {
+@@ -19,15 +23,18 @@
+         !ferror(file) && data[IZ_IMPORT_ID_SIZE] <= 1 && !memcmp(data, base, IZ_IMPORT_ID_SIZE);
+     fclose(file);
+     if (!valid) return false;
++    /* Both metadata filenames have the same length. */
++    memcpy(path + length - strlen("source.id"), "update.id", sizeof "update.id");
+     if (update) {
+-        /* Both metadata filenames have the same length. */
+-        memcpy(path + length - strlen("source.id"), "update.id", sizeof "update.id");
+         file = fopen(path, "rb");
+         if (!file) return false;
+         unsigned char recorded[IZ_IMPORT_ID_SIZE];
+         valid = fread(recorded, 1, sizeof recorded, file) == sizeof recorded &&
+             fgetc(file) == EOF && !ferror(file) && !memcmp(recorded, update, sizeof recorded);
+         fclose(file);
++    } else {
++        struct stat st;
++        valid = stat(path, &st) != 0 && errno == ENOENT;
+     }
+     if (valid && native) *native = data[IZ_IMPORT_ID_SIZE] != 0;
+     return valid;
+@@ -37,10 +44,14 @@
+    user-provided assets. A second version gets its own directory on the same SD. */
+ bool iz_nsz_import_folder(const char *source, const unsigned char *base, const unsigned char *update,
+                           char *out, size_t capacity, bool *ready, bool *native) {
+-    const char *name = strrchr(source, '/');
+-    const char *dot = strrchr(source, '.');
+-    if (!name || !dot || strcasecmp(dot, ".nsz")) return false;
+-    const int length = snprintf(out, capacity, "%s.nxbrerun", source);
++    char logical[IZ_IMPORT_PATH_CAP];
++    size_t base_length;
++    if (!iz_archive_kind(source, &base_length) || base_length >= sizeof logical) return false;
++    memcpy(logical, source, base_length);
++    logical[base_length] = 0;
++    const char *name = strrchr(logical, '/');
++    if (!name) return false;
++    const int length = snprintf(out, capacity, "%s.nxbrerun", logical);
+     if (length < 0 || (size_t)length >= capacity) return false;
+     *ready = import_matches(out, base, update, native);
+     if (*ready) return true;
+@@ -63,7 +74,7 @@
+     }
+     hex[64] = 0;
+     char variant[IZ_IMPORT_PATH_CAP];
+-    const int n = snprintf(variant, sizeof variant, "%.*s/.%s.nxbrerun", (int)(name-source), source, hex);
++    const int n = snprintf(variant, sizeof variant, "%.*s/.%s.nxbrerun", (int)(name-logical), logical, hex);
+     if (n < 0 || (size_t)n >= sizeof variant) return !legacy_exists;
+     *ready = import_matches(variant, base, update, native);
+     if (legacy_exists || *ready) {
+@@ -75,21 +86,17 @@
+ 
+ bool iz_nsz_cache_ready(const char *source, char *out, size_t capacity, bool *native) {
+     char patch_path[IZ_IMPORT_PATH_CAP];
+-    const int n = snprintf(patch_path, sizeof patch_path, "%s.update.nsz", source);
+-    if (n < 0 || (size_t)n >= sizeof patch_path) return false;
+-    FILE *file = fopen(source, "rb");
+-    if (!file) return false;
++    const int patched = iz_archive_find_update(source, patch_path);
++    if (patched < 0) return false;
++    IzSwitchArchive archive;
+     unsigned char base[IZ_IMPORT_ID_SIZE], patch[IZ_IMPORT_ID_SIZE];
+-    bool valid = iz_nsz_source_id(file, base, NULL);
+-    fclose(file);
++    bool valid = iz_archive_open(&archive, source) && iz_nsz_source_id(&archive, base, NULL);
++    iz_archive_close(&archive);
+     if (!valid) return false;
+-
+-    file = fopen(patch_path, "rb");
+-    const bool patched = file != NULL;
+     if (patched) {
+-        valid = iz_nsz_source_id(file, patch, NULL);
+-        fclose(file);
+-    } else if (errno != ENOENT) return false;
++        valid = iz_archive_open(&archive, patch_path) && iz_nsz_source_id(&archive, patch, NULL);
++        iz_archive_close(&archive);
++    }
+     bool ready;
+     return valid && iz_nsz_import_folder(source, base, patched ? patch : NULL, out, capacity, &ready, native) && ready;
+ }
+--- a/src/nsz_import.h
++++ b/src/nsz_import.h
+@@ -4,6 +4,8 @@
+ #include <stdio.h>
+ #include <stdatomic.h>
+ #include <stdint.h>
++#include "iz_switch_archive_preview.h"
++#include "switch_archive_internal.h"
+ 
+ enum { IZ_IMPORT_PATH_CAP = 512, IZ_IMPORT_ID_SIZE = 48 };
+ 
+@@ -14,9 +16,15 @@
+     atomic_uint progress;
+     bool succeeded;
+     char error[240];
++    bool measure, native_layered;
++    unsigned char program_flags;
++    uint64_t required_bytes;
++    IzSwitchArchivePreview *preview;
++    bool preview_cover;
+ } IzNszImport;
+ 
+-bool iz_nsz_source_id(FILE *, unsigned char id[IZ_IMPORT_ID_SIZE], uint64_t *size);
++bool iz_switch_dump_extension(const char *path);
++bool iz_nsz_source_id(IzSwitchArchive *, unsigned char id[IZ_IMPORT_ID_SIZE], uint64_t *size);
+ bool iz_nsz_import_folder(const char *source, const unsigned char *base, const unsigned char *update,
+                           char *folder, size_t capacity, bool *ready, bool *native);
+ bool iz_nsz_cache_ready(const char *source, char *folder, size_t capacity, bool *native);
+--- a/vendor/seedswap-dump/dump_sections.c
++++ b/vendor/seedswap-dump/dump_sections.c
+@@ -93,7 +93,7 @@
+     const uint8_t *n = out->game_npdm;
+     size_t nn = out->game_npdm_size;
+     uint32_t aci = nn >= 0x80 ? rd32(n + 0x70) : 0, aci_size = nn >= 0x80 ? rd32(n + 0x74) : 0;
+-    if (nn < 0x80 || !(n[0x0c] & 1) || memcmp(n, "META", 4) || (uint64_t)aci + aci_size > nn || aci_size < 0x40 || memcmp(n + aci, "ACI0", 4) ||
++    if (nn < 0x80 || memcmp(n, "META", 4) || (uint64_t)aci + aci_size > nn || aci_size < 0x40 || memcmp(n + aci, "ACI0", 4) ||
+         rd64(n + aci + 0x10) != program_id) {
+         stage_exefs_free(out);
+         return fail(err, errn, "The game's main.npdm does not name this program; the dump is damaged.");

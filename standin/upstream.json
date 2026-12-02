@@ -1,0 +1,46 @@
+{
+  "repository": "https://github.com/Olmectron/nx2-flow",
+  "release": "v0.6.4",
+  "release_url": "https://github.com/Olmectron/nx2-flow/releases/tag/v0.6.4",
+  "release_commit": "46a63e00185c3197d53c8afb337c1f1f05b6ea8a",
+  "license": "GPL-2.0-only",
+  "client_headers_license": "ISC",
+  "binary": {
+    "path": "standin.nso",
+    "bytes": 24061,
+    "sha256": "2b3b354016a0ecd265067edc8981f7dff1edcb3147e50c6ce8b2486e52f92b3c",
+    "release_member": "nx2-flow/standin.nso",
+    "tag_member": "menu/standin.nso",
+    "release_matches_tag_bytes": true,
+    "same_as_v0_6_3": true
+  },
+  "release_archive": {
+    "url": "https://github.com/Olmectron/nx2-flow/releases/download/v0.6.4/nx2-flow-0.6.4.zip",
+    "sha256": "1309f16e456e926ed43810ca224e25560b1271564099ef99214023f62c8e3b4e",
+    "github_asset_digest_verified": true
+  },
+  "release_source_archive": {
+    "url": "https://api.github.com/repos/Olmectron/nx2-flow/tarball/v0.6.4",
+    "sha256": "6f231b2ed8c277f371b85008bed8c72264db20323a259e29fe230eaf5b0d57b2"
+  },
+  "runtime_source": {
+    "repository": "https://github.com/Olmectron/kaihen",
+    "branch": "nx2-20261201",
+    "commit": "b1f31b5a5b137275051c458d2bb230d4fda53cb5",
+    "path": "upstream/kaihen/standin",
+    "required_headers": "upstream/kaihen/libkaihen/include",
+    "archive_url": "https://api.github.com/repos/Olmectron/kaihen/tarball/b1f31b5a5b137275051c458d2bb230d4fda53cb5",
+    "archive_sha256": "7ac6e617cc6fdd127c12131e85cce9222b8b3fbd694b785dcb539f25769f72b4",
+    "source_manifest": "upstream/source-files.json",
+    "provenance": "The upstream release identifies the nx2-20261201 branch. The archived standin revision is the last change to that component before the v0.6.3 release, which introduced the module bundled in v0.6.4."
+  },
+  "local_modifications": "None to the supplied runtime binary, standin sources, or client headers. BreRun ships the exact release blob; it does not rebuild the runtime during packaging.",
+  "rebuild": {
+    "note": "The release uses the verified upstream archive member. The local packaging step performs no runtime rebuild."
+  },
+  "previous_release_archive": {
+    "url": "https://github.com/Olmectron/nx2-flow/releases/download/v0.6.3/nx2-flow-0.6.3.zip",
+    "sha256": "350e2826160e7d1c84ffa2f415b19ab87a583901d897f1685adf5b45aebb84cc",
+    "github_asset_digest_verified": true
+  }
+}

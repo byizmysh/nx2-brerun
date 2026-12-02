@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "file_return.h"
+#include "../library_cache.h"
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define CONTENT "sdmc:/kaihen/contents"
+#define GAMES "sdmc:/nx2-brerun/games"
+#define NATIVE "sdmc:/nx2-brerun/native-switch"
+#define RECORD "sdmc:/nx2-flow/.brerun-file-return"
+static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
+enum { PARTS = sizeof parts / sizeof *parts };
+typedef struct {
+    char magic[8], home[256], image[512];
+    uint64_t donor;
+    uint32_t mask, kept, overlay, serial;
+} ReturnRecord;
+
+static bool join(char *out, size_t size, const char *parent, const char *name) {
+    return snprintf(out, size, "%s/%s", parent, name) < (int)size;
+}
+static void source_dir(char at[96], uint64_t donor) {
+    snprintf(at, 96, CONTENT "/%016" PRIx64, donor);
+}
+// 0 absent, 1 directory, 2 regular file, -1 unexpected type or IO error.
+static int kind(const char *path) {
+    struct stat s;
+    if (lstat(path, &s)) return errno == ENOENT ? 0 : -1;
+    return S_ISDIR(s.st_mode) ? 1 : S_ISREG(s.st_mode) ? 2 : -1;
+}
+// kaiHEN may still list held-open content for which stat reports ENOENT.
+// Before claiming or moving a path, require its parent listing to agree.
+static int checked_kind(const char *path) {
+    int k = kind(path);
+    if (k) return k;
+    char parent[512];
+    if (strlen(path) >= sizeof parent) return -1;
+    strcpy(parent, path);
+    char *slash = strrchr(parent, '/');
+    if (!slash) return -1;
+    *slash = 0;
+    DIR *dir = opendir(parent);
+    if (!dir) return errno == ENOENT ? 0 : -1;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) k = -1;
+            break;
+        }
+        if (!strcasecmp(entry->d_name, slash + 1)) {
+            k = -1;
+            break;
+        }
+    }
+    return closedir(dir) ? -1 : k;
+}
+static int checked_child(const char *dir, const char *leaf) {
+    char path[512];
+    return join(path, sizeof path, dir, leaf) ? checked_kind(path) : -1;
+}
+static int child(const char *dir, const char *leaf) {
+    char path[512];
+    return join(path, sizeof path, dir, leaf) ? kind(path) : -1;
+}
+static int members(const char *dir) {
+    unsigned mask = 0;
+    for (unsigned i = 0; i < PARTS; ++i) {
+        const int k = child(dir, parts[i]);
+        if (k < 0) return -1;
+        if (k) mask |= 1U << i;
+    }
+    return (int)mask;
+}
+int iz_return_detect(uint64_t donor) {
+    char at[96];
+    source_dir(at, donor);
+    const int folder = checked_kind(at);
+    if (!folder) return 0;
+    if (folder != 1) return -1;
+    const int main = checked_child(at, "exefs/main"), package = checked_child(at, "exefs.nsp");
+    if (main < 0 || package < 0) return -1;
+    if (main != 2 && package != 2) return 0; // A standalone image or its sidecars can be the donor's mod.
+    const char *const marks[] = {"nx2.ini", "romfs.bin", "romfs.whole", "romfs.layer.bin", "exefs/sdk.nx2", "romfs"};
+    for (size_t i = 0; i < sizeof marks / sizeof *marks; ++i) {
+        const int k = checked_child(at, marks[i]);
+        if (k) return k > 0 ? 1 : -1;
+    }
+    return 0;
+}
+uint64_t iz_return_find(void) {
+    DIR *dir = opendir(CONTENT);
+    if (!dir) return 0;
+    uint64_t donor = 0;
+    struct dirent *e;
+    while ((e = readdir(dir))) {
+        if (strlen(e->d_name) != 16 || strspn(e->d_name, "0123456789abcdefABCDEF") != 16) continue;
+        uint64_t id = strtoull(e->d_name, NULL, 16);
+        // Only volunteer an unrecorded session on startup when there is a separate
+        // donor backup or path manifest. Other candidates are offered if selected for launch.
+        char at[96], held[104];
+        source_dir(at, id);
+        snprintf(held, sizeof held, "%s.kept", at);
+        if ((kind(held) == 1 || child(at, "nx2.ini") == 2) && iz_return_detect(id) == 1) {
+            donor = id;
+            break;
+        }
+    }
+    closedir(dir);
+    return donor;
+}
+static bool component(const char *s) {
+    if (!*s || *s == '.' || s[strlen(s) - 1] == '.' || s[strlen(s) - 1] == ' ' || strpbrk(s, "/\\:*?\"<>|") ||
+        strcspn(s, "\t\r\n") != strlen(s))
+        return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
+        if (*p < 32) return false;
+    static const char *const excluded[] = {"data",      "saves",   "save",         "exefs",         "romfs",
+                                           "romfs.bin", "modsets", "mods",         "exefs_patches", "cache",
+                                           "control",   "backups", "save-backups", "sdmc"};
+    for (size_t i = 0; i < sizeof excluded / sizeof *excluded; ++i)
+        if (!strcasecmp(s, excluded[i])) return false;
+    return strncasecmp(s, "save-", 5) && strncasecmp(s, "nsz-", 4) && !iz_library_switch1_import_dir(s);
+}
+static bool under(const char *p, const char *root) {
+    size_t n = strlen(root);
+    return !strncasecmp(p, root, n) && p[n] == '/' && p[n + 1];
+}
+static bool library_path(const char *home, bool missing_ok, bool import_leaf) {
+    const char *base = NULL;
+    if (!home || strlen(home) >= 256 || strncmp(home, "sdmc:/", 6)) return false;
+    char root[160];
+    if (under(home, NATIVE)) base = NATIVE;
+    for (size_t i = 0; !base && iz_library_roots[i]; ++i) {
+        if (join(root, sizeof root, "sdmc:", iz_library_roots[i]) && under(home, root)) base = root;
+    }
+    if (!base) return false;
+    char path[256];
+    strcpy(path, "sdmc:");
+    const char *p = home + 6;
+    size_t base_len = strlen(base);
+    while (*p) {
+        size_t n = strcspn(p, "/");
+        if (!n || (p[n] && !p[n + 1])) return false;
+        size_t used = strlen(path);
+        path[used] = '/';
+        memcpy(path + used + 1, p, n);
+        path[used + 1 + n] = 0;
+        if (strlen(path) > base_len) {
+            char *leaf = path + used + 1;
+            if (import_leaf && !p[n] && iz_library_switch1_import_dir(leaf)) {
+                char *dot = strrchr(leaf, '.');
+                *dot = 0;
+                bool allowed = component(leaf);
+                *dot = '.';
+                if (!allowed) return false;
+            } else if (!component(leaf))
+                return false;
+        }
+        int k = kind(path);
+        if (k != 1 && !(missing_ok && !k && !p[n])) return false;
+        p += n;
+        if (*p) ++p;
+    }
+    return true;
+}
+static bool home_path(const char *home, bool missing_ok) {
+    return library_path(home, missing_ok, false);
+}
+static int empty_dir(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    int empty = 1;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) {
+            if (errno) empty = -1;
+            break;
+        }
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) {
+            empty = 0;
+            break;
+        }
+    }
+    return closedir(d) ? -1 : empty;
+}
+static bool destination(const char *home, int offered) {
+    int existing = members(home);
+    if (existing < 0 || (existing & 3) || (existing & offered & ~(1U << 3))) return false;
+    return empty_dir(home) == 1 || existing || child(home, "info.txt") == 2 || child(home, "direct.txt") == 2 ||
+           child(home, "control.nacp") == 2;
+}
+static bool isgameid(uint64_t id) {
+    return id >> 56 == 1 || id >> 56 == 4;
+}
+static uint64_t title_from(const char *folder) {
+    // When the original was set aside, its metadata still identifies the game.
+    const char *const names[] = {".brerun-memory.original", "exefs/main.npdm.game.nx2", "exefs/main.npdm"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
+        char file[320];
+        unsigned char h[0x80], aci[0x18];
+        uint32_t offset;
+        uint64_t id = 0;
+        if (!join(file, sizeof file, folder, names[i]) || kind(file) != 2) continue;
+        FILE *f = fopen(file, "rb");
+        if (!f) continue;
+        if (fread(h, 1, sizeof h, f) == sizeof h && !memcmp(h, "META", 4)) {
+            memcpy(&offset, h + 0x70, 4);
+            if (offset >= sizeof h && offset <= 0x10000 && !fseek(f, (long)offset, SEEK_SET) &&
+                fread(aci, 1, sizeof aci, f) == sizeof aci && !memcmp(aci, "ACI0", 4))
+                memcpy(&id, aci + 0x10, 8);
+        }
+        fclose(f);
+        if (isgameid(id)) return id;
+    }
+    return 0;
+}
+static uint64_t folder_title(const char *home) {
+    char p[320], line[256];
+    uint64_t id = 0;
+    if (join(p, sizeof p, home, "info.txt") && kind(p) == 2) {
+        FILE *f = fopen(p, "r");
+        if (f) {
+            while (fgets(line, sizeof line, f))
+                if (sscanf(line, "title_id=%16" SCNx64, &id) == 1) break;
+            fclose(f);
+        }
+    }
+    if (!isgameid(id)) {
+        const char *leaf = strrchr(home, '/') + 1;
+        if (strspn(leaf, "0123456789abcdefABCDEF") == 16 && (!leaf[16] || leaf[16] == '-'))
+            id = strtoull(leaf, NULL, 16);
+    }
+    return isgameid(id) ? id : 0;
+}
+static void ini_home(const char *at, char out[256]) {
+    char p[320], line[600];
+    out[0] = 0;
+    if (!join(p, sizeof p, at, "nx2.ini") || kind(p) != 2) return;
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        char *end = eq;
+        while (end > line && isspace((unsigned char)end[-1]))
+            --end;
+        *end = 0;
+        if (strcmp(line, "image") && strcmp(line, "dir")) continue;
+        char *v = eq + 1;
+        while (*v == ' ')
+            ++v;
+        v[strcspn(v, "\r\n")] = 0;
+        char *slash = strrchr(v, '/');
+        if (!slash || (strcasecmp(slash, "/romfs.bin") && strcasecmp(slash, "/romfs"))) continue;
+        *slash = 0;
+        if (snprintf(p, sizeof p, "%s%s", *v == '/' ? "sdmc:" : "", v) < (int)sizeof p && strlen(p) < 256 &&
+            (home_path(p, false) || iz_library_switch1_import_dir(p))) {
+            strcpy(out, p);
+            break;
+        }
+    }
+    fclose(f);
+}
+typedef struct {
+    char path[256];
+    int score;
+} Choice;
+typedef struct {
+    char folder[256], stage[256];
+} Import;
+static Import *imports;
+static size_t import_count;
+static Choice *choices;
+static size_t count, capacity;
+void iz_return_clear(void) {
+    free(imports);
+    imports = NULL;
+    import_count = 0;
+    free(choices);
+    choices = NULL;
+    count = capacity = 0;
+}
+size_t iz_return_count(void) {
+    return count;
+}
+const char *iz_return_choice(size_t i) {
+    return i < count ? choices[i].path : NULL;
+}
+bool iz_return_suggested(void) {
+    return count && choices[0].score && (count == 1 || choices[1].score < choices[0].score);
+}
+static bool add(const char *path, int score) {
+    if (count == capacity) {
+        size_t next = capacity ? capacity * 2 : 16;
+        Choice *v = realloc(choices, next * sizeof *v);
+        if (!v) return false;
+        choices = v;
+        capacity = next;
+    }
+    strcpy(choices[count].path, path);
+    choices[count++].score = score;
+    return true;
+}
+static int compare_choices(const void *l, const void *r) {
+    const Choice *a = l, *b = r;
+    return a->score != b->score ? b->score - a->score : strcasecmp(a->path, b->path);
+}
+static bool scan(const char *root, int mask, uint64_t id, const char *suggest, int depth) {
+    if (depth > 24) return true;
+    if (depth == 0 && kind(root) != 1) return kind(root) == 0;
+    DIR *d = opendir(root);
+    if (!d) return errno == ENOENT;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) {
+            if (errno) ok = false;
+            break;
+        }
+        char p[256];
+        if (*e->d_name == '.' || !join(p, sizeof p, root, e->d_name) || kind(p) != 1) continue;
+        if (iz_library_switch1_import_dir(e->d_name)) {
+            char stage[256];
+            if (library_path(p, false, true) && iz_layered_import_stage(p, stage)) {
+                Import *next = realloc(imports, (import_count + 1) * sizeof *next);
+                if (!next) {
+                    ok = false;
+                    break;
+                }
+                imports = next;
+                strcpy(imports[import_count].stage, stage);
+                strcpy(imports[import_count++].folder, p);
+            }
+            continue;
+        }
+        if (!component(e->d_name)) continue;
+        const int m = members(p);
+        if (m < 0) {
+            ok = false;
+            break;
+        }
+        if (m & 3) continue; // already holds game code; never descend into its per-game data
+        if (destination(p, mask)) {
+            int score = !strcasecmp(p, suggest) ? 2 : (id && folder_title(p) == id);
+            if (!add(p, score)) {
+                ok = false;
+                break;
+            }
+        } else if (!m && !scan(p, mask, id, suggest, depth + 1)) {
+            ok = false;
+            break;
+        }
+    }
+    return closedir(d) == 0 && ok;
+}
+bool iz_return_choices(uint64_t donor) {
+    iz_return_clear();
+    char at[96], suggest[256], root[144];
+    source_dir(at, donor);
+    if (iz_return_detect(donor) != 1) return false;
+    uint64_t id = title_from(at);
+    if (id == donor) id = 0;
+    ini_home(at, suggest);
+    int m = members(at);
+    if (m < 0) return false;
+    for (size_t i = 0; iz_library_roots[i]; ++i) {
+        if (!join(root, sizeof root, "sdmc:", iz_library_roots[i]) || !scan(root, m, id, suggest, 0)) return false;
+    }
+    if (!scan(NATIVE, m, id, suggest, 0)) return false;
+    for (size_t j = 0; j < import_count; ++j) {
+        if (strcasecmp(suggest, imports[j].folder)) continue;
+        for (size_t i = 0; i < count; ++i)
+            if (!strcasecmp(choices[i].path, imports[j].stage)) choices[i].score = 2;
+    }
+    if (count > 1) qsort(choices, count, sizeof *choices, compare_choices);
+    return true;
+}
+bool iz_return_new_home(const char *name, char home[256]) {
+    return component(name) && join(home, 256, GAMES, name) && kind(home) == 0;
+}
+bool iz_return_pending(void) {
+    return kind(RECORD) != 0;
+}
+static bool directory(const char *p) {
+    return !mkdir(p, 0777) || (errno == EEXIST && kind(p) == 1);
+}
+static bool claim_name(char out[384], const ReturnRecord *r) {
+    return snprintf(out, 384, "%s/.brerun-return-%016" PRIx64 "-%" PRIu32, r->home, r->donor, r->serial) < 384;
+}
+static bool publish(const ReturnRecord *r) {
+    if (!directory("sdmc:/nx2-flow") || kind(RECORD) != 0) return false;
+    const char *tmp = RECORD ".tmp";
+    if (kind(tmp) == 2 && unlink(tmp)) return false; // No content can move until the rename to RECORD succeeds.
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0) return false;
+    bool ok = write(fd, r, sizeof *r) == (ssize_t)sizeof *r && !fsync(fd);
+    if (close(fd) || !ok || kind(RECORD) != 0) return false;
+    return !rename(tmp, RECORD);
+}
+static bool borrowed(const char *home) {
+    char p[320], line[128];
+    bool yes = false;
+    if (!under(home, NATIVE) || !join(p, sizeof p, home, "info.txt") || kind(p) != 2) return false;
+    FILE *f = fopen(p, "r");
+    if (!f) return false;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "borrow_romfs=1")) yes = true;
+    }
+    fclose(f);
+    return yes;
+}
+static bool valid_image_target(const ReturnRecord *r) {
+    if (!memchr(r->image, 0, sizeof r->image)) return false;
+    if (!r->image[0]) return true;
+    char parent[512], stage[256];
+    strcpy(parent, r->image);
+    char *cut = strrchr(parent, '/');
+    if (!cut || strcmp(cut, "/romfs.bin")) return false;
+    *cut = 0;
+    if (!iz_library_switch1_import_dir(parent) || !library_path(parent, false, true)) return false;
+    cut = strrchr(parent, '/');
+    if (!cut || strncmp(parent, "sdmc:/", 6) || !iz_library_game_path(parent + 6)) return false;
+    // The title and import fingerprint must still match the selected prepared copy.
+    return iz_layered_import_stage(parent, stage) && !strcmp(stage, r->home);
+}
+static bool read_record(ReturnRecord *r) {
+    if (kind(RECORD) != 2) return false;
+    FILE *f = fopen(RECORD, "rb");
+    if (!f) return false;
+    bool ok = fread(r, 1, sizeof *r, f) == sizeof *r && fgetc(f) == EOF && !ferror(f);
+    if (fclose(f)) return false;
+    return ok && !memcmp(r->magic, "NX2RET1", 8) && memchr(r->home, 0, sizeof r->home) && home_path(r->home, false) &&
+           valid_image_target(r) && r->donor && (r->mask & 3) && !(r->mask >> PARTS) && r->serial < 10000 &&
+           r->kept <= 1 && r->overlay <= 1;
+}
+static bool move_once(const char *from, const char *to) {
+    const int src = checked_kind(from), dst = checked_kind(to);
+    if (src < 0 || dst < 0 || (!!src) == (!!dst)) return false;
+    return dst || !rename(from, to);
+}
+static bool original_descriptor(const char *claim, const char *ex) {
+    // Keep the installed version even when an abandoned session had exchanged the original.
+    const char *const candidates[] = {".brerun-memory.original", "exefs/main.npdm.game.nx2"};
+    char active[512], aside[512], original[512];
+    if (!join(active, sizeof active, ex, "main.npdm") || !join(aside, sizeof aside, claim, ".retained-main.npdm"))
+        return false;
+    for (size_t i = 0; i < sizeof candidates / sizeof *candidates; ++i) {
+        if (!join(original, sizeof original, claim, candidates[i])) return false;
+        int k = kind(original);
+        if (!k) continue;
+        if (k != 2 || (kind(active) != 0 && (kind(aside) != 0 || rename(active, aside)))) return false;
+        if (rename(original, active)) return false;
+    }
+    return true;
+}
+bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
+    ReturnRecord r;
+    if (!read_record(&r)) {
+        snprintf(msg, size, "Could not verify the file recovery record. Check the microSD before retrying.");
+        return false;
+    }
+    char at[96], held[112], claim[384], from[512], to[512];
+    source_dir(at, r.donor);
+    snprintf(held, sizeof held, "%s.kept", at);
+    claim_name(claim, &r);
+    // Claim the entire source with one same-volume rename. The claim stays present until
+    // we have durably finished, so a retry never mistakes the donor's returned mods for the game.
+    int staged = checked_kind(claim);
+    if (!staged && (iz_return_detect(r.donor) != 1 || checked_kind(held) != (int)r.kept || rename(at, claim)))
+        goto blocked;
+    if (kind(claim) != 1) goto blocked;
+    for (unsigned i = 0; i < PARTS; ++i) {
+        if (!(r.mask & (1U << i))) continue;
+        const char *target = (i == 3 && r.overlay) ? "romfs-left-in-place" : parts[i];
+        if (!join(from, sizeof from, claim, parts[i]) || !join(to, sizeof to, r.home, target)) goto blocked;
+        if (i == 2 && r.image[0]) strcpy(to, r.image);
+        if (i == 0 && kind(from) == 1 && (!original_descriptor(claim, from) || !restore(from, r.home))) goto blocked;
+        if (!move_once(from, to)) goto blocked;
+    }
+    if (r.kept) {
+        int backup = checked_kind(held), donor = checked_kind(at);
+        if (!((backup == 1 && donor == 0 && !rename(held, at)) || (backup == 0 && donor == 1))) goto blocked;
+    } else if (checked_kind(at) != 0 || checked_kind(held) != 0)
+        goto blocked;
+    if (unlink(RECORD)) goto blocked;
+    // Unidentified metadata remains preserved inside the claim. An empty claim can be discarded.
+    rmdir(claim);
+    snprintf(msg, size, "Returned game files to %s. The donor's saved data was left in place.", r.home);
+    return true;
+blocked:
+    snprintf(msg, size,
+             "File recovery paused for %s. Check for conflicting files or a card error, then reopen BreRun to resume.",
+             r.home);
+    return false;
+}
+bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExecutables restore, char *msg,
+                     size_t size) {
+    char at[96], held[112], claim[384];
+    ReturnRecord r = {.magic = "NX2RET1", .donor = donor};
+    source_dir(at, donor);
+    snprintf(held, sizeof held, "%s.kept", at);
+    snprintf(msg, size,
+             "Recovery could not start. Check the source, destination and microSD; no game files were moved.");
+    if (!donor || !home || iz_return_pending() || iz_return_detect(donor) != 1) return false;
+    if (create) {
+        if (!under(home, GAMES) || strchr(home + sizeof GAMES, '/') || !component(home + sizeof GAMES) ||
+            !directory("sdmc:/nx2-brerun") || !directory(GAMES) || !home_path(home, true) || mkdir(home, 0777))
+            return false;
+    }
+    if (!home_path(home, false)) return false;
+    const int m = members(at), k = checked_kind(held);
+    if (m < 0 || !destination(home, m) || (k != 0 && k != 1)) return false;
+    r.mask = (unsigned)m;
+    r.kept = k == 1;
+    strcpy(r.home, home);
+    if ((m & (1 << 2)) && borrowed(home)) {
+        for (size_t i = 0; i < import_count; ++i) {
+            if (strcmp(imports[i].stage, home)) continue;
+            if (r.image[0] || !join(r.image, sizeof r.image, imports[i].folder, "romfs.bin")) return false;
+        }
+        if (!r.image[0] || !valid_image_target(&r) || kind(r.image) != 0) {
+            snprintf(msg, size,
+                     "Could not verify the original shared RomFS path. Choose a new recovery folder to keep all files "
+                     "together.");
+            return false;
+        }
+    }
+    r.overlay = (m & (1 << 3)) && ((m & (1 << 2)) || child(home, "romfs") == 1 || child(home, "romfs.bin") > 0);
+    if (r.overlay && child(home, "romfs-left-in-place") != 0) return false;
+    for (; r.serial < 10000; ++r.serial) {
+        claim_name(claim, &r);
+        int occupied = kind(claim);
+        if (occupied < 0) return false;
+        if (!occupied) break;
+    }
+    if (r.serial == 10000 || !publish(&r)) return false;
+    return iz_return_resume(restore, msg, size);
+}
