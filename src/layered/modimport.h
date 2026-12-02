@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#define IZ_MODIMPORT_WORK "/.brerun-mod-import"
 #ifdef __cplusplus
 extern "C" {
 #endif

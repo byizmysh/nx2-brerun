@@ -10,6 +10,9 @@ extern "C" {
 typedef bool (*IzVisitModDir)(void *context, const char *path, bool flat);
 int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit, void *context,
                      char *error, size_t capacity);
+// Read the current on-card selection without resuming or modifying an import.
+int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModDir visit, void *context,
+                             char *error, size_t capacity);
 // Returns the number of explicitly enabled sets, or -1 on a settings read error.
 int iz_modsets_enabled(const char *data);
 

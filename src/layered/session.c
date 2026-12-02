@@ -614,6 +614,7 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
         if (nsz_job.succeeded && !atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed)) {
             if (nsz_job.measure) {
                 l->import_bytes = nsz_job.required_bytes;
+                l->import_exefs_bytes = nsz_job.exefs_bytes;
                 l->metadata.kind = (nsz_job.program_flags & 1) ? 1 : 4;
                 l->metadata.aspace = (nsz_job.program_flags >> 1) & 7;
                 char result[96];

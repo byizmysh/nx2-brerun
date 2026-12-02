@@ -280,6 +280,9 @@ static void run_layered_work(void *argument) {
             iz_layered_preview(l);
             work->result = l->preview.donor != 0;
             break;
+        case LAYERED_SPACE:
+            iz_layered_measure_space(l, work->self);
+            break;
         case LAYERED_ENLARGE:
             iz_layered_log_step(l, work->self, "Resize donor save", "Started");
             work->result = lfs_enlarge(&l->preview, l->data, l->message, sizeof l->message);
@@ -346,12 +349,12 @@ static void join_layered_work(LayeredWork *work) {
 }
 
 static uint64_t layered_available_space(const IzLayeredSession *l) {
-    return l->free_bytes + (l->replace_previous ? l->previous_copy.bytes : 0);
+    return iz_space_after_replacement(l->free_bytes, l->replace_previous ? l->previous_copy.bytes : 0);
 }
 
 static void layered_prepare(IzLayeredSession *l, const char *self) {
     l->free_known = iz_layered_free_space(&l->free_bytes);
-    if (l->free_known && l->copy_bytes > layered_available_space(l)) return;
+    if (iz_space_warning(&l->space, l->copy_bytes, layered_available_space(l), l->free_known) == IZ_SPACE_SHORT) return;
     if (l->screen == IZ_LFS_CONFIRM_COPY) {
         l->replace_confirmed = l->replace_previous;
         if (!l->replace_previous) l->keep_previous = true;
@@ -363,6 +366,11 @@ static void layered_prepare(IzLayeredSession *l, const char *self) {
 
 static void layered_request_start(Browser *b, const char *self);
 
+static void review_preparation_space(Browser *b, const char *self, IzLayeredScreen destination) {
+    b->layered.space_screen = destination;
+    start_layered_work(b, self, LAYERED_SPACE);
+}
+
 static void layered_choose_archive(Browser *b, const char *self, int index) {
     IzLayeredSession *l = &b->layered;
     const IzLayeredArchiveEntry *entry = &l->choices[index];
@@ -372,7 +380,7 @@ static void layered_choose_archive(Browser *b, const char *self, int index) {
     }
     iz_layered_choose_archive(l, self, index);
     if (l->folder[0]) layered_request_start(b, self);
-    else iz_layered_show(l, IZ_LFS_EXTRACT);
+    else review_preparation_space(b, self, IZ_LFS_EXTRACT);
 }
 
 static void layered_request_start(Browser *b, const char *self) {
@@ -424,8 +432,8 @@ static void layered_request_start(Browser *b, const char *self) {
                 }
             }
             l->replace_previous = true;
-            iz_layered_show(l, IZ_LFS_CONFIRM_COPY);
-        } else iz_layered_show(l, IZ_LFS_EXTRACT);
+            review_preparation_space(b, self, IZ_LFS_CONFIRM_COPY);
+        } else review_preparation_space(b, self, IZ_LFS_EXTRACT);
     } else if (!l->folder[0]) {
         if (l->direct && l->settings.method == IZ_LAYERED_AUTO) queue_direct(b, self, l->path, l->id);
         else layered_failure_note(l, "LayeredFS needs a romfs.bin image, a romfs.bin part folder or a romfs folder and the original ExeFS.");
@@ -690,6 +698,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             break;
         case LAYERED_PREVIEW:
             layered_request_start(b, self);
+            break;
+        case LAYERED_SPACE:
+            iz_layered_show(l, l->space_screen);
+            b->dialog = DIALOG_LAYERED;
             break;
         case LAYERED_ENLARGE:
             if (work->result == 0) start_layered_work(b, self, LAYERED_LAUNCH);

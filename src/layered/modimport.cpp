@@ -26,7 +26,7 @@ using namespace brerun_resources;
 constexpr uint64_t MiB = 1024 * 1024, MaxSize = 512 * MiB;
 constexpr size_t MaxCount = 4096;
 constexpr char Receipt[] = "/.brerun-resource-id";
-constexpr char Work[] = "/.brerun-mod-import";
+constexpr char Work[] = IZ_MODIMPORT_WORK;
 std::vector<std::string> inbox;
 struct Entry {
     std::string path;

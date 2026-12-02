@@ -25,7 +25,7 @@ code = r'''
 #include "layered/session.h"
 
 enum { LAYERED_OPEN, IZ_HOST_SWITCH1 = 1, DIALOG_LAYERED = 2, HidNpadButton_B = 4,
-       IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_RETURN_FILES,
+       IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_RETURN_FILES, LAYERED_SPACE,
        HidNpadButton_A = 1, grid_up = 8, grid_down = 16 };
 typedef struct { uint64_t title_id; } Entry;
 typedef struct { int action; bool settings_only; const char *self, *path; Entry entry; } Work;
@@ -38,7 +38,8 @@ typedef struct {
     bool transfer_refresh;
     struct { bool active; } layered_options;
 } Browser;
-static int starts, picks, returns, cleared;
+static int starts, picks, returns, cleared, reviews;
+static bool previous_copy;
 static const char *typed = "";
 typedef int SwkbdConfig;
 typedef int Result;
@@ -75,7 +76,9 @@ static bool host_blocks_game(Browser *b, Entry *e) { (void)b; (void)e; return fa
 static void show_switch2_host_required(Browser *b, const char *n) { (void)b; (void)n; assert(0); }
 static void queue_direct(Browser *b,const char *s,const char *p,uint64_t id) { (void)b;(void)s;(void)p;(void)id;assert(0); }
 static void layered_choose_archive(Browser *b,const char *s,int i) { (void)b;(void)s;(void)i;assert(0); }
-static void start_layered_work(Browser *b,const char *s,int a) { (void)b;(void)s; if (a==LAYERED_RETURN_FILES) { ++returns; return; }
+static void start_layered_work(Browser *b,const char *s,int a) { (void)s;
+    if (a==LAYERED_SPACE) { ++reviews; iz_layered_show(&b->layered,b->layered.space_screen); return; }
+    if (a==LAYERED_RETURN_FILES) { ++returns; return; }
     assert(a==LAYERED_PREVIEW || a==LAYERED_LAUNCH);++starts; }
 static void layered_pick_donor(Browser *b, const char *self) { (void)b; (void)self; ++picks; }
 static void open_selected_layered_section(Browser *b, const char *self) { (void)b; (void)self; }
@@ -87,7 +90,7 @@ void iz_layered_log_step(const IzLayeredSession *l,const char *a,const char *s,c
 int iz_layered_archive_games(const char *p,const char *k,IzLayeredArchiveEntry *t,size_t c,char *e,size_t s) { (void)p;(void)k;(void)t;(void)c;(void)e;(void)s;return 0; }
 bool iz_layered_switch_size(const char *p,uint64_t r,uint64_t *b) { (void)p;*b=r;return true; }
 bool iz_layered_free_space(uint64_t *b) { *b=999;return true; }
-bool iz_layered_previous_switch(const char *p,uint64_t i,IzSwitchCopy *c) { (void)p;(void)i;(void)c;return false; }
+bool iz_layered_previous_switch(const char *p,uint64_t i,IzSwitchCopy *c) { (void)p;(void)i;(void)c;return previous_copy; }
 void iz_home_catalog_close(void) { assert(0); }
 static void close_layered_options_editor(Browser *b) { (void)b; assert(0); }
 static void appletSetAutoSleepDisabled(bool disabled) { assert(!disabled); }
@@ -98,6 +101,7 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancell
 code += section(session, "void iz_layered_show(", "void iz_layered_choose_archive(")
 code += section(source, "static void layered_note(", "static void layered_pick_donor(")
 code += section(source, "static void layered_end_clean(IzLayeredSession *l) {", "static void read_layered_donors(")
+code += section(source, "static void review_preparation_space(", "static void layered_choose_archive(")
 code += section(source, "static void layered_request_start(Browser *b, const char *self) {", "static void open_layered(")
 code += "static void choose(Browser *b,int keys) { IzLayeredSession *l=&b->layered; const char *self=\"app\"; const bool launch=l->nsz&&!l->settings_only, accept=keys==1; const int grid_up=8, grid_down=16;switch(l->screen) {\n"
 code += section(source, "        case IZ_LFS_CHOOSE_DONOR: {", "        case IZ_LFS_CHOOSE_ARCHIVE:")
@@ -168,7 +172,11 @@ int main(void) {
     assert(l->screen==IZ_LFS_DONOR_ERROR); choose(&b,1); assert(picks==1 && starts==1);
     iz_layered_show(l,IZ_LFS_CHOOSE_DONOR); l->cursor=1;
     choose(&b,1); assert(saved_donor==65 && starts==2 && picks==1);
-    layered_request_start(&b,"app"); assert(starts==3 && picks==1);
+    layered_request_start(&b,"app"); assert(starts==3 && picks==1 && reviews==0);
+    l->folder[0]=0; l->import_bytes=8;
+    layered_request_start(&b,"app"); assert(starts==3 && reviews==1 && l->screen==IZ_LFS_EXTRACT);
+    previous_copy=true;
+    layered_request_start(&b,"app"); assert(starts==3 && reviews==2 && l->screen==IZ_LFS_CONFIRM_COPY);
     b.dialog=DIALOG_LAYERED; l->screen=IZ_LFS_RETURN_SELECT; l->cursor=0;
     assert(finish_import(&b,grid_down) && l->cursor==1);
     assert(finish_import(&b,HidNpadButton_A) && l->screen==IZ_LFS_RETURN_CONFIRM && !l->return_new);

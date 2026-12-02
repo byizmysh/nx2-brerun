@@ -7,6 +7,13 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections -
     "$project/tests/storage.c" "$project/src/storage.c" "$project/src/settings.c" \
     "$project/src/nup_parts.c" -Wl,--gc-sections -o "$d/storage"
 (cd "$d" && ./storage)
+c++ -std=gnu++20 -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -I"$project/src" \
+    -c "$project/src/layered/modsets.cpp" -o "$d/space-modsets.o"
+cc -std=gnu11 -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -I"$project/src" \
+    "$project/tests/preparation_space.c" "$project/src/layered/preparation_space.c" "$project/src/layered/session_space.c" \
+    "$project/src/save_history.c" "$project/src/settings.c" "$d/space-modsets.o" -lstdc++ -Wl,--gc-sections -o "$d/space-check"
+mkdir "$d/space-fixture"
+(cd "$d/space-fixture" && "$d/space-check")
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" \
     "$project/tests/storage_kit.c" "$project/src/storage_verify.c" -o "$d/kit"
 mkdir "$d/verify"

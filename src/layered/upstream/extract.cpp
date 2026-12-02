@@ -2186,7 +2186,7 @@ bool SwitchSize(const std::string& imported, std::uint64_t romfs_size, std::uint
 
 bool QueryFreeSpace(const std::string& path, std::uint64_t& bytes) {
     struct statvfs st;
-    if (statvfs(path.c_str(), &st) == 0 && st.f_frsize) {
+    if (statvfs(path.c_str(), &st) == 0 && st.f_frsize && st.f_bavail <= UINT64_MAX / st.f_frsize) {
         bytes = static_cast<u64>(st.f_bavail) * st.f_frsize;
         return true;
     }

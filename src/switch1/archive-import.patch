@@ -120,7 +120,7 @@
 +static bool measure_import(IzNszImport *job, Nca *base, Nca *patch, const StageExefs *exefs) {
 +    uint64_t size = exefs->game_npdm_size;
 +    for (int i = 0; i < exefs->count; ++i) size += exefs->files[i].size;
-+    job->required_bytes = size;
++    job->required_bytes = job->exefs_bytes = size;
 +    const RomfsSink sink = {.user = job, .begin = measure_begin, .progress = measure_progress};
 +    stage_romfs(base, patch, &sink, job->error, sizeof job->error);
 +    if (job->required_bytes > size && !atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
@@ -449,7 +449,7 @@
      char error[240];
 +    bool measure, native_layered;
 +    unsigned char program_flags;
-+    uint64_t required_bytes;
++    uint64_t required_bytes, exefs_bytes;
 +    IzSwitchArchivePreview *preview;
 +    bool preview_cover;
  } IzNszImport;

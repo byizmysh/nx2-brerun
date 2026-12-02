@@ -35,6 +35,7 @@ static const char *const layered_actions[] = {
     [LAYERED_OPEN] = "Opening LayeredFS",
     [LAYERED_DONORS] = "Reading installed donors",
     [LAYERED_PREVIEW] = "Checking donor compatibility and saves",
+    [LAYERED_SPACE] = "Measuring additional space on microSD",
     [LAYERED_ENLARGE] = "Backing up and enlarging donor saves",
     [LAYERED_LAUNCH] = "Preparing the donor for launch",
     [LAYERED_SAVE_SWITCH_SETTINGS] = "Saving game settings",
@@ -46,12 +47,12 @@ static void draw_layered_wait(const LayeredWork *work) {
         snprintf(elapsed, sizeof elapsed, "%u s", work->seconds);
         const int time_width = text_width(elapsed, FOOTER_TEXT);
         rounded_panel(464, 417, 992, 88, 20, PANEL, 0x111a2a);
-        text(524, 443, layered_actions[work->action], TEXT, PANEL, BODY_TEXT, 844 - time_width);
+        text(524, 443, ui_label(layered_actions[work->action]), TEXT, PANEL, BODY_TEXT, 844 - time_width);
         text(1396 - time_width, 443, elapsed, TEAL, PANEL, FOOTER_TEXT, time_width);
         return;
     }
     rounded_panel(464, 251, 992, 285, 24, PANEL, 0x111a2a);
-    text(524, 300, layered_actions[work->action], TEXT, PANEL, TITLE_TEXT, 872);
+    text(524, 300, ui_label(layered_actions[work->action]), TEXT, PANEL, TITLE_TEXT, 872);
     char elapsed[96];
     snprintf(elapsed, sizeof elapsed, "Elapsed %u s", work->seconds);
     if (work->visible_operations) {
@@ -71,23 +72,40 @@ static const char *layered_donor_name(const IzLayeredSession *l, char identifier
     return identifier;
 }
 
+static void space_cell(int x, int y, const char *label, IzSpaceAmount amount) {
+    char value[48], line[160];
+    if (amount.kind == IZ_SPACE_UNKNOWN) snprintf(value, sizeof value, "%s", ui_label("Unknown"));
+    else bytes_label(value, sizeof value, amount.bytes);
+    snprintf(line, sizeof line, "%s  %s%s", ui_label(label),
+             amount.kind == IZ_SPACE_LIMIT ? ui_label("up to ") : "", value);
+    text(x, y, line, TEXT, PANEL, FOOTER_TEXT, 407);
+}
+
 static void draw_layered_space(const IzLayeredSession *l, int y) {
-    const uint64_t usable = l->free_bytes + (l->replace_previous ? l->previous_copy.bytes : 0);
-    const bool shortage = l->free_known && l->copy_bytes > usable;
-    char needed[40], free[40] = "Unavailable", line[194];
-    bytes_label(needed, sizeof needed, l->copy_bytes);
-    if (l->free_known) bytes_label(free, sizeof free, l->free_bytes);
-    snprintf(line, sizeof line, "Needed%s: %s     Free on microSD: %s", l->archive ? " (estimate)" : "", needed, free);
-    text(544, y, line, TEXT, PANEL, BODY_TEXT, 824);
-    if (l->replace_previous && l->free_known) {
-        bytes_label(free, sizeof free, usable);
-        snprintf(line, sizeof line, "Estimated free after replacement: %s%s", free, shortage ? " (not enough space)" : "");
-        text(544, y + 36, line, shortage ? GOLD : MUTED, PANEL, FOOTER_TEXT, 824);
-    } else if (shortage) {
-        bytes_label(needed, sizeof needed, l->copy_bytes - usable);
-        snprintf(line, sizeof line, "Not enough space. Free at least %s more.", needed);
-        text(544, y + 36, line, GOLD, PANEL, FOOTER_TEXT, 824);
-    }
+    const IzPreparationSpace *s = &l->space;
+    const uint64_t usable = iz_space_after_replacement(l->free_bytes, l->replace_previous ? l->previous_copy.bytes : 0);
+    space_cell(544, y, "New import", s->imported);
+    space_cell(967, y, "Prepared files", s->prepared);
+    space_cell(544, y + 34, "Mod copies", s->mods);
+    space_cell(967, y + 34, "Save backup", s->saves);
+    space_cell(544, y + 68, "Other temporary files", s->temporary);
+    space_cell(967, y + 68, "Extra payload", s->total);
+    space_cell(544, y + 102, "Free on microSD",
+               (IzSpaceAmount){l->free_bytes, l->free_known ? IZ_SPACE_ESTIMATE : IZ_SPACE_UNKNOWN});
+    if (l->replace_previous)
+        space_cell(967, y + 102, "After replacement",
+                   (IzSpaceAmount){usable, l->free_known ? IZ_SPACE_ESTIMATE : IZ_SPACE_UNKNOWN});
+    else if (l->free_known && l->copy_bytes > usable)
+        space_cell(967, y + 102, "Short for this step", (IzSpaceAmount){l->copy_bytes - usable, IZ_SPACE_ESTIMATE});
+    const IzSpaceWarning warning = iz_space_warning(s, l->copy_bytes, usable, l->free_known);
+    const char *note = warning == IZ_SPACE_SHORT ? "More free space is needed to prepare this game." :
+        warning == IZ_SPACE_MAY_EXCEED ? "The estimated extra files may exceed the available space." :
+        l->space_checks_donor ? "Save routing is confirmed with the donor before launch." :
+        s->saves.kind == IZ_SPACE_UNKNOWN ? "The donor's save size will be checked during launch." :
+        NULL;
+    if (note) text(544, y + 139, ui_label(note), warning != IZ_SPACE_NO_WARNING ? GOLD : MUTED, PANEL, FOOTER_TEXT, 832);
+    text(544, y + (note ? 169 : 139), ui_label("Allow extra space for metadata and filesystem allocation."),
+         MUTED, PANEL, FOOTER_TEXT, 832);
 }
 
 static void draw_layered(const Browser *b) {
@@ -344,11 +362,11 @@ static void draw_layered(const Browser *b) {
         game_menu_row(323, layered_donor_name(l, donor_id), "Donor for this launch", false, false);
         game_menu_row(397, l->previous_copy.name[0] ? l->previous_copy.name : previous_id, detail, false, false);
         draw_layered_space(l, 468);
-        game_menu_row(572, "Replace previous copy", "Remove the old copy when the new one is ready, or earlier if space is needed.",
+        game_menu_row(665, "Replace previous copy", "Remove the old copy when the new one is ready, or earlier if space is needed.",
                       l->replace_previous, false);
-        game_menu_row(644, "Keep both copies", "Prepare this game alongside the previous copy.",
+        game_menu_row(737, "Keep both copies", "Prepare this game alongside the previous copy.",
                       !l->replace_previous, false);
-        layered_text(730, "Replacement affects only the prepared files shown above.", MUTED);
+        layered_text(823, "Replacement affects only the prepared files shown above.", MUTED);
         return;
     }
     if (l->screen != IZ_LFS_SETTINGS) {
@@ -376,7 +394,7 @@ static void draw_layered(const Browser *b) {
                 y += 74;
             }
             draw_layered_space(l, y + 4);
-            layered_text(y + 108, l->nsz ?
+            layered_text(y + 216, l->nsz ?
                 !l->nsz_cache[0] ? "First launch imports the game beside its archive. Preparation continues after the import." :
                 l->reuse_romfs ? "BreRun will reuse the existing RomFS and prepare the game's ExeFS for the donor." :
                 "The import has several RomFS parts. BreRun will join them into one image for LayeredFS." :

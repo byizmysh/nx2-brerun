@@ -8,6 +8,7 @@
 #include "home_catalog.h"
 #include "patch_catalog.h"
 #include "file_return.h"
+#include "preparation_space.h"
 
 enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HISTORY = 12 };
 #define IZ_LAYERED_STATUS_LOG "layered-status.txt"
@@ -53,7 +54,10 @@ typedef struct {
     char path[512], keys[512], settings_root[256], folder[256], data[256], slot[256], self_slot[256], mods[256];
     char nsz_cache[512], nsz_target[256], romfs_source[544];
     char name[128], message[640], donor_issue[300];
-    uint64_t id, unpack_bytes, archive_title, import_bytes, copy_bytes, free_bytes, attempt;
+    uint64_t id, unpack_bytes, archive_title, import_bytes, import_exefs_bytes, copy_bytes, free_bytes, attempt;
+    IzPreparationSpace space;
+    IzLayeredScreen space_screen;
+    bool space_checks_donor;
     uint64_t return_donor;
     char return_home[256];
     bool return_new;
@@ -80,6 +84,7 @@ typedef struct {
 static inline unsigned iz_layered_effective_slot(const IzLayeredSession *l) {
     return l->profile_slot > 0 ? (unsigned)l->profile_slot : l->settings.slot;
 }
+void iz_layered_measure_space(IzLayeredSession *l, const char *app);
 
 static inline bool iz_layered_standin_default(int kind) {
     return kind != 2 && kind != 3 && kind != 4;

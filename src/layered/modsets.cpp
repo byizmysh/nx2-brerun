@@ -89,9 +89,16 @@ int iz_modsets_enabled(const char *data) {
 
 int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit, void *context,
                      char *error, size_t capacity) {
-    if (!error || capacity == 0) return -1;
+    if (!error || !capacity) return -1;
     error[0] = 0;
     if (!iz_modarchive_recover(data, error, capacity)) return -1;
+    return iz_modsets_inspect_roots(data, fallback, visit, context, error, capacity);
+}
+
+int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModDir visit, void *context,
+                             char *error, size_t capacity) {
+    if (!error || capacity == 0) return -1;
+    error[0] = 0;
     Names enabled;
     std::vector<std::string> order;
     if (!data || !*data || !read_selection(data, enabled, &order)) {

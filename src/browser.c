@@ -90,7 +90,7 @@ typedef IzLibraryEntry Entry;
 typedef struct { size_t entry; bool marked; } Duplicate;
 typedef struct { char path[512], label[64]; } SwitchSaveFolder;
 #ifndef IZ_PREVIEW
-typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_ENLARGE, LAYERED_LAUNCH,
+typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_SPACE, LAYERED_ENLARGE, LAYERED_LAUNCH,
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE } LayeredAction;
 typedef struct {
     Thread thread;
@@ -122,7 +122,7 @@ typedef struct {
 
 static bool layered_work_can_go_back(LayeredAction action) {
     return action == LAYERED_OPEN || action == LAYERED_DONORS || action == LAYERED_PREVIEW ||
-           action == LAYERED_ENLARGE;
+           action == LAYERED_SPACE || action == LAYERED_ENLARGE;
 }
 #endif
 typedef struct {
