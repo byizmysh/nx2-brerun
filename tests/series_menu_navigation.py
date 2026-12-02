@@ -42,6 +42,7 @@ typedef struct {
     bool history_policy,history_menu,history_details,switch_saves_active,show_all,settings_discard,settings_error;
     unsigned history_job,history_target,global_setting;
     size_t count,selected,first,library_column;
+    struct { char path[512]; } launch_focus;
     Entry items[32]; Settings global_settings,original_global_settings;
 } Browser;
 typedef struct { int unused; } Scan;
