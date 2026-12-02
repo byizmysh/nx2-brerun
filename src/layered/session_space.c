@@ -1,6 +1,5 @@
 #include "session.h"
 #include "../settings.h"
-#include <sys/stat.h>
 
 void iz_layered_measure_space(IzLayeredSession *l, const char *app) {
     const IzSpaceAmount zero = {.kind = IZ_SPACE_ESTIMATE};
@@ -34,10 +33,9 @@ void iz_layered_measure_space(IzLayeredSession *l, const char *app) {
         plan.temporary = (IzSpaceAmount){0};
     } else if (!self && iz_layered_standin_on(l)) {
         char module[512];
-        struct stat st;
-        if (iz_app_data_path(app, "standin.nso", module, sizeof module) &&
-            !lstat(module, &st) && S_ISREG(st.st_mode) && st.st_size > 0)
-            plan.temporary = (IzSpaceAmount){(uint64_t)st.st_size, IZ_SPACE_LIMIT};
+        uint64_t bytes;
+        if (iz_save_module_path(module, sizeof module, &bytes) && bytes)
+            plan.temporary = (IzSpaceAmount){bytes, IZ_SPACE_LIMIT};
         else plan.temporary = (IzSpaceAmount){0};
     }
     plan.total = iz_space_total(&plan);

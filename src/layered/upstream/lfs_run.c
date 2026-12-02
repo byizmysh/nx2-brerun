@@ -753,13 +753,18 @@ static u32 sd_word(const u8 *p) {
 static bool sd_module_load(char *error, size_t capacity) {
     sd_module_size = sd_config_offset = sd_sac_offset = 0;
     char path[FS_MAX_PATH];
-    if (!iz_app_data_path(NULL, "standin.nso", path, sizeof path)) {
-        snprintf(error, capacity, "Could not resolve the direct-save module path.");
+    if (!iz_save_module_path(path, sizeof path, NULL)) {
+        const int problem = errno;
+        if (problem == ENOENT)
+            snprintf(error, capacity, "The upstream stand-in is missing from both BreRun installation folders.");
+        else
+            snprintf(error, capacity, "Could not read the upstream stand-in at %s (%s).", path, strerror(problem));
         return false;
     }
     FILE *f = fopen(path, "rb");
     if (!f) {
-        snprintf(error, capacity, "The upstream stand-in is missing: %s.", path);
+        const int problem = errno;
+        snprintf(error, capacity, "Could not open the upstream stand-in at %s (%s).", path, strerror(problem));
         return false;
     }
     const size_t n = fread(sd_module, 1, sizeof sd_module, f);

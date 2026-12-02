@@ -67,6 +67,14 @@ int main(void) {
     assert(iz_title_data_path(IZ "/launcher.nro", l.id, "nsz-", "-layeredfs", true, l.data, sizeof l.data));
     assert(!strcmp(l.data, IZ GAME));
     verify(&l, IZ "/launcher.nro", 7);
+    assert(!unlink(IZ "/standin.nso"));
+    verify(&l, KAI "/nx2-brerun.nro", 4);
+    assert(!strcmp(l.data, IZ GAME));
+    folder(IZ "/standin.nso");
+    iz_layered_measure_space(&l, KAI "/nx2-brerun.nro");
+    amount(l.space.temporary, IZ_SPACE_UNKNOWN, 0);
+    assert(!rmdir(IZ "/standin.nso"));
+    write_text(IZ "/standin.nso", "1234567");
     l.profile_slot = -1;
     iz_layered_measure_space(&l, IZ "/launcher.nro");
     amount(l.space.saves, IZ_SPACE_UNKNOWN, 0);

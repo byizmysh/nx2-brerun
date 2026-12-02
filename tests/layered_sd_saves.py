@@ -24,7 +24,6 @@ def function(source, name):
 
 
 PREAMBLE = r'''
-#define _DEFAULT_SOURCE
 #include <assert.h>
 #include <errno.h>
 #include <dirent.h>
@@ -37,15 +36,11 @@ PREAMBLE = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #include <openssl/sha.h>
+#include "settings.h"
 typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define FS_MAX_PATH 0x301
-static const char *root = "sdmc:/switch/nx2-brerun";
-static bool iz_app_data_path(const char *self, const char *leaf, char *out, size_t cap) {
-    assert(!self);
-    return (size_t)snprintf(out, cap, "%s/%s", root, leaf) < cap;
-}
 typedef struct { const char *saves, *data, *home; u64 title, attempt; int standin, sdsaves, kind; } LfsGame;
 typedef u32 Result;
 #define R_FAILED(rc) ((rc) != 0)
@@ -126,13 +121,15 @@ int main(int argc, char **argv) {
         LfsGame bad=game; bad.saves=bad_paths[i]; assert(!sd_slot_valid(&bad));
     }
     assert(!sd_module_load(error, sizeof error)); // missing module
+    assert(strstr(error, "both BreRun installation folders"));
     reset(); assert(sd_module_load(error, sizeof error));
-    root = "sdmc:/iz2s/modules/nx2-brerun";
     assert(!mkdir("sdmc:/iz2s", 0700));
     assert(!mkdir("sdmc:/iz2s/modules", 0700));
-    assert(!mkdir(root, 0700));
-    assert(!sd_module_load(error, sizeof error));
-    assert(strstr(error, "sdmc:/iz2s/modules/nx2-brerun/standin.nso"));
+    assert(!mkdir("sdmc:/iz2s/modules/nx2-brerun", 0700));
+    f = fopen("sdmc:/iz2s/iz2sciv-sd-manifest.json", "wb");
+    assert(f && fputs("{\"format\":\"iz2sciv.sd.v1\"}", f) >= 0 && !fclose(f));
+    assert(!strcmp(iz_install_root(), "sdmc:/iz2s/modules/nx2-brerun"));
+    assert(sd_module_load(error, sizeof error)); // The matching companion is in the kaiHEN folder.
     reset(); assert(sd_module_load(error, sizeof error));
     const size_t config = sd_config_offset, sac = sd_sac_offset;
     u8 bad[sizeof original];
@@ -242,8 +239,10 @@ def main():
         src = folder / "test.c"
         config = RUN[RUN.index('static const char sd_save_magic'):RUN.index('static bool sd_standin_available')]
         src.write_text(PREAMBLE + config + "\n".join(helpers) + HARNESS)
-        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation",
-                        "-fsanitize=address,undefined", "-g", str(src), "-lcrypto", "-o", str(folder / "test")], check=True)
+        subprocess.run(["cc", "-D_DEFAULT_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation",
+                        "-fsanitize=address,undefined", "-g", "-ffunction-sections", "-fdata-sections",
+                        "-I" + str(ROOT / "src"), str(src), str(ROOT / "src/settings.c"),
+                        "-Wl,--gc-sections", "-lcrypto", "-o", str(folder / "test")], check=True)
         # LeakSanitizer cannot run under the desktop sandbox's ptrace monitor.
         # Address and undefined-behavior checks remain enabled.
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")

@@ -72,6 +72,8 @@ bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);
 const char *iz_install_root(void);
 bool iz_app_data_path(const char *self, const char *leaf, char *, size_t);
 bool iz_app_data_prepare(const char *self);
+/* Resolve the packaged save module without moving the game's data directory. */
+bool iz_save_module_path(char *path, size_t capacity, uint64_t *bytes);
 bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, const char *suffix,
                         bool layered_compat, char *, size_t);
 bool iz_find_import_keys(const char *self, char *, size_t);
