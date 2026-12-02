@@ -94,9 +94,12 @@ void lfs_support(LfsSupport *o) {
     if (o->phase == PHASE_READY) {
         o->usable = 1;
     } else if (o->phase == PHASE_DISABLED) {
-        snprintf(o->why, sizeof o->why, lfs.detail == 1 ? "kaiHEN's LayeredFS is turned off (sdmc:/kaihen/layeredfs/disabled is there): games "
-                 "start with the game loader." : "kaiHEN turned its LayeredFS off for now (reason %llu): games start with the game loader. "
-                 "Restarting kaiHEN may bring it back.", (unsigned long long)lfs.detail);
+        if (lfs.detail == 1 && o->protocol >= 14)
+            snprintf(o->why, sizeof o->why, "LayeredFS is disabled in this session. Check [layeredfs] enabled in kaihen/config/kaihen.ini. Changes apply when HEN next starts.");
+        else if (lfs.detail == 1)
+            snprintf(o->why, sizeof o->why, "LayeredFS is disabled in this session. Check the older host's kaihen/layeredfs/disabled marker.");
+        else
+            snprintf(o->why, sizeof o->why, "The active host disabled LayeredFS (reason %llu). See kaihen/layeredfs/status.txt.", (unsigned long long)lfs.detail);
     } else if (o->phase == PHASE_FAILED || o->phase == PHASE_UNSAFE) {
         snprintf(o->why, sizeof o->why, "kaiHEN's LayeredFS couldn't be set up on this console (%s, %x): games start with the game loader. "
                  "sdmc:/kaihen/layeredfs/status.txt says more.", o->phase == PHASE_UNSAFE ? "unsafe" : "failed", lfs.result);
@@ -762,7 +765,7 @@ static int sd_free_slot(const char *home) {
 static bool sd_layered_ready(char *error, size_t capacity) {
     LfsSupport support;
     lfs_support(&support);
-    if (support.usable && support.protocol >= 14 && listed_path("sdmc:/kaihen/layeredfs/disabled") == 0)
+    if (support.usable && support.protocol >= 14)
         return true;
     snprintf(error, capacity, "Direct SD saves require active LayeredFS with module support. LayeredFS is disabled or could not be verified.");
     return false;
@@ -1256,7 +1259,6 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     if (!code) return stage_error("Missing or unreadable game code (exefs/main or exefs.nsp) in %s.", G->home);
     if (!image && !loose && !G->romfs_source)
         return stage_error("Missing or unreadable game data (romfs.bin or romfs/) in %s.", G->home);
-    if (exists("sdmc:/kaihen/layeredfs/disabled")) say("NOTE: sdmc:/kaihen/layeredfs/disabled is there: kaiHEN won't serve the game\n");
     mkdir("sdmc:/kaihen", 0777);
     mkdir(CONTENTS, 0777);
     memset(s, 0, sizeof *s);
