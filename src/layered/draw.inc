@@ -22,6 +22,8 @@ static void layered_text(int y, const char *message, unsigned ink) {
 static const char *const layered_actions[] = {
     [LAYERED_RETURN_CHOICES] = "Finding game folders",
     [LAYERED_RETURN_FILES] = "Returning game files",
+    [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
+    [LAYERED_MOD_INSTALL] = "Verifying and installing resources",
     [LAYERED_RESTORE] = "Restoring the previous donor",
     [LAYERED_OPEN] = "Opening LayeredFS",
     [LAYERED_DONORS] = "Reading installed donors",
@@ -108,6 +110,25 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
+        text(x, 227, "Import a RomFS resource ZIP", TEAL, PANEL, BODY_TEXT, width);
+        if (l->screen == IZ_LFS_MODZIP_CONFIRM) {
+            char summary[240];
+            snprintf(summary, sizeof summary, "%s  ·  %u files  ·  %llu bytes", l->mod_archive.name, l->mod_archive.files, (unsigned long long)l->mod_archive.bytes);
+            layered_text(306, summary, TEXT);
+            layered_text(444, l->mod_archive.previous ? "Replace the installed copy of this pack after all resources pass verification?" :
+                "Install this pack? New packs start disabled. Enable it from the mod set list.", GOLD);
+            return;
+        }
+        const int first = l->cursor / 5 * 5;
+        for (int i = first; i < iz_modarchives_count() && i < first + 5; ++i)
+            game_menu_row(296 + (i-first)*63, iz_modarchive_name(i), "", i == l->cursor, false);
+        char inbox[320];
+        snprintf(inbox, sizeof inbox, "Put .zip packs in %s/modsets.inbox/ and reopen this screen.", l->data);
+        layered_text(685, inbox, MUTED);
+        layered_text(824, l->message, GOLD);
+        return;
+    }
     if (l->screen == IZ_LFS_CLEAN_CONFIRM) {
         text(x, 227, "Launch without user mods once?", TEAL, PANEL, BODY_TEXT, width);
         layered_text(310, "BreRun will skip the enabled sets, the game's mods/ folder and its optional ExeFS patches for this launch.", TEXT);
@@ -167,7 +188,7 @@ static void draw_layered(const Browser *b) {
             layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
             layered_text(457, l->data, TEAL);
         }
-        layered_text(855, "ZR  ·  Launch without user mods once", TEAL);
+        layered_text(855, "ZR  ·  Launch without user mods once     Minus  ·  Import ZIP", TEAL);
         return;
     }
     if (l->screen == IZ_LFS_DUPLICATES) {

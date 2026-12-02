@@ -168,6 +168,14 @@ static void run_layered_work(void *argument) {
     if (!work->compact_progress && layered_donor_progress(work->action))
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
+        case LAYERED_MOD_INSPECT:
+            l->message[0] = 0;
+            work->result = iz_modarchive_inspect(l->data, l->mod_zip, &l->mod_archive, l->message, sizeof l->message);
+            break;
+        case LAYERED_MOD_INSTALL:
+            l->message[0] = 0;
+            work->result = iz_modarchive_install(l->data, l->mod_zip, &l->mod_archive, layered_progress_file, work, l->message, sizeof l->message);
+            break;
         case LAYERED_RESTORE:
             work->result = lfs_put_back(l->message, sizeof l->message);
             break;
@@ -249,11 +257,13 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         return;
     }
     work->active = true;
+    if (action == LAYERED_MOD_INSTALL) appletSetAutoSleepDisabled(true);
     b->dialog = DIALOG_LAYERED_WAIT;
 }
 
 static void join_layered_work(LayeredWork *work) {
     threadWaitForExit(&work->thread);
+    if (work->action == LAYERED_MOD_INSTALL) appletSetAutoSleepDisabled(false);
     threadClose(&work->thread);
     work->active = false;
 }
@@ -521,6 +531,18 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_MOD_INSPECT:
+            if (work->result) iz_layered_show(l, IZ_LFS_MODZIP_CONFIRM);
+            break;
+        case LAYERED_MOD_INSTALL:
+            iz_layered_back(l);
+            if (work->result) {
+                iz_layered_back(l);
+                const bool loaded = iz_modsets_edit(l->data);
+                l->cursor = 0;
+                layered_note(l, loaded ? "The resource pack was installed." : "Pack installed. Reopen the mod list to refresh it.");
+            }
+            break;
         case LAYERED_RESTORE:
             b->transfer_refresh = true;
             b->dialog = work->previous;
@@ -744,6 +766,24 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
         else layered_back(b);
         return true;
+    }
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Minus)) {
+        l->message[0] = 0;
+        if (iz_modarchives_list(l->data, l->message, sizeof l->message)) {
+            iz_layered_show(l, IZ_LFS_MODZIP); l->cursor = 0;
+        } else iz_layered_show(l, IZ_LFS_MESSAGE);
+        return true;
+    }
+    if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
+        if (l->screen == IZ_LFS_MODZIP_CONFIRM) {
+            if (keys & HidNpadButton_A) start_layered_work(b, self, LAYERED_MOD_INSTALL);
+        } else if ((keys & grid_up) && l->cursor) --l->cursor;
+        else if ((keys & grid_down) && l->cursor+1 < iz_modarchives_count()) ++l->cursor;
+        else if ((keys & HidNpadButton_A) && iz_modarchives_count()) {
+            snprintf(l->mod_zip, sizeof l->mod_zip, "%s", iz_modarchive_name(l->cursor));
+            start_layered_work(b, self, LAYERED_MOD_INSPECT);
+        }
+        return keys != 0;
     }
     if ((l->screen == IZ_LFS_MODSETS || (l->screen == IZ_LFS_SETTINGS && l->cursor == IZ_LAYERED_MODS_ROW))
         && (keys & HidNpadButton_ZR)) {

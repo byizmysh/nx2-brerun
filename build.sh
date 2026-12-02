@@ -74,7 +74,9 @@ for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/lay
 done
 for source in "$project"/src/layered/*.cpp "$project"/src/layered/upstream/*.cpp "$project"/src/layered/kaihen_config/config.cpp; do
     object="$build/$(basename "$source").cpp.o"
-    "$cxx" "${common[@]}" "${compile[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -c "$source" -o "$object"
+    archive_headers=()
+    if [[ $source == */modimport.cpp ]]; then archive_headers=(-idirafter "$sdk/portlibs/switch/include"); fi
+    "$cxx" "${common[@]}" "${compile[@]}" "${archive_headers[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -c "$source" -o "$object"
     objects+=("$object")
 done
 if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
@@ -90,7 +92,7 @@ if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
 fi
 "$cxx" "${common[@]}" -g -o "$build/library.elf" "${objects[@]}" \
     -specs="$sdk/libounce/switch.specs" -L"$sdk/libounce/lib" -L"$sdk/portlibs/switch2/lib" \
-    "${switch1_libs[@]}" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
+    "${switch1_libs[@]}" "$sdk/portlibs/switch/lib/libminizip.a" "$sdk/portlibs/switch/lib/libz.a" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
     -Wl,--gc-sections,--wrap=__libnx_exception_entry,--wrap=svcBreak,--wrap=svcExitProcess,--wrap=svcReturnFromException,--wrap=abort,--wrap=svcExitThread
 
 "$tools/nacptool" --create "$title" IZ2S "$version" "$build/library.nacp"

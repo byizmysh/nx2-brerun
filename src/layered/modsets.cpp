@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "modsets.h"
+#include "modimport.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -89,6 +90,7 @@ int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit
                      char *error, size_t capacity) {
     if (!error || capacity == 0) return -1;
     error[0] = 0;
+    if (!iz_modarchive_recover(data, error, capacity)) return -1;
     Names enabled;
     std::vector<std::string> order;
     if (!data || !*data || !read_selection(data, enabled, &order)) {
@@ -120,7 +122,8 @@ int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit
 
 bool iz_modsets_edit(const char *data) {
     editor = {};
-    if (!data || !*data || !read_selection(data, editor.enabled, &editor.rows, &editor.bound_slot)) return false;
+    if (!data || !*data || !iz_modarchive_recover(data, nullptr, 0) ||
+        !read_selection(data, editor.enabled, &editor.rows, &editor.bound_slot)) return false;
     editor.folder = data;
     const auto parent = editor.folder + "/modsets";
     if (DIR *d = opendir(parent.c_str())) {
