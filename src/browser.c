@@ -499,12 +499,16 @@ static void clear_covers(Browser *b) {
 
 static void cover_pixels(int x, int y, int width, int height, const Cover *image) {
     const int start = y < clip_top ? clip_top - y : 0;
+    if (start >= height || y >= clip_bottom) return;
+    int source_x[WIDTH];
+    for (int i = 0; i < width; ++i) source_x[i] = (i * image->width / width) * 4;
     for (int j = start; j < height && y + j < clip_bottom; ++j) {
         const unsigned char *src = image->pixels + (j * image->height / height) * image->width * 4;
         uint32_t *dest = pixels + (y + j) * WIDTH + x;
         for (int i = 0; i < width; ++i) {
-            const unsigned char *p = src + (i * image->width / width) * 4;
-            if (p[3] == 255) dest[i] = rgba((unsigned)p[0] << 16 | (unsigned)p[1] << 8 | p[2]);
+            const unsigned char *p = src + source_x[i];
+            if (p[3] == 255)
+                dest[i] = 0xff000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
             else if (p[3]) {
                 const uint32_t bg = dest[i];
                 const unsigned r = (p[0] * p[3] + (bg & 255) * (255 - p[3])) / 255;
@@ -3620,6 +3624,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         return (int)result;
     }
     read_brand(&b, width != WIDTH);
+    uint16_t screen_x[WIDTH];
+    if (width != WIDTH)
+        for (int x = 0; x < width; ++x) screen_x[x] = (uint16_t)(x * WIDTH / width);
     iz_find_import_keys(self, b.switch_keys, sizeof b.switch_keys);
     if (iz_library_cache_open(self, b.cache_dir)) load_library_cache(&b);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -3701,7 +3708,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
                     uint32_t *line = (uint32_t *)(output + (size_t)y * stride);
                     const uint32_t *input = pixels + (y * HEIGHT / height) * WIDTH;
                     if (width == WIDTH) memcpy(line, input, WIDTH * sizeof(*line));
-                    else for (int x = 0; x < width; ++x) line[x] = input[x * WIDTH / width];
+                    else for (int x = 0; x < width; ++x) line[x] = input[screen_x[x]];
                 }
                 if (width != WIDTH && b.brand.pixels) {
                     const int x = (BRAND_X * width + WIDTH - 1) / WIDTH;
