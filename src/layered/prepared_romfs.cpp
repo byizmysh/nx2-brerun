@@ -658,9 +658,14 @@ bool iz_prepare_romfs(const char *home, const char *borrowed, const char *data, 
         reuse_pending = cache_entries(pending, pending_entries) && verified(pending, key, in);
         if (!w.running()) return false;
         if (!reuse_pending) {
-            if (!clear_slot(pending))
+            if (recognized_slot(pending) && !clear_slot(pending))
                 return w.fail("The partial cache contains unrecognized files. Review the cache directory.");
-            if (mkdir(pending.c_str(), 0777) || !create_text(pending + "/owner", Owner))
+            if (!ensure(pending)) return w.fail("Could not create a temporary resource cache.");
+            iz_romfs_checkpoint("owner-directory");
+            const OwnerMarker marker = resume_owner_marker(pending, Owner);
+            if (marker == OwnerMarker::foreign)
+                return w.fail("The partial cache contains unrecognized files. Review the cache directory.");
+            if (marker != OwnerMarker::complete)
                 return w.fail("Could not create a temporary resource cache.");
             w.status("Writing the combined RomFS");
             string digest;

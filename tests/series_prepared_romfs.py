@@ -70,9 +70,9 @@ def test(tmp):
     exe=tmp/'tool'
     subprocess.run(['g++','-std=c++17','-O2','-Wall','-Wextra','-Werror','-Isrc',
                     '-DIZ_ROMFS_TEST','-ffunction-sections','-fdata-sections',
-                    'tests/romfs_cache.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
+                    'tests/romfs_cache.cpp','tests/resource_faults.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
                     'src/layered/modimport.cpp',*objects,'-Wl,--gc-sections','-lminizip','-lz','-lzstd',
-                    '-Wl,--wrap=fsync','-lcrypto','-o',exe],cwd=ROOT,check=True)
+                    '-Wl,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64','-lcrypto','-o',exe],cwd=ROOT,check=True)
 
     check_stock_launch(tmp,exe,synthetic,read_image)
     check_launch_receipts(tmp,exe,synthetic)
@@ -102,7 +102,13 @@ def test(tmp):
     save=data/'save-lfs-1'/'slot'; put(save,b'original save')
     sel=data/'modsets.enabled'; put(sel,b'A\nB\n')
     root=data/'.brerun-resource-cache-v1'
+    owner=root/'pending'/'owner'
+    run(result=86,CUT='owner-directory'); assert not list(owner.parent.iterdir())
+    run(result=1,BRERUN_WRITE_FULL='/pending/owner'); assert owner.read_bytes()==b''
+    put(owner,b'NX2 BreRun resource')
     run()
+    assert (root/'active'/'owner').read_bytes()==b'NX2 BreRun resource image 1\n'
+    assert not owner.parent.exists()
     cached=Path(run('use'))
     assert read_image(cached)=={'base':b'base','common':b'last','empty':b'','updated':b'revision','texts/line.txt':b'dialogue'}
     for flag in ('UNCONFIRMED','OVERLAY','CLEAN'):
@@ -150,8 +156,10 @@ def test(tmp):
     (b/'bad-link').symlink_to(save); run(result=1); (b/'bad-link').unlink()
     put(b/'Common',b'collides'); run(result=1); (b/'Common').unlink()
     put(b/'innocent.bin',b'\x7fELF'+bytes(22)); run(result=1); (b/'innocent.bin').unlink()
-    put(root/'pending'/'private',b'user'); run(result=1); assert (root/'pending'/'private').read_bytes()==b'user'
+    put(owner,b'NX2 BreRun resource'); put(root/'pending'/'private',b'user')
+    run(result=1); assert (root/'pending'/'private').read_bytes()==b'user' and owner.read_bytes()==b'NX2 BreRun resource'
     shutil.rmtree(root/'pending')
+    print('RomFS cache ownership resumed after interruption and ENOSPC. Foreign contents and marker prefixes were preserved.')
     # No named sets: use mods/. Source replacement and borrowed image paths invalidate the cache.
     sel.unlink(); put(data/'mods'/'common',b'fallback'); run()
     assert read_image(Path(run('use')))['common']==b'fallback'

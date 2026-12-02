@@ -141,51 +141,6 @@ bool journals_clear() {
         if (kind(p)!=Kind::missing) return false;
     return true;
 }
-// The former initializer could stop after mkdir or partway through writing owner.
-// Only an owner-only shell can be resumed. Active, pending and unknown files
-// must remain under their existing ownership.
-bool owner_only(const string &state) {
-    DIR *directory = opendir(state.c_str());
-    if (!directory) return false;
-    bool ok = true;
-    for (;;) {
-        errno = 0;
-        const dirent *entry = readdir(directory);
-        if (!entry) { ok = errno == 0; break; }
-        const string name = entry->d_name;
-        if (name != "." && name != ".." && name != "owner") { ok = false; break; }
-    }
-    return !closedir(directory) && ok;
-}
-bool complete_owner(const Context &c) {
-    const string path = c.state + "/owner", expected = owner(c);
-    if (read_text(path) == expected) return true;
-    const Kind type = kind(path);
-    const char *foreign = "The HOME resource record is foreign or unreadable.";
-    if ((type != Kind::missing && type != Kind::file) || !owner_only(c.state)) return c.fail(foreign);
-
-    int flags = O_RDWR | O_CREAT;
-#ifdef O_NOFOLLOW
-    flags |= O_NOFOLLOW;
-#endif
-    const int fd = open(path.c_str(), flags, 0666);
-    if (fd < 0) return c.fail("Could not create the HOME resource record.");
-    struct stat status{};
-    string prefix(expected.size() + 1, '\0');
-    const bool regular = !fstat(fd, &status) && S_ISREG(status.st_mode) && status.st_nlink == 1;
-    const ssize_t count = regular ? read(fd, prefix.data(), prefix.size()) : -1;
-    if (count < 0 || count != status.st_size || static_cast<size_t>(count) > expected.size() ||
-        expected.compare(0, static_cast<size_t>(count), prefix.data(), static_cast<size_t>(count))) {
-        close(fd);
-        return c.fail(foreign);
-    }
-    // Keep every byte of the verified prefix. A failed write leaves another
-    // valid prefix, and concurrent initializers write the same suffix offsets.
-    const size_t written = static_cast<size_t>(count);
-    const bool saved = write_all(fd, expected.data() + written, expected.size() - written) && !fsync(fd);
-    if (close(fd) || !saved) return c.fail("Could not create the HOME resource record.");
-    return read_text(path) == expected || c.fail(foreign);
-}
 bool context(const char *data,uint64_t title,const char *pack,Context &c) {
     if (!data || !*data || !pack || !component(pack) || std::strlen(pack)>=sizeof(IzHomePack::pack) || kind(data)!=Kind::dir)
         return c.fail("Choose a card-safe named pack belonging to this game.");
@@ -206,7 +161,11 @@ bool context(const char *data,uint64_t title,const char *pack,Context &c) {
     }
     if (kind(c.state)!=Kind::dir)
         return c.fail("The HOME resource record is foreign or unreadable.");
-    return complete_owner(c);
+    const string expected = owner(c);
+    if (read_text(c.state + "/owner") == expected) return true;
+    const OwnerMarker marker = resume_owner_marker(c.state, expected);
+    return marker == OwnerMarker::complete || c.fail(marker == OwnerMarker::foreign
+        ? "The HOME resource record is foreign or unreadable." : "Could not create the HOME resource record.");
 }
 bool cleanup_dirs(const Context &c) {
     const auto file=c.state+"/directories";

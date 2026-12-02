@@ -111,6 +111,50 @@ inline std::string read_text(const std::string &path) {
     std::fclose(f);
     return ok ? std::string(bytes,n) : std::string();
 }
+
+enum class OwnerMarker { complete, foreign, write_failed };
+
+// Resume only an empty directory or a directory containing just the marker.
+// Existing data and any marker with unexpected bytes remain untouched.
+inline OwnerMarker resume_owner_marker(const std::string &directory, const std::string &expected) {
+    if (kind(directory) != Kind::dir) return OwnerMarker::foreign;
+    const std::string path = directory + "/owner";
+    const Kind type = kind(path);
+    if (type != Kind::missing && type != Kind::file) return OwnerMarker::foreign;
+    DIR *dir = opendir(directory.c_str());
+    if (!dir) return OwnerMarker::foreign;
+    bool owner_only = true;
+    for (;;) {
+        errno = 0;
+        const dirent *entry = readdir(dir);
+        if (!entry) { owner_only = errno == 0; break; }
+        const std::string name = entry->d_name;
+        if (name != "." && name != ".." && name != "owner") { owner_only = false; break; }
+    }
+    if (closedir(dir) || !owner_only) return OwnerMarker::foreign;
+
+    int flags = O_RDWR | O_CREAT;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = open(path.c_str(), flags, 0666);
+    if (fd < 0) return OwnerMarker::write_failed;
+    struct stat status{};
+    std::string prefix(expected.size() + 1, '\0');
+    const bool regular = !fstat(fd, &status) && S_ISREG(status.st_mode) && status.st_nlink == 1;
+    const ssize_t count = regular ? read(fd, prefix.data(), prefix.size()) : -1;
+    if (count < 0 || count != status.st_size || static_cast<size_t>(count) > expected.size() ||
+        expected.compare(0, static_cast<size_t>(count), prefix.data(), static_cast<size_t>(count))) {
+        close(fd);
+        return OwnerMarker::foreign;
+    }
+    // A failed write leaves a prefix that can be checked and completed again.
+    const size_t written = static_cast<size_t>(count);
+    const bool saved = write_all(fd, expected.data() + written, expected.size() - written) && !fsync(fd);
+    if (close(fd) || !saved) return OwnerMarker::write_failed;
+    return read_text(path) == expected ? OwnerMarker::complete : OwnerMarker::foreign;
+}
+
 inline std::string hex(uint64_t value) {
     char bytes[17];
     std::snprintf(bytes, sizeof bytes, "%016llx", static_cast<unsigned long long>(value));
