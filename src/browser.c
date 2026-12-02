@@ -2574,6 +2574,61 @@ static const u64 grid_down = HidNpadButton_Down | HidNpadButton_StickLDown;
 
 #include "grid_navigation.h"
 
+typedef struct { Dialog dialog; unsigned page; u64 axes; } NavigationPage;
+
+static NavigationPage navigation_page(const Browser *b) {
+    const u64 vertical = HidNpadButton_Up | HidNpadButton_Down;
+    const u64 all = vertical | HidNpadButton_Left | HidNpadButton_Right;
+    NavigationPage p = {.dialog = b->dialog};
+    switch (b->dialog) {
+        case DIALOG_NONE:
+            p.page = b->view;
+            if (b->count) p.axes = b->view == VIEW_LIBRARY ? all : vertical;
+            break;
+        case DIALOG_LANGUAGE: case DIALOG_GLOBAL_LANGUAGE: case DIALOG_GAME_LOG:
+            p.axes = all;
+            break;
+        case DIALOG_OPTIONS: case DIALOG_SETTINGS: case DIALOG_GLOBAL_SETTINGS:
+        case DIALOG_SWITCH_SAVES: case DIALOG_DIAGNOSTICS:
+            p.axes = vertical;
+            break;
+        case DIALOG_SAVE_HISTORY:
+            // Policy and restore-target choices require separate presses.
+            if (b->history_job != HISTORY_NO_ACTION) p.page = 1;
+            else if (b->history_policy) p.page = 2;
+            else if (b->history_target) p.page = 3;
+            else {
+                p.page = b->history_menu ? 4 : b->history_details ? 5 : 6;
+                p.axes = vertical;
+            }
+            break;
+        case DIALOG_LAYERED:
+            p.page = b->layered.screen;
+            switch (b->layered.screen) {
+                case IZ_LFS_SETTINGS: case IZ_LFS_DUPLICATES: case IZ_LFS_CHOOSE_ARCHIVE:
+                case IZ_LFS_CHOOSE_DONOR: case IZ_LFS_MODSETS: case IZ_LFS_MODFILES:
+                case IZ_LFS_MODPROFILES: case IZ_LFS_MODZIP: case IZ_LFS_RETURN_SELECT:
+                case IZ_LFS_HOME_TITLES: case IZ_LFS_HOME_VERSIONS: case IZ_LFS_HOME_PACKS:
+                case IZ_LFS_PATCHES: case IZ_LFS_PATCH_SOURCE:
+                    p.axes = vertical;
+                    break;
+                default: break;
+            }
+            break;
+        default: break;
+    }
+    return p;
+}
+
+static u64 page_buttons(NavigationRepeat *repeat, NavigationPage *previous, NavigationPage page,
+                        bool ready, u64 held, u64 pressed, HidAnalogStickState left,
+                        HidAnalogStickState right, uint64_t now) {
+    if ((page.dialog != previous->dialog || page.page != previous->page || page.axes != previous->axes) && repeat->direction)
+        repeat->blocked = true;
+    *previous = page;
+    return navigation_buttons(repeat, ready, page.axes, held, pressed, left, right, now);
+}
+
 static bool update_grid_scroll(Browser *b, uint64_t now) {
     const double previous = b->scroll;
     if (b->view != VIEW_LIBRARY || !b->count) {
@@ -3812,7 +3867,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     LibraryScanWork library_scan = {0};
     Scan scan = {.coordinator = &library_scan};
     NetworkTransfer network = {0};
-    GridRepeat repeat = {0};
+    NavigationRepeat repeat = {0};
+    NavigationPage previous_page = navigation_page(&b);
     uint64_t resume_library_io = 0;
 #ifdef IZ_BRERUN_TEST_INSTALL
     IzNavigationTimes timings = {0};
@@ -3828,11 +3884,13 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     while (go && appletMainLoop()) {
         padUpdate(&pad);
         const u64 held = padGetButtons(&pad);
+        const bool input_ready = controls_ready;
         const u64 pressed = menu_buttons(&controls_ready, held, padGetButtonsDown(&pad));
         const uint64_t now = armTicksToNs(armGetSystemTick());
         const bool in_grid = b.dialog == DIALOG_NONE && library_game(&b);
-        u64 keys = repeat_grid(&repeat, controls_ready && in_grid, held, pressed,
-                               padGetStickPos(&pad,0), padGetStickPos(&pad,1), now);
+        const NavigationPage page = navigation_page(&b);
+        u64 keys = page_buttons(&repeat, &previous_page, page, input_ready, held, pressed,
+                                padGetStickPos(&pad,0), padGetStickPos(&pad,1), now);
         const u64 navigation = HidNpadButton_AnyLeft | HidNpadButton_AnyRight | HidNpadButton_AnyUp |
             HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R;
 #ifdef IZ_BRERUN_TEST_INSTALL
@@ -3929,9 +3987,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = false;
         } else if (go) {
             const bool awaiting_art = (b.cached_covers.busy && b.cached_covers.count) || (b.cover_worker.busy && !b.cover_worker.warm);
-            // Poll an idle library twice as often so a fresh tap is seen sooner.
-            const int idle_wait_ns = in_grid ? 8000000 : 16000000;
-            svcSleepThread(in_grid && (!library_idle || awaiting_art) ? 4000000 : idle_wait_ns);
+            const int idle_wait_ns = page.axes ? 8000000 : 16000000;
+            const bool moving = page.axes && repeat.direction && !repeat.blocked;
+            svcSleepThread(moving || (in_grid && (!library_idle || awaiting_art)) ? 4000000 : idle_wait_ns);
         }
         first_frame = false;
         if (initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {

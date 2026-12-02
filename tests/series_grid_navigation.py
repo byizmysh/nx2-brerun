@@ -27,49 +27,49 @@ int main(void) {
     for (unsigned kind=0;kind<5;++kind) for (unsigned i=0;i<4;++i) {
         u64 d=1u<<i,held=kind==0?d:kind==3?d<<4:kind==4?d<<8:0;
         HidAnalogStickState l=kind==1?edge[i]:neutral,r=kind==2?edge[i]:neutral;
-        GridRepeat seq={0}; unsigned moved=0;
+        NavigationRepeat seq={0}; unsigned moved=0;
         for (unsigned ms=0;ms<=700;ms+=10) {
-            u64 key=repeat_grid(&seq,true,held,ms==0?held:0,l,r,(u64)ms*1000000);
+            u64 key=navigation_buttons(&seq,true,15,held,ms==0?held:0,l,r,(u64)ms*1000000);
             if (key) {assert(key==d);++moved;}
         }
         assert(moved==7);
-        assert(!repeat_grid(&seq,true,0,0,neutral,neutral,800000000));
-        assert(repeat_grid(&seq,true,held,held,l,r,801000000)==d);
+        assert(!navigation_buttons(&seq,true,15,0,0,neutral,neutral,800000000));
+        assert(navigation_buttons(&seq,true,15,held,held,l,r,801000000)==d);
     }
-    GridRepeat seq={0};
+    NavigationRepeat seq={0};
     // Both sticks engage earlier, reject small offsets at rest and stop
     // repeating as soon as the stick is released below the hysteresis band.
     for (unsigned side=0;side<2;++side) {
         HidAnalogStickState sticks[2]={{0},{0}};
         sticks[side].x=13199;
-        assert(!repeat_grid(&seq,true,0,0,sticks[0],sticks[1],0));
+        assert(!navigation_buttons(&seq,true,15,0,0,sticks[0],sticks[1],0));
         sticks[side].x=13200;
-        assert(repeat_grid(&seq,true,0,0,sticks[0],sticks[1],0)==2);
+        assert(navigation_buttons(&seq,true,15,0,0,sticks[0],sticks[1],0)==2);
         sticks[side].x=10500;
-        assert(!repeat_grid(&seq,true,0,0,sticks[0],sticks[1],209999999));
-        assert(repeat_grid(&seq,true,0,0,sticks[0],sticks[1],210000000)==2);
-        assert(!repeat_grid(&seq,true,0,0,sticks[0],sticks[1],294999999));
-        assert(repeat_grid(&seq,true,0,0,sticks[0],sticks[1],295000000)==2);
+        assert(!navigation_buttons(&seq,true,15,0,0,sticks[0],sticks[1],209999999));
+        assert(navigation_buttons(&seq,true,15,0,0,sticks[0],sticks[1],210000000)==2);
+        assert(!navigation_buttons(&seq,true,15,0,0,sticks[0],sticks[1],294999999));
+        assert(navigation_buttons(&seq,true,15,0,0,sticks[0],sticks[1],295000000)==2);
         sticks[side].x=9999;
-        assert(!repeat_grid(&seq,true,0,0,sticks[0],sticks[1],500000000));
+        assert(!navigation_buttons(&seq,true,15,0,0,sticks[0],sticks[1],500000000));
     }
     // A quick digital tap and a late poll each deliver just one step.
-    assert(repeat_grid(&seq,true,2,2,neutral,neutral,0)==2);
-    assert(!repeat_grid(&seq,true,0,0,neutral,neutral,85000000));
-    assert(!repeat_grid(&seq,true,0,0,neutral,neutral,210000000));
-    assert(repeat_grid(&seq,true,2,2,neutral,neutral,220000000)==2);
-    assert(repeat_grid(&seq,true,2,0,neutral,neutral,990000000)==2);
-    assert(!repeat_grid(&seq,true,2,0,neutral,neutral,990000001));
-    seq=(GridRepeat){0};
-    assert(repeat_grid(&seq,true,2,2,neutral,neutral,0)==2);
-    assert(repeat_grid(&seq,true,1,1,neutral,neutral,50000000)==1);
-    assert(repeat_grid(&seq,true,action|1,action,neutral,neutral,70000000)==action);
-    assert(!repeat_grid(&seq,true,1,0,neutral,neutral,900000000));
-    assert(!repeat_grid(&seq,true,0,0,neutral,neutral,910000000));
-    assert(!repeat_grid(&seq,true,0,0,(HidAnalogStickState){3000,3500},neutral,920000000));
-    assert(repeat_grid(&seq,true,0,0,(HidAnalogStickState){22000,18000},neutral,950000000)==2);
-    assert(!repeat_grid(&seq,true,0,0,(HidAnalogStickState){18000,20000},neutral,980000000));
-    assert(repeat_grid(&seq,false,action,action,neutral,neutral,990000000)==action);
+    assert(navigation_buttons(&seq,true,15,2,2,neutral,neutral,0)==2);
+    assert(!navigation_buttons(&seq,true,15,0,0,neutral,neutral,85000000));
+    assert(!navigation_buttons(&seq,true,15,0,0,neutral,neutral,210000000));
+    assert(navigation_buttons(&seq,true,15,2,2,neutral,neutral,220000000)==2);
+    assert(navigation_buttons(&seq,true,15,2,0,neutral,neutral,990000000)==2);
+    assert(!navigation_buttons(&seq,true,15,2,0,neutral,neutral,990000001));
+    seq=(NavigationRepeat){0};
+    assert(navigation_buttons(&seq,true,15,2,2,neutral,neutral,0)==2);
+    assert(navigation_buttons(&seq,true,15,1,1,neutral,neutral,50000000)==1);
+    assert(navigation_buttons(&seq,true,15,action|1,action,neutral,neutral,70000000)==action);
+    assert(!navigation_buttons(&seq,true,15,1,0,neutral,neutral,900000000));
+    assert(!navigation_buttons(&seq,true,15,0,0,neutral,neutral,910000000));
+    assert(!navigation_buttons(&seq,true,15,0,0,(HidAnalogStickState){3000,3500},neutral,920000000));
+    assert(navigation_buttons(&seq,true,15,0,0,(HidAnalogStickState){22000,18000},neutral,950000000)==2);
+    assert(!navigation_buttons(&seq,true,15,0,0,(HidAnalogStickState){18000,20000},neutral,980000000));
+    assert(!navigation_buttons(&seq,false,0,action,action,neutral,neutral,990000000));
     Browser b={.count=11};
     for(unsigned i=0;i<25;++i) move_game(&b,1,0);
     assert(b.selected==10 && b.library_column==2);

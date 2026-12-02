@@ -2,7 +2,7 @@
 
 // Emit a single canonical D-pad direction so the two sticks and digital pad
 // share the same initial step, repeat cadence and release behaviour.
-typedef struct { u64 direction, next; bool blocked; } GridRepeat;
+typedef struct { u64 direction, next; bool blocked; } NavigationRepeat;
 enum { GRID_STICK_ENGAGE = 13200, GRID_STICK_RELEASE = 10000,
        GRID_REPEAT_DELAY_NS = 210000000, GRID_REPEAT_INTERVAL_NS = 85000000 };
 
@@ -25,8 +25,8 @@ static u64 digital_direction(u64 bits, u64 previous) {
     return bits & HidNpadButton_Right;
 }
 
-static u64 repeat_grid(GridRepeat *repeat, bool enabled, u64 held, u64 pressed,
-                       HidAnalogStickState left, HidAnalogStickState right, uint64_t now) {
+static u64 navigation_buttons(NavigationRepeat *repeat, bool ready, u64 repeat_axes, u64 held, u64 pressed,
+                              HidAnalogStickState left, HidAnalogStickState right, uint64_t now) {
     const u64 dpad = HidNpadButton_Left | HidNpadButton_Right | HidNpadButton_Up | HidNpadButton_Down;
     const u64 arrows = HidNpadButton_AnyLeft | HidNpadButton_AnyRight | HidNpadButton_AnyUp | HidNpadButton_AnyDown;
     u64 direction = digital_direction(held & dpad, repeat->direction);
@@ -40,9 +40,9 @@ static u64 repeat_grid(GridRepeat *repeat, bool enabled, u64 held, u64 pressed,
         if (held & HidNpadButton_AnyDown) pseudo |= HidNpadButton_Down;
         direction = digital_direction(pseudo,repeat->direction);
     }
-    if (!enabled || !direction || (held & ~arrows)) {
-        *repeat = (GridRepeat){.blocked = direction && (!enabled || (held & ~arrows))};
-        return enabled ? pressed & ~arrows : pressed;
+    if (!ready || !direction || ((held | pressed) & ~arrows)) {
+        *repeat = (NavigationRepeat){.blocked = direction && (!ready || ((held | pressed) & ~arrows))};
+        return ready ? pressed & ~arrows : 0;
     }
     if (repeat->blocked) return pressed & ~arrows;
     if (direction != repeat->direction) {
@@ -50,7 +50,7 @@ static u64 repeat_grid(GridRepeat *repeat, bool enabled, u64 held, u64 pressed,
         repeat->next = now + GRID_REPEAT_DELAY_NS;
         return direction;
     }
-    if (now < repeat->next) return 0;
+    if (!(direction & repeat_axes) || now < repeat->next) return 0;
     repeat->next = now + GRID_REPEAT_INTERVAL_NS;
     return direction;
 }
