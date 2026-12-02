@@ -235,7 +235,7 @@ static void open_game_options(Browser *b, const Entry *game, bool from_layered) 
 }
 
 static bool layered_donor_confirmation(IzLayeredScreen screen) {
-    return screen == IZ_LFS_CONFIRM_SAVE || screen == IZ_LFS_CONFIRM_BITS || screen == IZ_LFS_CONFIRM_SERVICES;
+    return screen == IZ_LFS_CONFIRM_SAVE || screen == IZ_LFS_CONFIRM_BITS || screen == IZ_LFS_CONFIRM_SERVICES || screen == IZ_LFS_CONFIRM_ROUTE;
 }
 #endif
 
@@ -592,12 +592,14 @@ static void draw_footer(const Browser *b) {
             if (screen == IZ_LFS_DONOR_ERROR) action = "Choose another donor";
             if (screen == IZ_LFS_CONFIRM_BITS || screen == IZ_LFS_CONFIRM_SERVICES) action = "Continue";
             if (screen == IZ_LFS_CONFIRM_SAVE) action = "Back up, enlarge and launch";
+            if (screen == IZ_LFS_CONFIRM_ROUTE) action = "Check again";
             if (layered_donor_confirmation(screen) && !b->layered.preview_ready) action = "Review launch";
             next = shortcut(next, "A", action);
         }
         if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_MODSETS || screen == IZ_LFS_CHOOSE_ARCHIVE ||
             screen == IZ_LFS_CHOOSE_DONOR || screen == IZ_LFS_RETURN_SELECT || screen == IZ_LFS_CONFIRM_COPY) next = shortcut(next, "D-pad", "Choose");
         if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_MODSETS) next = shortcut(next, "X", "Save settings");
+        if (screen == IZ_LFS_CONFIRM_ROUTE && b->layered.preview_ready) next = shortcut(next, "X", "Use donor once");
         if (screen == IZ_LFS_SETTINGS && !b->layered.nsz) next = shortcut(next, "L", "Library defaults");
         if (screen == IZ_LFS_DEFAULTS) next = shortcut(next, "ZR", "Check duplicates");
         if (screen == IZ_LFS_DUPLICATES) {

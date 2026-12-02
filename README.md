@@ -6,7 +6,7 @@ Homebrew launcher for Nintendo Switch 2. Run Switch 2 backups in NUP format and 
 
 ## Install on Switch 2
 
-Extract `nx2-brerun-v0.9.0-1.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
+Extract `nx2-brerun-v0.9.0-2.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
 
 Native Switch 1 launches use an active LayeredFS session. Writing account saves directly to microSD also requires compatible RO/HEN filesystem access, as provided by kaiHEN 20261201. The launch screen shows the save route available for the selected game and donor. [Account saves on microSD](#account-saves-on-microsd)
 
@@ -18,7 +18,7 @@ If you last launched a game through LayeredFS, close the game and reopen the cur
 
 IZ2S versions look for either `launcher.nro` or `nx2-brerun.nro` in the module folder. The ZIP supplies the same program under both names.
 
-1. Extract `nx2-brerun-v0.9.0-1.zip` into the **root of the SD card**. Keep the directory structure from the archive.
+1. Extract `nx2-brerun-v0.9.0-2.zip` into the **root of the SD card**. Keep the directory structure from the archive.
 2. Check that `SD:/iz2s/modules/nx2-brerun/` contains the NRO and `standin.nso`.
 3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
 
@@ -27,7 +27,7 @@ For a manual update, replace the NRO filename used by your IZ2S menu and copy th
 ### kaiHEN and Homebrew Menu
 
 1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-v0.9.0-1.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+2. Copy `nx2-brerun-v0.9.0-2.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
 3. Copy the matching `standin.nso` to `SD:/switch/nx2-brerun/standin.nso`.
 4. Open **NX2 BreRun** in Homebrew Menu.
 
@@ -201,7 +201,7 @@ The ZIP includes the same `standin.nso` in both layouts. The module runs in the 
 
 **Service stand-in** defaults to On for 64-bit Switch 1 games. Switch 2 games and Switch 2 Editions launched through LayeredFS default to Off. To try direct saves for one of them, turn on both **Service stand-in** and **Saves on the card**. The module is unavailable for 32-bit games. Turning it off disables direct SD account saves for that launch.
 
-A game running over a different donor uses the selected microSD slot for account saves when both options and the module are available. Other save requests can reach the donor's system saves. With direct saves off or unavailable, BreRun uses its existing donor swap and recovery. Over the game's own installed copy, its existing system-save or self-slot setting applies. The direct NUP loader uses its own save path.
+A game running over a different donor uses the selected microSD slot for account saves when both options and the module are available. Other save requests can reach the donor's system saves. If the requested SD route becomes unavailable, BreRun shows the reason. Press **A** to recheck, **Y** to change settings, or **X** to allow the displayed donor's system-save swap for this launch. With direct saves switched off, the existing donor swap and recovery apply. Over the game's own installed copy, its system-save or self-slot setting applies. The direct NUP loader uses its own save path.
 
 Before a direct SD launch, BreRun backs up the slot's profile directories under `save-lfs-<slot>.backups/` and verifies the copy. A power cut during an in-game write can leave a partial save on microSD. The backup contains the state from before the game started.
 
@@ -250,7 +250,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. The release build writes `nx2-brerun-v0.9.0-1.nro` and `nx2-brerun-v0.9.0-1.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
+Use a clean output directory. The release build writes `nx2-brerun-v0.9.0-2.nro` and `nx2-brerun-v0.9.0-2.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
 
 ## License notices
 

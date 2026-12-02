@@ -776,14 +776,17 @@ static bool sd_layered_ready(char *error, size_t capacity) {
 // module is never staged, and preparation errors after staging still abort.
 static bool sd_preflight(const LfsGame *g, char *error, size_t capacity) {
     sd_standin_available = sd_card_available = false;
+    if (capacity) error[0] = 0;
     if (!g->standin || g->kind == 4) return true;
     char reason[400];
     if (!sd_module_load(reason, sizeof reason)) {
         say("stand-in unavailable: %s; normal save route\n", reason);
+        snprintf(error, capacity, "%s", reason);
         return true;
     }
     if (sd_free_slot(g->home) < 0) {
         say("stand-in unavailable: no free subsdk stub; normal save route\n");
+        snprintf(error, capacity, "This game's prepared files have no free slot for the save module.");
         return true;
     }
     sd_standin_available = true;
@@ -794,11 +797,13 @@ static bool sd_preflight(const LfsGame *g, char *error, size_t capacity) {
     }
     if (!sd_layered_ready(reason, sizeof reason)) {
         say("SD saves unavailable: %s; normal save route\n", reason);
+        snprintf(error, capacity, "%s", reason);
         return true;
     }
     const Result rc = sd_host_probe();
     if (R_FAILED(rc)) {
         say("SD saves unavailable (RO/HEN/SD probe %x); normal save route\n", rc);
+        snprintf(error, capacity, "The active host could not open the microSD save route (0x%x).", rc);
         return true;
     }
     sd_card_available = true;
@@ -1591,7 +1596,10 @@ static const char *self_slot(void) { return G->self_saves && G->self_saves[0] ? 
 static int lfs_preview_impl(const LfsGame *g, LfsPreview *o) {
     G = g;
     memset(o, 0, sizeof *o);
-    if (!sd_preflight(g, o->why, sizeof o->why)) return -1;
+    if (!sd_preflight(g, o->save_reason, sizeof o->save_reason)) {
+        snprintf(o->why, sizeof o->why, "%s", o->save_reason);
+        return -1;
+    }
     if (R_FAILED(nsInitialize())) {
         snprintf(o->why, sizeof o->why, "The console's list of games can't be read.");
         return -1;
@@ -1620,6 +1628,7 @@ static int lfs_preview_impl(const LfsGame *g, LfsPreview *o) {
     name_of(donor, o->name, sizeof o->name);
     if (!o->name[0]) snprintf(o->name, sizeof o->name, "the title %016llx", (unsigned long long)donor);
     o->self = is_self(donor);
+    if (!g->sdsaves || o->sdsaves || o->self) o->save_reason[0] = 0;
     o->random = g->mode == MODE_RANDOM;
     o->card_out = !usable(donor);
     o->bits_unknown = g->kind == 4 && !o->self && !is_32bit(donor);
@@ -1688,7 +1697,10 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         }
     }
     if (!iz_layered_language_restore(msg, size)) goto end;
-    if (!sd_preflight(g, msg, size)) goto end;
+    if (!sd_preflight(g, preview->save_reason, sizeof preview->save_reason)) {
+        snprintf(msg, size, "%s", preview->save_reason);
+        goto end;
+    }
     if (R_FAILED(nsInitialize())) {
         snprintf(msg, size, "The console's list of games can't be read: nothing was done.");
         goto end;
@@ -1725,6 +1737,17 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (g->language)
         say("game language: requested %.8s\n", (const char *)&g->language);
     if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
+    preview->donor = donor;
+    preview->self = is_self(donor);
+    if (lfs_needs_save_choice(g->sdsaves, preview, g->fallback_donor)) {
+        snprintf(preview->name, sizeof preview->name, "%s", dname);
+        if (!preview->save_reason[0])
+            snprintf(preview->save_reason, sizeof preview->save_reason, "Direct microSD account saves are unavailable for this launch.");
+        snprintf(msg, size, "%s", preview->save_reason);
+        nsExit();
+        result = 6;
+        goto end;
+    }
     // A donor whose process type could not be read needs explicit confirmation.
     if (g->kind == 4 && !is_self(donor) && !is_32bit(donor) && !g->bits_ok) {
         say("the donor's kind can't be read: it may be 64-bit\n");

@@ -216,6 +216,7 @@ static void draw_layered(const Browser *b) {
                 "Checking storage" : l->nsz ? "Preparing Switch 1 files" : "Unpacking on the SD card"; break;
             case IZ_LFS_CONFIRM_SAVE: title = "Prepare the donor's save allocation"; color = GOLD; break;
             case IZ_LFS_CONFIRM_BITS: title = "Donor's bitness could not be verified"; color = GOLD; break;
+            case IZ_LFS_CONFIRM_ROUTE: title = "Account saves cannot use the selected microSD slot"; color = GOLD; break;
             case IZ_LFS_CONFIRM_SERVICES: title = "The donor lacks some services"; color = GOLD; break;
             case IZ_LFS_CONFIRM_IMPORT: title = "Copy the direct-loader save?"; break;
             case IZ_LFS_DONOR_ERROR: title = "Game could not start"; color = GOLD; break;
@@ -253,6 +254,10 @@ static void draw_layered(const Browser *b) {
         } else if (layered_donor_confirmation(l->screen) && !l->preview_ready) {
             layered_text(330, launch ? "Launch settings changed. Press A to check the donor again." :
                 "Launch settings changed. Review them before starting again.", MUTED);
+        } else if (l->screen == IZ_LFS_CONFIRM_ROUTE) {
+            game_menu_row(322, l->preview.name, "Donor for this launch", false, false);
+            layered_text(424, l->preview.save_reason[0] ? l->preview.save_reason : "The direct save module is unavailable.", GOLD);
+            layered_text(620, "Open settings or retry after fixing the files. Using the donor once exchanges its system saves and requires recovery after play.", TEXT);
         } else if (l->screen == IZ_LFS_CONFIRM_SAVE) {
             char donor_id[24], available[100] = "Unavailable", needed[100];
             game_menu_row(322, layered_donor_name(l, donor_id), "Donor for this launch", false, false);

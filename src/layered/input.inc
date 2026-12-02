@@ -74,6 +74,7 @@ static void close_layered_options_editor(Browser *b) {
     l->settings = b->layered_options.saved;
     l->keep_prepared = b->layered_options.keep_prepared;
     if (b->layered_options.saved_changes) {
+        l->fallback_donor = 0;
         l->preview = (LfsPreview){0};
         l->donor_issue[0] = 0;
         l->preview_ready = l->bits_ok = l->services_ok = false;
@@ -340,6 +341,8 @@ static void layered_request_start(Browser *b, const char *self) {
     } else if (!l->preview.donor) {
         iz_layered_log_step(l, self, "Launch preview", l->preview.why);
         layered_note(l, l->preview.why[0] ? l->preview.why : "No compatible installed donor was found.");
+    } else if (lfs_needs_save_choice(iz_layered_card_saves(l), &l->preview, l->fallback_donor)) {
+        iz_layered_show(l, IZ_LFS_CONFIRM_ROUTE);
     } else if (l->preview.bits_unknown && !l->bits_ok) {
         snprintf(l->message, sizeof(l->message),
                  "%s could not be verified as 32-bit. Continue only if it is a 32-bit title with a compatible process layout.",
@@ -457,6 +460,7 @@ static void layered_pick_donor(Browser *b, const char *self) {
 }
 
 static void layered_settings_changed(IzLayeredSession *l) {
+    l->fallback_donor = 0;
     l->bits_ok = l->services_ok = false;
     if (l->nsz) {
         l->preview_ready = false;
@@ -552,6 +556,8 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             else layered_launch_error(l);
             break;
         case LAYERED_LAUNCH:
+            if (work->result < 0 || work->result == 0 || work->result == 1 || work->result == 5)
+                l->fallback_donor = 0;
             if (work->result < 0 && l->preview.choose_again) {
                 choose_another_donor(b, self, l->message);
                 break;
@@ -562,6 +568,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
                 case 2: iz_layered_show(l, IZ_LFS_CONFIRM_SAVE); break;
                 case 3: iz_layered_show(l, IZ_LFS_CONFIRM_BITS); break;
                 case 4: iz_layered_show(l, IZ_LFS_CONFIRM_SERVICES); break;
+                case 6: iz_layered_show(l, IZ_LFS_CONFIRM_ROUTE); break;
                 case 5:
                     l->return_donor = l->preview.return_donor;
                     start_layered_work(b, self, LAYERED_RETURN_CHOICES);
@@ -723,6 +730,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return true;
     }
     if ((keys & HidNpadButton_B) || (l->screen == IZ_LFS_MESSAGE && (keys & HidNpadButton_A))) {
+        l->fallback_donor = 0;
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
         else layered_back(b);
         return true;
@@ -833,6 +841,16 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             if (keys & grid_up) l->replace_previous = true;
             else if (keys & grid_down) l->replace_previous = false;
             else if (accept) layered_prepare(l, self);
+            break;
+        case IZ_LFS_CONFIRM_ROUTE:
+            if (accept) {
+                l->fallback_donor = 0;
+                l->preview_ready = false;
+                start_layered_work(b, self, LAYERED_PREVIEW);
+            } else if ((keys & HidNpadButton_X) && l->preview_ready && l->preview.donor) {
+                l->fallback_donor = l->preview.donor;
+                layered_request_start(b, self);
+            }
             break;
         case IZ_LFS_CONFIRM_SAVE:
             if (accept) start_layered_work(b, self, LAYERED_ENLARGE);

@@ -36,6 +36,7 @@ typedef struct {
     const char* saves;      // the folder of its saves on the card, one folder per user in it
     int standin;            // use the nx2-flow module for the session
     int sdsaves;            // direct account saves requested when the module is active
+    uint64_t fallback_donor; // permission for this attempt to use this donor's system saves
     const char* mods;       // a folder of files laid over the game's (moved in as romfs/), or NULL
     const char* name;       // as shown
     uint64_t title;         // the game's title id
@@ -81,7 +82,11 @@ typedef struct {
     uint64_t save, journal;  // the title's save (0 0: none yet)
     uint64_t need, need_journal;  // target data and journal sizes
     char why[300];
+    char save_reason[300];    // why a requested direct SD route is unavailable
 } LfsPreview;
+static inline int lfs_needs_save_choice(int requested, const LfsPreview *preview, uint64_t allowed_donor) {
+    return requested && preview->donor && !preview->self && !preview->sdsaves && allowed_donor != preview->donor;
+}
 /// 0, or -1 with `why`. A save found small (or of unknown size) can then be enlarged with lfs_enlarge.
 int lfs_preview(const LfsGame* g, LfsPreview* out);
 
@@ -89,7 +94,8 @@ int lfs_preview(const LfsGame* g, LfsPreview* out);
 /// title can't be started from here (its game card isn't in): `msg` says what to do. 2: not started: the title's save is
 /// too small or could not be verified (`preview` receives the actual donor and target sizes). 3: a 32-bit game, and the title's kind
 /// can't be read (`msg`; with `bits_ok`, it is started all the same). 4: the title doesn't allow services the game uses (`msg`;
-/// with `svc_ok`, it is started all the same). -1: nothing done, `msg` says why.
+/// with `svc_ok`, it is started all the same). 6: a requested SD route changed; the player must choose.
+/// -1: nothing done, `msg` says why.
 int lfs_launch(const LfsGame* g, LfsPreview *preview, char* msg, size_t size);
 
 /// The save of each user of the title the last start found too small (2 above), made as large as the game asks, each copied

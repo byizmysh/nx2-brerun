@@ -100,8 +100,12 @@ int main(void) {
     assert(lfs_preview_impl(&game,&preview)==0 && !preview.standin && !preview.sdsaves);
     flags=-1;game.kind=3;module_ready=false;
     assert(lfs_preview_impl(&game,&preview)==0 && !preview.standin && !preview.sdsaves);
+    assert(strstr(preview.save_reason,"Module") && !preview.why[0]);
+    assert(lfs_needs_save_choice(1,&preview,0) && !lfs_needs_save_choice(1,&preview,candidate));
+    assert(lfs_needs_save_choice(1,&preview,candidate+1) && !lfs_needs_save_choice(0,&preview,0));
     module_ready=true;probe_result=0x615;
     assert(lfs_preview_impl(&game,&preview)==0 && preview.standin && !preview.sdsaves);
+    assert(strstr(preview.save_reason,"615"));
     probe_result=0;layered_ready=false;
     assert(lfs_preview_impl(&game,&preview)==0 && preview.standin && !preview.sdsaves);
     layered_ready=true;game.sdsaves=0;
@@ -110,6 +114,7 @@ int main(void) {
     assert(lfs_preview_impl(&game,&preview)==0 && !preview.standin && !preview.sdsaves);
     game.standin=game.self=1;game.title=candidate;
     assert(lfs_preview_impl(&game,&preview)==0 && preview.self && !preview.standin && !preview.sdsaves);
+    assert(!lfs_needs_save_choice(1,&preview,0) && !preview.save_reason[0]);
     puts("donor preview: Civilization VII, edition deduplication, unknown metadata, module availability, self donor, 32-bit and legacy routes passed");
 }
 '''

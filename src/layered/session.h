@@ -18,7 +18,7 @@ enum {
 };
 typedef enum {
     IZ_LFS_SETTINGS, IZ_LFS_DEFAULTS, IZ_LFS_DUPLICATES, IZ_LFS_CHOOSE_ARCHIVE, IZ_LFS_CHOOSE_DONOR, IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING,
-    IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES,
+    IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES, IZ_LFS_CONFIRM_ROUTE,
     IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
     IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM
 } IzLayeredScreen;
@@ -53,6 +53,7 @@ typedef struct {
     char return_home[256];
     bool return_new;
     uint64_t host_candidate;  // Live Switch 1 host for this launch only.
+    uint64_t fallback_donor;  // cleared on leaving the launch or editing its settings
     bool free_known, keep_previous, pick_after_measure;
     bool archive, direct, nsz, nsz_importing, settings_only;
     bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;

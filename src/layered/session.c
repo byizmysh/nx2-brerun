@@ -331,7 +331,7 @@ static LfsGame make_request(IzLayeredSession *l) {
     snprintf(l->mods, sizeof(l->mods), "%.*s/mods", 198, l->data);
     struct stat st;
     return (LfsGame){.home = l->folder, .confirmed_paths = l->support.confirmed_paths, .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
-        .data = l->data, .saves = l->slot,
+        .data = l->data, .saves = l->slot, .fallback_donor = l->fallback_donor,
         .mods = !stat(l->mods, &st) && S_ISDIR(st.st_mode) ? l->mods : NULL,
         .name = l->name, .title = l->id, .attempt = l->attempt, .kind = l->metadata.kind, .aspace = l->metadata.aspace,
         .save = l->metadata.save, .journal = l->metadata.journal, .mode = (int)l->settings.mode,
@@ -448,6 +448,7 @@ void iz_layered_choose_archive(IzLayeredSession *l, const char *app, int index) 
     l->folder[0] = 0;
     l->metadata = (IzLayeredMetadata){.aspace = -1};
     l->bits_ok = l->services_ok = false;
+    l->fallback_donor = 0;
     l->id = l->archive_title = l->choices[index].title;
     l->unpack_bytes = l->copy_bytes = l->choices[index].bytes;
     l->free_known = iz_layered_free_space(&l->free_bytes);
