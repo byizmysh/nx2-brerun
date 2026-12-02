@@ -22,6 +22,8 @@ static void layered_text(int y, const char *message, unsigned ink) {
 static const char *const layered_actions[] = {
     [LAYERED_RETURN_CHOICES] = "Finding game folders",
     [LAYERED_RETURN_FILES] = "Returning game files",
+    [LAYERED_HOME_REVIEW] = "Reviewing installed game resources",
+    [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
     [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
     [LAYERED_MOD_INSTALL] = "Verifying and installing resources",
     [LAYERED_RESTORE] = "Restoring the previous donor",
@@ -110,6 +112,15 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_HOME_CONFIRM) {
+        text(x, 227, "Installed game resources for HOME", TEAL, PANEL, BODY_TEXT, width);
+        char detail[256];
+        snprintf(detail, sizeof detail, "%s  ·  Program ID %016llx  ·  %u files", l->home_pack.pack, (unsigned long long)l->home_pack.program, l->home_pack.files);
+        layered_text(306, detail, TEXT);
+        layered_text(442, l->home_pack.enabled ? "Remove this pack's verified files from the installed game?" :
+            "Apply this resource pack to the installed game? It will be active when you start the game from HOME.", GOLD);
+        return;
+    }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
         text(x, 227, "Import a RomFS resource ZIP", TEAL, PANEL, BODY_TEXT, width);
         if (l->screen == IZ_LFS_MODZIP_CONFIRM) {
@@ -188,7 +199,7 @@ static void draw_layered(const Browser *b) {
             layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
             layered_text(457, l->data, TEAL);
         }
-        layered_text(855, "ZR  ·  Launch without user mods once     Minus  ·  Import ZIP", TEAL);
+        layered_text(855, "ZR  ·  Clean launch     Minus  ·  Import ZIP     L stick  ·  HOME resources", TEAL);
         return;
     }
     if (l->screen == IZ_LFS_DUPLICATES) {

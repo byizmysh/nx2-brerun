@@ -168,6 +168,14 @@ static void run_layered_work(void *argument) {
     if (!work->compact_progress && layered_donor_progress(work->action))
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
+        case LAYERED_HOME_REVIEW:
+            l->message[0] = 0;
+            work->result = iz_home_resource_review(l->data, l->id, iz_modset_name(l->cursor), &l->home_pack, l->message, sizeof l->message);
+            break;
+        case LAYERED_HOME_CHANGE:
+            l->message[0] = 0;
+            work->result = iz_home_resource_change(l->data, l->id, &l->home_pack, l->message, sizeof l->message);
+            break;
         case LAYERED_MOD_INSPECT:
             l->message[0] = 0;
             work->result = iz_modarchive_inspect(l->data, l->mod_zip, &l->mod_archive, l->message, sizeof l->message);
@@ -257,13 +265,13 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         return;
     }
     work->active = true;
-    if (action == LAYERED_MOD_INSTALL) appletSetAutoSleepDisabled(true);
+    if (action == LAYERED_MOD_INSTALL || action == LAYERED_HOME_CHANGE) appletSetAutoSleepDisabled(true);
     b->dialog = DIALOG_LAYERED_WAIT;
 }
 
 static void join_layered_work(LayeredWork *work) {
     threadWaitForExit(&work->thread);
-    if (work->action == LAYERED_MOD_INSTALL) appletSetAutoSleepDisabled(false);
+    if (work->action == LAYERED_MOD_INSTALL || work->action == LAYERED_HOME_CHANGE) appletSetAutoSleepDisabled(false);
     threadClose(&work->thread);
     work->active = false;
 }
@@ -531,6 +539,14 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_HOME_REVIEW:
+            iz_layered_show(l, work->result ? IZ_LFS_HOME_CONFIRM : IZ_LFS_MESSAGE);
+            break;
+        case LAYERED_HOME_CHANGE:
+            iz_layered_back(l);
+            if (work->result) layered_note(l, l->home_pack.enabled ? "Managed resources removed from the HOME game." : "Managed resources installed. Start the game from HOME to use them.");
+            else iz_layered_show(l, IZ_LFS_MESSAGE);
+            break;
         case LAYERED_MOD_INSPECT:
             if (work->result) iz_layered_show(l, IZ_LFS_MODZIP_CONFIRM);
             break;
@@ -766,6 +782,13 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
         else layered_back(b);
         return true;
+    }
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL) && iz_modsets_count()) {
+        start_layered_work(b, self, LAYERED_HOME_REVIEW); return true;
+    }
+    if (l->screen == IZ_LFS_HOME_CONFIRM) {
+        if (keys & HidNpadButton_A) start_layered_work(b, self, LAYERED_HOME_CHANGE);
+        return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Minus)) {
         l->message[0] = 0;

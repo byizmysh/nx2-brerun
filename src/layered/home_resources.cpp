@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "home_resources.h"
+#include "resource_io.hpp"
+#include <algorithm>
+#include <map>
+#include <vector>
+#ifdef __SWITCH__
+extern "C" {
+#include <switch/crypto/sha256.h>
+}
+#else
+#include <openssl/evp.h>
+#endif
+
+namespace {
+using namespace brerun_resources;
+using std::string;
+constexpr uint64_t Limit = 512u*1024u*1024u;
+struct Resource { string path, digest; uint64_t size; };
+struct Plan { std::vector<Resource> files; uint64_t total = 0; };
+struct Context { string state, target, source, pack; uint64_t id; char *msg; size_t room;
+    bool fail(const char *s) const { if (msg && room) std::snprintf(msg,room,"%s",s); return false; }
+};
+#ifdef IZ_HOME_TEST
+extern "C" void iz_home_checkpoint(const char *);
+void cut(const char *s) { iz_home_checkpoint(s); }
+#else
+void cut(const char *) {}
+#endif
+bool content(const string &path,const string *copy,string &digest,uint64_t &size) {
+    if (kind(path) != Kind::file) return false;
+    FILE *f = std::fopen(path.c_str(),"rb");
+    if (!f) return false;
+    const int dest = copy ? open(copy->c_str(),O_WRONLY|O_CREAT|O_EXCL,0666) : -1;
+    bool ok = !copy || dest >= 0;
+#ifdef __SWITCH__
+    Sha256Context sha; sha256ContextCreate(&sha);
+#else
+    EVP_MD_CTX *sha = EVP_MD_CTX_new();
+    if (!sha || EVP_DigestInit_ex(sha,EVP_sha256(),nullptr) != 1) ok=false;
+#endif
+    std::vector<unsigned char> bytes(64*1024); unsigned char hash[32];
+    size = 0;
+    for (size_t n; ok && (n=std::fread(bytes.data(),1,bytes.size(),f));) {
+        if ((!size && code_signature(bytes.data(),n)) || n > Limit-size) { ok=false; break; }
+        size += n;
+        if (copy && !write_all(dest,bytes.data(),n)) { ok=false; break; }
+#ifdef __SWITCH__
+        sha256ContextUpdate(&sha,bytes.data(),n);
+#else
+        if (EVP_DigestUpdate(sha,bytes.data(),n) != 1) ok=false;
+#endif
+    }
+    ok = ok && !std::ferror(f);
+    std::fclose(f);
+    if (dest >= 0) { if (ok && fsync(dest)) ok=false; if (close(dest)) ok=false; }
+#ifdef __SWITCH__
+    sha256ContextGetHash(&sha,hash);
+#else
+    unsigned n=0;
+    if (ok && (EVP_DigestFinal_ex(sha,hash,&n)!=1 || n!=sizeof hash)) ok=false;
+    EVP_MD_CTX_free(sha);
+#endif
+    if (ok) { digest.clear(); const char *digits="0123456789abcdef";
+        for (auto v:hash) { digest += digits[v>>4]; digest += digits[v&15]; } }
+    return ok;
+}
+bool matches(const string &path,const Resource &r) {
+    string digest; uint64_t size;
+    return content(path,nullptr,digest,size) && digest==r.digest && size==r.size;
+}
+bool tree(const Context &c,Plan &plan,const string &rel,unsigned depth,unsigned &nodes,std::set<string> &keys) {
+    DIR *d=opendir((c.source+rel).c_str()); if (!d) return false;
+    bool ok=true;
+    for (;;) {
+        errno=0; const dirent *entry=readdir(d);
+        if (!entry) { ok=!errno; break; }
+        const string n=entry->d_name;
+        if (n=="." || n=="..") continue;
+        const auto sub=rel+"/"+n, path=c.source+sub;
+        if (!safe_path(sub.substr(1)) || depth>16 || ++nodes>4096 || c.target.size()+sub.size()>=0x300 ||
+            !keys.insert(fold(sub)).second) { ok=false; break; }
+        const auto k=kind(path);
+        if (k==Kind::dir) { if (!tree(c,plan,sub,depth+1,nodes,keys)) { ok=false; break; } continue; }
+        Resource r{sub.substr(1),{},0};
+        if (k!=Kind::file || !content(path,nullptr,r.digest,r.size) || r.size>Limit-plan.total) { ok=false; break; }
+        plan.total+=r.size; plan.files.push_back(std::move(r));
+    }
+    return !closedir(d) && ok;
+}
+string owner(const Context &c) { return "BreRun HOME resources 1\n"+hex(c.id)+"\n"+c.pack+"\n"; }
+string encode(const Context &c,const Plan &p) {
+    auto s=owner(c);
+    for(const auto &r:p.files) s+=r.digest+" "+hex(r.size)+" "+r.path+"\n";
+    return s;
+}
+bool read_plan(const Context &c,const string &file,Plan &p) {
+    struct stat st{};
+    if (lstat(file.c_str(),&st) || !S_ISREG(st.st_mode) || st.st_size<0 || st.st_size>2*1024*1024) return false;
+    FILE *f=std::fopen(file.c_str(),"rb"); if (!f) return false;
+    string s(static_cast<size_t>(st.st_size),'\0');
+    bool ok=std::fread(s.data(),1,s.size(),f)==s.size() && std::fgetc(f)==EOF && !std::ferror(f);
+    std::fclose(f);
+    const auto head=owner(c); if (!ok || s.compare(0,head.size(),head)) return false;
+    std::set<string> names;
+    for (size_t i=head.size(); i<s.size();) {
+        const auto end=s.find('\n',i);
+        if (end==string::npos || end-i<=82 || p.files.size()>=4096) return false;
+        Resource r{s.substr(i+82,end-i-82),s.substr(i,64),0};
+        if (s[i+64]!=' ' || s[i+81]!=' ' || !parse_id(s.substr(i+65,16),r.size) || r.size>Limit-p.total ||
+            r.digest.find_first_not_of("0123456789abcdef")!=string::npos || !safe_path(r.path) ||
+            !names.insert(fold(r.path)).second) return false;
+        p.total+=r.size; p.files.push_back(std::move(r)); i=end+1;
+    }
+    return !p.files.empty();
+}
+// All ancestors are real directories. The table stores only missing directories
+// created for this operation. Existing folders are never owned by the pack.
+bool parents(const string &root,const string &rel,bool create,std::set<string> *missing=nullptr) {
+    for (size_t pos=0;;) {
+        const auto path=root+(pos?"/"+rel.substr(0,pos):"");
+        const auto slash=path.rfind('/');
+        if(slash!=string::npos && !card_spelling(path.substr(0,slash),path.substr(slash+1))) return false;
+        auto k=kind(path);
+        if (k==Kind::missing && missing) missing->insert(pos?rel.substr(0,pos):".");
+        if (k==Kind::missing && create) { if (!ensure(path)) return false; }
+        else if (k!=Kind::dir && !(k==Kind::missing && missing)) return false;
+        pos=rel.find('/',pos?pos+1:0);
+        if(pos==string::npos) {
+            const auto leaf=rel.rfind('/');
+            if(!card_spelling(path,leaf==string::npos?rel:rel.substr(leaf+1))) return false;
+            break;
+        }
+    }
+    return true;
+}
+bool journals_clear() {
+    for (const char *p:{"sdmc:/nx2-flow/.layered","sdmc:/nx2/.layered","sdmc:/nx2-relink/.layered"})
+        if (kind(p)!=Kind::missing) return false;
+    return true;
+}
+bool context(const char *data,uint64_t title,const char *pack,Context &c) {
+    if (!data || !*data || !pack || !component(pack) || std::strlen(pack)>=sizeof(IzHomePack::pack) || kind(data)!=Kind::dir)
+        return c.fail("Choose a card-safe named pack belonging to this game.");
+    if (!journals_clear()) return c.fail("Finish the pending LayeredFS donor recovery before changing HOME resources.");
+    const auto status=read_text("sdmc:/kaihen/layeredfs/status.txt");
+    const string prefix="LayeredFS: on\nLast game: mods read from sdmc:/kaihen/contents/";
+    uint64_t id=0;
+    if(status.compare(0,prefix.size(),prefix) || status.size()<prefix.size()+18 ||
+        status.compare(prefix.size()+16,2,"/ ") || !parse_id(status.substr(prefix.size(),16),id) ||
+        (id&0xfff) || ((id>>56)!=1 && (id>>56)!=4) ||
+        (id & UINT64_C(0x00fffffffffff000))!=(title & UINT64_C(0x00fffffffffff000)) ||
+        !iz_home_installed(title,id))
+        return c.fail("Launch this installed game from HOME, close it and reopen BreRun. Its confirmed kaiHEN Program ID and installed record are required.");
+    c.id=id; c.pack=pack; c.target="sdmc:/kaihen/contents/"+hex(id)+"/romfs";
+    c.source=string(data)+"/modsets/"+pack+"/romfs";
+    if (kind("sdmc:/kaihen")!=Kind::dir || !ensure("sdmc:/kaihen/contents") ||
+        !ensure("sdmc:/kaihen/contents/"+hex(id))) return c.fail("Could not verify the installed game's contents folder.");
+    const auto home=string(data)+"/home-resources", title_dir=home+"/"+hex(id);
+    if (!ensure(home) || !ensure(title_dir)) return c.fail("Could not open the HOME resource records.");
+    c.state=title_dir+"/"+pack;
+    if (kind(c.state)==Kind::missing) {
+        if(mkdir(c.state.c_str(),0777) || !create_text(c.state+"/owner",owner(c))) return c.fail("Could not create the HOME resource record.");
+    }
+    if (kind(c.state)!=Kind::dir || read_text(c.state+"/owner")!=owner(c))
+        return c.fail("The HOME resource record is foreign or unreadable.");
+    return true;
+}
+bool cleanup_dirs(const Context &c) {
+    const auto file=c.state+"/directories";
+    if (kind(file)==Kind::missing) return true;
+    if (kind(file)!=Kind::file) return false;
+    FILE *f=std::fopen(file.c_str(),"rb"); if(!f) return false;
+    char line[384]; std::vector<string> dirs;
+    bool ok=true;
+    while (std::fgets(line,sizeof line,f)) {
+        const size_t n=std::strlen(line);
+        if (!n || line[n-1]!='\n' || dirs.size()>4096) {ok=false;break;}
+        line[n-1]=0;
+        if(std::strcmp(line,".") && !safe_path(line)) {ok=false;break;}
+        dirs.emplace_back(line);
+    }
+    ok=ok&&!std::ferror(f); std::fclose(f);
+    if (!ok) return false;
+    std::sort(dirs.begin(),dirs.end(),[](const auto &a,const auto &b){return a.size()>b.size();});
+    for (const auto &d:dirs) {
+        const auto path=d=="."?c.target:c.target+"/"+d;
+        if (d!="." && !parents(c.target,d,false)) continue;
+        if (rmdir(path.c_str()) && errno!=ENOENT && errno!=ENOTEMPTY && errno!=EEXIST) return false;
+    }
+    return !unlink(file.c_str());
+}
+bool recover(const Context &c) {
+    const auto stage=c.state+"/stage", on=c.state+"/enabling", off=c.state+"/disabling", active=c.state+"/active";
+    const bool enabling=kind(on)!=Kind::missing, disabling=kind(off)!=Kind::missing;
+    if (enabling && disabling) return c.fail("The HOME resource journals disagree. Files were preserved.");
+    if (enabling || disabling) {
+        Plan p; const auto &record=enabling?on:off;
+        if (kind(active)!=Kind::missing || !read_plan(c,record,p) || kind(stage)!=Kind::dir)
+            return c.fail("The HOME resource journal is unreadable. Files were preserved.");
+        for (const auto &r:p.files) {
+            const auto temp=stage+"/"+r.path, live=c.target+"/"+r.path;
+            if (!parents(stage,r.path,false)) return c.fail("A private staging directory changed.");
+            const bool moved=enabling?kind(temp)==Kind::missing:kind(temp)==Kind::file;
+            if (!moved) continue;
+            const auto &from=enabling?live:temp,&to=enabling?temp:live;
+            if (!parents(c.target,r.path,false) || !matches(from,r) || !move_new(from,to))
+                return c.fail("A HOME resource changed during recovery. Both versions were preserved.");
+        }
+        if (disabling ? !move_new(off,active) : unlink(on.c_str())!=0)
+            return c.fail("Could not finish the HOME resource rollback.");
+    }
+    if (!remove_owned(stage)) return c.fail("Could not clean the HOME resource staging folder.");
+    if (kind(active)==Kind::missing && !cleanup_dirs(c)) return c.fail("Could not clean empty managed directories.");
+    const auto tmp=c.state+"/plan.tmp";
+    if (kind(tmp)!=Kind::missing && (kind(tmp)!=Kind::file || unlink(tmp.c_str()))) return c.fail("Could not clear the unfinished resource plan.");
+    return true;
+}
+bool list(const Context &c,Plan &plan,bool &active) {
+    if (!recover(c)) return false;
+    const auto record=c.state+"/active"; active=kind(record)!=Kind::missing;
+    if(active) {
+        if(!read_plan(c,record,plan)) return c.fail("The active HOME resource manifest is unreadable.");
+        return true;
+    }
+    const auto pack=c.source.substr(0,c.source.rfind('/'));
+    const auto modsets=pack.substr(0,pack.rfind('/'));
+    if (kind(modsets)!=Kind::dir || kind(pack)!=Kind::dir || kind(c.source)!=Kind::dir) return c.fail("This pack needs a romfs/ resource folder for use from HOME.");
+    unsigned nodes=0; std::set<string> keys;
+    if(!tree(c,plan,"",0,nodes,keys) || plan.files.empty())
+        return c.fail("The pack has no usable resources or contains unsafe paths, code, links or excessive data.");
+    for(const auto &r:plan.files) {
+        std::set<string> absent;
+        if(!parents(c.target,r.path,false,&absent) || kind(c.target+"/"+r.path)!=Kind::missing)
+            return c.fail("Another mod owns one of these paths. Existing HOME resources were preserved.");
+    }
+    return true;
+}
+} // namespace
+namespace {
+uint64_t signature(const Plan &p) {
+    std::vector<string> lines;
+    for(const auto &r:p.files) lines.push_back(r.digest+" "+r.path);
+    std::sort(lines.begin(),lines.end());
+    uint64_t value=UINT64_C(14695981039346656037);
+    for(const auto &line:lines) for(unsigned char c:line) value=(value^c)*UINT64_C(1099511628211);
+    return value;
+}
+bool make_live_parents(const Context &c,const string &relative,int journal) {
+    std::set<string> missing;
+    if (!parents(c.target,relative,false,&missing)) return false;
+    for(size_t pos=0;;) {
+        const auto rel=pos?relative.substr(0,pos):".";
+        const auto path=pos?c.target+"/"+rel:c.target;
+        const auto k=kind(path);
+        if(k==Kind::missing) {
+            if(mkdir(path.c_str(),0777)) return false;
+            const auto line=rel+"\n";
+            if(!write_all(journal,line.data(),line.size()) || fsync(journal)) return false;
+        } else if(k!=Kind::dir) return false;
+        pos=relative.find('/',pos?pos+1:0); if(pos==string::npos) break;
+    }
+    return true;
+}
+bool apply(const Context &c,const Plan &p,bool active) {
+    const auto stage=c.state+"/stage", record=c.state+(active?"/disabling":"/enabling"), installed=c.state+"/active";
+    if(mkdir(stage.c_str(),0777)) return c.fail("Could not reserve the resource staging folder.");
+    for(const auto &r:p.files) {
+        const auto temp=stage+"/"+r.path;
+        if(!parents(stage,r.path,true)) return c.fail("Could not stage the resource directory layout.");
+        if(active) {
+            if(!parents(c.target,r.path,false) || !matches(c.target+"/"+r.path,r))
+                return c.fail("A managed HOME file was changed or removed. Its current contents were preserved.");
+        } else {
+            string digest; uint64_t size=0;
+            if(!parents(c.source,r.path,false) || !content(c.source+"/"+r.path,&temp,digest,size) ||
+               digest!=r.digest || size!=r.size || !matches(temp,r))
+                return c.fail("Could not stage and verify the HOME resources. Check free space and card access.");
+        }
+    }
+    if(active) {
+        if(!move_new(installed,record)) return c.fail("Could not begin the HOME removal.");
+    } else {
+        if(!create_text(c.state+"/plan.tmp",encode(c,p)) || !move_new(c.state+"/plan.tmp",record))
+            return c.fail("Could not record the HOME installation.");
+    }
+    cut("pending");
+    const int dirs=active?-1:open((c.state+"/directories").c_str(),O_WRONLY|O_CREAT|O_EXCL,0666);
+    bool ok=active||dirs>=0;
+    for(const auto &r:p.files) {
+        if(!ok) break;
+        const auto temp=stage+"/"+r.path, live=c.target+"/"+r.path;
+        if(active) ok=parents(c.target,r.path,false) && matches(live,r) && move_new(live,temp);
+        else ok=make_live_parents(c,r.path,dirs) && move_new(temp,live);
+        if(ok) cut("file");
+    }
+    if(dirs>=0 && close(dirs)) ok=false;
+    if(!ok || (active ? unlink(record.c_str())!=0 : !move_new(record,installed)))
+        return c.fail("The HOME resource operation could not be committed.");
+    cut("committed");
+    return true;
+}
+}
+bool iz_home_resource_review(const char *data,uint64_t title,const char *pack,IzHomePack *out,char *error,size_t room) {
+    Context c{}; c.msg=error; c.room=room;
+    if(!out || !context(data,title,pack,c)) return false;
+    Plan p; bool active=false;
+    if(!list(c,p,active)) return false;
+    *out={}; out->program=c.id; out->bytes=p.total; out->files=static_cast<unsigned>(p.files.size());
+    out->catalog=signature(p); out->enabled=active;
+    std::snprintf(out->pack,sizeof out->pack,"%s",pack); return true;
+}
+bool iz_home_resource_change(const char *data,uint64_t title,const IzHomePack *review,char *error,size_t room) {
+    Context c{}; c.msg=error; c.room=room;
+    if(!review || !context(data,title,review->pack,c)) return false;
+    Plan p; bool active=false;
+    if(!list(c,p,active)) return false;
+    if(active!=review->enabled || review->program!=c.id || review->bytes!=p.total ||
+       review->files!=p.files.size() || review->catalog!=signature(p)) return c.fail("The HOME target or resource pack changed. Review it again.");
+    const bool ok=apply(c,p,active);
+    return recover(c) && ok;
+}
+bool iz_home_recover_game(const char *data,uint64_t title,char *error,size_t room) {
+    Context c{}; c.msg=error; c.room=room;
+    if (!data || !*data || !title) return true;
+    const auto home=string(data)+"/home-resources";
+    if (kind(home)==Kind::missing) return true;
+    if (kind(home)!=Kind::dir) return c.fail("Could not verify the HOME resource record directory.");
+    for(uint64_t family:{UINT64_C(0x0100000000000000),UINT64_C(0x0400000000000000)}) {
+        c.id=family|(title&UINT64_C(0x00fffffffffff000)); const auto folder=home+"/"+hex(c.id);
+        if(kind(folder)==Kind::missing) continue;
+        if(kind(folder)!=Kind::dir) return c.fail("Invalid HOME title record directory.");
+        DIR *d=opendir(folder.c_str()); if(!d) return c.fail("Could not inspect previous HOME resource operations.");
+        bool ok=true; unsigned count=0;
+        for(;;) {
+            errno=0; const dirent *entry=readdir(d);
+            if(!entry) {ok=!errno;break;}
+            c.pack=entry->d_name;
+            if(!component(c.pack) || c.pack.size()>=sizeof(IzHomePack::pack)) continue;
+            c.state=folder+"/"+c.pack;
+            if(++count>128) {ok=false;break;}
+            if(kind(c.state)!=Kind::dir || read_text(c.state+"/owner")!=owner(c)) continue;
+            const bool unfinished=kind(c.state+"/stage")!=Kind::missing || kind(c.state+"/enabling")!=Kind::missing ||
+                kind(c.state+"/disabling")!=Kind::missing || kind(c.state+"/plan.tmp")!=Kind::missing ||
+                (kind(c.state+"/directories")!=Kind::missing && kind(c.state+"/active")==Kind::missing);
+            if(!unfinished) continue;
+            c.target="sdmc:/kaihen/contents/"+hex(c.id)+"/romfs";
+            if(!journals_clear() || !iz_home_installed(title,c.id) || kind("sdmc:/kaihen")!=Kind::dir ||
+                kind("sdmc:/kaihen/contents")!=Kind::dir || kind("sdmc:/kaihen/contents/"+hex(c.id))!=Kind::dir ||
+                !recover(c)) {ok=false;break;}
+        }
+        if(closedir(d) || !ok) {
+            if(error && room && *error) return false;
+            return c.fail("Could not finish a previous HOME resource operation. Check the installed game and card.");
+        }
+    }
+    return true;
+}

@@ -187,6 +187,9 @@ Press **ZL** in the mod set list to manage named profiles. A profile stores the 
 
 Press **Minus** in the mod set list to open the game's `modsets.inbox/` folder. Place a ZIP there and reopen the screen. The ZIP can contain `romfs/` and an optional `about.txt`, directly or inside one enclosing folder. Review the pack name, file count and extracted size before installing. BreRun checks FAT filename collisions, unsupported code and patch formats, CRCs and available space. It stages files before publishing them. An interrupted replacement restores the previous imported pack or finishes cleaning up a completed install. Packs installed by hand are preserved. Limits are 4,096 entries, 128 MiB per file and 512 MiB extracted. The inbox accepts stored and Deflate ZIPs. New packs start disabled.
 
+To use a translation or texture pack when launching the installed game directly from HOME, first launch that edition from HOME once and close it. Open the corresponding game's mod sets in BreRun and press the **left stick** on the pack. Confirm the Program ID found in kaiHEN’s status and the number of files. The application must also have an installed system record. BreRun keeps a SHA-256 manifest of the resources it adds and refuses a conflicting or edited file. Disjoint files from other mods can share the same folders. Open the same action to remove a pack. Reopen this action after an interrupted change so BreRun can finish recovery before using the modded game again.
+
+
 
 ### Prepared files and recovery reports
 

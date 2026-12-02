@@ -671,6 +671,8 @@ int iz_layered_start(IzLayeredSession *l, const char *app) {
         }
         if (lfs_put_back(l->message, sizeof l->message) < 0) return -1;
     }
+    l->message[0] = 0;
+    if (!iz_home_recover_game(l->data, l->id, l->message, sizeof l->message)) return -1;
     LfsGame game = make_request(l);
     if (l->nsz)
         game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));

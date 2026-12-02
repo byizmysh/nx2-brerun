@@ -4,6 +4,7 @@
 #include "bridge.h"
 #include "modsets.h"
 #include "modimport.h"
+#include "home_resources.h"
 #include "file_return.h"
 
 enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HISTORY = 12 };
@@ -22,7 +23,7 @@ typedef enum {
     IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES, IZ_LFS_CONFIRM_ROUTE,
     IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
     IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM, IZ_LFS_MODFILES,
-    IZ_LFS_MODPROFILES, IZ_LFS_MODPROFILE_REPLACE, IZ_LFS_MODPROFILE_DELETE, IZ_LFS_CLEAN_CONFIRM, IZ_LFS_MODZIP, IZ_LFS_MODZIP_CONFIRM
+    IZ_LFS_MODPROFILES, IZ_LFS_MODPROFILE_REPLACE, IZ_LFS_MODPROFILE_DELETE, IZ_LFS_CLEAN_CONFIRM, IZ_LFS_MODZIP, IZ_LFS_MODZIP_CONFIRM, IZ_LFS_HOME_CONFIRM
 } IzLayeredScreen;
 
 typedef struct {
@@ -64,6 +65,7 @@ typedef struct {
     bool clean_once, clean_was_settings;
     IzModArchive mod_archive;
     char mod_zip[96];
+    IzHomePack home_pack;
     uint64_t donors[IZ_LAYERED_CHOICES];
     char donor_names[IZ_LAYERED_CHOICES][80];
     IzLayeredArchiveEntry choices[IZ_LAYERED_ARCHIVE_TITLES];
