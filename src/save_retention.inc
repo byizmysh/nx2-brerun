@@ -76,8 +76,16 @@ static bool marked_auto(const char *path, bool create) {
     return snapshot_marker(path, ".managed", auto_signature, create);
 }
 
+static bool returned_history_name(const char *name);
+static bool returned_history_time(const char *path, const char *name, time_t *when);
+
 bool iz_save_snapshot_publication(const char *path, const char *name, time_t *when) {
     *when = 0;
+    if (returned_history_name(name)) {
+        // Only this generation's internal proof confirms the returned-slot publication.
+        returned_history_time(path, name, when);
+        return true;
+    }
     const bool automatic = auto_name(name);
     char marker[PATH_SIZE]; struct stat st;
     if (!retention_path(marker, path, automatic ? ".managed" : ".verified")) return false;

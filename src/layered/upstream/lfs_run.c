@@ -28,6 +28,7 @@
 #include "../../settings.h"
 #include "../launch_observation.h"
 #include "../launch_recovery.h"
+#include "../return_snapshot.h"
 
 #include <fcntl.h>
 #include <strings.h>
@@ -603,10 +604,10 @@ static int flow_restore_files(FlowState *s, const char **step) {
 
 static void flow_record_recovery(const FlowState *s, IzRecoveryPhase phase, const char *detail) {
     iz_record_recovery(s->slot, s->report_game, s->report_attempt, s->report_nonce,
-                       s->report_donor, s->report_program, phase, detail);
+                       s->report_donor, s->report_program, s->sdsaves != 0, phase, detail);
 }
 
-static int flow_put_back(bool rollback) {
+static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
     FlowState s;
     const int got = state_read(&s);
     if (got == 0) return 0;
@@ -623,7 +624,13 @@ static int flow_put_back(bool rollback) {
     else if (recovery_save_warning[0]) phase = rollback ? IZ_RECOVERY_ROLLBACK_WARNING : IZ_RECOVERY_WARNING;
     else phase = rollback ? IZ_RECOVERY_ROLLED_BACK : IZ_RECOVERY_RESTORED;
     flow_record_recovery(&s, phase, result < 0 ? step : recovery_save_warning);
+    if (offer && phase == IZ_RECOVERY_RESTORED && s.sdsaves)
+        iz_return_snapshot_from_slot(s.slot, s.report_game, s.report_attempt, s.report_nonce, offer);
     return result;
+}
+
+static int flow_put_back(bool rollback) {
+    return flow_recover(rollback, NULL);
 }
 
 static int launch_recorded(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_PREVIOUS) || state_left(); }
@@ -668,6 +675,7 @@ void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)
 }
 
 int lfs_put_back(char *msg, size_t size) {
+    iz_queue_return_snapshot(NULL);
     msg[0] = 0;
     recovery_save_warning[0] = 0;
     if (iz_return_pending()) {
@@ -689,7 +697,8 @@ int lfs_put_back(char *msg, size_t size) {
     }
     const bool language_ok = iz_layered_language_restore(msg, size);
     say("putting back what an earlier start moved\n");
-    const int a = flow_put_back(false);
+    IzReturnSnapshot offer = {0};
+    const int a = flow_recover(false, &offer);
     const int b = a < 0 ? -1 : put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
     if (a < 0 || b < 0) {
@@ -701,6 +710,7 @@ int lfs_put_back(char *msg, size_t size) {
         snprintf(msg, size, "%s", recovery_save_warning);
         return -1;
     }
+    if (language_ok && offer.nonce) iz_queue_return_snapshot(&offer);
     return language_ok ? 0 : -1;
 }
 

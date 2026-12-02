@@ -361,6 +361,7 @@ IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *r
 }
 
 #include "save_retention.inc"
+#include "save_return_snapshot.inc"
 
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity) {

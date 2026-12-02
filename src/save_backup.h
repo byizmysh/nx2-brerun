@@ -23,6 +23,13 @@ IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *r
 unsigned iz_save_retention(const char *slot);
 bool iz_save_set_retention(const char *slot, unsigned keep);
 
+/* One verified History generation per confirmed return. A matching existing
+ * generation is checked independently of the live slot. Reported space failures
+ * set errno to ENOSPC. The cheap query only confirms the previous publication. */
+IzSaveBackupResult iz_snapshot_returned_slot(const char *slot, uint64_t attempt, uint64_t nonce,
+                                            char *out_path, size_t capacity);
+bool iz_return_snapshot_published(const char *slot, uint64_t attempt, uint64_t nonce);
+
 /* Immutable, verified copy of populated account UID folders before a direct-SD
  * launch. ERROR blocks launch; EMPTY means there were no account save files.
  * attempt must be a short filename-safe identifier. Existing backups are kept. */

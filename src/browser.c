@@ -35,6 +35,7 @@
 #include <unistd.h>
 #include <switch.h>
 #include "layered/session.h"
+#include "layered/return_snapshot.h"
 #endif
 #include "font.h"
 #include "ui_labels.h"
@@ -59,7 +60,7 @@ typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANS
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_LAUNCH_ERROR,
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
                DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
-               DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED } Dialog;
+               DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED, DIALOG_RETURN_SNAPSHOT } Dialog;
 enum { GAME_OPTION_SAVES, GAME_OPTION_MODS, GAME_OPTION_DONOR, GAME_OPTION_UPDATES, GAME_OPTION_DIAGNOSTICS,
        GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_STORAGE, GAME_OPTION_BACKUP,
        GAME_OPTION_COMPATIBILITY, GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
@@ -92,7 +93,7 @@ typedef struct { size_t entry; bool marked; } Duplicate;
 typedef struct { char path[512], label[64]; } SwitchSaveFolder;
 #ifndef IZ_PREVIEW
 typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_SPACE, LAYERED_ENLARGE, LAYERED_LAUNCH,
-               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE } LayeredAction;
+               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE, LAYERED_RETURN_SNAPSHOT } LayeredAction;
 typedef struct {
     Thread thread;
     UEvent wake;
@@ -231,6 +232,10 @@ typedef struct {
     char log_path[512], log_export_folder[512], log_export_name[IZ_LOG_EXPORT_NAME_CAP];
     size_t log_first, log_column;
 #ifndef IZ_PREVIEW
+    IzReturnSnapshot return_snapshot;
+    Dialog return_snapshot_parent;
+    bool return_snapshot_finished;
+    char return_snapshot_name[192], return_snapshot_message[512];
     CardWorker card;
     CoverWorker cover_worker;
     IzLayeredSession layered;
@@ -796,9 +801,23 @@ static void draw_footer(const Browser *b) {
         int next = shortcut(64, "B", "Back");
         next = shortcut(next, "D-pad", "Scroll");
         next = shortcut(next, "L/R", "Page");
-        shortcut(next, "X", "Export log");
+        next = shortcut(next, "X", "Export log");
+#ifndef IZ_PREVIEW
+        if (b->diagnostic == DIAG_LAST_GAME && b->return_snapshot.game)
+            shortcut(next, "Y", "Back up this session");
+#endif
         return;
     }
+#ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_RETURN_SNAPSHOT) {
+        if (b->return_snapshot_finished) shortcut(64, "A / B", "Back");
+        else {
+            const int next = shortcut(64, "A", b->return_snapshot_message[0] ? "Retry snapshot" : "Game closed, back up");
+            shortcut(next, "B", "Back");
+        }
+        return;
+    }
+#endif
     if (b->dialog == DIALOG_HOST_REQUIRED || b->dialog == DIALOG_LAUNCH_ERROR || b->dialog == DIALOG_SAVE_BACKUP) {
         shortcut(64, "A / B", b->dialog == DIALOG_SAVE_BACKUP ? "Back" : "Close");
         return;
@@ -1226,6 +1245,10 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
 
 static void draw_dialog(const Browser *b, const Entry *current) {
 #ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_RETURN_SNAPSHOT) {
+        draw_return_snapshot(b);
+        return;
+    }
     if (b->dialog == DIALOG_LAYERED_WAIT) {
         draw_layered_wait(&b->layered_work);
         return;
@@ -3068,6 +3091,7 @@ static size_t last_log_page(const IzDiagnosticLog *log) {
 }
 
 static void open_diagnostic_log(Browser *b, const char *self, const Entry *game) {
+    b->return_snapshot = (IzReturnSnapshot){0};
     char *path = b->log_path;
     const char *error = "Could not locate this log on the SD card.";
     bool found;
@@ -3114,6 +3138,8 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
         if (iz_observe_return(b->log.text, game->title_id, viewer_pid, &now, note, sizeof note))
             iz_append_diagnostic_note(&b->log, note);
         iz_append_launch_recovery(path, game->title_id, &b->log);
+        IzReturnSnapshot offer = {0};
+        if (iz_return_snapshot_offer(path, game->title_id, &offer)) b->return_snapshot = offer;
     }
     b->diagnostic_status = NULL;
     b->log_export_name[0] = '\0';
@@ -3167,6 +3193,22 @@ static bool diagnostic_image_path(const Browser *b, const Entry *game, char path
     return join_path(path, view_path(b), game->name);
 }
 
+static void open_return_snapshot(Browser *b) {
+    b->return_snapshot_parent = b->dialog;
+    b->return_snapshot_finished = false;
+    b->return_snapshot_message[0] = 0;
+    const Entry *game = NULL;
+    if (b->options_game.name[0] && b->options_game.title_id == b->return_snapshot.game) {
+        game = &b->options_game;
+    } else {
+        for (size_t i = 0; i < b->count; ++i) {
+            if (b->items[i].title_id == b->return_snapshot.game) { game = &b->items[i]; break; }
+        }
+    }
+    snprintf(b->return_snapshot_name, sizeof b->return_snapshot_name, "%s", game ? display_name(game) : "");
+    b->dialog = DIALOG_RETURN_SNAPSHOT;
+}
+
 static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
     if (!keys) return false;
     if (keys & HidNpadButton_B) {
@@ -3183,6 +3225,10 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
     const bool up = keys & (HidNpadButton_Up | HidNpadButton_StickLUp);
     const bool down = keys & (HidNpadButton_Down | HidNpadButton_StickLDown);
     if (b->dialog == DIALOG_GAME_LOG) {
+        if ((keys & HidNpadButton_Y) && b->diagnostic == DIAG_LAST_GAME && b->return_snapshot.game) {
+            open_return_snapshot(b);
+            return true;
+        }
         if (keys & HidNpadButton_X) {
             const bool shared = b->diagnostic >= DIAG_LAUNCH_LOG;
             const char *title = shared ? IZ_NUP_TITLE : display_name(&b->options_game);
@@ -3252,7 +3298,21 @@ static bool start_switch1(Browser *b, const char *self, const char *path) {
     return false;
 }
 
+static bool update_return_snapshot(Browser *b, const char *self, u64 keys) {
+    if ((keys & HidNpadButton_B) || (b->return_snapshot_finished && (keys & HidNpadButton_A))) {
+        if (b->return_snapshot_finished) b->return_snapshot = (IzReturnSnapshot){0};
+        b->dialog = b->return_snapshot_parent;
+        return true;
+    }
+    if (keys & HidNpadButton_A) {
+        start_layered_work(b, self, LAYERED_RETURN_SNAPSHOT);
+        return true;
+    }
+    return false;
+}
+
 static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
+    if (b->dialog == DIALOG_RETURN_SNAPSHOT) return update_return_snapshot(b, self, keys);
     if (b->dialog == DIALOG_HOST_REQUIRED) {
         if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
         b->dialog = b->host_dialog_return;

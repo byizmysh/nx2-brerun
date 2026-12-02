@@ -11,12 +11,14 @@ def compile_stock_harness(tmp, cc):
     src = HARNESS[:HARNESS.index('static int flow_put_back(')]
     src += r'''
 #include "layered/launch_observation.h"
+#include "layered/return_snapshot.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
 #define FLOW_STATE "sdmc:/nx2-flow/test-state"
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
 #define SAVES_ROOT "saves"
 #define stand_in_out(...) true
+#define card_saves_for(...) (getenv("DIRECT") != NULL)
 static char recovery_save_warning[300];
 #define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
 #define swap_out_dir_mode(...) (abort(),-1)
@@ -32,28 +34,48 @@ static char recovery_save_warning[300];
     src += function(CORE,'static bool clear_state(')
     for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(',
                         'static int move_back(','static int flow_clear_state(','static bool flow_home_ready(',
-                        'static int flow_restore_files(','static void flow_record_recovery(','static int flow_put_back(','static int stage_error('):
+                        'static int flow_restore_files(','static void flow_record_recovery(','static int flow_recover(','static int flow_put_back(','static int stage_error('):
         src += function(RUN,declaration)
     src += section(RUN,'typedef struct {\n    FlowState *state;','static bool copy_modset')
     src += 'static bool copy_modset(void *ctx,const char *path,bool flat) {abort();}\n'
     src += function(RUN, 'static int move_in(')
     src += r'''
 int iz_stock_harness(const char *action,const char *home,const char *data) {
-    if (!strcmp(action,"restore")) return flow_put_back(getenv("ROLLBACK")!=NULL)==0 ? 0 : 1;
+    if (!strcmp(action,"restore")) {
+        IzReturnSnapshot pending={0}, offer={0};
+        if (flow_recover(getenv("ROLLBACK")!=NULL,&pending)) return 1;
+        iz_queue_return_snapshot(pending.nonce ? &pending : NULL);
+        bool show=iz_take_return_snapshot_offer(&offer);
+        printf("foreground offer %u slot %u\n",(unsigned)show,offer.slot);
+        if (iz_take_return_snapshot_offer(&offer)) abort();
+        return 0;
+    }
     char slot[256];
-    snprintf(slot,sizeof slot,"%s/save-lfs-1",data);
+    snprintf(slot,sizeof slot,"%s/save-lfs-%s",data,getenv("SLOT") ? getenv("SLOT") : "1");
     game.home=home; game.data=data; game.saves=slot; game.romfs_source=getenv("BORROW");
     game.title=UINT64_C(0x0100000000010000); game.attempt=17;
     game.recovery_nonce=getenv("NONCE") ? strtoull(getenv("NONCE"),NULL,16) : 0;
     game.standard_whole=!getenv("OLD"); game.whole=1;
     if (!strcmp(action,"report")) {
         bool unresolved = getenv("UNRESOLVED") != NULL;
-        LfsPreview preview = {.donor=unresolved ? 0 : 0x1000};
-        return !iz_write_launch_observation(&game,&preview,preview.donor,NULL,NULL,"Fixture launch.","No user mods.",false);
+        LfsPreview preview = {.donor=unresolved ? 0 : 0x1000,.sdsaves=getenv("DIRECT")!=NULL};
+        return !iz_write_launch_observation(&game,&preview,preview.donor,NULL,NULL,"Fixture launch.","No user mods.",getenv("HANDOFF")!=NULL);
     }
     if (!strcmp(action,"receipt")) {
         char path[512], raw[4096], detail[320];
         snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,data);
+        if (getenv("OFFER")) {
+            IzReturnSnapshot offer={0};
+            bool available=iz_return_snapshot_offer(path,game.title,&offer);
+            printf("offer %u slot %u\n",(unsigned)available,offer.slot);
+            if (getenv("CONFIRM") && available) {
+                if (getenv("WRONG_NONCE")) offer.nonce++;
+                if (getenv("WRONG_SLOT")) offer.slot=offer.slot%9+1;
+                IzSaveBackupResult result=iz_commit_return_snapshot(&offer,detail,sizeof detail);
+                printf("copy %u: %s\n",(unsigned)result,detail);
+            }
+            return 0;
+        }
         FILE *f=fopen(path,"rb");
         if (!f) return 1;
         size_t n=fread(raw,1,sizeof raw-1,f);

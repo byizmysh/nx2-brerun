@@ -213,6 +213,10 @@ static void run_layered_work(void *argument) {
     if (!work->compact_progress && layered_donor_progress(work->action))
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
+        case LAYERED_RETURN_SNAPSHOT:
+            work->result = iz_commit_return_snapshot(&b->return_snapshot, b->return_snapshot_message,
+                                                      sizeof b->return_snapshot_message);
+            break;
         case LAYERED_BUILD_IMAGE:
             work->result = iz_prepare_romfs(l->folder,l->romfs_source,l->data,stop_image_work,
                                              layered_progress_line,work,l->message,sizeof l->message);
@@ -341,6 +345,9 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         snprintf(message, sizeof message, "Could not start the LayeredFS task (0x%x).", rc);
         if (action == LAYERED_RESTORE) {
             recovery_interrupted(b, self, message);
+        } else if (action == LAYERED_RETURN_SNAPSHOT) {
+            snprintf(b->return_snapshot_message, sizeof b->return_snapshot_message, "%s",
+                     "Could not start the copy. Press A to retry.");
         } else if (action == LAYERED_OPEN) {
             notice(b, message);
             b->dialog = b->layered_parent;
@@ -614,6 +621,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     join_layered_work(work);
     char path[512];
     if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
+        work->action != LAYERED_RETURN_SNAPSHOT &&
         iz_app_data_path(self, IZ_LAYERED_TIMING_LOG, path, sizeof path)) {
         FILE *log = fopen(path, "a");
         if (log) {
@@ -634,6 +642,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_RETURN_SNAPSHOT:
+            b->return_snapshot_finished = work->result == IZ_SAVE_BACKUP_DONE || work->result == IZ_SAVE_BACKUP_EMPTY;
+            b->dialog = DIALOG_RETURN_SNAPSHOT;
+            break;
         case LAYERED_BUILD_IMAGE:
             iz_layered_back(l);
             if (work->result) layered_note(l,ui_label("Prepared RomFS verified and ready."));
@@ -698,6 +710,8 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
                 b->diagnostic_ok = true;
                 b->diagnostic_status = ui_label("Donor recovery finished.");
             }
+            if (work->result >= 0 && iz_take_return_snapshot_offer(&b->return_snapshot))
+                open_return_snapshot(b);
             break;
         case LAYERED_OPEN:
             if (!l->settings_only) layered_request_start(b, self);

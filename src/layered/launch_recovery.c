@@ -1,5 +1,6 @@
 #include "launch_recovery.h"
 #include "launch_observation.h"
+#include "return_snapshot.h"
 #include "../settings.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -16,6 +17,7 @@ enum { DIR_CAP = 256, DETAIL_CAP = 320 };
 typedef struct {
     uint64_t attempt, game, donor, program, nonce;
     char data[DIR_CAP];
+    unsigned requested_slot;
 } Identity;
 
 static const struct {
@@ -59,6 +61,16 @@ static bool identity(const char *at, Identity *id) {
     if (!id->attempt || !id->game || !id->nonce || !n || n >= sizeof id->data || at[n] != '\n') return false;
     memcpy(id->data, at, n);
     id->data[n] = 0;
+    id->requested_slot = 0;
+    // These are fixed header fields before mod names, paths and other free text.
+    static const char direct[] = "Account saves: direct microSD\nRequested slot: save-lfs-";
+    static const char offered[] = "\nPost-session copy: confirm play and closure\n";
+    at += n + 1;
+    if (!strncmp(at, direct, sizeof direct - 1)) {
+        const char *number = at + sizeof direct - 1;
+        if (*number >= '1' && *number <= '9' && !strncmp(number + 1, offered, sizeof offered - 1))
+            id->requested_slot = (unsigned)(*number - '0');
+    }
     return true;
 }
 
@@ -79,7 +91,7 @@ static bool data_dir(const char *path, uint64_t game, const char *leaf, char out
     game &= ~UINT64_C(0xfff);
     snprintf(nup, sizeof nup, "nup-" HEX, game);
     snprintf(nsz, sizeof nsz, "nsz-" HEX, game);
-    snprintf(layered, sizeof layered, "%s-layeredfs", nsz);
+    snprintf(layered, sizeof layered, "nsz-" HEX "-layeredfs", game);
     if (!game || (strcmp(name + 1, nup) && strcmp(name + 1, nsz) && strcmp(name + 1, layered))) return false;
     for (char *p = out + 6; *p;) {
         char *end = strchr(p, '/');
@@ -115,7 +127,8 @@ static bool read_header(const char *path, Identity *id) {
 
 // The receipt repeats the actual donor/program even if power was lost before
 // the initial (unresolved) report was replaced by the resolved launch report.
-static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room) {
+static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room, unsigned *verified_slot) {
+    if (verified_slot) *verified_slot = 0;
     char path[DIR_CAP + 48], bytes[832], expected[144];
     snprintf(path, sizeof path, "%s/" RECEIPT, id->data);
     struct stat st;
@@ -132,8 +145,9 @@ static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room) {
     if (fclose(f)) ok = false;
     if (!ok) return IZ_RECOVERY_UNCONFIRMED;
     bytes[n] = 0;
-    snprintf(expected, sizeof expected, "BreRun recovery 1\n" HEX " " HEX " " HEX "\n", id->attempt, id->game,
-             id->nonce);
+    const bool with_slot = !strncmp(bytes, "BreRun recovery 2\n", sizeof "BreRun recovery 2\n" - 1);
+    snprintf(expected, sizeof expected, "BreRun recovery %d\n" HEX " " HEX " " HEX "\n", with_slot ? 2 : 1,
+             id->attempt, id->game, id->nonce);
     if (strncmp(bytes, expected, strlen(expected))) return IZ_RECOVERY_UNCONFIRMED;
     const char *at = bytes + strlen(expected);
     uint64_t donor, program;
@@ -146,12 +160,22 @@ static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room) {
     char *end = strchr(at, '\n');
     if (!end) return IZ_RECOVERY_UNCONFIRMED;
     *end++ = 0;
+    unsigned direct_slot = 0;
+    if (with_slot) {
+        static const char prefix[] = "Direct slot ";
+        if (strncmp(end, prefix, sizeof prefix - 1)) return IZ_RECOVERY_UNCONFIRMED;
+        end += sizeof prefix - 1;
+        if (*end < '0' || *end > '9' || end[1] != '\n') return IZ_RECOVERY_UNCONFIRMED;
+        direct_slot = (unsigned)(*end - '0');
+        end += 2;
+    }
     n = strcspn(end, "\r\n");
     if (n >= DETAIL_CAP || strcmp(end + n, "\n")) return IZ_RECOVERY_UNCONFIRMED;
     for (size_t i = 0; i < n; ++i)
         if ((unsigned char)end[i] < 32 || (unsigned char)end[i] == 127) return IZ_RECOVERY_UNCONFIRMED;
     for (unsigned i = IZ_RECOVERY_STAGED; i < sizeof phases / sizeof *phases; ++i) {
         if (strcmp(at, phases[i].key)) continue;
+        if (verified_slot) *verified_slot = direct_slot;
         if (detail && room) snprintf(detail, room, "%.*s", (int)n, end);
         return (IzRecoveryPhase)i;
     }
@@ -165,11 +189,11 @@ IzRecoveryPhase iz_read_recovery(const char *path, const char *report, uint64_t 
     char data[DIR_CAP];
     if (id.game != game || !data_dir(path, game, IZ_LAST_LAUNCH_LOG, data) || strcmp(data, id.data))
         return IZ_RECOVERY_UNCONFIRMED;
-    return receipt(&id, detail, room);
+    return receipt(&id, detail, room, NULL);
 }
 
 void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce, uint64_t donor,
-                        uint64_t program, IzRecoveryPhase phase, const char *detail) {
+                        uint64_t program, bool direct, IzRecoveryPhase phase, const char *detail) {
     char data[DIR_CAP], path[DIR_CAP + 48], prev[DIR_CAP + 48], tmp[DIR_CAP + 48];
     if (!slot || !attempt || !nonce || !donor || !program || phase < IZ_RECOVERY_STAGED ||
         (unsigned)phase >= sizeof phases / sizeof *phases || !data_dir(slot, game, NULL, data))
@@ -181,7 +205,7 @@ void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint6
         return;
     id.donor = donor;
     id.program = program;
-    IzRecoveryPhase old = receipt(&id, NULL, 0);
+    IzRecoveryPhase old = receipt(&id, NULL, 0, NULL);
     // A retry after restarting the app still belongs to the failed preparation.
     if (old == IZ_RECOVERY_ROLLING_BACK || old == IZ_RECOVERY_ROLLBACK_INCOMPLETE) {
         if (phase == IZ_RECOVERY_RESTORING) phase = IZ_RECOVERY_ROLLING_BACK;
@@ -207,8 +231,10 @@ void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint6
     snprintf(text, sizeof text, "%s", detail ? detail : "");
     for (unsigned char *p = (unsigned char *)text; *p; ++p)
         if (*p < 32 || *p == 127) *p = ' ';
-    fprintf(f, "BreRun recovery 1\n" HEX " " HEX " " HEX "\nDonor " HEX "\nProgram " HEX "\n%s\n%s\n%s\n", attempt,
-            game, nonce, donor, program, data, phases[phase].key, text);
+    fprintf(
+        f, "BreRun recovery 2\n" HEX " " HEX " " HEX "\nDonor " HEX "\nProgram " HEX "\n%s\n%s\nDirect slot %u\n%s\n",
+        attempt, game, nonce, donor, program, data, phases[phase].key,
+        direct ? (unsigned)(slot[strlen(slot) - 1] - '0') : 0, text);
     bool ok = !ferror(f) && !fflush(f) && !fsync(fileno(f));
     if (fclose(f)) ok = false;
     iz_finish_config(path, prev, tmp, active, ok);
@@ -221,4 +247,73 @@ void iz_append_launch_recovery(const char *path, uint64_t game, IzDiagnosticLog 
     if (!description) return;
     snprintf(note, sizeof note, "Donor recovery: %s%s%s\n", description, *detail ? "\n" : "", detail);
     iz_append_diagnostic_note(view, note);
+}
+
+// A candidate lives only between the foreground recovery worker and its joined
+// UI thread. The durable source for a later retry is the per-game receipt.
+static IzReturnSnapshot foreground_snapshot;
+
+bool iz_return_snapshot_offer(const char *path, uint64_t game, IzReturnSnapshot *out) {
+    char data[DIR_CAP];
+    Identity id;
+    if (!out) return false;
+    *out = (IzReturnSnapshot){0};
+    if (!data_dir(path, game, IZ_LAST_LAUNCH_LOG, data) || !read_header(path, &id) || id.game != game || !id.donor ||
+        !id.program || strcmp(data, id.data) || !id.requested_slot)
+        return false;
+    unsigned slot = 0;
+    if (receipt(&id, NULL, 0, &slot) != IZ_RECOVERY_RESTORED || slot != id.requested_slot) return false;
+    *out = (IzReturnSnapshot){.game = game, .attempt = id.attempt, .nonce = id.nonce, .slot = slot};
+    // data_dir has already bounded the directory and checked the exact file name.
+    strcpy(out->report, path);
+    return true;
+}
+
+bool iz_return_snapshot_from_slot(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce,
+                                  IzReturnSnapshot *out) {
+    char data[DIR_CAP], path[DIR_CAP + 48];
+    if (!data_dir(slot, game, NULL, data)) return false;
+    snprintf(path, sizeof path, "%s/" IZ_LAST_LAUNCH_LOG, data);
+    IzReturnSnapshot candidate;
+    if (!iz_return_snapshot_offer(path, game, &candidate) || candidate.attempt != attempt ||
+        candidate.nonce != nonce || candidate.slot != (unsigned)(slot[strlen(slot) - 1] - '0') ||
+        iz_return_snapshot_published(slot, attempt, nonce))
+        return false;
+    *out = candidate;
+    return true;
+}
+
+void iz_queue_return_snapshot(const IzReturnSnapshot *offer) {
+    foreground_snapshot = offer ? *offer : (IzReturnSnapshot){0};
+}
+
+bool iz_take_return_snapshot_offer(IzReturnSnapshot *out) {
+    if (!out) return false;
+    *out = foreground_snapshot;
+    foreground_snapshot = (IzReturnSnapshot){0};
+    return out->nonce != 0;
+}
+
+IzSaveBackupResult iz_commit_return_snapshot(const IzReturnSnapshot *request, char *message, size_t room) {
+    IzReturnSnapshot checked;
+    const char *why = "The completed session no longer matches this report. Reopen Last LayeredFS launch.";
+    IzSaveBackupResult result = IZ_SAVE_BACKUP_ERROR;
+    if (request && iz_return_snapshot_offer(request->report, request->game, &checked) &&
+        checked.attempt == request->attempt && checked.nonce == request->nonce && checked.slot == request->slot) {
+        char data[DIR_CAP], slot[DIR_CAP + 16], published[512];
+        if (data_dir(checked.report, checked.game, IZ_LAST_LAUNCH_LOG, data)) {
+            snprintf(slot, sizeof slot, "%s/save-lfs-%u", data, checked.slot);
+            result = iz_snapshot_returned_slot(slot, checked.attempt, checked.nonce, published, sizeof published);
+            if (result == IZ_SAVE_BACKUP_DONE)
+                why = "The verified copy is in this slot's save history.";
+            else if (result == IZ_SAVE_BACKUP_EMPTY)
+                why = "This slot has no profile save files to copy.";
+            else if (errno == ENOSPC)
+                why = "Not enough free space on the microSD. Free some space and retry.";
+            else
+                why = "Could not verify or publish the copy. Check the microSD and retry.";
+        }
+    }
+    if (message && room) snprintf(message, room, "%s", why);
+    return result;
 }
