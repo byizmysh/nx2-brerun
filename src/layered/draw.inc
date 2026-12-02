@@ -22,6 +22,7 @@ static void layered_text(int y, const char *message, unsigned ink) {
 static const char *const layered_actions[] = {
     [LAYERED_RETURN_CHOICES] = "Finding game folders",
     [LAYERED_RETURN_FILES] = "Returning game files",
+    [LAYERED_PATCH_CATALOG] = "Reading installed patch files and game Build IDs",
     [LAYERED_HOME_REVIEW] = "Reviewing installed game resources",
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
     [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
@@ -109,6 +110,23 @@ static void draw_layered(const Browser *b) {
             const char *selected = l->cursor ? iz_return_choice((size_t)l->cursor-1) : "sdmc:/nx2-brerun/games";
             if (selected) layered_text(770, selected, MUTED);
             if (l->message[0]) layered_text(860, l->message, GOLD);
+        }
+        return;
+    }
+    if (l->screen == IZ_LFS_PATCHES || l->screen == IZ_LFS_PATCH_DETAIL) {
+        text(x,227,"Patch compatibility",TEAL,PANEL,BODY_TEXT,width);
+        if (l->screen == IZ_LFS_PATCH_DETAIL) {
+            layered_text(306,iz_patch_catalog_name(l->cursor),TEXT);
+            layered_text(434,iz_patch_catalog_status(l->cursor),GOLD);
+            layered_text(545,iz_patch_catalog_detail(l->cursor),MUTED);
+        } else {
+            layered_text(290,iz_patch_catalog_summary(),MUTED);
+            const int count = iz_patch_catalog_count();
+            const int first = l->cursor / 5 * 5;
+            for (int i=first; i<count && i<first+5; ++i)
+                game_menu_row(407+(i-first)*64,iz_patch_catalog_name(i),iz_patch_catalog_status(i),i==l->cursor,false);
+            if (!count) layered_text(416,"No IPS or IPS32 files found in the game or kaiHEN patch directories.",TEXT);
+            layered_text(765,"Game files, prepared ExeFS and loose NROs on the card are checked on each scan.",MUTED);
         }
         return;
     }
@@ -386,6 +404,7 @@ static void draw_layered(const Browser *b) {
         [IZ_LAYERED_SD_ROW] = {"Saves on the card", !standin ? "Off (requires Service stand-in)" : l->settings.sdsaves ? "On" : "Off"},
         [IZ_LAYERED_SLOT_ROW] = {"Save slot", slot},
         [IZ_LAYERED_MODS_ROW] = {"RomFS mod sets", "Select folders for LayeredFS"},
+        [IZ_LAYERED_PATCHES_ROW] = {"Patch compatibility", "Check existing IPS packages against game Build IDs"},
         [IZ_LAYERED_KEEP_ROW] = {"Keep prepared copy", !l->id ? "Available after the first import" :
             l->keep_prepared ? "Protected from automatic cleanup" : "Can be cleared when preparing another game"},
         [IZ_LAYERED_ASK_ROW] = {"Show this screen before launch", l->settings.ask ? "On" : "Off"},

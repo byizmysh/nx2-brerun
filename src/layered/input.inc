@@ -168,6 +168,9 @@ static void run_layered_work(void *argument) {
     if (!work->compact_progress && layered_donor_progress(work->action))
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
+        case LAYERED_PATCH_CATALOG:
+            iz_patch_catalog_scan(l->data,l->folder);
+            break;
         case LAYERED_HOME_REVIEW:
             l->message[0] = 0;
             work->result = iz_home_resource_review(l->data, l->id, iz_modset_name(l->cursor), &l->home_pack, l->message, sizeof l->message);
@@ -539,6 +542,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_PATCH_CATALOG:
+            iz_layered_show(l,IZ_LFS_PATCHES);
+            l->cursor = 0;
+            break;
         case LAYERED_HOME_REVIEW:
             iz_layered_show(l, work->result ? IZ_LFS_HOME_CONFIRM : IZ_LFS_MESSAGE);
             break;
@@ -689,6 +696,9 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
             s->ask = !s->ask;
             break;
         case IZ_LAYERED_NGC_ROW: s->ngc = !s->ngc; break;
+        case IZ_LAYERED_PATCHES_ROW:
+            if (keys & HidNpadButton_A) start_layered_work(b, self, LAYERED_PATCH_CATALOG);
+            return;
         case IZ_LAYERED_MODS_ROW:
             if (!(keys & HidNpadButton_A)) return;
             if (!l->data[0] || !l->id) layered_note(l, "Import the game first to configure its mod sets.");
@@ -783,6 +793,15 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         else layered_back(b);
         return true;
     }
+    if (l->screen == IZ_LFS_PATCHES) {
+        const int count = iz_patch_catalog_count();
+        if ((keys & grid_up) && l->cursor > 0) --l->cursor;
+        else if ((keys & grid_down) && l->cursor+1 < count) ++l->cursor;
+        else if ((keys & HidNpadButton_A) && count) iz_layered_show(l,IZ_LFS_PATCH_DETAIL);
+        else if (keys & HidNpadButton_X) start_layered_work(b,self,LAYERED_PATCH_CATALOG);
+        return keys != 0;
+    }
+    if (l->screen == IZ_LFS_PATCH_DETAIL) return keys != 0;
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL) && iz_modsets_count()) {
         start_layered_work(b, self, LAYERED_HOME_REVIEW); return true;
     }

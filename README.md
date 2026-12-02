@@ -179,6 +179,12 @@ On the direct microSD save route, an unreadable donor process record can be trie
 
 Press **B** to return to the previous screen. Press **Y** on a LayeredFS launch screen to open the full game options menu, then **B** to return to that screen. The menu shows **LayeredFS settings**, **Game settings**, **Saved data**, **Diagnostics**, and **Compatibility mode (experimental)** where applicable.
 
+### Patch compatibility
+
+Open **Y → LayeredFS settings → Patch compatibility**. BreRun compares the Build ID in each IPS or IPS32 filename with the prepared game’s NSO headers. It reads loose ExeFS and packaged ExeFS, and checks NRO files in loose RomFS directories. It lists the game’s `exefs_patches/` together with the shared kaiHEN NSO and NRO patch folders. Select a row for its source, module and overlapping packages. Press **X** to reread the files after a game or mod update.
+
+A shared patch can belong to another installed game. A game-local mismatch identifies a different prepared build when the module headers could all be read. An NRO inside an unopened RomFS image remains unverified. On official kaiHEN loose ExeFS replacements take priority over IPS and ZBIC modules have a patching limitation. Matching a Build ID checks file identity. IPS carries no expected original bytes and cannot attest to the patch author's intent. [kaiHEN patch formats](https://github.com/ouncebrew/kaihen/blob/20261201.1/layeredfs/README.md#what-a-mod-can-replace)
+
 ### RomFS mod sets
 
 Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → LayeredFS settings → RomFS mod sets**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. Use **L/R** to move a set up or down. When several active sets contain the same path, the last enabled set in the list supplies the file. **Y** shows the selected set’s files, description and overlapping paths. With all sets off, BreRun uses the ordinary `mods/` folder.
