@@ -73,6 +73,13 @@ static void history_run_job(Browser *b, const char *self) {
         strcpy(b->history_message, "Check the SD card's available space and that the save is readable.");
         return;
     }
+    if (job == HISTORY_EXPORT) {
+        if (iz_save_history_export(path, b->options_game.title_id, b->history_slot, result)) {
+            b->history_menu = false;
+            snprintf(b->history_message, sizeof b->history_message, "Verified export to %.142s", result + 5);
+        } else strcpy(b->history_message, "Export failed. Check free space and the SD card.");
+        return;
+    }
     if (job == HISTORY_RESTORE) {
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], leaf[20];
         unsigned free_slots;
