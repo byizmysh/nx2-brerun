@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 
 static bool path_join(char out[IZ_HISTORY_PATH], const char *dir, const char *leaf) {
     if (!leaf[0] || !strcmp(leaf, ".") || !strcmp(leaf, "..") || strpbrk(leaf, "/\\:")) return false;
@@ -170,5 +171,24 @@ bool iz_save_history_profiles(const char *path, IzSaveProfiles *profiles) {
     if (closedir(dir)) ok = false;
     if (!ok) iz_save_profiles_free(profiles);
     else if (profiles->count > 1) qsort(profiles->items, profiles->count, sizeof *profiles->items, profile_order);
+    return ok;
+}
+
+
+bool iz_save_history_has_space(const char *source, const char *volume_directory, bool *enough) {
+    *enough = false;
+    IzSaveProfiles profiles = {0};
+    struct statvfs space;
+    if (statvfs(volume_directory, &space) || !(space.f_frsize || space.f_bsize) ||
+        !iz_save_history_profiles(source, &profiles)) return false;
+    uint64_t bytes = 0;
+    bool ok = true;
+    for (size_t i = 0; i < profiles.count; ++i) {
+        if (UINT64_MAX - bytes < profiles.items[i].bytes) { ok = false; break; }
+        bytes += profiles.items[i].bytes;
+    }
+    const uint64_t block = space.f_frsize ? space.f_frsize : space.f_bsize;
+    *enough = ok && bytes / block + (bytes % block != 0) <= space.f_bavail;
+    iz_save_profiles_free(&profiles);
     return ok;
 }

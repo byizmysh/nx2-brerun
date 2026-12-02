@@ -2,7 +2,7 @@ static void history_refresh(Browser *b, const char *self) {
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t count;
     b->history_cursor = b->history_profile = 0;
-    b->history_details = false;
+    b->history_details = b->history_menu = false;
     b->history_message[0] = 0;
     iz_save_profiles_free(&b->history_profiles);
     iz_save_history_free(&b->history);
@@ -26,8 +26,62 @@ static void open_save_history(Browser *b, const char *self) {
     b->dialog = DIALOG_SAVE_HISTORY;
 }
 
+static bool history_writable(Browser *b) {
+    if (!lfs_in_place() && !lfs_language_pending()) return true;
+    strcpy(b->history_message, "Finish recovering the previous LayeredFS session first.");
+    return false;
+}
+
+static void history_run_job(Browser *b, const char *self) {
+    HistoryAction job = b->history_job;
+    b->history_job = HISTORY_NO_ACTION;
+    if (!history_writable(b) || job != HISTORY_SNAPSHOT) return;
+    char path[IZ_HISTORY_PATH], result[IZ_HISTORY_PATH], attempt[32];
+    if (!iz_save_history_path(&b->history, b->history_cursor, path)) {
+        strcpy(b->history_message, "The selected save is unavailable.");
+        return;
+    }
+    bool enough = false;
+    if (!iz_save_history_has_space(path, path, &enough) || !enough) {
+        strcpy(b->history_message, "Check the SD card's available space and that the save is readable.");
+        return;
+    }
+    snprintf(attempt, sizeof attempt, "manual-%016llx", (unsigned long long)time(NULL));
+    IzSaveBackupResult status = iz_snapshot_layered_saves(path, attempt, result, sizeof result);
+    history_refresh(b, self);
+    if (status == IZ_SAVE_BACKUP_DONE) {
+        for (size_t i = 0; i < b->history.count; ++i) {
+            if (iz_save_history_path(&b->history, i, path) && !strcmp(path, result)) { b->history_cursor = i; break; }
+        }
+        strcpy(b->history_message, "Snapshot created and verified.");
+    } else strcpy(b->history_message, status == IZ_SAVE_BACKUP_EMPTY ?
+                  "This slot contains no saved profile files." : "Snapshot failed. Check free space and the SD card.");
+}
+
 static bool update_save_history(Browser *b, const char *self, u64 keys) {
+    if (b->history_job != HISTORY_NO_ACTION) { history_run_job(b, self); return true; }
     if (!keys) return false;
+    if (b->history_menu) {
+        HistoryAction rows[HISTORY_ACTION_COUNT];
+        size_t n = history_actions(&b->history, b->history_cursor, rows);
+        if (keys & HidNpadButton_B) b->history_menu = false;
+        else if ((keys & grid_up) && b->history_action) --b->history_action;
+        else if ((keys & grid_down) && b->history_action + 1 < n) ++b->history_action;
+        else if ((keys & HidNpadButton_A) && b->history_action < n && history_writable(b)) {
+            b->history_job = rows[b->history_action];
+            strcpy(b->history_message, "Copying and verifying saved data...");
+        }
+        return true;
+    }
+    if (!b->history_details && (keys & HidNpadButton_Y)) {
+        HistoryAction rows[HISTORY_ACTION_COUNT];
+        if (history_actions(&b->history, b->history_cursor, rows)) {
+            b->history_menu = true;
+            b->history_action = 0;
+            b->history_message[0] = 0;
+        }
+        return true;
+    }
     const size_t count = b->history_details ? b->history_profiles.count : b->history.count;
     size_t *cursor = b->history_details ? &b->history_profile : &b->history_cursor;
     if (keys & HidNpadButton_B) {

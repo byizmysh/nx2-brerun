@@ -5,6 +5,7 @@
 #include "nup_parts.h"
 #include "save_backup.h"
 #include "save_history.h"
+#include "save_history_menu.h"
 #include "settings.h"
 #include "switch_archive_internal.h"
 #include "switch1/archive_preview.h"
@@ -136,7 +137,9 @@ typedef struct {
     IzSaveProfiles history_profiles;
     unsigned history_slot, history_active;
     size_t history_cursor, history_profile;
-    bool history_details;
+    bool history_details, history_menu;
+    HistoryAction history_job;
+    size_t history_action;
     char history_message[180];
     bool switch_saves_active;
     View save_return_view;
@@ -577,7 +580,12 @@ static void draw_footer(const Browser *b) {
     }
     if (b->dialog == DIALOG_SAVE_HISTORY) {
         int next = shortcut(64, "B", "Back");
-        if (!b->history_details) {
+        if (b->history_job != HISTORY_NO_ACTION) return;
+        if (b->history_menu) {
+            next = shortcut(next, "A", "Select");
+        } else if (!b->history_details) {
+            HistoryAction rows[HISTORY_ACTION_COUNT];
+            if (history_actions(&b->history, b->history_cursor, rows)) next = shortcut(next, "Y", "Actions");
             next = shortcut(next, "L/R", "Change slot");
             if (b->history.count) next = shortcut(next, "A", "Details");
         }

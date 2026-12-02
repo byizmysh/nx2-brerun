@@ -11,6 +11,15 @@ static void draw_save_history(const Browser *b) {
              b->history_slot == b->history_active ? "  (active)" : "");
     text(524, 100, heading, TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 168, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    if (b->history_menu) {
+        HistoryAction rows[HISTORY_ACTION_COUNT];
+        size_t n = history_actions(&b->history, b->history_cursor, rows);
+        for (size_t i = 0; i < n; ++i)
+            game_menu_row(232 + 63 * i, history_action_name[rows[i]], history_action_detail[rows[i]],
+                          i == b->history_action, false);
+        if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
+        return;
+    }
     size_t cursor = b->history_details ? b->history_profile : b->history_cursor;
     size_t count = b->history_details ? b->history_profiles.count : b->history.count;
     size_t first = cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;
@@ -27,7 +36,7 @@ static void draw_save_history(const Browser *b) {
         } else {
             const IzSaveGeneration *g = &b->history.items[i];
             history_date(g->created, date);
-            snprintf(label, sizeof label, "%s%s", g->name[0] ? "Snapshot  " : "Current files",
+            snprintf(label, sizeof label, "%s%s", g->name[0] ? (!strncmp(g->name, "manual-", 7) ? "Manual snapshot  " : "Snapshot  ") : "Current files",
                      g->name[0] ? date : "");
             snprintf(line, sizeof line, "%s%s", g->source ? "Earlier folder / " : "",
                      g->name[0] ? g->name : b->history.slots[g->source]);

@@ -1,0 +1,20 @@
+#ifndef IZ_SAVE_HISTORY_MENU_H
+#define IZ_SAVE_HISTORY_MENU_H
+
+#include "save_history.h"
+
+typedef enum { HISTORY_NO_ACTION, HISTORY_SNAPSHOT, HISTORY_ACTION_COUNT } HistoryAction;
+
+static const char *const history_action_name[HISTORY_ACTION_COUNT] = {
+    "", "Create snapshot"
+};
+static const char *const history_action_detail[HISTORY_ACTION_COUNT] = {
+    "", "Copy all profiles in the current slot and verify the copy"
+};
+
+static inline size_t history_actions(const IzSaveHistory *h, size_t index, HistoryAction rows[HISTORY_ACTION_COUNT]) {
+    size_t n = 0;
+    if (index < h->count && !h->items[index].name[0]) rows[n++] = HISTORY_SNAPSHOT;
+    return n;
+}
+#endif

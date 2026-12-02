@@ -32,6 +32,8 @@ bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
 bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *out);
 bool iz_save_history_path(const IzSaveHistory *history, size_t index, char out[IZ_HISTORY_PATH]);
 bool iz_save_history_profiles(const char *path, IzSaveProfiles *out);
+/* The block count is a lower bound. Actual writes still detect allocation or I/O errors. */
+bool iz_save_history_has_space(const char *source, const char *volume_directory, bool *enough);
 void iz_save_history_free(IzSaveHistory *);
 void iz_save_profiles_free(IzSaveProfiles *);
 
