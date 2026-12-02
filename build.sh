@@ -5,7 +5,7 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.9.0-36
+version=0.9.0-37
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
 platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
@@ -174,7 +174,7 @@ node "$project/package.cjs" "$platform" "$nro" "$iza" "$build/verify" "$version"
 cc -O2 -Wall -Wextra -DIZ_PREVIEW "${app_flags[@]}" -I"$build" -isystem "$stb" "$project/src/browser.c" \
     "$project/src/cover.c" "$project/src/settings.c" "$project/src/launch_error.c" \
     "$project/src/switch_archive.c" "$project/src/nup_parts.c" "$project/src/nup.c" "$project/src/nup_lz4b.c" \
-    "$project/src/font_atlas.s" -Wa,-I"$build" -lm -o "$build/preview"
+    "$project/src/font_atlas.s" -Wa,-I"$build" -lzstd -lm -o "$build/preview"
 preview_args=()
 if [[ -n ${IZ2S_PREVIEW_COVERS:-} ]]; then
     preview_args=("$IZ2S_PREVIEW_COVERS/1.jpg" "$IZ2S_PREVIEW_COVERS/2.jpg" "$IZ2S_PREVIEW_COVERS/3.jpg")

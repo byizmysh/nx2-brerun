@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "game_card.h"
+#include "layered/session.h"
+#include "settings.h"
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+// Missing settings follow the launcher's defaults. An inaccessible or malformed
+// file is different: the card cannot reliably identify the requested route.
+static bool card_config(const char *dir, IzLayeredSettings *cfg, bool *saved) {
+    if ((*saved = iz_layered_settings_read(dir, cfg))) return true;
+    const char *files[] = {"layered.cfg", "layered.cfg.previous"};
+    for (unsigned i = 0; i < 2; ++i) {
+        char path[704]; struct stat st;
+        int n = snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+        if (n < 0 || (size_t)n >= sizeof path || !lstat(path, &st) || errno != ENOENT) return false;
+    }
+    return true;
+}
+
+static void card_accounts(const char *dir, unsigned slot, void (*names)(IzSaveProfiles *), char out[128]) {
+    strcpy(out, "Saved profiles unavailable");
+    char path[704], child[768];
+    int n = snprintf(path, sizeof path, "%s/save-lfs-%u", dir, slot);
+    if (n < 0 || (size_t)n >= sizeof path) return;
+    struct stat st;
+    if (lstat(path, &st)) {
+        if (errno == ENOENT) strcpy(out, "No SD profiles in this slot");
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    unsigned count = 0;
+    IzSaveProfile sample[2] = {0};
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(d);
+        if (!entry) { ok = errno == 0; break; }
+        const char *id = entry->d_name;
+        if (strlen(id) != 32 || strspn(id, "0123456789abcdefABCDEF") != 32) continue;
+        n = snprintf(child, sizeof child, "%s/%s", path, id);
+        if (n < 0 || (size_t)n >= sizeof child || lstat(child, &st) || !S_ISDIR(st.st_mode)) { ok = false; break; }
+        if (count < 2) memcpy(sample[count].uid, id, 33);
+        ++count;
+    }
+    if (closedir(d) || !ok) return;
+    if (!count) { strcpy(out, "No SD profiles in this slot"); return; }
+    if (count > 2) { snprintf(out, 128, "SD profiles in slot %u: %u", slot, count); return; }
+    IzSaveProfiles profiles = {.items = sample, .count = count};
+    if (names) names(&profiles);
+    char labels[2][48];
+    for (unsigned i = 0; i < count; ++i) {
+        if (*sample[i].nickname) snprintf(labels[i], sizeof labels[i], "%s", sample[i].nickname);
+        else snprintf(labels[i], sizeof labels[i], "UID ...%.8s", sample[i].uid + 24);
+    }
+    snprintf(out, 128, "Slot %u profiles: %s%s%s", slot, labels[0], count == 2 ? ", " : "", count == 2 ? labels[1] : "");
+}
+
+void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_usable,
+                       uint64_t host_title, void (*names)(IzSaveProfiles *), IzGameCardDetails *out) {
+    *out = (IzGameCardDetails){0};
+    if (game->nup) { *out = iz_direct_card(); return; }
+    if (!game->title_id) { strcpy(out->route, "Save details need a game ID"); return; }
+    char data[IZ_HISTORY_PATH], defaults_dir[IZ_HISTORY_PATH];
+    IzLayeredSettings cfg;
+    bool saved;
+    if (!iz_layered_game_data(self, game->title_id, game->switch1, data, sizeof data) ||
+        !card_config(data, &cfg, &saved)) { strcpy(out->route, "Save settings unavailable"); return; }
+    if (!saved) {
+        if (!iz_app_data_path(self, ".launch", defaults_dir, sizeof defaults_dir) ||
+            !card_config(defaults_dir, &cfg, &saved)) { strcpy(out->route, "Default save settings unavailable"); return; }
+        cfg.slot = iz_load_library_settings().save_slot;
+        if (game->switch1) { cfg.mode = IZ_DONOR_AUTO; cfg.donor = 0; cfg.self = false; }
+    }
+    const bool direct_possible = !game->switch1 && !game->layered_only && !game->needs_exefs;
+    if (direct_possible && (cfg.method == IZ_LAYERED_DIRECT || (!host_usable && cfg.method == IZ_LAYERED_AUTO))) {
+        *out = iz_direct_card(); return;
+    }
+    IzModSummary mods;
+    if (!iz_modsets_summary(data, &mods)) { strcpy(out->route, "LayeredFS save and mod settings unavailable"); return; }
+    if (mods.count) {
+        if (mods.count > 2) snprintf(out->mods, sizeof out->mods, "Mods (%u): %.153s  +%u", mods.count, mods.names, mods.count - 2);
+        else snprintf(out->mods, sizeof out->mods, "Mods: %.184s", mods.names);
+        if (mods.missing) snprintf(out->mods, sizeof out->mods, "Missing mod folder  /  %.153s", mods.names);
+    } else strcpy(out->mods, mods.fallback ? "Mods: mods/ folder" : "Mods: none selected");
+    if (mods.profile[0]) snprintf(out->profile, sizeof out->profile, "Matches profile: %s", mods.profile);
+    unsigned slot = mods.slot > 0 ? (unsigned)mods.slot : cfg.slot;
+    uint64_t donor = cfg.mode == IZ_DONOR_TITLE ? cfg.donor : cfg.mode == IZ_DONOR_CURRENT && !game->switch1 ? host_title : 0;
+    bool own = donor && ((donor ^ game->title_id) & ~UINT64_C(0xfff)) == 0;
+    const bool may_run_direct = direct_possible && cfg.method == IZ_LAYERED_AUTO && !game->layered_prepared;
+    if (own) {
+        slot = cfg.self_slot;
+        if (slot) snprintf(out->route, sizeof out->route, may_run_direct ?
+            "Auto  /  self slot %u or direct save/" : "Own installed game  /  self slot %u", slot);
+        else {
+            strcpy(out->route, may_run_direct ? "Auto  /  system save or direct save/" : "Own installed game  /  system save");
+            return;
+        }
+    } else if (may_run_direct) {
+        snprintf(out->route, sizeof out->route, "Auto  /  LayeredFS slot %u or direct save/", slot);
+    } else if (!donor && cfg.self) {
+        if (cfg.self_slot) snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: slot %u", slot, cfg.self_slot);
+        else snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: system save", slot);
+    } else snprintf(out->route, sizeof out->route, "LayeredFS  /  slot %u%s", slot, mods.slot ? " (mod profile binding)" : "");
+    if (!game->switch1 && !direct_possible && cfg.method == IZ_LAYERED_DIRECT)
+        snprintf(out->route, sizeof out->route, "LayeredFS required  /  check launch method");
+    if (slot) card_accounts(data, slot, names, out->accounts);
+}

@@ -1,5 +1,6 @@
 #include "boot.h"
 #include "cover.h"
+#include "game_card.h"
 #include "diagnostic_log.h"
 #include "layered/launch_observation.h"
 #include "library_cache.h"
@@ -93,6 +94,16 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE } LayeredAction;
 typedef struct {
     Thread thread;
+    atomic_bool done;
+    bool wanted, active, host_usable;
+    uint64_t generation, request_generation, host_id;
+    const char *self;
+    Entry key, request;
+    IzGameCardDetails result;
+} CardWorker;
+
+typedef struct {
+    Thread thread;
     atomic_bool finished;
     const char *self;
     LayeredAction action;
@@ -122,6 +133,8 @@ typedef struct {
 } CoverSlot;
 
 typedef struct {
+    IzGameCardDetails card_details;
+    bool card_ready;
     Entry *items;
     size_t count, capacity, selected, first, next_cover, scan_count, cover_warm;
     size_t library_first, library_column;
@@ -200,6 +213,7 @@ typedef struct {
     char log_path[512], log_export_folder[512], log_export_name[IZ_LOG_EXPORT_NAME_CAP];
     size_t log_first, log_column;
 #ifndef IZ_PREVIEW
+    CardWorker card;
     IzLayeredSession layered;
     Entry layered_entry;
     struct {
@@ -1587,22 +1601,23 @@ static void draw(const Browser *b) {
     }
 
     rounded_panel(1260, 139, 596, 805, 20, 0x1b2940, 0x131c2d);
-    artwork(b, current, 1284, 164, 548, 454);
+    const bool game_card = library && current;
+    artwork(b, current, 1284, 164, 548, game_card ? 344 : 454);
     if (b->view == VIEW_SAVES)
         text(1289, 744, b->save_title, MUTED, PANEL, FOOTER_TEXT, 540);
     if (current) {
-        wrapped_title(1287, 641, display_name(current), TITLE_TEXT, 539);
+        wrapped_title(1287, game_card ? 523 : 641, display_name(current), TITLE_TEXT, 539);
         const bool warning = current->needs_exefs || current->incomplete;
-        text(1289, 776, entry_type(current), warning ? GOLD : TEAL, PANEL, BODY_TEXT, 250);
+        text(1289, game_card ? 645 : 776, entry_type(current), warning ? GOLD : TEAL, PANEL, BODY_TEXT, 250);
         if (!current->directory) {
             char size[40];
             bytes_label(size, sizeof(size), current->bytes);
-            text(1830 - text_width(size, 1), 776, size, MUTED, PANEL, BODY_TEXT, 160);
+            text(1830 - text_width(size, 1), game_card ? 645 : 776, size, MUTED, PANEL, BODY_TEXT, 160);
         }
         if (current->title_id) {
             char id[32];
             snprintf(id, sizeof(id), "%016llX", (unsigned long long)current->title_id);
-            text(1289, 828, id, MUTED, PANEL, FOOTER_TEXT, 295);
+            text(1289, game_card ? 691 : 828, id, MUTED, PANEL, FOOTER_TEXT, 295);
         }
         if (current->display_version[0] || current->package_version) {
             char version[36];
@@ -1610,7 +1625,16 @@ static void draw(const Browser *b) {
             else snprintf(version, sizeof(version), "NUP v%u", current->package_version);
             const int width = text_width(version, FOOTER_TEXT) + 2;
             const int shown = width < 240 ? width : 240;
-            text(1830 - shown, 828, version, MUTED, PANEL, FOOTER_TEXT, shown);
+            text(1830 - shown, game_card ? 691 : 828, version, MUTED, PANEL, FOOTER_TEXT, shown);
+        }
+        if (game_card) {
+            const IzGameCardDetails *info = &b->card_details;
+            text(1289, 735, b->card_ready ? info->route : "Reading save and mod settings…", TEAL, PANEL, FOOTER_TEXT, 537);
+            if (b->card_ready) {
+                text(1289, 768, info->accounts, MUTED, PANEL, FOOTER_TEXT, 537);
+                text(1289, 801, info->mods, TEXT, PANEL, FOOTER_TEXT, 537);
+                text(1289, 834, info->profile, MUTED, PANEL, FOOTER_TEXT, 537);
+            }
         }
         const char *detail = current->name;
         if (current->needs_exefs) detail = current->switch1 ? "First launch imports the game" : "Original ExeFS is missing";
@@ -1914,6 +1938,9 @@ static bool scan_queue(Scan *scan, const char *path) {
 }
 
 static void scan_begin(Browser *b, Scan *scan) {
+    b->card.wanted = false;
+    b->card_ready = false;
+    ++b->card.generation;
     scan_stop(scan);
     b->scan_count = 0;
     if (b->view == VIEW_LIBRARY) {
@@ -2584,6 +2611,7 @@ static void open_saves(Browser *b, Scan *scan, const char *self) {
 }
 
 #include "save_history_switch.inc"
+#include "game_card_worker.inc"
 #include "save_history_input.inc"
 #include "storage_worker.inc"
 #include "storage_input.inc"
@@ -3581,6 +3609,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             }
         }
         if (update_grid_scroll(&b, armTicksToNs(armGetSystemTick()))) dirty = true;
+        if (update_game_card(&b, self)) dirty = true;
         if (!first_frame && go && b.dialog == DIALOG_NONE && b.scroll == b.scroll_to) {
             if (load_next_cover(&b)) dirty = true;
             else warm_next_cover(&b);
@@ -3615,6 +3644,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = true;
         }
     }
+    card_worker_join(&b.card);
     if (b.layered_work.active) {
         join_layered_work(&b.layered_work);
         if (b.layered_work.action == LAYERED_LAUNCH && b.layered_work.result == 0) b.layered_exit = true;
@@ -3653,6 +3683,8 @@ int main(int argc, char **argv) {
          .title_id = 0x010001300d14a000, .bytes = UINT64_C(191491209), .switch1 = true}
     };
     Browser browser = {.items = rows, .count = sizeof(rows) / sizeof(*rows), .view = VIEW_LIBRARY};
+    browser.card_details = iz_direct_card();
+    browser.card_ready = true;
     read_brand(&browser, false);
     for (size_t i = 0; i < browser.count && i + 1 < (size_t)argc; ++i) {
         CoverSlot *slot = &browser.covers[i];

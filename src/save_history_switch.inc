@@ -10,7 +10,7 @@ static bool history_keyboard(const char *current, char out[64]) {
     return R_SUCCEEDED(rc);
 }
 
-/* Read local display names only when the user explicitly opens profile details. */
+/* Resolve names only for account directories present in the selected slot. */
 static void history_profile_names(IzSaveProfiles *profiles) {
     if (!profiles->count || R_FAILED(accountInitialize(AccountServiceType_Application))) return;
     AccountUid users[8];
