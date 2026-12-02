@@ -403,7 +403,12 @@ static void rect(int x, int y, int w, int h, unsigned color) {
     const uint32_t c = rgba(color);
     for (int iy = y > clip_top ? y : clip_top; iy < y + h && iy < clip_bottom; ++iy) {
         uint32_t *line = pixels + iy * pixel_width + x;
-        for (int ix = 0; ix < w; ++ix) line[ix] = c;
+        // The clipped span may start at any pixel. Copy four equal pixels at
+        // a time without requiring vector-aligned framebuffer addresses.
+        const uint32_t four[4] = {c, c, c, c};
+        const int bulk = w & ~3;
+        for (int ix = 0; ix < bulk; ix += 4) memcpy(line + ix, four, sizeof four);
+        for (int ix = bulk; ix < w; ++ix) line[ix] = c;
     }
 }
 
@@ -1723,9 +1728,30 @@ static void draw_card_time(int y, const char *label, IzCardTime value, const cha
     text(1289, y, line, MUTED, PANEL, FOOTER_TEXT, 537);
 }
 
+// The browser's two opaque panels occupy most of the framebuffer. Paint each
+// horizontal span once, including the gaps outside their rounded corners.
+static void draw_background(bool panels) {
+    enum { LIST_X = 64, LIST_END = 1236, DETAIL_X = 1260, DETAIL_END = 1856,
+           PANEL_Y = 139, PANEL_H = 805, PANEL_RADIUS = 20 };
+    for (int y = 0; y < HEIGHT; ++y) {
+        const unsigned bg = blend_color(0x151e30, BG, y * 255u / (HEIGHT - 1));
+        const int row = y - PANEL_Y;
+        if (!panels || row < 0 || row >= PANEL_H) {
+            rect(0, y, WIDTH, 1, bg);
+            continue;
+        }
+        const int inset = round_inset(row, PANEL_H, PANEL_RADIUS);
+        const unsigned t = row * 255u / (PANEL_H - 1);
+        rect(0, y, LIST_X + inset, 1, bg);
+        rect(LIST_X + inset, y, LIST_END - LIST_X - 2 * inset, 1, blend_color(PANEL, 0x111a2a, t));
+        rect(LIST_END - inset, y, DETAIL_X - LIST_END + 2 * inset, 1, bg);
+        rect(DETAIL_X + inset, y, DETAIL_END - DETAIL_X - 2 * inset, 1, blend_color(0x1b2940, 0x131c2d, t));
+        rect(DETAIL_END - inset, y, WIDTH - DETAIL_END + inset, 1, bg);
+    }
+}
+
 static void draw(Browser *b) {
-    for (int y = 0; y < HEIGHT; ++y)
-        rect(0, y, WIDTH, 1, blend_color(0x151e30, BG, y * 255u / (HEIGHT - 1)));
+    draw_background(b->dialog == DIALOG_NONE);
     if (!b->brand.pixels) package_icon(79, 59, TEAL, PANEL);
     else if (b->brand.width == BRAND_SIZE)
         cover_pixels(BRAND_X, BRAND_Y, BRAND_SIZE, BRAND_SIZE, &b->brand);
@@ -1751,7 +1777,6 @@ static void draw(Browser *b) {
         return;
     }
 
-    rounded_panel(64, 139, 1172, 805, 20, PANEL, 0x111a2a);
     char count[58];
     const bool library = b->view == VIEW_LIBRARY;
     if (library && b->scanning && b->count) snprintf(count, sizeof(count), "%zu games  /  Refreshing...", b->count);
@@ -1781,7 +1806,6 @@ static void draw(Browser *b) {
         }
     }
 
-    rounded_panel(1260, 139, 596, 805, 20, 0x1b2940, 0x131c2d);
     const bool game_card = library && current;
     artwork(b, current, 1284, 164, 548, game_card ? 299 : 454);
     if (b->view == VIEW_SAVES)

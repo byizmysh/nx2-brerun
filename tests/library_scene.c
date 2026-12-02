@@ -146,6 +146,9 @@ VIEW_API unsigned long long scene_frame(Fixture *f, unsigned frame) {
     advance(f,frame);
     deny_tile_allocation = f->fail;
     pixels = f->output;
+    // A freshly acquired backbuffer can contain unrelated pixels. Repaint
+    // over a changing pattern as well as over previously rendered frames.
+    if (!(frame % 23)) memset(pixels, (int)(0xa1 ^ frame), (size_t)WIDTH*HEIGHT*sizeof *pixels);
     const unsigned long long start = cpu_ns();
     draw(&f->browser);
     return cpu_ns()-start;
@@ -153,7 +156,7 @@ VIEW_API unsigned long long scene_frame(Fixture *f, unsigned frame) {
 
 VIEW_API void *scene_pixels(Fixture *f) { return f->output; }
 VIEW_API unsigned scene_allocations(void) { return cache_allocations; }
-#ifndef ORIGINAL_RENDERER
+#ifndef LEGACY_PRESENT
 #include "frame_copy.h"
 #endif
 VIEW_API void *scene_present(Fixture *f) {
@@ -165,7 +168,7 @@ VIEW_API void *scene_present(Fixture *f) {
     pixels=f->output;
     // The following branch is extracted from this revision's actual presenter,
     // including the compact brand overlay and the output's byte stride.
-#ifdef ORIGINAL_RENDERER
+#ifdef LEGACY_PRESENT
     const struct { Cover brand; } b = {.brand = f->browser.brand};
     #include "scene_present.inc"
 #else

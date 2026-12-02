@@ -15,7 +15,9 @@ import tempfile
 repo=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--font-dir',type=Path)
-parser.add_argument('--reference',type=Path,help='directory containing v0.9.0-56 browser.c (default: Git tag)')
+reference=parser.add_mutually_exclusive_group()
+reference.add_argument('--reference',type=Path,help='directory containing the reference browser.c')
+reference.add_argument('--reference-tag',default='v0.9.0-56',help='local Git tag to compare (default: v0.9.0-56)')
 args=parser.parse_args()
 frames=240
 width,height=1920,1080
@@ -27,19 +29,20 @@ def library(work,assets,original):
         include=work/'before'
         include.mkdir()
         original_file=(args.reference/'browser.c').read_bytes() if args.reference else subprocess.check_output(
-            ['git','show','v0.9.0-56:src/browser.c'],cwd=repo)
+            ['git','show',args.reference_tag+':src/browser.c'],cwd=repo)
         (include/'browser.c').write_bytes(original_file)
     generated=work/('original-present' if original else 'current-present')
     generated.mkdir()
-    if original:
-        content=(include/'browser.c').read_text()
-        start=content.index('if (!direct) for (int y = 0; y < height; ++y)')
+    content=(include/'browser.c').read_text()
+    start=content.find('if (!direct) for (int y = 0; y < height; ++y)')
+    if start >= 0:
         end=content.index('framebufferEnd(&fb);',start)
         (generated/'scene_present.inc').write_text(content[start:end])
     so=work/('before.so' if original else 'after.so')
     cmd=['cc','-std=gnu11','-O2','-fPIC','-shared','-fvisibility=hidden','-ffunction-sections','-fdata-sections',
          '-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun"','-DIZ_NUP_VERSION="0.9.0"']
-    if original: cmd.append('-DORIGINAL_RENDERER')
+    if original and 'TileCache' not in content: cmd.append('-DORIGINAL_RENDERER')
+    if start >= 0: cmd.append('-DLEGACY_PRESENT')
     subprocess.run([*cmd,'-I'+str(generated),'-I'+str(include),'-I'+str(src),'-I'+str(assets),'tests/library_scene.c',
                     'src/settings.c','src/launch_error.c','src/switch_archive.c','src/nup.c','src/nup_lz4b.c',
                     'src/nup_parts.c',str(work/'font.s'),'-Wa,-I'+str(assets),'-Wl,--gc-sections',
@@ -87,7 +90,8 @@ def main(tmp):
         for group,values in zip(rounds,times): group.extend(values)
         for lib,scene in instances: lib.scene_free(scene)
     assert after.scene_allocations()==5  # also includes the one deliberately failed allocation
-    for name,values in zip(('v0.9.0-56','tile cache'),rounds):
+    reference_name='reference renderer' if args.reference else args.reference_tag
+    for name,values in zip((reference_name,'current renderer'),rounds):
         p95=statistics.quantiles(values,n=100)[94]
         print(f'{name}: whole scene mean {statistics.mean(values):.3f} ms, median {statistics.median(values):.3f}, p95 {p95:.3f}.')
     print('960 frames and their Full HD/720p scanout matched byte for byte, including padded strides and compact branding. Another 240 matched with allocation failure.')
