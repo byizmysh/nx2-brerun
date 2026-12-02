@@ -20,8 +20,8 @@ static bool iz_app_data_path(const char *self, const char *leaf, char *out, size
 int main(void) {
     IzNavigationTimes t = {0};
     iz_navigation_report(&t,"test"); assert(access("card-navigation.txt",F_OK)!=0);
-    iz_navigation_sample(&t,0,5000000,15000000,33000000);
-    iz_navigation_sample(&t,100,8000100,28000100,125000100);
+    iz_navigation_sample(&t,0,5000000,8000000,18000000,33000000);
+    iz_navigation_sample(&t,100,8000100,12000100,32000100,125000100);
     assert(access("card-navigation.txt",F_OK)!=0);
     iz_navigation_report(&t,"test");
     return 0;

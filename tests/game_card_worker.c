@@ -74,6 +74,8 @@ int main(void) {
     assert(update_game_card(&b,"app",++now,false) && b.card_ready);
     assert(!strcmp(b.card_details.route,"Game 1") && jobs==2);
     pending(job);update_game_card(&b,"app",now,false);
+    assert(joins==1);
+    update_game_card(&b,"app",now,true);
     assert(stopped_dates==1 && joins==2 && !strcmp(b.card_details.route,"Game 1"));
     b.selected=2;
     assert(update_game_card(&b,"app",++now,false) && b.card_ready && !strcmp(b.card_details.route,iz_direct_card().route));

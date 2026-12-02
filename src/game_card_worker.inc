@@ -65,7 +65,7 @@ static bool update_game_card(Browser *b, const char *self, uint64_t now, bool id
         b->card_ready = true;
         changed = true;
     }
-    if (work->active && atomic_load_explicit(&work->done, memory_order_acquire)) {
+    if (idle && work->active && atomic_load_explicit(&work->done, memory_order_acquire)) {
         card_worker_join(work);
         if (work->wanted && work->request_generation == work->generation) {
             b->card_details = work->result;

@@ -2424,7 +2424,7 @@ static bool update_grid_scroll(Browser *b, uint64_t now) {
             b->scroll_started = now;
         }
         if (b->scroll != b->scroll_to) {
-            const double t = (double)(now - b->scroll_started) / 195000000.0;
+            const double t = (double)(now - b->scroll_started) / 120000000.0;
             const double rest = 1.0 - t;
             b->scroll = t >= 1.0 ? target : target + (b->scroll_from - target) * rest * rest * rest;
             if (b->scroll > max) b->scroll = max;
@@ -3564,6 +3564,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     iz_layered_log_support(self, &b.layered.support);
     pixels = malloc((size_t)WIDTH * HEIGHT * sizeof(*pixels));
     if (!pixels) return 1;
+    uint32_t *scratch = pixels;
     Framebuffer fb;
     int width = WIDTH, height = HEIGHT;
     Result result = framebufferCreate(&fb, nwindowGetDefault(), width, height,
@@ -3632,7 +3633,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             }
             keys = 0;
         }
-        if (poll_transfer(&network, &b)) dirty = true;
+        if ((!in_grid || library_idle) && poll_transfer(&network, &b)) dirty = true;
         if (!keys && library_idle && b.transfer_refresh && b.dialog == DIALOG_NONE && b.view != VIEW_SAVES && !b.scanning) {
             b.transfer_refresh = false;
             scan_begin(&b, &scan);
@@ -3663,24 +3664,26 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         }
         if (update_grid_scroll(&b, now)) dirty = true;
         if (update_game_card(&b, self, now, library_idle)) dirty = true;
-        if (!first_frame && go && b.dialog == DIALOG_NONE) {
-            if (library_idle && b.scroll == b.scroll_to) {
-                if (load_next_cover(&b)) dirty = true;
-            } else if (take_cover(&b)) dirty = true;
-        }
+        if (!first_frame && go && library_idle && b.dialog == DIALOG_NONE && b.scroll == b.scroll_to &&
+            load_next_cover(&b)) dirty = true;
         if (go && dirty) {
 #ifdef IZ_BRERUN_TEST_INSTALL
             const bool measure = navigation_input && b.dialog == DIALOG_NONE && selection_before != b.selected;
-            const uint64_t draw_start = measure ? armTicksToNs(armGetSystemTick()) : 0;
-#endif
-            draw(&b);
-#ifdef IZ_BRERUN_TEST_INSTALL
-            const uint64_t draw_end = measure ? armTicksToNs(armGetSystemTick()) : 0;
+            const uint64_t acquire_start = measure ? armTicksToNs(armGetSystemTick()) : 0;
 #endif
             u32 stride = 0;
             unsigned char *output = framebufferBegin(&fb, &stride);
             if (output) {
-                for (int y = 0; y < height; ++y) {
+                const bool direct = width == WIDTH && stride == WIDTH * sizeof(uint32_t);
+                pixels = direct ? (uint32_t *)output : scratch;
+#ifdef IZ_BRERUN_TEST_INSTALL
+                const uint64_t draw_start = measure ? armTicksToNs(armGetSystemTick()) : 0;
+#endif
+                draw(&b);
+#ifdef IZ_BRERUN_TEST_INSTALL
+                const uint64_t draw_end = measure ? armTicksToNs(armGetSystemTick()) : 0;
+#endif
+                if (!direct) for (int y = 0; y < height; ++y) {
                     uint32_t *line = (uint32_t *)(output + (size_t)y * stride);
                     const uint32_t *input = pixels + (y * HEIGHT / height) * WIDTH;
                     if (width == WIDTH) memcpy(line, input, WIDTH * sizeof(*line));
@@ -3695,12 +3698,13 @@ int iz_browser(const char *self, const IzLaunchError *error) {
                                b.brand.pixels + (size_t)row * row_bytes, row_bytes);
                 }
                 framebufferEnd(&fb);
+                pixels = scratch;
 #ifdef IZ_BRERUN_TEST_INSTALL
-                if (measure) iz_navigation_sample(&timings,now,draw_start,draw_end,armTicksToNs(armGetSystemTick()));
+                if (measure) iz_navigation_sample(&timings,now,acquire_start,draw_start,draw_end,armTicksToNs(armGetSystemTick()));
 #endif
             }
             dirty = false;
-        } else if (go) svcSleepThread(16000000);
+        } else if (go) svcSleepThread(in_grid && !library_idle ? 4000000 : 16000000);
         first_frame = false;
         if (initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {
             initial_scan = false;

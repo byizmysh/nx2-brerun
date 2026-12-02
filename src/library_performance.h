@@ -21,11 +21,11 @@ static void iz_frame_sample(IzFrameTimes *times, uint64_t ns) {
     times->over_100ms += ns > 100000000;
 }
 
-static void iz_navigation_sample(IzNavigationTimes *times, uint64_t input, uint64_t drawing,
+static void iz_navigation_sample(IzNavigationTimes *times, uint64_t input, uint64_t acquiring, uint64_t drawing,
                                  uint64_t drawn, uint64_t presented) {
-    iz_frame_sample(&times->before_draw, drawing-input);
+    iz_frame_sample(&times->before_draw, acquiring-input);
     iz_frame_sample(&times->draw, drawn-drawing);
-    iz_frame_sample(&times->present, presented-drawn);
+    iz_frame_sample(&times->present, (drawing-acquiring)+(presented-drawn));
     iz_frame_sample(&times->key_to_present, presented-input);
 }
 
