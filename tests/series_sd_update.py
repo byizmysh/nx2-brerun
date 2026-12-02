@@ -199,7 +199,7 @@ class UpdateTest(unittest.TestCase):
             updater.install(self.archive, self.card)
         updater.install(self.archive, self.card)
         self.assert_payload(self.files)
-        with self.assertRaises(Interrupted), stop_after(lambda src, dst: Path(src).name.startswith('old-'), 1):
+        with self.assertRaises(Interrupted), stop_after(lambda src, dst: Path(src).name.startswith('restore-'), 1):
             updater.rollback(self.card)
         updater.rollback(self.card)
         self.assert_payload(self.original)
@@ -259,10 +259,107 @@ class UpdateTest(unittest.TestCase):
         name = f'{KAI}/nx2-brerun.nro'
         self.write(name, b'previous kaiHEN')
         updater.install(self.archive, self.card)
-        with self.assertRaises(Interrupted), stop_after(lambda src, dst: Path(src).name.startswith('old-'), 1):
+        with self.assertRaises(Interrupted), stop_after(lambda src, dst: Path(src).name.startswith('restore-'), 1):
             updater.rollback(self.card)
         self.assertEqual((self.card/name).read_bytes(), self.files[name])
         (self.card/name).unlink()
+        updater.rollback(self.card)
+        updater.rollback(self.card)
+        self.assert_payload(self.original)
+
+    def test_rollback_retries_if_new_directory_entry_is_lost(self):
+        name = f'{IZ}/launcher.nro'
+        other = f'{KAI}/nx2-brerun.nro'
+        self.write(other, b'previous kaiHEN')
+        updater.install(self.archive, self.card)
+        base = self.card / updater.CONTROL
+        txn = base / updater.current(base)['id']
+        backups = {p.name: updater.digest(p) for p in txn.glob('old-*')}
+        live = self.card / name
+        sync = updater.sync_dir
+
+        def lose_target_before_sync(path):
+            if path == live.parent and live.read_bytes() == self.original[name]:
+                # Model a lost destination after the replacement consumed
+                # the temporary name.
+                live.unlink()
+                raise Interrupted()
+            return sync(path)
+
+        with patch.object(updater, 'sync_dir', lose_target_before_sync), self.assertRaises(Interrupted):
+            updater.rollback(self.card)
+        self.assertFalse(live.exists())
+        self.assertEqual(updater.current(base)['phase'], 'rolling-back')
+        self.assertEqual({p.name: updater.digest(p) for p in txn.glob('old-*')}, backups)
+        updater.rollback(self.card)
+        self.assert_payload(self.original)
+
+    def test_rollback_keeps_backups_until_restore_receipt_and_resyncs_on_retry(self):
+        self.write(f'{KAI}/nx2-brerun.nro', b'previous kaiHEN')
+        updater.install(self.archive, self.card)
+        base = self.card / updater.CONTROL
+        txn = base / updater.current(base)['id']
+        backups = {p.name: updater.digest(p) for p in txn.glob('old-*')}
+        publish = updater.publish
+        sync = updater.sync_dir
+        synced = set()
+
+        def record_sync(path):
+            sync(path)
+            synced.add(path)
+
+        def publish_restored(base, txn, phase):
+            if phase == 'restored':
+                self.assert_payload(self.original)
+                self.assertEqual({p.name: updater.digest(p) for p in txn.glob('old-*')}, backups)
+                self.assertTrue({(self.card/name).parent for name in self.original} <= synced)
+                raise Interrupted()
+            return publish(base, txn, phase)
+
+        with patch.object(updater, 'sync_dir', record_sync), patch.object(updater, 'publish', publish_restored):
+            for attempt in range(2):
+                with self.subTest(attempt=attempt), self.assertRaises(Interrupted):
+                    synced.clear()
+                    updater.rollback(self.card)
+                self.assertEqual(updater.current(base)['phase'], 'rolling-back')
+        updater.rollback(self.card)
+        self.assertEqual(updater.current(base)['phase'], 'restored')
+        self.assertEqual(list(txn.glob('old-*')), [])
+        self.assert_payload(self.original)
+
+    def test_full_card_during_rollback_copy_can_be_retried(self):
+        name = f'{IZ}/launcher.nro'
+        updater.install(self.archive, self.card)
+        base = self.card / updater.CONTROL
+        txn = base / updater.current(base)['id']
+        backups = {p.name: updater.digest(p) for p in txn.glob('old-*')}
+
+        def partial_copy(stream, path):
+            path.write_bytes(stream.read(4))
+            raise OSError(errno.ENOSPC, 'full')
+
+        with patch.object(updater, 'transfer', partial_copy), self.assertRaises(OSError) as error:
+            updater.rollback(self.card)
+        self.assertEqual(error.exception.errno, errno.ENOSPC)
+        self.assertIn(name, str(error.exception))
+        self.assertEqual((self.card/name).read_bytes(), self.files[name])
+        self.assertEqual(updater.current(base)['phase'], 'rolling-back')
+        self.assertEqual({p.name: updater.digest(p) for p in txn.glob('old-*')}, backups)
+        updater.rollback(self.card)
+        self.assertFalse(list(txn.glob('restore-*')))
+        self.assert_payload(self.original)
+
+    def test_resume_legacy_rollback_after_a_backup_was_moved(self):
+        name = f'{IZ}/launcher.nro'
+        self.write(f'{KAI}/nx2-brerun.nro', b'previous kaiHEN')
+        updater.install(self.archive, self.card)
+        base = self.card / updater.CONTROL
+        txn = base / updater.current(base)['id']
+        backup = txn / f'old-{sorted(self.files).index(name)}'
+        updater.publish(base, txn, 'rolling-back')
+        backup.replace(self.card/name)
+        self.assertFalse(backup.exists())
+
         updater.rollback(self.card)
         updater.rollback(self.card)
         self.assert_payload(self.original)

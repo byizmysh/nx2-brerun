@@ -184,6 +184,22 @@ def stage(root, txn, bundle, manifest):
     return record
 
 
+def sync_restored_directories(root, names):
+    # A previous attempt can leave the right bytes visible before its directory
+    # updates are durable. Flush those paths too before discarding the backups.
+    directories = set()
+    for name in names:
+        path = card_path(root, name).parent
+        while path not in directories:
+            if checked(path, directory=True):
+                directories.add(path)
+            if path == root:
+                break
+            path = path.parent
+    for path in sorted(directories, key=lambda directory: len(directory.parts), reverse=True):
+        sync_dir(path)
+
+
 def apply(root, base, txn, record, restore, *, finalized=False):
     """Apply a transaction, or verify and fill missing files for a completed one."""
     entries = record['manifest']['files']
@@ -212,8 +228,11 @@ def apply(root, base, txn, record, restore, *, finalized=False):
         if actual != expect:
             changed = True
         desired[name] = src, expect, allowed, needs_source
-    if finalized and not changed:
+    if finalized and not changed and not restore:
         return
+    if restore:
+        # A previous update or repair can still occupy space with staged files.
+        discard_staged(txn)
     if not finalized:
         publish(base, txn, 'rolling-back' if restore else 'installing')
     for name, (src, expect, allowed, verified_source) in desired.items():
@@ -228,15 +247,40 @@ def apply(root, base, txn, record, restore, *, finalized=False):
         else:
             if not verified_source and (not checked(src) or digest(src) != expect):
                 raise ValueError(f'File changed during update and its verified copy is unavailable: {name}')
-            # Both paths are on this card. Promotion needs no second copy or free space.
-            os.replace(src, dst)
-            sync_dir(txn)
-        sync_dir(dst.parent)
+            replacement = src
+            if restore:
+                # Keep the verified backup until the complete rollback is
+                # durable. A FAT rename can lose either directory entry.
+                replacement = src.with_name('restore-' + src.name.removeprefix('old-'))
+                try:
+                    with src.open('rb') as stream:
+                        transfer(stream, replacement)
+                except OSError as error:
+                    if error.errno == errno.ENOSPC:
+                        raise OSError(errno.ENOSPC,
+                                      f'Free space on the card to restore {name}. The backup was kept.') from error
+                    raise
+                if digest(replacement) != expect:
+                    raise ValueError(f'Rollback copy verification failed: {name}')
+                if digest(card_path(root, name)) != actual:
+                    raise ValueError(f'File changed during update: {name}')
+            os.replace(replacement, dst)
+            if not restore:
+                sync_dir(txn)
+        if not restore:
+            sync_dir(dst.parent)
+    if restore:
+        sync_restored_directories(root, desired)
     for name, (_, expect, _, _) in desired.items():
         if digest(card_path(root, name)) != expect:
             raise ValueError(f'Final verification failed: {name}')
     if not finalized:
         publish(base, txn, 'restored' if restore else 'installed')
+    elif restore:
+        # A failed receipt flush can leave the completed state visible.
+        sync_dir(base)
+    if restore:
+        discard_staged(txn, restored=True)
 
 
 def repair_installed(root, base, txn, record, bundle):
@@ -268,7 +312,7 @@ def repair_installed(root, base, txn, record, bundle):
 
 def discard_staged(txn, restored=False):
     for path in txn.iterdir():
-        if re.fullmatch(r'new-[0-9]+', path.name) or (restored and re.fullmatch(r'old-[0-9]+', path.name)):
+        if re.fullmatch(r'(?:new|restore)-[0-9]+', path.name) or (restored and re.fullmatch(r'old-[0-9]+', path.name)):
             if checked(path):
                 path.unlink()
     sync_dir(txn)
@@ -280,7 +324,7 @@ def collect(base, keep):
         if p.name != keep and re.fullmatch(r'txn-[a-f0-9]{32}', p.name):
             if checked(p, directory=True):
                 files = list(p.iterdir())
-                if all(re.fullmatch(r'(?:new|old)-[0-9]+|record\.json|write-[a-zA-Z0-9_-]+', f.name)
+                if all(re.fullmatch(r'(?:new|old|restore)-[0-9]+|record\.json|write-[a-zA-Z0-9_-]+', f.name)
                        and checked(f) for f in files):
                     for f in files:
                         f.unlink()
@@ -361,12 +405,7 @@ def rollback(root):
             return 'No recorded update.'
         txn = base / state['id']
         record = read_record(txn)
-        if state['phase'] == 'installed':
-            # An interrupted in-place repair can leave a partial package file
-            # on a full card. Release it before writing the rollback receipt.
-            discard_staged(txn)
         apply(root, base, txn, record, True, finalized=state['phase'] == 'restored')
-        discard_staged(txn, restored=True)
         collect(base, txn.name)
         return 'Previous installation restored.'
 
