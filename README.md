@@ -181,7 +181,7 @@ Press **B** to return to the previous screen. Press **Y** on a LayeredFS launch 
 
 ### RomFS mod sets
 
-Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → LayeredFS settings → RomFS mod sets**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. When they contain the same path, the set whose name sorts last supplies that file. With all sets off, BreRun uses the ordinary `mods/` folder.
+Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → LayeredFS settings → RomFS mod sets**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. Use **L/R** to move a set up or down. When several active sets contain the same path, the last enabled set in the list supplies the file. **Y** shows the selected set’s files, description and overlapping paths. With all sets off, BreRun uses the ordinary `mods/` folder.
 
 ### Prepared files and recovery reports
 

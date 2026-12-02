@@ -773,6 +773,10 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             if ((keys & grid_down) && l->cursor + 1 < iz_modfiles_count()) ++l->cursor;
             break;
         case IZ_LFS_MODSETS:
+            if (keys & (HidNpadButton_L | HidNpadButton_R)) {
+                l->cursor = iz_modset_move(l->cursor, (keys & HidNpadButton_R) ? 1 : -1);
+                break;
+            }
             if ((keys & grid_up) && l->cursor > 0) --l->cursor;
             else if ((keys & grid_down) && l->cursor + 1 < iz_modsets_count()) ++l->cursor;
             else if (accept && l->cursor >= 0 && l->cursor < iz_modsets_count()) iz_modset_toggle(l->cursor);

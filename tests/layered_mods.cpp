@@ -33,4 +33,21 @@ int main(int argc, char **argv) {
     fs::create_symlink(a/"ui/font.bin", b/"romfs/unsafe-link");
     assert(!iz_modfiles_read(argv[1], 0) && !iz_modfiles_count());
     fs::remove(b/"romfs/unsafe-link");
+    assert(iz_modset_move(0, -1) == 0 && iz_modset_move(0, 1) == 1);
+    assert(iz_modfiles_read(argv[1], 1) && status("ui/font.bin") == "Active winner: A");
+    assert(iz_modsets_save() && iz_modsets_edit(argv[1]) && std::string(iz_modset_name(0)) == "B");
+    std::vector<std::string> roots;
+    auto collect = [](void *out, const char *path, bool) {
+        static_cast<std::vector<std::string> *>(out)->emplace_back(path); return true;
+    };
+    char error[256];
+    assert(iz_modsets_visit(argv[1], nullptr, collect, &roots, error, sizeof error) == 2);
+    assert(roots[0] == (b/"romfs").string() && roots[1] == a.string());
+    fs::rename(data/"modsets.enabled", data/"modsets.enabled.previous");
+    assert(iz_modsets_edit(argv[1]) && std::string(iz_modset_name(0)) == "B");
+    file(data/"modsets.enabled.tmp", "incomplete");
+    assert(iz_modsets_save() && iz_modsets_enabled(argv[1]) == 2);
+    fs::create_symlink(a/"about.txt", data/"modsets.enabled.tmp");
+    assert(!iz_modsets_save() && fs::file_size(a/"about.txt") == 16);
+    fs::remove(data/"modsets.enabled.tmp");
 }

@@ -130,7 +130,7 @@ static void draw_layered(const Browser *b) {
                 const char *status = iz_modset_missing(i) ? "Folder missing" : iz_modset_selected(i) ? "On" : "Off";
                 game_menu_row(294 + 63 * (i - first), iz_modset_name(i), status, l->cursor == i, false);
             }
-            layered_text(768, "Later names take priority when sets contain the same file. With all sets off, the game's mods/ folder is used.", MUTED);
+            layered_text(768, "L/R moves a set up/down. The lowest enabled set wins overlapping files. With all sets off, the game's mods/ folder is used.", MUTED);
         } else {
             layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
             layered_text(457, l->data, TEAL);

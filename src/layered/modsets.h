@@ -31,6 +31,7 @@ const char *iz_modset_name(int row);
 bool iz_modset_selected(int row);
 bool iz_modset_missing(int row);
 void iz_modset_toggle(int row);
+int iz_modset_move(int row, int direction);
 bool iz_modsets_save(void);
 #ifdef __cplusplus
 }
