@@ -5,7 +5,13 @@ struct LibraryScanWork {
     UEvent wake, decision;
     atomic_bool stopping, canceled, awaiting, approved, finished;
     atomic_size_t found;
-    bool started, busy, retiring;
+    bool started, busy, retiring, files, show_all;
+    char path[512], keys[512];
+    // Unsorted immutable prefixes allow entering a folder before the final
+    // sort. The producer owns/cleans the displaced array after each handoff.
+    Entry *preview;
+    size_t preview_count, next_preview;
+    atomic_bool preview_ready;
     size_t copied;
     Entry *baseline;
     size_t count;
@@ -15,6 +21,29 @@ struct LibraryScanWork {
     uint64_t cache_generation;
     bool filtered;
 };
+
+static void publish_file_rows(LibraryScanWork *w, const Browser *files) {
+    const size_t n = files->count;
+    if (!n || n < w->next_preview || atomic_load_explicit(&w->preview_ready, memory_order_acquire)) return;
+    // Doubling bounds total prefix copying to O(n) over a directory scan.
+    w->next_preview = n > SIZE_MAX / 2 ? SIZE_MAX : 2 * n;
+    Entry *copy = realloc(w->preview, n * sizeof *copy);
+    if (!copy) return;  // the original listing can still complete
+    w->preview = copy;
+    memcpy(copy, files->items, n * sizeof *copy);
+    w->preview_count = n;
+    atomic_store_explicit(&w->preview_ready, true, memory_order_release);
+}
+
+static bool take_file_rows(Browser *b, LibraryScanWork *w) {
+    if (!atomic_load_explicit(&w->preview_ready, memory_order_acquire)) return false;
+    Entry *old = b->items;
+    b->items = w->preview;
+    b->count = b->capacity = w->preview_count;
+    w->preview = old;
+    atomic_store_explicit(&w->preview_ready, false, memory_order_release);
+    return true;
+}
 
 static bool scan_was_canceled(LibraryScanWork *w) {
     return w && atomic_load_explicit(&w->canceled, memory_order_acquire);
@@ -39,6 +68,8 @@ static bool approve_scan_publication(LibraryScanWork *w) {
 }
 
 static void free_scan_result(LibraryScanWork *w) {
+    free(w->preview);
+    w->preview = NULL;
     if (w->result) {
         free(w->result->items);
         free(w->result);
@@ -61,7 +92,12 @@ static void read_library_scan(void *context) {
         Browser *catalog = calloc(1, sizeof *catalog);
         if (catalog) {
             catalog->self = w->self;
-            catalog->view = VIEW_LIBRARY;
+            catalog->view = w->files ? VIEW_FILES : VIEW_LIBRARY;
+            if (w->files) {
+                strcpy(catalog->path, w->path);
+                strcpy(catalog->switch_keys, w->keys);
+                catalog->show_all = w->show_all;
+            }
             catalog->items = w->baseline;
             catalog->count = catalog->capacity = w->count;
             catalog->cache_generation = w->cache_generation;
@@ -69,11 +105,11 @@ static void read_library_scan(void *context) {
             strcpy(catalog->cache_dir, w->cache);
             w->baseline = NULL;
             Scan scan = {.job = w};
-            iz_find_import_keys(catalog->self, catalog->switch_keys, sizeof catalog->switch_keys);
+            if (!w->files) iz_find_import_keys(catalog->self, catalog->switch_keys, sizeof catalog->switch_keys);
             scan_open_roots(catalog, &scan);
             while (catalog->scanning && !atomic_load_explicit(&w->canceled, memory_order_acquire)) {
                 scan_step_io(catalog, &scan);
-                atomic_store_explicit(&w->found, catalog->scan_count, memory_order_relaxed);
+                atomic_store_explicit(&w->found, w->files ? catalog->count : catalog->scan_count, memory_order_relaxed);
             }
             scan_stop(&scan);
         }
@@ -113,7 +149,7 @@ static void stop_library_scan(Browser *b, LibraryScanWork *w) {
 
 static void apply_library_scan(Browser *b, Browser *result) {
     char selected[sizeof b->return_game] = {0};
-    if (b->restore_game)
+    if (b->view == VIEW_LIBRARY && b->restore_game)
         strcpy(selected, b->return_game);
     else if (b->selected < b->count)
         strcpy(selected, b->items[b->selected].name);
@@ -129,11 +165,13 @@ static void apply_library_scan(Browser *b, Browser *result) {
     else if (next >= b->count)
         next = b->count ? b->count - 1 : 0;
     select_entry(b, next);
-    b->library_column = next % GAME_COLUMNS;
-    b->cover_warm = 0;
-    b->restore_game = false;
-    b->library_cache_filtered = result->library_cache_filtered;
-    strcpy(b->switch_keys, result->switch_keys);
+    if (b->view == VIEW_LIBRARY) {
+        b->library_column = next % GAME_COLUMNS;
+        b->cover_warm = 0;
+        b->restore_game = false;
+        b->library_cache_filtered = result->library_cache_filtered;
+        strcpy(b->switch_keys, result->switch_keys);
+    }
     if (!b->notice[0] && result->notice[0]) notice(b, result->notice);
 }
 
@@ -146,13 +184,16 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
         w->copied = 0;
     }
     if (w->busy) {
-        const bool current = !atomic_load_explicit(&w->canceled, memory_order_acquire);
+        const bool current = !atomic_load_explicit(&w->canceled, memory_order_acquire) &&
+            (w->files ? b->view == VIEW_FILES && !strcmp(w->path,b->path) && w->show_all == b->show_all :
+                        b->view == VIEW_LIBRARY);
         if (current && atomic_load_explicit(&w->awaiting, memory_order_acquire) &&
             !atomic_exchange_explicit(&w->approved, true, memory_order_acq_rel))
             ueventSignal(&w->decision);
         if (!atomic_load_explicit(&w->finished, memory_order_acquire)) {
             const size_t found = current ? atomic_load_explicit(&w->found, memory_order_relaxed) : 0;
-            const bool changed = !b->count && b->scan_count != found;
+            const bool preview = current && w->files && take_file_rows(b, w);
+            const bool changed = preview || (!b->count && b->scan_count != found);
             b->scan_count = found;
             return changed;
         }
@@ -178,7 +219,7 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
     if (!w->copied) {
         free(w->baseline);
         w->baseline = NULL;
-        w->count = b->count;
+        w->count = b->view == VIEW_LIBRARY ? b->count : 0;
         if (w->count) {
             if (w->count <= SIZE_MAX / sizeof *w->baseline) w->baseline = malloc(w->count * sizeof *w->baseline);
             if (!w->baseline) {
@@ -193,6 +234,14 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
     w->copied += n;
     if (w->copied < w->count) return false;
     w->self = b->self;
+    w->files = b->view == VIEW_FILES;
+    if (w->files) {
+        strcpy(w->path, b->path);
+        strcpy(w->keys, b->switch_keys);
+        w->show_all = b->show_all;
+    }
+    w->next_preview = 1;
+    atomic_store(&w->preview_ready, false);
     strcpy(w->cache, b->cache_dir);
     w->cache_generation = b->cache_generation;
     w->filtered = b->library_cache_filtered;

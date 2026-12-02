@@ -2041,6 +2041,7 @@ typedef struct PendingFolder {
 typedef struct LibraryScanWork LibraryScanWork;
 static bool approve_scan_publication(LibraryScanWork *work);
 static bool scan_was_canceled(LibraryScanWork *work);
+static void publish_file_rows(LibraryScanWork *work, const Browser *files);
 static void invalidate_library_scan(LibraryScanWork *work);
 static void stop_library_scan(Browser *b, LibraryScanWork *work);
 static bool poll_library_scan(Browser *b, LibraryScanWork *work);
@@ -2049,6 +2050,12 @@ typedef struct {
     LibraryScanWork *coordinator;  // on the browser cursor
     LibraryScanWork *job;          // on the private discovery cursor
     PendingFolder *todo;
+    // Keep the displayed library while visiting Files. Back should not have
+    // to reopen the on-card index before it can show the previous selection.
+    Entry *parked_library;
+    size_t parked_count, parked_capacity, parked_selection;
+    double parked_scroll;
+    bool library_parked;
     Entry *games;
     size_t game_capacity;
     FsFileSystem *sd;
@@ -2163,11 +2170,8 @@ static void scan_begin(Browser *b, Scan *scan) {
         clear_covers(b);
         b->count = b->selected = b->first = 0;
     }
-    if (b->view == VIEW_LIBRARY) {
-        b->scanning = true;
-        return;
-    }
-    scan_open_roots(b, scan);
+    if (b->view == VIEW_SAVES) scan_open_roots(b, scan);
+    else b->scanning = true;
 }
 
 static void select_entry(Browser *b, size_t index) {
@@ -2544,6 +2548,7 @@ static bool scan_step_io(Browser *b, Scan *scan) {
             }
         }
         scan_entry(b, scan, &scan->rows[scan->next++]);
+        if (scan->job && b->view == VIEW_FILES) publish_file_rows(scan->job, b);
     }
     return b->count != previous || (!b->count && b->scan_count != previous_scan);
 }
@@ -2551,7 +2556,7 @@ static bool scan_step_io(Browser *b, Scan *scan) {
 #include "library_scan_worker.inc"
 
 static bool scan_step(Browser *b, Scan *scan) {
-    return b->view == VIEW_LIBRARY ? poll_library_scan(b, scan->coordinator) : scan_step_io(b, scan);
+    return b->view == VIEW_SAVES ? scan_step_io(b, scan) : poll_library_scan(b, scan->coordinator);
 }
 
 static void move(Browser *b, int step) {
@@ -2790,12 +2795,32 @@ static void switch_view(Browser *b, Scan *scan, View view) {
             b->restore_game = true;
             b->library_first = b->first;
         }
+        if (b->view == VIEW_LIBRARY && view == VIEW_FILES) {
+            scan->library_parked = true;
+            scan->parked_library = b->items;
+            scan->parked_count = b->count;
+            scan->parked_capacity = b->capacity;
+            scan->parked_selection = b->selected;
+            scan->parked_scroll = b->scroll_to;
+            b->items = NULL;
+            b->capacity = 0;
+        }
         b->count = b->selected = 0;
         b->first = view == VIEW_LIBRARY ? b->library_first : 0;
         clear_covers(b);
     }
     b->view = view;
-    if (view == VIEW_LIBRARY && !b->count) load_library_cache(b);
+    if (view == VIEW_LIBRARY && scan->library_parked) {
+        free(b->items);
+        b->items = scan->parked_library;
+        b->count = scan->parked_count;
+        b->capacity = scan->parked_capacity;
+        select_entry(b, scan->parked_selection);
+        if (b->count) b->restore_game = false;
+        b->scroll = b->scroll_to = scan->parked_scroll;
+        scan->parked_library = NULL;
+        scan->library_parked = false;
+    } else if (view == VIEW_LIBRARY && !b->count) load_library_cache(b);
     notice(b, NULL);
     scan_begin(b, scan);
 }
@@ -3772,7 +3797,7 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
         show_switch2_host_required(b, display_name(entry));
     } else if (!entry->incomplete && (entry->switch1 || (!entry->needs_exefs &&
                (entry->loose || entry->nup || entry->archive)))) {
-        if (b->view == VIEW_LIBRARY && b->scanning) invalidate_library_scan(scan->coordinator);
+        if (b->scanning && !saves) invalidate_library_scan(scan->coordinator);
         if (entry->nup) return !queue_direct(b, self, path, entry->title_id);
         open_layered(b, self, path, entry, false);
     } else if (entry->needs_exefs || entry->incomplete) {
@@ -4054,6 +4079,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     }
     stop_transfer(&network);
     scan_stop(&scan);
+    free(scan.parked_library);
     clear_covers(&b);
     cover_clear(&b.brand);
     if (b.storage_verifying) storage_join_worker(&b, true);
