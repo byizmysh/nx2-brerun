@@ -9,6 +9,7 @@ extern "C" {
 #include "../nup.h"
 #ifdef __SWITCH__
 #include <switch/crypto/sha256.h>
+#include <switch/runtime/devices/fs_dev.h>
 #endif
 }
 #ifndef __SWITCH__
@@ -164,7 +165,7 @@ struct Image {
                                          [](uint64_t offset, const Part &part) { return offset < part.end; });
             size_t i = size_t(iter - parts.begin());
             if (i == parts.size()) return false;
-            if (current != i) {
+            if (!f || current != i) {
                 if (f) std::fclose(f);
                 if (kind(iter->name) != Kind::file) {
                     f = nullptr;
@@ -457,11 +458,9 @@ constexpr const char *Owner = "NX2 BreRun resource image 1\n";
 const char *Root = "/.brerun-resource-cache-v1";
 
 bool recognized_slot(const string &path) { return kind(path) == Kind::dir && read_text(path + "/owner") == Owner; }
-bool clear_slot(const string &path) {
-    if (kind(path) == Kind::missing) return true;
-    vector<string> names;
+bool cache_entries(const string &path, vector<string> &names) {
     if (!children(path, names)) return false;
-    if (names.empty()) return !rmdir(path.c_str());
+    if (names.empty()) return true;
     if (!recognized_slot(path)) return false;
     for (const auto &name : names) {
         if (name == "romfs.bin" && kind(path + "/" + name) == Kind::dir) {
@@ -476,10 +475,46 @@ bool clear_slot(const string &path) {
                    kind(path + "/" + name) != Kind::file)
             return false;
     }
+    return true;
+}
+
+bool clear_slot(const string &path) {
+    if (kind(path) == Kind::missing) return true;
+    vector<string> names;
+    if (!cache_entries(path, names)) return false;
+    if (names.empty()) return !rmdir(path.c_str());
     // Leave the owner marker until last so cleanup can resume after interruption.
     for (const auto &name : names)
         if (name != "owner" && !remove_owned(path + "/" + name)) return false;
     return !unlink((path + "/owner").c_str()) && !rmdir(path.c_str());
+}
+
+bool known_cache_location(const string &path) {
+    if (kind(path) == Kind::missing || recognized_slot(path)) return true;
+    vector<string> names;
+    return children(path, names) && names.empty();
+}
+
+bool sync_cache_directory(const string &path) {
+#ifdef __SWITCH__
+    (void)path;
+    return R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+#else
+    const int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return false;
+    const bool ok = !fsync(fd);
+    return !close(fd) && ok;
+#endif
+}
+
+bool commit_cache_slot(const string &root, const string &slot) {
+#ifdef __SWITCH__
+    (void)slot;  // A single commit covers the directories on this device.
+#else
+    const string image = slot + "/romfs.bin";
+    if ((kind(image) == Kind::dir && !sync_cache_directory(image)) || !sync_cache_directory(slot)) return false;
+#endif
+    return sync_cache_directory(root);
 }
 // A null destination streams the same deterministic layout into SHA-256 without writing files.
 bool compose(Inputs &in, const string *slot, string &digest) {
@@ -532,32 +567,44 @@ bool compose(Inputs &in, const string *slot, string &digest) {
     digest = out.digest.finish();
     return !digest.empty();
 }
-bool verified(const string &slot, const string &key, Inputs &in, string *hash = nullptr) {
-    if (!recognized_slot(slot)) return false;
-    const auto ready = read_text(slot + "/ready");
-    if (ready.size() != 130 || ready.substr(0, 65) != key + "\n" || ready.back() != '\n') return false;
-    string expected;
+string cache_receipt(const string &slot) {
+    if (!recognized_slot(slot)) return {};
+    const string ready = read_text(slot + "/ready");
+    return ready.size() == 130 && ready[64] == '\n' && ready.back() == '\n' ? ready : string();
+}
+
+bool image_matches(const string &slot, const string &digest, Work &w) {
     Image image;
+    return image.open(slot + "/romfs.bin") && image.hash(w) == digest;
+}
+
+bool verified(const string &slot, const string &key, Inputs &in, string *hash = nullptr) {
+    const string ready = cache_receipt(slot);
+    if (ready.empty() || ready.compare(0, 64, key)) return false;
+    string expected;
     // The local receipt is replaceable too. Independently derive the expected output
     // from the effective input tree before accepting an existing image.
-    if (!compose(in, nullptr, expected) || expected != ready.substr(65, 64) || !image.open(slot + "/romfs.bin") ||
-        image.hash(in.w) != expected)
+    if (!compose(in, nullptr, expected) || expected != ready.substr(65, 64) || !image_matches(slot, expected, in.w))
         return false;
     if (hash) *hash = expected;
     return true;
 }
+
 bool current_image(const char *home, const char *borrowed, const char *data, string &slot,
                    string *hash = nullptr) {
     if (!home || !data) return false;
     const string root = string(data) + Root;
     if (kind(root) != Kind::dir) return false;
     slot = root + "/active";
-    if (kind(slot) == Kind::missing) slot = root + "/previous";
-    if (!recognized_slot(slot)) return false;
+    const string previous = root + "/previous";
+    if (!recognized_slot(slot) && !recognized_slot(previous)) return false;
     Work w{nullptr, nullptr, nullptr, nullptr, 0};
     Inputs in{w};
     string key;
-    return in.load(home, borrowed, data, key) && verified(slot, key, in, hash);
+    if (!in.load(home, borrowed, data, key)) return false;
+    if (verified(slot, key, in, hash)) return true;
+    slot = previous;
+    return verified(slot, key, in, hash);
 }
 
 bool game_data_for_slot(const char *value, string &data) {
@@ -589,31 +636,38 @@ bool iz_prepare_romfs(const char *home, const char *borrowed, const char *data, 
         return w.fail("Prepare this game on microSD first.");
     string root = string(data) + Root, active = root + "/active", pending = root + "/pending",
            old = root + "/previous";
-    if (!ensure(root)) return w.fail("Could not open the resource cache directory.");
-    if (!clear_slot(pending))
-        return w.fail("The partial cache contains unrecognized files. Review the cache directory.");
-    if (kind(old) != Kind::missing) {
-        if (kind(active) == Kind::missing) {
-            if (!recognized_slot(old) || !move_new(old, active))
-                return w.fail("Could not recover the previous resource cache.");
-        } else if (!recognized_slot(active) || !clear_slot(old))
-            return w.fail("Could not finish the previous cache update.");
-    }
-    if (kind(active) != Kind::missing && !recognized_slot(active))
+    const bool new_root = kind(root) == Kind::missing;
+    if (!ensure(root) || (new_root && !sync_cache_directory(data)))
+        return w.fail("Could not open the resource cache directory.");
+    if (!known_cache_location(active) || !known_cache_location(old))
         return w.fail("The resource cache location is occupied.");
     string key;
+    bool reuse_pending;
     {
         Inputs in{w};
         w.status("Checking the base image, update and saved mod sets");
         if (!in.load(home, borrowed, data, key) || !w.running()) return false;
-        if (verified(active, key, in)) return true;
-        if (!w.running() || mkdir(pending.c_str(), 0777) || !create_text(pending + "/owner", Owner))
-            return w.fail("Could not create a temporary resource cache.");
-        w.status("Writing the combined RomFS");
-        string digest;
-        if (!compose(in, &pending, digest) || !create_text(pending + "/ready", key + "\n" + digest + "\n")) {
-            clear_slot(pending);
-            return w.fail("Could not write the full image.");
+        if (verified(active, key, in)) {
+            if (kind(old) == Kind::missing && kind(pending) == Kind::missing) return true;
+            if (!commit_cache_slot(root, active) || !clear_slot(pending) || !clear_slot(old))
+                return w.fail("Could not finish the previous cache update.");
+            return true;
+        }
+        if (verified(old, key, in)) return true;
+        vector<string> pending_entries;
+        reuse_pending = cache_entries(pending, pending_entries) && verified(pending, key, in);
+        if (!w.running()) return false;
+        if (!reuse_pending) {
+            if (!clear_slot(pending))
+                return w.fail("The partial cache contains unrecognized files. Review the cache directory.");
+            if (mkdir(pending.c_str(), 0777) || !create_text(pending + "/owner", Owner))
+                return w.fail("Could not create a temporary resource cache.");
+            w.status("Writing the combined RomFS");
+            string digest;
+            if (!compose(in, &pending, digest) || !create_text(pending + "/ready", key + "\n" + digest + "\n")) {
+                clear_slot(pending);
+                return w.fail("Could not write the full image.");
+            }
         }
     }
     // Reject edits made during the copy. Reopening also detects renamed or replaced input files.
@@ -621,22 +675,31 @@ bool iz_prepare_romfs(const char *home, const char *borrowed, const char *data, 
     Inputs fresh{w};
     w.status("Checking for source changes");
     if (!fresh.load(home, borrowed, data, latest) || latest != key || !w.running()) {
-        clear_slot(pending);
+        if (!reuse_pending) clear_slot(pending);
         return w.fail("Resources changed while preparing the image. Retry preparation.");
     }
     w.status("Verifying the written image");
     if (!verified(pending, key, fresh) || !w.running()) {
-        clear_slot(pending);
+        if (!reuse_pending) clear_slot(pending);
         return w.fail("The written image differs from the current resources.");
     }
-    if (kind(active) != Kind::missing && !move_new(active, old))
-        return w.fail("Could not park the previous prepared image.");
+    if (!commit_cache_slot(root, pending)) return w.fail("Could not commit the prepared resource image.");
+    if (kind(active) != Kind::missing) {
+        const string ready = cache_receipt(old);
+        // The parked image may describe a different mod order. Its receipt is
+        // sufficient to keep it on disk. Selecting it for launch verifies all inputs.
+        const bool keep_old = !ready.empty() && image_matches(old, ready.substr(65, 64), w);
+        if (!w.running() || !(keep_old ? clear_slot(active) : clear_slot(old) && move_new(active, old)) ||
+            !sync_cache_directory(root))
+            return w.fail("Could not park the previous prepared image.");
+    }
     iz_romfs_checkpoint("old-parked");
     if (!move_new(pending, active)) {
-        if (kind(old) != Kind::missing) move_new(old, active);
+        if (recognized_slot(old) && move_new(old, active)) sync_cache_directory(root);
         return w.fail("Could not publish the prepared image.");
     }
     iz_romfs_checkpoint("published");
+    if (!sync_cache_directory(root)) return w.fail("Could not commit the prepared resource image.");
     if (!clear_slot(old)) return w.fail("Image prepared. Open preparation again to reclaim the previous image.");
     return true;
 }

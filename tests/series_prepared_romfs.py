@@ -72,7 +72,7 @@ def test(tmp):
                     '-DIZ_ROMFS_TEST','-ffunction-sections','-fdata-sections',
                     'tests/romfs_cache.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
                     'src/layered/modimport.cpp',*objects,'-Wl,--gc-sections','-lminizip','-lz','-lzstd',
-                    '-lcrypto','-o',exe],cwd=ROOT,check=True)
+                    '-Wl,--wrap=fsync','-lcrypto','-o',exe],cwd=ROOT,check=True)
 
     check_stock_launch(tmp,exe,synthetic,read_image)
     check_launch_receipts(tmp,exe,synthetic)
@@ -118,9 +118,20 @@ def test(tmp):
     put(a/'common',b'first')
     run(result=86,CUT='old-parked')
     put(sel,b'A\nB\n'); assert 'previous' in run('use')
-    put(sel,b'B\nA\n'); run(result=86,CUT='published')
+    put(sel,b'B\nA\n'); run(result=86,CUT='published',NO_ROOM='1')
     assert read_image(Path(run('use')))['common']==b'first'
-    run(); assert not (root/'previous').exists() and not (root/'pending').exists()
+    previous=root/'previous'/'romfs.bin'
+    assert digest(previous)==old
+    damaged=bytearray(cached.read_bytes()); damaged[512]^=1; put(cached,damaged)
+    put(sel,b'A\nB\n')
+    assert Path(run('use'))==previous
+    run(NO_ROOM='1'); assert digest(previous)==old
+    put(sel,b'B\nA\n')
+    run(result=1,NO_ROOM='1'); assert digest(previous)==old
+    assert 'Could not commit the prepared resource image' in run(result=1,FAIL_PUBLISH_SYNC='1')
+    assert digest(previous)==old and read_image(cached)['common']==b'first'
+    run(NO_ROOM='1'); assert not (root/'previous').exists() and not (root/'pending').exists()
+    print('Interrupted RomFS publication reused its completed candidate with no room, kept a matching previous image through corruption and commit failure, and recovered on retry.')
     checked=cached.read_bytes()
     damaged=bytearray(checked); damaged[513]^=1; put(cached,damaged); run('use',1)
     # Both cache and its receipt are editable on SD; a forged checksum still must not validate.

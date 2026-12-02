@@ -1,13 +1,26 @@
 #include <cstdint>
 #include "layered/prepared_romfs.h"
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sys/stat.h>
 #include <unistd.h>
 static const char *phase = "";
 extern "C" uint64_t iz_romfs_free(const char *) { return std::getenv("NO_ROOM") ? 0 : UINT64_MAX; }
 extern "C" void iz_romfs_checkpoint(const char *event) {
+    phase = event;
     if (std::getenv("CUT") && !std::strcmp(event, std::getenv("CUT"))) _exit(86);
+}
+extern "C" int __real_fsync(int fd);
+extern "C" int __wrap_fsync(int fd) {
+    struct stat status{};
+    if (std::getenv("FAIL_PUBLISH_SYNC") && !std::strcmp(phase, "published") &&
+        !fstat(fd, &status) && S_ISDIR(status.st_mode)) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_fsync(fd);
 }
 static void note(void *, const char *s) {
     phase = s;
