@@ -5,7 +5,7 @@ enum { FRAME_WAITING, FRAME_READY, FRAME_QUEUED, FRAME_SYNC };
 
 typedef struct {
     Thread thread;
-    UEvent wake;
+    UEvent wake, buffer_ready;
     atomic_int state;
     atomic_bool stop;
     bool started;
@@ -56,9 +56,11 @@ static void present_frames(void *context) {
         if (!frame->output) {
             // No outstanding buffer. Let the UI retry via the ordinary API.
             atomic_store_explicit(&frame->state, FRAME_SYNC, memory_order_release);
+            ueventSignal(&frame->buffer_ready);
             return;
         }
         atomic_store_explicit(&frame->state, FRAME_READY, memory_order_release);
+        ueventSignal(&frame->buffer_ready);
         waitSingle(waiterForUEvent(&frame->wake), UINT64_MAX);
         if (atomic_load_explicit(&frame->state, memory_order_acquire) == FRAME_QUEUED) {
             finish_frame(frame);
@@ -75,6 +77,7 @@ static void start_presenter(FramePresenter *frame) {
     atomic_init(&frame->state, FRAME_WAITING);
     atomic_init(&frame->stop, false);
     ueventCreate(&frame->wake, true);
+    ueventCreate(&frame->buffer_ready, true);
     Result rc = threadCreate(&frame->thread, present_frames, frame, NULL, 0x10000, 0x2f, -2);
     if (R_SUCCEEDED(rc)) {
         rc = threadStart(&frame->thread);
@@ -95,6 +98,21 @@ static bool frame_available(FramePresenter *frame) {
     frame->acquired = armTicksToNs(armGetSystemTick());
 #endif
     return frame->output != NULL;
+}
+
+static void wait_for_next_poll(FramePresenter *frame, bool dirty, uint64_t timeout_ns) {
+    if (dirty && frame->started) {
+        // Discard the previous grant, then look again. A new grant on either
+        // side of this check is seen in state or wakes the bounded wait.
+        ueventClear(&frame->buffer_ready);
+        const int state = atomic_load_explicit(&frame->state, memory_order_acquire);
+        if (state == FRAME_READY) return;
+        if (state != FRAME_SYNC) {
+            waitSingle(waiterForUEvent(&frame->buffer_ready), timeout_ns);
+            return;
+        }
+    }
+    svcSleepThread(timeout_ns);
 }
 
 static void submit_frame(FramePresenter *frame) {

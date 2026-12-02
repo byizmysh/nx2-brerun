@@ -4017,7 +4017,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             const bool awaiting_art = (b.cached_covers.busy && b.cached_covers.count) || (b.cover_worker.busy && !b.cover_worker.warm);
             const int idle_wait_ns = page.axes ? 8000000 : 16000000;
             const bool moving = page.axes && repeat.direction && !repeat.blocked;
-            svcSleepThread(dirty || moving || (in_grid && (!library_idle || awaiting_art)) ? 4000000 : idle_wait_ns);
+            const int poll_ns = dirty || moving || (in_grid && (!library_idle || awaiting_art)) ? 4000000 : idle_wait_ns;
+            wait_for_next_poll(&frame, dirty, poll_ns);
         }
         if (!first_frame && initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {
             initial_scan = false;

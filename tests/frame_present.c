@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -16,7 +17,7 @@ typedef int Result;
 enum { WIDTH=8, HEIGHT=6, BRAND_X=0, BRAND_Y=0 };
 
 typedef struct { pthread_t tid; void (*fn)(void*); void *arg; } Thread;
-typedef struct { pthread_mutex_t lock; pthread_cond_t cv; bool set; } UEvent;
+typedef struct { pthread_mutex_t lock; pthread_cond_t cv; bool set; atomic_int timed_waits, timeouts; } UEvent;
 static bool fail_create, fail_start;
 static void *launch(void *arg) { Thread *t=arg; t->fn(t->arg); return NULL; }
 static Result threadCreate(Thread *t,void (*fn)(void*),void *arg,void *s,unsigned size,int prio,int core) {
@@ -31,11 +32,33 @@ static void ueventCreate(UEvent *e,bool autoclear) {
 static void ueventSignal(UEvent *e) {
     pthread_mutex_lock(&e->lock); e->set=true; pthread_cond_signal(&e->cv); pthread_mutex_unlock(&e->lock);
 }
+static void ueventClear(UEvent *e) {
+    pthread_mutex_lock(&e->lock); e->set=false; pthread_mutex_unlock(&e->lock);
+}
 #define waiterForUEvent(e) (e)
 static void waitSingle(UEvent *e,uint64_t timeout) {
-    (void)timeout; pthread_mutex_lock(&e->lock);
-    while (!e->set) pthread_cond_wait(&e->cv,&e->lock);
+    pthread_mutex_lock(&e->lock);
+    if (timeout == UINT64_MAX) {
+        while (!e->set) pthread_cond_wait(&e->cv,&e->lock);
+    } else {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME,&deadline);
+        deadline.tv_sec += timeout / 1000000000;
+        deadline.tv_nsec += timeout % 1000000000;
+        if (deadline.tv_nsec >= 1000000000) { ++deadline.tv_sec; deadline.tv_nsec -= 1000000000; }
+        ++e->timed_waits;
+        while (!e->set) {
+            const int rc = pthread_cond_timedwait(&e->cv,&e->lock,&deadline);
+            if (rc == ETIMEDOUT) { ++e->timeouts; break; }
+            assert(rc == 0);
+        }
+    }
     e->set=false; pthread_mutex_unlock(&e->lock);
+}
+static unsigned poll_sleeps;
+static void svcSleepThread(uint64_t ns) {
+    assert(ns > 0);
+    ++poll_sleeps;
 }
 static uint64_t armGetSystemTick(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
@@ -116,6 +139,32 @@ static void sync_fallback(int mode) {
 static void *release_blocks(void *arg) {
     Framebuffer *fb=arg; delay_ms(10); atomic_store(&fb->hold_end,false); atomic_store(&fb->hold_begin,false); return NULL;
 }
+static void *release_during_wait(void *arg) {
+    FramePresenter *frame = arg;
+    wait_count(&frame->buffer_ready.timed_waits,2);
+    atomic_store(&frame->fb->hold_begin,false);
+    return NULL;
+}
+
+static void pending_repaint(void) {
+    Framebuffer fb={.hold_begin=true,.stride=WIDTH*4};
+    FramePresenter f={.fb=&fb,.width=WIDTH,.height=HEIGHT};
+    start_presenter(&f);
+    wait_count(&fb.begins,1);
+    ueventSignal(&f.buffer_ready); // A last-frame notification must not keep input polling busy.
+    wait_for_next_poll(&f,true,4000000);
+    assert(f.buffer_ready.timeouts==1 && !frame_available(&f) && poll_sleeps==0);
+    pthread_t release;
+    assert(!pthread_create(&release,NULL,release_during_wait,&f));
+    wait_for_next_poll(&f,true,1000000000);
+    assert(!pthread_join(release,NULL));
+    assert(f.buffer_ready.timeouts==1 && frame_available(&f));
+    wait_for_next_poll(&f,true,4000000);
+    assert(f.buffer_ready.timed_waits==2 && poll_sleeps==0);
+    wait_for_next_poll(&f,false,8000000);
+    assert(poll_sleeps==1);
+    stop_presenter(&f);
+}
 static void exit_while_blocked(bool during_end) {
     Framebuffer fb={.stride=WIDTH*4};
     FramePresenter f={.fb=&fb,.width=WIDTH,.height=HEIGHT};
@@ -128,9 +177,10 @@ static void exit_while_blocked(bool during_end) {
     if (during_end) assert(fb.shown[0]==118);
 }
 int main(void) {
+    pending_repaint();
     background(WIDTH,HEIGHT,WIDTH*4); background(WIDTH,HEIGHT,(WIDTH+4)*4); background(4,3,7*4);
     exit_while_blocked(false); exit_while_blocked(true);
     for (int i=0;i<3;i++) sync_fallback(i);
     IzNavigationTimes empty={0}; iz_navigation_report(&empty,"unused");
-    puts("5,000 input changes during blocked Begin/End, latest-only output, paired exit, sync fallbacks and real End timing passed.");
+    puts("Pending repaints woke on a buffer grant, sustained stalls returned on the input timeout, stale grants and idle waits passed. 5,000 input changes, latest-only output, paired exit and sync fallbacks passed.");
 }
