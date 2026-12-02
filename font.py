@@ -43,7 +43,7 @@ tables, image = [], bytearray()
 for size, points, face, characters in (
     (25, latin_cyrillic | cjk, main_path, main_chars),
     (46, latin_cyrillic, main_path, main_chars),
-    (25, set(range(32, 127)) | {0x2026, 0x2212}, regular_path, regular_chars),
+    (25, set(range(32, 127)) | set(range(0x0400, 0x0500)) | {0x2026, 0x2212}, regular_path, regular_chars),
 ):
     fonts = [ImageFont.truetype(str(font), size, layout_engine=ImageFont.Layout.BASIC) for font in (face, asian_path)]
     table = []
@@ -63,6 +63,7 @@ for size, points, face, characters in (
         image.extend(low | high << 4 for low, high in zip(opacity[::2], opacity[1::2]))
     tables.append(table)
 assert set(map(ord, "Покемон — Café 新しい冒険.")) <= {entry[0] for entry in tables[0]}
+assert set(map(ord, "Выбрать Ёжик")) <= {entry[0] for entry in tables[2]}
 record = struct.Struct("<IIbbBBB3x")
 data_at = sum(len(table) * record.size for table in tables)
 with atlas.open("wb") as output:

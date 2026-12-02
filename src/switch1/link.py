@@ -9,6 +9,9 @@ source, build, toolchain, shared_atlas = map(Path, sys.argv[1:])
 common = Path(__file__).resolve().parent.parent
 snapshot = build / "r129"
 shutil.copytree(source, snapshot, ignore=shutil.ignore_patterns("__pycache__", "dist", ".git"))
+# Both frontends link the same glyph table. Generate matching offsets and
+# coverage for the embedded Switch 1 frontend as well.
+shutil.copyfile(common.parent / "font.py", snapshot / "font.py")
 shutil.copyfile(common / "switch1/archive_preview.h", snapshot / "src/iz_switch_archive_preview.h")
 for header in ("switch_archive.h", "switch_archive_internal.h"):
     shutil.copyfile(common / header, snapshot / "src" / header)

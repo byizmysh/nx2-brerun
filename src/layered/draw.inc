@@ -173,7 +173,7 @@ static void draw_layered(const Browser *b) {
     if (l->screen == IZ_LFS_MODPROFILES || l->screen == IZ_LFS_MODPROFILE_REPLACE || l->screen == IZ_LFS_MODPROFILE_DELETE) {
         text(x, 227, "RomFS profiles", TEAL, PANEL, BODY_TEXT, width);
         if (l->screen != IZ_LFS_MODPROFILES) {
-            layered_text(300, l->screen == IZ_LFS_MODPROFILE_DELETE ? "Delete this saved profile?" : "Replace this profile with the current mod order and selected slot binding?", GOLD);
+            layered_text(300, l->screen == IZ_LFS_MODPROFILE_DELETE ? ui_label("Delete this saved profile?") : ui_label("Replace this profile with the current mod order and selected slot binding?"), GOLD);
             layered_text(410, iz_modprofile_name(l->cursor - 1), TEXT);
             return;
         }
@@ -186,7 +186,7 @@ static void draw_layered(const Browser *b) {
                 else if (bound) snprintf(slot, sizeof slot, "Slot %d", bound);
                 else snprintf(slot, sizeof slot, "Game setting");
             }
-            game_menu_row(295 + (i-first)*63, i ? iz_modprofile_name(i-1) : "Save as new profile", slot, i == l->cursor, false);
+            game_menu_row(295 + (i-first)*63, i ? iz_modprofile_name(i-1) : ui_label("Save as new profile"), slot, i == l->cursor, false);
         }
         char bind[128];
         if (l->edit_profile_slot) snprintf(bind, sizeof bind, "L/R  ·  Save new or updated profiles with slot %d", l->edit_profile_slot);
@@ -247,7 +247,7 @@ static void draw_layered(const Browser *b) {
         char detail[192];
         snprintf(detail, sizeof(detail), "Delete %zu marked original NUP(s) and their parts? The extracted folders and save data stay on the card.",
                  b->duplicate_marked);
-        text(x, 248, "Delete marked NUP files?", DELETE_TEXT, PANEL, TITLE_TEXT, width);
+        text(x, 248, ui_label("Delete marked NUP files?"), DELETE_TEXT, PANEL, TITLE_TEXT, width);
         layered_text(330, detail, TEXT);
         layered_text(490, l->screen == IZ_LFS_CONFIRM_DUPLICATES ? "Press A to review the deletion." :
                      "Press X to permanently delete the marked files, or B to go back.", DELETE_TEXT);
@@ -265,17 +265,17 @@ static void draw_layered(const Browser *b) {
         static const char *const choices[] = {"Automatic", "Current title", "Random compatible title"};
         const int offset = iz_layered_donor_modes(l);
         const int first = l->cursor / 9 * 9;
-        text(x, 224, l->metadata.kind == 3 ? "Choose a donor for this Switch 2 Edition" :
-             l->metadata.kind == 1 ? "Choose a 64-bit Switch 1 donor" :
-             l->metadata.kind == 4 ? "Choose a 32-bit Switch 1 donor" : "Select a donor",
+        text(x, 224, l->metadata.kind == 3 ? ui_label("Choose a donor for this Switch 2 Edition") :
+             l->metadata.kind == 1 ? ui_label("Choose a 64-bit Switch 1 donor") :
+             l->metadata.kind == 4 ? ui_label("Choose a 32-bit Switch 1 donor") : ui_label("Select a donor"),
              TEAL, PANEL, BODY_TEXT, width);
         for (int i = first; i < l->donor_count + offset && i < first + 9; ++i) {
             char id[24];
             const bool automatic = i < offset;
             if (!automatic) snprintf(id, sizeof(id), "%016llx", (unsigned long long)l->donors[i - offset]);
             const bool previous = !automatic && l->settings.mode == IZ_DONOR_TITLE && l->donors[i - offset] == l->settings.donor;
-            game_menu_row(280 + 64 * (i - first), automatic ? (l->nsz ? "Choose on next launch" : choices[i]) : l->donor_names[i - offset],
-                          automatic ? (l->nsz ? "Clear the saved donor" : "Choose this donor mode") : previous ? "Previously selected donor" : id,
+            game_menu_row(280 + 64 * (i - first), automatic ? (l->nsz ? ui_label("Choose on next launch") : ui_label(choices[i])) : l->donor_names[i - offset],
+                          automatic ? (l->nsz ? ui_label("Clear the saved donor") : ui_label("Choose this donor mode")) : previous ? ui_label("Previously selected donor") : id,
                           l->cursor == i, false);
         }
         if (l->donor_issue[0]) text(x, 875, l->donor_issue, GOLD, PANEL, FOOTER_TEXT, width);
@@ -431,7 +431,7 @@ static void draw_layered(const Browser *b) {
     int y = 248, rows = 0;
     for (int i = first; i < IZ_LAYERED_ROWS && rows < visible_rows; ++i) {
         if (!iz_layered_row_visible(l, i)) continue;
-        game_menu_row(y, options[i].label, options[i].value, l->cursor == i, false);
+        game_menu_row(y, ui_label(options[i].label), options[i].value, l->cursor == i, false);
         y += 57;
         ++rows;
     }

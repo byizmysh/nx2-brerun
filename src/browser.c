@@ -35,6 +35,7 @@
 #include "layered/session.h"
 #endif
 #include "font.h"
+#include "ui_labels.h"
 
 enum { WIDTH = 1920, HEIGHT = 1080, GAME_COLUMNS = 4, GAME_ROWS = 2,
        GAME_PAGE = GAME_COLUMNS * GAME_ROWS, FILE_PAGE = 10 };
@@ -570,19 +571,23 @@ static int keycap_width(const char *key) {
     return width > 36 ? width : 36;
 }
 
+static int shortcut_y = 1004;
+
 static int shortcut_width(const char *key, const char *label) {
-    return keycap_width(key) + 10 + text_width(label, FOOTER_TEXT);
+    return keycap_width(key) + 10 + text_width(ui_label(label), FOOTER_TEXT);
 }
 
 static int shortcut(int x, const char *key, const char *label) {
     const int width = keycap_width(key), text_size = text_width(key, BODY_TEXT);
-    rounded_panel(x, 1004, width, 36, 18, CONTROL, CONTROL);
-    text(x + (width - text_size) / 2, 1010, key, TEXT, CONTROL, BODY_TEXT, text_size + 2);
-    text(x + width + 10, 1010, label, MUTED, BG, FOOTER_TEXT, text_width(label, FOOTER_TEXT) + 3);
+    const char *translated = ui_label(label);
+    rounded_panel(x, shortcut_y, width, 36, 18, CONTROL, CONTROL);
+    text(x + (width - text_size) / 2, shortcut_y + 6, key, TEXT, CONTROL, BODY_TEXT, text_size + 2);
+    text(x + width + 10, shortcut_y + 6, translated, MUTED, BG, FOOTER_TEXT, text_width(translated, FOOTER_TEXT) + 3);
     return x + shortcut_width(key, label) + 37;
 }
 
 static void draw_footer(const Browser *b) {
+    shortcut_y = ui_russian ? 991 : 1004;
     rect(64, 982, 1792, 1, OUTLINE);
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_LAYERED_WAIT) {
@@ -778,14 +783,19 @@ static void draw_footer(const Browser *b) {
     else if (library) next = shortcut(next, "Y", "Diagnostics");
     else if (b->view == VIEW_FILES) next = shortcut(next, "Y", "Filter");
     if (saves && b->count) next = shortcut(next, "Y", "Delete");
+    if (ui_russian) {
+        next = 64;
+        shortcut_y = 1037;
+    }
     if (!saves) {
         char label[36] = "Transfers";
         if (b->transfer_status == IZ_TRANSFER_RECEIVING && b->total)
-            snprintf(label, sizeof(label), "Transfers %u%%", (unsigned)(100 * b->received / b->total));
+            snprintf(label, sizeof(label), "%s %u%%", ui_label("Transfers"), (unsigned)(100 * b->received / b->total));
         next = shortcut(next, "ZR", label);
     }
     shortcut(next, "R Stick", "Settings");
 
+    shortcut_y = ui_russian ? 991 : 1004;
     if (!saves || !b->switch_saves_active) {
         const char *mode = library ? "Files" : "Games";
         shortcut(launcher - 43 - shortcut_width("−", mode), "−", mode);
@@ -855,12 +865,12 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         labels[GAME_OPTION_LAUNCH] = "LayeredFS settings";
         details[GAME_OPTION_LAUNCH] = "Donor, microSD saves and save slot";
     }
-    text(524, 294, "Game options", TEXT, PANEL, TITLE_TEXT, 872);
+    text(524, 294, ui_label("Game options"), TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
     int y = 419;
     for (unsigned i = 0; i < GAME_OPTION_COUNT; ++i) {
         if (!game_option_available(current, i)) continue;
-        game_menu_row(y, labels[i], details[i], i == b->game_option, i >= GAME_OPTION_DELETE_IMAGE);
+        game_menu_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_option, i >= GAME_OPTION_DELETE_IMAGE);
         y += 63;
     }
 }
@@ -890,23 +900,23 @@ static void draw_game_settings(const Browser *b, const Entry *current) {
         labels[GAME_SETTING_DLC] = "Updates & add-ons";
         details[GAME_SETTING_DLC] = "View the update associated with this game";
     }
-    text(524, 294, "Game settings", TEXT, PANEL, TITLE_TEXT, 872);
+    text(524, 294, ui_label("Game settings"), TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
     int y = 427;
     for (unsigned i = 0; i <= GAME_SETTING_RESET; ++i) {
         if (!game_setting_visible(current, i)) continue;
-        game_menu_row(y, labels[i], details[i], i == b->game_setting, false);
+        game_menu_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_setting, false);
         y += 63;
     }
     if (settings_dirty(b))
-        text(524, y + 8, "Unsaved changes", GOLD, PANEL, FOOTER_TEXT, 872);
+        text(524, y + 8, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
 }
 
 static void draw_settings_confirmation(const Browser *b, const Entry *current) {
     text(524, 294, "Save changes?", TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
-    game_menu_row(462, "Save changes", "Apply the new settings on the next launch", !b->settings_discard, false);
-    game_menu_row(535, "Discard changes", "Keep the saved settings", b->settings_discard, false);
+    game_menu_row(462, ui_label("Save changes"), "Apply the new settings on the next launch", !b->settings_discard, false);
+    game_menu_row(535, ui_label("Discard changes"), "Keep the saved settings", b->settings_discard, false);
     if (min_room_for_settings(b) > b->settings.room) {
         char problem[96];
         snprintf(problem, sizeof(problem), "The ExeFS budget needs at least %u MiB of Loader room.",
@@ -926,7 +936,7 @@ static void draw_language_picker(const Browser *b, const Entry *current) {
     const bool global = b->dialog == DIALOG_GLOBAL_LANGUAGE;
     const IzGameLanguage language = global ? b->global_settings.language : b->settings.language;
     rounded_panel(396, 158, 1128, 778, 24, PANEL, 0x111a2a);
-    text(444, 188, global ? "Default game language" : "Game language", TEXT, PANEL, TITLE_TEXT, 1032);
+    text(444, 188, global ? ui_label("Default game language") : "Game language", TEXT, PANEL, TITLE_TEXT, 1032);
     rect(444, 253, 1032, 1, OUTLINE);
     text(444, 276, global ? "Used by games set to Global default" : display_name(current),
          MUTED, PANEL, BODY_TEXT, 1032);
@@ -944,12 +954,12 @@ static void draw_language_picker(const Browser *b, const Entry *current) {
 
 static void draw_global_settings(const Browser *b) {
     rounded_panel(464, 234, 992, 588, 24, PANEL, 0x111a2a);
-    text(524, 276, b->dialog == DIALOG_CONFIRM_GLOBAL ? "Save global settings?" : "Global settings",
+    text(524, 276, b->dialog == DIALOG_CONFIRM_GLOBAL ? ui_label("Save global settings?") : ui_label("Global settings"),
          TEXT, PANEL, TITLE_TEXT, 872);
     rect(524, 343, 872, 1, OUTLINE);
     if (b->dialog == DIALOG_CONFIRM_GLOBAL) {
-        game_menu_row(389, "Save changes", "Apply to future launches", !b->settings_discard, false);
-        game_menu_row(452, "Discard changes", "Keep the saved settings", b->settings_discard, false);
+        game_menu_row(389, ui_label("Save changes"), "Apply to future launches", !b->settings_discard, false);
+        game_menu_row(452, ui_label("Discard changes"), "Keep the saved settings", b->settings_discard, false);
         if (b->settings_error)
             text(524, 538, "Could not write settings to the SD card.", ALERT_INK, PANEL, FOOTER_TEXT, 872);
         return;
@@ -957,21 +967,21 @@ static void draw_global_settings(const Browser *b) {
     const IzLibrarySettings *s = &b->global_settings;
     char slot[64];
     snprintf(slot, sizeof slot, "Slot %u for games without saved launch settings", s->save_slot);
-    game_menu_row(380, "Default game language", iz_game_language_label(s->language), b->global_setting == GLOBAL_LANGUAGE, false);
-    game_menu_row(443, "Default LayeredFS save slot", slot, b->global_setting == GLOBAL_SAVE_SLOT, false);
-    game_menu_row(506, "Prepared copy replacement",
+    game_menu_row(380, ui_label("Default game language"), iz_game_language_label(s->language), b->global_setting == GLOBAL_LANGUAGE, false);
+    game_menu_row(443, ui_label("Default LayeredFS save slot"), slot, b->global_setting == GLOBAL_SAVE_SLOT, false);
+    game_menu_row(506, ui_label("Prepared copy replacement"),
                   s->auto_clean ? "Ask before replacing a previous copy" : "Keep all prepared copies",
                   b->global_setting == GLOBAL_AUTO_CLEAN, false);
-    game_menu_row(569, "LayeredFS progress screens", s->progress_screens ? "Detailed" : "Compact",
+    game_menu_row(569, ui_label("LayeredFS progress screens"), s->progress_screens ? "Detailed" : "Compact",
                   b->global_setting == GLOBAL_PROGRESS, false);
-    game_menu_row(632, "External RomFS paths (this session)", b->draft_paths ? "On" : "Off",
+    game_menu_row(632, ui_label("External RomFS paths (this session)"), b->draft_paths ? "On" : "Off",
                   b->global_setting == GLOBAL_PATHS, false);
     if (b->global_setting == GLOBAL_PROGRESS)
         text(524, 700, "Choose how donor preparation and restoration are shown.", MUTED, PANEL, FOOTER_TEXT, 872);
     else if (b->global_setting == GLOBAL_PATHS)
         text(524, 700, b->known_paths_file ? "Compatible fork on SD. Enable if active in this session." :
              "Enable only when the active kaiHEN fork supports nx2.ini.", MUTED, PANEL, FOOTER_TEXT, 872);
-    if (global_settings_dirty(b)) text(524, 750, "Unsaved changes", GOLD, PANEL, FOOTER_TEXT, 872);
+    if (global_settings_dirty(b)) text(524, 750, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
 }
 
 static void draw_switch_saves(const Browser *b) {
@@ -1233,25 +1243,25 @@ static void draw_dialog(const Browser *b, const Entry *current) {
     } else if (b->dialog == DIALOG_CONFIRM_SETTINGS) {
         draw_settings_confirmation(b, current);
     } else if (b->dialog == DIALOG_DELETE) {
-        text(524, 294, "Delete saved data?", TEXT, PANEL, TITLE_TEXT, 872);
+        text(524, 294, ui_label("Delete saved data?"), TEXT, PANEL, TITLE_TEXT, 872);
         text(524, 404, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
         text(524, 460, display_name(current), TEAL, PANEL, TITLE_TEXT, 872);
-        const char *warning = current->directory ? "This will delete the folder and everything in it." :
-            "This will permanently delete the selected save file.";
+        const char *warning = current->directory ? ui_label("This will delete the folder and everything in it.") :
+            ui_label("This will permanently delete the selected save file.");
         text(524, 570, warning, ALERT_INK, PANEL, BODY_TEXT, 872);
     } else if (b->dialog == DIALOG_DELETE_IMAGE || b->dialog == DIALOG_DELETE_ALL_SAVES) {
         const bool image = b->dialog == DIALOG_DELETE_IMAGE;
-        text(524, 294, image ? "Delete game image?" : "Delete all saved data?", DELETE_TEXT, PANEL, TITLE_TEXT, 872);
+        text(524, 294, image ? ui_label("Delete game image?") : ui_label("Delete all saved data?"), DELETE_TEXT, PANEL, TITLE_TEXT, 872);
         text(524, 412, display_name(current), TEXT, PANEL, TITLE_TEXT, 872);
-        const char *warning = !image ? "All SD-card saves for this game will be deleted." :
-            current->loose ? "The RomFS files and their parts will be deleted." :
-            current->split || current->incomplete ? "All parts of the selected dump will be deleted." :
-            "The selected game image will be deleted.";
+        const char *warning = !image ? ui_label("All SD-card saves for this game will be deleted.") :
+            current->loose ? ui_label("The RomFS files and their parts will be deleted.") :
+            current->split || current->incomplete ? ui_label("All parts of the selected dump will be deleted.") :
+            ui_label("The selected game image will be deleted.");
         text(524, 499, warning, ALERT_INK, PANEL, BODY_TEXT, 872);
     } else if (b->dialog == DIALOG_CANCEL_TRANSFER) {
-        text(524, 294, "Cancel transfer?", TEXT, PANEL, TITLE_TEXT, 872);
+        text(524, 294, ui_label("Cancel transfer?"), TEXT, PANEL, TITLE_TEXT, 872);
         text(524, 410, b->cancel_transfer_name, TEAL, PANEL, BODY_TEXT, 872);
-        text(524, 488, "Partial data for this transfer will be deleted from the SD card.", ALERT_INK, PANEL, BODY_TEXT, 872);
+        text(524, 488, ui_label("Partial data for this transfer will be deleted from the SD card."), ALERT_INK, PANEL, BODY_TEXT, 872);
         text(524, 548, "Send the file again to start from the beginning.", MUTED, PANEL, BODY_TEXT, 872);
     } else if (b->dialog == DIALOG_REPORTED_MEMORY) {
         char value[48] = "‹     Auto     ›";
@@ -1494,6 +1504,7 @@ static void draw(const Browser *b) {
     const bool switch1_host = b->host_platform == IZ_HOST_SWITCH1;
     const char *view_title = b->view == VIEW_SAVES ? "SAVED DATA" : b->view == VIEW_FILES ? "FILES" :
         switch1_host ? "SWITCH 1 HOST" : b->host_platform == IZ_HOST_SWITCH2 ? "SWITCH 2 HOST" : "GAME LIBRARY";
+    view_title = ui_label(view_title);
     const int view_width = text_width(view_title, BODY_TEXT);
     text(1856 - view_width, 68, view_title, b->view == VIEW_LIBRARY && switch1_host ? GOLD : TEAL,
          BG, BODY_TEXT, view_width + 2);
@@ -3385,6 +3396,12 @@ static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
 }
 
 int iz_browser(const char *self, const IzLaunchError *error) {
+    u64 console_language = 0;
+    if (R_SUCCEEDED(setInitialize())) {
+        if (R_FAILED(setGetLanguageCode(&console_language))) console_language = 0;
+        setExit();
+    }
+    ui_set_console_language(console_language);
     (void)iz_app_data_prepare(self);
     Browser b = {.path = "sdmc:/", .view = VIEW_LIBRARY, .self = self};
     b.original_global_settings.progress_screens = iz_layered_progress_screens();
@@ -3534,6 +3551,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
 }
 #else
 int main(int argc, char **argv) {
+    const char *preview_lang = getenv("NXBR_PREVIEW_LANGUAGE");
+    ui_set_console_language(preview_lang && !strcmp(preview_lang, "ru") ? 0x7572 : 0);
     Entry rows[] = {
         {.name = "Games/Pokemon Pokopia.nup", .title = "Pokémon Pokopia", .title_id = 0x0400a3a01ee4c000,
          .nup = true, .bytes = UINT64_C(7021211961)},
