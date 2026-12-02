@@ -41,6 +41,22 @@ static void history_run_job(Browser *b, const char *self) {
         strcpy(b->history_message, "The selected save is unavailable.");
         return;
     }
+    if (job == HISTORY_ACTIVATE) {
+        char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], target[IZ_HISTORY_PATH];
+        size_t count;
+        struct stat st;
+        if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
+            snprintf(target, sizeof target, "%s/save-lfs-%u", roots[0], b->history_slot) >= (int)sizeof target ||
+            strcmp(target, path) || lstat(path, &st) || !S_ISDIR(st.st_mode) ||
+            !iz_save_history_activate(self, roots[0], b->options_game.switch1, b->history_slot)) {
+            strcpy(b->history_message, "Could not set the active save slot.");
+            return;
+        }
+        b->history_active = b->history_slot;
+        history_refresh(b, self);
+        snprintf(b->history_message, sizeof b->history_message, "Slot %u selected for this game's next LayeredFS launch.", b->history_slot);
+        return;
+    }
     bool enough = false;
     if (!iz_save_history_has_space(path, path, &enough) || !enough) {
         strcpy(b->history_message, "Check the SD card's available space and that the save is readable.");
@@ -121,7 +137,7 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
                 return true;
             }
             b->history_job = action;
-            strcpy(b->history_message, "Copying and verifying saved data...");
+            strcpy(b->history_message, action == HISTORY_ACTIVATE ? "Saving slot selection..." : "Copying and verifying saved data...");
         }
         return true;
     }

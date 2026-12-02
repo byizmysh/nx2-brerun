@@ -26,11 +26,6 @@ typedef struct {
     struct { uint64_t title_id; bool switch1; } options_game;
     int dialog;
 } Browser;
-bool iz_layered_settings_read(const char *dir, IzLayeredSettings *s) {
-    (void)dir;
-    *s = (IzLayeredSettings){.slot=1};
-    return true;
-}
 static bool pending, fail_sync;
 static const char *race_destination;
 int __real_fsync(int fd);
@@ -130,6 +125,27 @@ int main(void) {
     char bytes[8]={0};
     assert(restored && fread(bytes,1,sizeof bytes,restored)==5 && !fclose(restored) && !strcmp(bytes,"coins"));
     update_save_history(&b, apps[0], HidNpadButton_B);
+    open_save_history(&b, apps[0]);
+    update_save_history(&b, apps[0], HidNpadButton_R);
+    update_save_history(&b, apps[0], HidNpadButton_Y);
+    update_save_history(&b, apps[0], grid_down);
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    update_save_history(&b, apps[0], 0);
+    assert(b.history_active==2 && !b.history_menu);
+    update_save_history(&b, apps[0], HidNpadButton_B);
+    open_save_history(&b, apps[1]);
+    assert(b.history_slot==2 && b.history_active==2);
+    update_save_history(&b, apps[1], HidNpadButton_B);
+    FILE *cfg = fopen(KAI GAME "/layered.cfg", "ab");
+    assert(cfg && fputs("future=keep\n",cfg)>=0 && !fclose(cfg));
+    fail_sync=true;
+    assert(!iz_save_history_activate(apps[0], KAI GAME, true, 1));
+    IzLayeredSettings retained;
+    assert(iz_layered_settings_read(KAI GAME,&retained) && retained.slot==2);
+    assert(iz_save_history_activate(apps[0], KAI GAME, true, 1));
+    cfg=fopen(KAI GAME "/layered.cfg","rb");
+    char text[1024]={0};
+    assert(cfg && fread(text,1,sizeof text-1,cfg)>0 && !fclose(cfg) && strstr(text,"future=keep\n"));
     fail_sync=true;
     assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4")==IZ_SAVE_BACKUP_ERROR);
     assert(access(KAI GAME "/save-lfs-4", F_OK) && errno==ENOENT);

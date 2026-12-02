@@ -3,9 +3,12 @@ set -euo pipefail
 project=$(cd -- "$(dirname -- "$0")/.." && pwd)
 test_dir=$(mktemp -d "${TMPDIR:-/tmp}/brerun-history.XXXXXXXX")
 trap 'rm -rf -- "$test_dir"' EXIT
+g++ -std=gnu++20 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -ffunction-sections -fdata-sections \
+    -I"$project/src" -c "$project/src/layered/bridge.cpp" -o "$test_dir/bridge.o"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$project/src" "$project/tests/save_history_ui.c" "$project/src/save_history.c" \
-    "$project/src/settings.c" "$project/src/save_backup.c" -Wl,--gc-sections -Wl,--wrap=fsync -o "$test_dir/history"
+    "$project/src/settings.c" "$project/src/save_history_settings.c" "$project/src/save_backup.c" \
+    "$test_dir/bridge.o" -lstdc++ -Wl,--gc-sections -Wl,--wrap=fsync -o "$test_dir/history"
 (cd "$test_dir" && ./history)
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$project/src" "$project/tests/layered_save_snapshot.c" "$project/src/save_backup.c" \
