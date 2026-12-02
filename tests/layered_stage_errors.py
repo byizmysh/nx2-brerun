@@ -59,8 +59,8 @@ static bool card_saves_for(u64 donor) { (void)donor; return false; }
 static int flow_put_back(void) { ++rollbacks; return 0; }
 
 #define state_write(state) (!strcmp(scenario, "journal"))
-#define iz_modsets_visit(...) (0)
-#define iz_modsets_enabled(data) (0)
+#define iz_modsets_visit(...) (!strncmp(scenario, "clean", 5) ? (abort(), -1) : 0)
+#define iz_modsets_enabled(data) (!strncmp(scenario, "clean", 5) ? (abort(), -1) : 0)
 #define iz_paths_init(plan, attempt) memset(plan, 0, sizeof *plan)
 #define iz_paths_image(...) ((void)0)
 #define iz_paths_directory(...) ((void)0)
@@ -85,8 +85,11 @@ int main(int argc, char **argv) {
     scenario = argv[1];
     if (!strcmp(scenario, "import")) game.romfs_source = "invalid-romfs.bin";
     if (!strcmp(scenario, "config")) game.confirmed_paths = 1;
+    if (!strncmp(scenario, "clean", 5)) game.skip_user_mods = 1;
+    if (!strcmp(scenario, "clean-external")) game.confirmed_paths = 1;
     FlowState state;
     const int result = move_in(0x1000, 0x1000, &state);
+    if (!strncmp(scenario, "clean", 5) && (strcmp(state.slot, "slot") || state.folder != 0x1000)) abort();
     printf("%d\n%d\n%s\n", result, rollbacks, why);
     return 0;
 }
@@ -129,6 +132,9 @@ def run_case(executable, directory, scenario, expected, rollbacks=0):
         write(card, "game/exefs/main")
     if scenario != "image":
         write(card, "game/romfs.bin")
+    if scenario.startswith("clean"):
+        write(card, "game/exefs_patches/resource", b"optional")
+        if scenario == "clean-loose": write(card, "game/romfs/example")
     if scenario == "backup":
         (card / DONOR_BACKUP).mkdir()
     if scenario in ("stranded", "mod"):
@@ -149,6 +155,9 @@ def run_case(executable, directory, scenario, expected, rollbacks=0):
             assert detail in reason, (scenario, detail, reason)
     else:
         assert not reason.strip(), (scenario, reason)
+    if scenario.startswith("clean"):
+        assert (card / "game/exefs_patches/resource").read_bytes() == b"optional"
+        assert not (card / "patches").exists()
     if scenario == "stranded":
         assert (card / DONOR / "exefs/main").read_bytes() == b"existing game"
         assert (card / "game/exefs/main").read_bytes() == b"guest"
@@ -162,6 +171,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-stage-errors-") as temp:
     directory = Path(temp)
     executable = compile_harness(directory)
     run_case(executable, directory, "code", ("exefs/main", "exefs.nsp", "game"))
+    for clean in ("clean-copy", "clean-loose", "clean-external"):
+        run_case(executable, directory, clean, ())
     run_case(executable, directory, "image", ("romfs.bin", "romfs/", "game"))
     run_case(executable, directory, "import", ("invalid-romfs.bin",))
     run_case(executable, directory, "backup", (str(DONOR_BACKUP),))
@@ -172,4 +183,4 @@ with tempfile.TemporaryDirectory(prefix="brerun-stage-errors-") as temp:
     run_case(executable, directory, "stranded", ("recovery",))
     run_case(executable, directory, "mod", ())
     run_case(executable, directory, "ready", ())
-    print("11 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")
+    print("14 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")

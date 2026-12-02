@@ -609,6 +609,7 @@ static void draw_footer(const Browser *b) {
         const IzLayeredScreen screen = b->layered.screen;
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" : "Back");
+        if (screen == IZ_LFS_CLEAN_CONFIRM) { shortcut(next, "A", "Launch once"); return; }
         if (screen == IZ_LFS_MODPROFILES) {
             next = shortcut(next, "A", b->layered.cursor ? "Apply" : "Save new");
             next = shortcut(next, "L/R", "Slot binding");

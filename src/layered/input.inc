@@ -102,9 +102,16 @@ static bool save_layered_options(Browser *b) {
     return true;
 }
 
+static void layered_end_clean(IzLayeredSession *l) {
+    if (!l->clean_once) return;
+    l->settings_only = l->clean_was_settings;
+    l->clean_once = false;
+}
 static void layered_back(Browser *b) {
     IzLayeredSession *l = &b->layered;
-    if (iz_layered_back(l) && !(l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
+    const bool back = iz_layered_back(l);
+    if (!back || l->screen == IZ_LFS_CLEAN_CONFIRM) layered_end_clean(l);
+    if (back && !(l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
     if (b->layered_options.active) close_layered_options_editor(b);
     else b->dialog = b->layered_parent;
 }
@@ -562,6 +569,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
                 choose_another_donor(b, self, l->message);
                 break;
             }
+            if (work->result == 0 || work->result == 1) layered_end_clean(l);
             switch (work->result) {
                 case 0: b->layered_exit = b->exit_requested = true; break;
                 case 1: iz_layered_show(l, IZ_LFS_MESSAGE); break;  // Prepared for launch from HOME.
@@ -736,6 +744,23 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
         else layered_back(b);
         return true;
+    }
+    if ((l->screen == IZ_LFS_MODSETS || (l->screen == IZ_LFS_SETTINGS && l->cursor == IZ_LAYERED_MODS_ROW))
+        && (keys & HidNpadButton_ZR)) {
+        iz_layered_show(l, IZ_LFS_CLEAN_CONFIRM);
+        return true;
+    }
+    if (l->screen == IZ_LFS_CLEAN_CONFIRM) {
+        if (keys & HidNpadButton_A) {
+            if (!l->support.usable || l->settings.method == IZ_LAYERED_DIRECT) {
+                layered_note(l, "This action needs an active LayeredFS launch method.");
+            } else {
+                l->clean_was_settings = l->settings_only; l->settings_only = false;
+                l->clean_once = true; l->preview_ready = false;
+                layered_request_start(b, self);
+            }
+        }
+        return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL)) {
         if (!iz_modprofiles_list()) layered_note(l, "Could not read the mod profiles.");

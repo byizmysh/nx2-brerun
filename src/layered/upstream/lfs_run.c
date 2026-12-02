@@ -1296,7 +1296,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             snprintf(to, sizeof to, "%s/romfs", G->home);
             iz_paths_directory(&plan, to, false);
         }
-        if (iz_modsets_visit(G->data, G->mods, iz_paths_directory, &plan, why, sizeof why) < 0) {
+        if (!G->skip_user_mods && iz_modsets_visit(G->data, G->mods, iz_paths_directory, &plan, why, sizeof why) < 0) {
             say("%s\n", why);
             return -1;
         }
@@ -1308,7 +1308,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             }
         }
     }
-    if (loose && !s->ini_fingerprint && G->data && *G->data) {
+    if (!G->skip_user_mods && loose && !s->ini_fingerprint && G->data && *G->data) {
         const int enabled = iz_modsets_enabled(G->data);
         if (enabled < 0) {
             snprintf(why, sizeof why, "Could not read modsets.enabled in the game's data folder.");
@@ -1437,7 +1437,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     if (!s->ini_fingerprint && !loose) {
         snprintf(to, sizeof to, "%s/romfs", at);
         ModCopy copy = {s, to};
-        if (iz_modsets_visit(G->data, G->mods, copy_modset, &copy, why, sizeof why) < 0) {
+        if (!G->skip_user_mods && iz_modsets_visit(G->data, G->mods, copy_modset, &copy, why, sizeof why) < 0) {
             say("%s\n", why);
             flow_put_back();
             return -1;
@@ -1447,7 +1447,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     }
     // the patches of the game's modules, copied where kaiHEN reads them (deleted when everything is put back)
     snprintf(from, sizeof from, "%s/exefs_patches", G->data);
-    if (is_dir(from) && !exists(PATCHES)) {
+    if (!G->skip_user_mods && is_dir(from) && !exists(PATCHES)) {
         mkdir("sdmc:/kaihen/exefs_patches", 0777);
         snprintf(s->patches, sizeof s->patches, "%s", from);
         mods_errors = mods_files = 0;

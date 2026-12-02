@@ -95,7 +95,7 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancell
 '''
 code += section(session, "void iz_layered_show(", "void iz_layered_choose_archive(")
 code += section(source, "static void layered_note(", "static void layered_pick_donor(")
-code += section(source, "static void layered_back(", "static void read_layered_donors(")
+code += section(source, "static void layered_end_clean(", "static void read_layered_donors(")
 code += section(source, "static void layered_request_start(Browser *b, const char *self) {", "static void open_layered(")
 code += "static void choose(Browser *b,int keys) { IzLayeredSession *l=&b->layered; const char *self=\"app\"; const bool launch=l->nsz&&!l->settings_only, accept=keys==1; const int grid_up=8, grid_down=16;switch(l->screen) {\n"
 code += section(source, "        case IZ_LFS_CHOOSE_DONOR: {", "        case IZ_LFS_CHOOSE_ARCHIVE:")

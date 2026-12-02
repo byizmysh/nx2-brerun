@@ -108,6 +108,12 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_CLEAN_CONFIRM) {
+        text(x, 227, "Launch without user mods once?", TEAL, PANEL, BODY_TEXT, width);
+        layered_text(310, "BreRun will skip the enabled sets, the game's mods/ folder and its optional ExeFS patches for this launch.", TEXT);
+        layered_text(475, "The usual donor, save route and profile slot binding apply. The next normal launch uses the saved mod selection.", MUTED);
+        return;
+    }
     if (l->screen == IZ_LFS_MODPROFILES || l->screen == IZ_LFS_MODPROFILE_REPLACE || l->screen == IZ_LFS_MODPROFILE_DELETE) {
         text(x, 227, "RomFS profiles", TEAL, PANEL, BODY_TEXT, width);
         if (l->screen != IZ_LFS_MODPROFILES) {
@@ -161,6 +167,7 @@ static void draw_layered(const Browser *b) {
             layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
             layered_text(457, l->data, TEAL);
         }
+        layered_text(855, "ZR  ·  Launch without user mods once", TEAL);
         return;
     }
     if (l->screen == IZ_LFS_DUPLICATES) {

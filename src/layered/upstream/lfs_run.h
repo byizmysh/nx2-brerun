@@ -37,6 +37,7 @@ typedef struct {
     int standin;            // use the nx2-flow module for the session
     int sdsaves;            // direct account saves requested when the module is active
     uint64_t fallback_donor; // permission for this attempt to use this donor's system saves
+    int skip_user_mods;    // one launcher request, independent of donor and save routing
     const char* mods;       // a folder of files laid over the game's (moved in as romfs/), or NULL
     const char* name;       // as shown
     uint64_t title;         // the game's title id

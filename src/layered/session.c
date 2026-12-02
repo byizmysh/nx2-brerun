@@ -333,6 +333,7 @@ static LfsGame make_request(IzLayeredSession *l) {
     struct stat st;
     return (LfsGame){.home = l->folder, .confirmed_paths = l->support.confirmed_paths, .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
         .data = l->data, .saves = l->slot, .fallback_donor = l->fallback_donor,
+        .skip_user_mods = l->clean_once,
         .mods = !stat(l->mods, &st) && S_ISDIR(st.st_mode) ? l->mods : NULL,
         .name = l->name, .title = l->id, .attempt = l->attempt, .kind = l->metadata.kind, .aspace = l->metadata.aspace,
         .save = l->metadata.save, .journal = l->metadata.journal, .mode = (int)l->settings.mode,
