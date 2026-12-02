@@ -94,12 +94,13 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE } LayeredAction;
 typedef struct {
     Thread thread;
-    atomic_bool done;
+    atomic_bool done, basics_ready, stop;
     bool wanted, active, host_usable;
     uint64_t generation, request_generation, host_id;
     const char *self;
     Entry key, request;
     IzGameCardDetails result;
+    IzCardTimes times;
 } CardWorker;
 
 typedef struct {
@@ -1542,6 +1543,22 @@ static void draw_file_list(const Browser *b, size_t end) {
     }
 }
 
+static void draw_card_time(int y, const char *label, IzCardTime value, const char *empty) {
+    if (value.state == IZ_CARD_TIME_NONE) return;
+    char date[32], line[144];
+    const char *detail;
+    if (value.state == IZ_CARD_TIME_FOUND) {
+        struct tm utc;
+        detail = gmtime_r(&value.when, &utc) && strftime(date, sizeof date, "%Y-%m-%d %H:%M UTC", &utc) ?
+            date : ui_label("Unavailable");
+    } else if (value.state == IZ_CARD_TIME_READING) detail = ui_label("Reading…");
+    else if (value.state == IZ_CARD_TIME_EMPTY) detail = ui_label(empty);
+    else if (value.state == IZ_CARD_TIME_UNCONFIRMED) detail = ui_label("Unconfirmed");
+    else detail = ui_label("Unavailable");
+    snprintf(line, sizeof line, "%s  %s", ui_label(label), detail);
+    text(1289, y, line, MUTED, PANEL, FOOTER_TEXT, 537);
+}
+
 static void draw(const Browser *b) {
     for (int y = 0; y < HEIGHT; ++y)
         rect(0, y, WIDTH, 1, blend_color(0x151e30, BG, y * 255u / (HEIGHT - 1)));
@@ -1602,22 +1619,22 @@ static void draw(const Browser *b) {
 
     rounded_panel(1260, 139, 596, 805, 20, 0x1b2940, 0x131c2d);
     const bool game_card = library && current;
-    artwork(b, current, 1284, 164, 548, game_card ? 344 : 454);
+    artwork(b, current, 1284, 164, 548, game_card ? 299 : 454);
     if (b->view == VIEW_SAVES)
         text(1289, 744, b->save_title, MUTED, PANEL, FOOTER_TEXT, 540);
     if (current) {
-        wrapped_title(1287, game_card ? 523 : 641, display_name(current), TITLE_TEXT, 539);
+        wrapped_title(1287, game_card ? 478 : 641, display_name(current), TITLE_TEXT, 539);
         const bool warning = current->needs_exefs || current->incomplete;
-        text(1289, game_card ? 645 : 776, entry_type(current), warning ? GOLD : TEAL, PANEL, BODY_TEXT, 250);
+        text(1289, game_card ? 600 : 776, entry_type(current), warning ? GOLD : TEAL, PANEL, BODY_TEXT, 250);
         if (!current->directory) {
             char size[40];
             bytes_label(size, sizeof(size), current->bytes);
-            text(1830 - text_width(size, 1), game_card ? 645 : 776, size, MUTED, PANEL, BODY_TEXT, 160);
+            text(1830 - text_width(size, 1), game_card ? 600 : 776, size, MUTED, PANEL, BODY_TEXT, 160);
         }
         if (current->title_id) {
             char id[32];
             snprintf(id, sizeof(id), "%016llX", (unsigned long long)current->title_id);
-            text(1289, game_card ? 691 : 828, id, MUTED, PANEL, FOOTER_TEXT, 295);
+            text(1289, game_card ? 638 : 828, id, MUTED, PANEL, FOOTER_TEXT, 295);
         }
         if (current->display_version[0] || current->package_version) {
             char version[36];
@@ -1625,15 +1642,17 @@ static void draw(const Browser *b) {
             else snprintf(version, sizeof(version), "NUP v%u", current->package_version);
             const int width = text_width(version, FOOTER_TEXT) + 2;
             const int shown = width < 240 ? width : 240;
-            text(1830 - shown, game_card ? 691 : 828, version, MUTED, PANEL, FOOTER_TEXT, shown);
+            text(1830 - shown, game_card ? 638 : 828, version, MUTED, PANEL, FOOTER_TEXT, shown);
         }
         if (game_card) {
             const IzGameCardDetails *info = &b->card_details;
-            text(1289, 735, b->card_ready ? info->route : "Reading save and mod settings…", TEAL, PANEL, FOOTER_TEXT, 537);
+            text(1289, 676, b->card_ready ? info->route : "Reading save and mod settings…", TEAL, PANEL, FOOTER_TEXT, 537);
             if (b->card_ready) {
-                text(1289, 768, info->accounts, MUTED, PANEL, FOOTER_TEXT, 537);
-                text(1289, 801, info->mods, TEXT, PANEL, FOOTER_TEXT, 537);
-                text(1289, 834, info->profile, MUTED, PANEL, FOOTER_TEXT, 537);
+                text(1289, 705, info->accounts, MUTED, PANEL, FOOTER_TEXT, 537);
+                text(1289, 734, info->mods, TEXT, PANEL, FOOTER_TEXT, 537);
+                text(1289, 763, info->profile, MUTED, PANEL, FOOTER_TEXT, 537);
+                draw_card_time(792, "Slot files updated", info->times.modified, "No saved files");
+                draw_card_time(821, "Verified snapshot", info->times.snapshot, "None");
             }
         }
         const char *detail = current->name;

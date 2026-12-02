@@ -1,5 +1,6 @@
 """Game-card route selection and cache lifecycle with disposable saves."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
@@ -26,6 +27,27 @@ with tempfile.TemporaryDirectory() as temp:
     run(root/'card',cwd=root)
     run('cc','-std=gnu17',*flags,'tests/game_card_worker.c','-o',root/'worker')
     run(root/'worker')
+    for install,stamp in (('switch/nx2-brerun',100),('iz2s/modules/nx2-brerun',200)):
+        slot=root/'sdmc:'/install/'nsz-0100000000001000-layeredfs/save-lfs-2'
+        profile=slot/('0123456789abcdef'*2)/'child'
+        profile.mkdir(parents=True)
+        save=profile/'progress'
+        save.write_bytes(b'game progress')
+        os.utime(save,(stamp,stamp))
+        # Unrelated metadata and directory changes must never become save timestamps.
+        (slot/'diagnostic.log').write_text('ignore')
+        os.utime(profile,(999000,999000))
+        backup=slot.with_suffix('.backups')
+        (backup/'.pending-manual-000').mkdir(parents=True)
+        (backup/'.retired-0011223344556677-000').mkdir()
+        (backup/'0011223344556677-999.managed').write_text('BreRun automatic snapshot v1\n')
+    many=root/'sdmc:/switch/nx2-brerun/nsz-0100000000001000-layeredfs/save-lfs-8'/('a'*32)
+    many.mkdir(parents=True)
+    for i in range(1200):
+        (many/str(i)).touch()
+    run('cc','-std=gnu17',*flags,'tests/game_card_dates.c','src/game_card.c','src/settings.c',
+        'src/save_history.c','src/save_backup.c','-Wl,--gc-sections','-o',root/'dates')
+    run(root/'dates',cwd=root)
     assert not (root/'defaults').exists()
     assert not (root/'data/save-lfs-3').exists()
     assert (root/'data/modsets.profiles/Story/modsets.enabled').read_text() == config

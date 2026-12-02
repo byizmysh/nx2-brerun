@@ -384,6 +384,10 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
         // A final path of any type is a collision and is never removed.
         if (!lstat(target, &st)) continue;
         if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
+        char receipt[PATH_SIZE];
+        if (!retention_path(receipt, target, auto_name(name) ? ".managed" : ".verified")) return IZ_SAVE_BACKUP_ERROR;
+        if (!lstat(receipt, &st)) continue;
+        if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
         if (mkdir(stage, 0777)) {
             if (errno == EEXIST) continue;
             return IZ_SAVE_BACKUP_ERROR;

@@ -4,6 +4,7 @@
 #include "save_history.h"
 
 static const char auto_signature[] = "BreRun automatic snapshot v1\n";
+static const char copy_signature[] = "BreRun verified snapshot v1\n";
 
 static bool retention_path(char out[PATH_SIZE], const char *path, const char *suffix) {
     const int n = snprintf(out, PATH_SIZE, "%s%s", path, suffix);
@@ -58,17 +59,33 @@ static bool auto_name(const char *name) {
            strspn(name + 17, "0123456789") == 3;
 }
 
-static bool marked_auto(const char *path, bool create) {
+static bool snapshot_marker(const char *path, const char *suffix, const char *signature, bool create) {
     char marker[PATH_SIZE];
-    if (!retention_path(marker, path, ".managed")) return false;
-    if (!create) return retention_text(marker, auto_signature);
+    if (!retention_path(marker, path, suffix)) return false;
+    if (!create) return retention_text(marker, signature);
     int fd = open(marker, O_CREAT | O_EXCL | O_WRONLY, 0666);
     if (fd < 0) return false;
-    const size_t n = sizeof auto_signature - 1;
-    bool ok = write(fd, auto_signature, n) == (ssize_t)n && !fsync(fd);
+    const size_t n = strlen(signature);
+    bool ok = write(fd, signature, n) == (ssize_t)n && !fsync(fd);
     if (close(fd)) ok = false;
     if (!ok) unlink(marker);
     return ok;
+}
+
+static bool marked_auto(const char *path, bool create) {
+    return snapshot_marker(path, ".managed", auto_signature, create);
+}
+
+bool iz_save_snapshot_publication(const char *path, const char *name, time_t *when) {
+    *when = 0;
+    const bool automatic = auto_name(name);
+    char marker[PATH_SIZE]; struct stat st;
+    if (!retention_path(marker, path, automatic ? ".managed" : ".verified")) return false;
+    if (lstat(marker, &st)) return errno == ENOENT;
+    if (!S_ISREG(st.st_mode) || st.st_mtime <= 0 ||
+        !retention_text(marker, automatic ? auto_signature : copy_signature)) return false;
+    *when = st.st_mtime;
+    return true;
 }
 
 static bool disposable(const char *path) {
@@ -121,7 +138,13 @@ static void trim_duplicate(const char *folder, const char *latest, const char *n
 }
 
 static void retain_after_verification(const char *slot, const char *folder, const char *target, const char *name) {
-    if (!auto_name(name) || !marked_auto(target, true)) return;
+    if (!auto_name(name)) {
+        /* Written only after the verified directory has been published. A
+         * missing receipt leaves the backup usable in the history screen. */
+        snapshot_marker(target, ".verified", copy_signature, true);
+        return;
+    }
+    if (!marked_auto(target, true)) return;
     unsigned keep = iz_save_retention(slot);
     if (!keep) return;
     DIR *dir = opendir(folder);

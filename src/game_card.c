@@ -109,5 +109,29 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     } else snprintf(out->route, sizeof out->route, "LayeredFS  /  slot %u%s", slot, mods.slot ? " (mod profile binding)" : "");
     if (!game->switch1 && !direct_possible && cfg.method == IZ_LAYERED_DIRECT)
         snprintf(out->route, sizeof out->route, "LayeredFS required  /  check launch method");
-    if (slot) card_accounts(data, slot, names, out->accounts);
+    if (slot) {
+        card_accounts(data, slot, names, out->accounts);
+        out->slot = slot;
+        int n = snprintf(out->slot_path, sizeof out->slot_path, "%s/save-lfs-%u", data, slot);
+        if (n < 0 || (size_t)n >= sizeof out->slot_path) out->slot_path[0] = 0;
+        out->times.modified.state = out->times.snapshot.state = IZ_CARD_TIME_READING;
+    }
+}
+
+void iz_game_card_times(const char *self, const IzLibraryEntry *game, const IzGameCardDetails *details,
+                        IzSaveContinue run, void *context, IzCardTimes *times) {
+    *times = (IzCardTimes){0};
+    if (!details->slot) return;
+    time_t modified = 0, snapshot = 0;
+    bool unconfirmed = false;
+    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+    size_t count = 0;
+    if (run && !run(context)) return;
+    bool ok = details->slot_path[0] && iz_save_slot_modified(details->slot_path, &modified, run, context);
+    times->modified = (IzCardTime){!ok ? IZ_CARD_TIME_UNKNOWN : modified ? IZ_CARD_TIME_FOUND : IZ_CARD_TIME_EMPTY, modified};
+    if (run && !run(context)) return;
+    ok = iz_save_history_roots(self, game->title_id, game->switch1, roots, &count) &&
+         iz_save_latest_snapshot(roots, count, details->slot, &snapshot, &unconfirmed, run, context);
+    times->snapshot = (IzCardTime){!ok ? IZ_CARD_TIME_UNKNOWN : snapshot ? IZ_CARD_TIME_FOUND :
+        unconfirmed ? IZ_CARD_TIME_UNCONFIRMED : IZ_CARD_TIME_EMPTY, snapshot};
 }

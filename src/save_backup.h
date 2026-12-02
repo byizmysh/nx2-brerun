@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <time.h>
+bool iz_save_snapshot_publication(const char *path, const char *name, time_t *when);
 
 enum { IZ_SAVE_BACKUP_LABEL_SIZE = 32 };
 typedef enum { IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR } IzSaveBackupResult;
