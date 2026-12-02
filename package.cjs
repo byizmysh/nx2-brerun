@@ -29,7 +29,7 @@ async function main() {
     requires: {platformApi: 1, shell: 'izlauncher', consoleAbi: 1},
     switch: {entry: 'switch/app.json', downloadName: id + '.iza', abi: 1,
       files: ['switch/app.json', programEntry]},
-    dependencies: [], settingsSchema: [], license: 'MIT',
+    dependencies: [], settingsSchema: [], license: 'GPL-2.0-only',
   };
 
   const files = [
@@ -38,6 +38,7 @@ async function main() {
     {name: programEntry, bytes: nro},
     {name: 'README.md', bytes: await fs.readFile(path.join(__dirname, 'README.md'))},
     {name: 'LICENSE', bytes: await fs.readFile(path.join(__dirname, 'LICENSE'))},
+    {name: 'THIRD_PARTY_NOTICES.txt', bytes: await fs.readFile(path.join(__dirname, 'THIRD_PARTY_NOTICES.txt'))},
   ];
   const checksums = Object.fromEntries(files.map(file => [file.name, archive.sha(file.bytes)]));
   files.push({name: 'checksums.json', bytes: Buffer.from(JSON.stringify({algorithm: 'sha256', files: checksums}))});

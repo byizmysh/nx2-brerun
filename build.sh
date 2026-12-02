@@ -114,16 +114,17 @@ PY
 if "$release"; then
     release_name="$name-v$version"
     zip="$build/$release_name.zip"
-    "$python" - "$zip" "$nro" "$project/LICENSE" "$name" "${IZ_SWITCH1_SOURCE:-}" <<'PY'
+    "$python" - "$zip" "$nro" "$project" "$name" "${IZ_SWITCH1_SOURCE:-}" <<'PY'
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 import sys
 
-output, program, license_file, name, switch1_source = sys.argv[1:]
+output, program, project, name, switch1_source = sys.argv[1:]
 folder = f"iz2s/modules/{name}"
 with ZipFile(output, "w", compression=ZIP_DEFLATED) as bundle:
     bundle.write(program, f"{folder}/{name}.nro")
-    bundle.write(license_file, f"{folder}/LICENSE")
+    for notice in ("LICENSE", "THIRD_PARTY_NOTICES.txt"):
+        bundle.write(Path(project) / notice, f"{folder}/{notice}")
     if switch1_source:
         source = Path(switch1_source)
         bundle.write(source / "LICENSE", f"{folder}/LICENSE-NX-BreRun")
