@@ -5,7 +5,7 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.9.0-14
+version=0.9.0-15
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
 platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
@@ -72,7 +72,7 @@ for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/lay
     "$compiler" "${common[@]}" "${compile[@]}" -Wa,-I"$build" -c "$source" -o "$object"
     objects+=("$object")
 done
-for source in "$project"/src/layered/*.cpp "$project"/src/layered/upstream/*.cpp; do
+for source in "$project"/src/layered/*.cpp "$project"/src/layered/upstream/*.cpp "$project"/src/layered/kaihen_config/config.cpp; do
     object="$build/$(basename "$source").cpp.o"
     "$cxx" "${common[@]}" "${compile[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -c "$source" -o "$object"
     objects+=("$object")

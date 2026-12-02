@@ -66,7 +66,7 @@ enum { DIAG_IMAGE, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG,
 static const char *const diagnostic_labels[DIAG_COUNT] = {
     "Check game files", "Game log", "LayeredFS log", "Loader crash report", "Launch errors for all games",
     "kaiHEN LayeredFS status", "LayeredFS restore log", "LayeredFS preparation and launch",
-    "BreRun LayeredFS support", "Donor selection log", "LayeredFS timing log", "Library scan log"
+    "Active host and next-start settings", "Donor selection log", "LayeredFS timing log", "Library scan log"
 };
 #define IZ_SCAN_LOG "library-scan.log"
 #ifndef IZ_PREVIEW
@@ -2913,6 +2913,12 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
     char *path = b->log_path;
     const char *error = "Could not locate this log on the SD card.";
     bool found;
+    if (b->diagnostic == DIAG_SUPPORT) {
+        LfsSupport live;
+        lfs_support(&live);
+        live.confirmed_paths = b->layered.support.confirmed_paths;
+        iz_layered_environment(self, &live, game && game->name[0] ? game->title_id : b->host_program_id);
+    }
     if (b->diagnostic == DIAG_KAIHEN_STATUS || b->diagnostic == DIAG_RESTORE_LOG) {
         strcpy(path, b->diagnostic == DIAG_KAIHEN_STATUS ? kaihen_status : restore_log);
         found = true;

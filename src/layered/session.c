@@ -1,5 +1,6 @@
 #include "session.h"
 #include "host_donor.h"
+#include "environment.h"
 #include "../boot.h"
 #include "../save_backup.h"
 #include "../settings.h"
@@ -25,7 +26,7 @@ static Thread nsz_worker;
 static bool import_replaced_previous;
 #endif
 
-void iz_layered_log_support(const char *app, const LfsSupport *support) {
+void iz_layered_environment(const char *app, const LfsSupport *support, uint64_t program_id) {
     char path[512];
     if (!iz_app_data_prepare(app) || !iz_app_data_path(app, IZ_LAYERED_STATUS_LOG, path, sizeof(path))) return;
     FILE *file = fopen(path, "w");
@@ -36,7 +37,14 @@ void iz_layered_log_support(const char *app, const LfsSupport *support) {
     char root[704];
     if (iz_app_data_path(app, "", root, sizeof root)) fprintf(file, "App data directory: %s\n", root);
     fprintf(file, "Executing NRO: %s\n", app ? app : "unknown");
+    fprintf(file, "External RomFS paths: %s\n", support->confirmed_paths ?
+            "confirmed by the player for this session" : "unconfirmed; standard staging applies");
+    iz_environment_config(file, "sdmc:/kaihen/config/kaihen.ini", program_id);
     fclose(file);
+}
+
+void iz_layered_log_support(const char *app, const LfsSupport *support) {
+    iz_layered_environment(app, support, 0);
 }
 
 static bool ready_folder(const char *directory) {
