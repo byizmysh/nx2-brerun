@@ -983,9 +983,7 @@ static bool layered_recovery_action(Browser *b, const char *self, u64 keys) {
         l->fallback_donor = 0;
         b->options_game = layered_game(b);
         b->layered_recovery_tools = true;
-        const unsigned slot = l->preview.self && !l->preview.sdsaves && l->settings.self_slot ?
-            l->settings.self_slot : iz_layered_effective_slot(l);
-        open_save_history_at(b, self, slot);
+        open_save_history_at(b, self, 0);
     } else if ((keys & HidNpadButton_ZR) && !route && l->support.usable &&
                l->settings.method != IZ_LAYERED_DIRECT && l->path[0]) {
         layered_end_clean(l);

@@ -57,6 +57,7 @@ enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_L=4, HidNpadButton_R=
 typedef struct {
     IzSaveHistory history;
     IzSaveProfiles history_profiles;
+    IzSaveHistoryRoute history_route;
     unsigned history_slot, history_active;
     size_t history_cursor, history_profile;
     bool history_details, history_loading, history_menu;
@@ -532,10 +533,9 @@ static int legacy_slot_ui(const char *app, const char *data, const char *earlier
     return 0;
 }
 
-static void activate_history_menu(Browser *b, const char *app, unsigned slot, bool fault) {
-    open_save_history_at(b, app, slot);
-    wait_list(b, app);
+static void activate_listed_history(Browser *b, const char *app, bool fault) {
     assert(b->history.count && !b->history.items[0].name[0]);
+    if (b->history_menu) update_save_history(b, app, HidNpadButton_B);
     update_save_history(b, app, HidNpadButton_Y);
     update_save_history(b, app, grid_down);
     update_save_history(b, app, HidNpadButton_A);
@@ -543,6 +543,12 @@ static void activate_history_menu(Browser *b, const char *app, unsigned slot, bo
     fail_sync = fault;
     update_save_history(b, app, 0);
     assert(!fail_sync);
+}
+
+static void activate_history_menu(Browser *b, const char *app, unsigned slot, bool fault) {
+    open_save_history_at(b, app, slot);
+    wait_list(b, app);
+    activate_listed_history(b, app, fault);
 }
 
 static void expect_text(const char *path, const char *expected) {
@@ -578,6 +584,8 @@ static int self_slot_ui(const char *app, const char *data, uint64_t title, bool 
     open_and_wait(&b, app);
     assert(b.history_active == start && b.history_slot == (start ? start : 1));
     b.layered_recovery_tools = true;
+    b.layered.id = title;
+    b.layered.nsz = switch1;
     b.layered.settings = settings;
     b.layered.profile_slot = 7;
     b.layered.preview_ready = true;
@@ -613,7 +621,146 @@ static int self_slot_ui(const char *app, const char *data, uint64_t title, bool 
     return 0;
 }
 
+static int retained_slot_ui(const char *app, const char *data, uint64_t title) {
+    Browser b = {.options_game={title, false}};
+    IzLayeredSession *l = &b.layered;
+    l->id = title;
+    l->attempt = 100;
+    l->screen = IZ_LFS_GAME_ERROR;
+    snprintf(l->data, sizeof l->data, "%s", data);
+    char config[IZ_HISTORY_PATH], selection[IZ_HISTORY_PATH];
+    snprintf(config, sizeof config, "%s/layered.cfg", data);
+    snprintf(selection, sizeof selection, "%s/modsets.enabled", data);
+    char folder[IZ_HISTORY_PATH];
+    snprintf(folder, sizeof folder, "%s/save-lfs/" UID, data);
+    fixture(folder);
+    for (unsigned slot = 2; slot <= 3; ++slot) {
+        snprintf(folder, sizeof folder, "%s/save-lfs-%u/" UID, data, slot);
+        fixture(folder);
+    }
+    const char *bound = "/slot=7\nTranslation\n";
+    IzLayeredSettings cfg = {.method=IZ_LAYERED_ENABLED, .mode=IZ_DONOR_AUTO,
+                             .slot=5, .self_slot=3, .self=true};
+    assert(iz_layered_settings_write(data, &cfg));
+    write_text(selection, bound);
+    l->settings = cfg;
+    l->profile_slot = 7;
+    l->preview_ready = true;
+    l->preview = (LfsPreview){.donor=title, .self=true, .pinned_launch_nonce=4};
+    // Browsing cannot infer a future Automatic donor from the previous attempt.
+    open_and_wait(&b, app);
+    assert(b.history_active == 7 && !b.history_route.nonce);
+    cfg.mode = IZ_DONOR_RANDOM;
+    assert(iz_layered_settings_write(data, &cfg));
+    open_and_wait(&b, app);
+    assert(b.history_active == 7 && !b.history_route.nonce);
+    cfg.mode = IZ_DONOR_AUTO;
+    assert(iz_layered_settings_write(data, &cfg));
+    b.layered_recovery_tools = true;
+
+    // Evidence starts only after the actual launch confirmed the pinned donor.
+    l->preview.pinned_launch_nonce = 0;
+    open_and_wait(&b, app);
+    assert(b.history_active == 7 && !b.history_route.nonce);
+    l->preview.pinned_launch_nonce = 5;
+    open_and_wait(&b, app);
+    assert(b.history_active == 3 && b.history_slot == 3 && b.history_route.nonce == 5);
+    update_save_history(&b, app, HidNpadButton_L); wait_list(&b, app);
+    update_save_history(&b, app, HidNpadButton_L); wait_list(&b, app);
+    assert(b.history_slot == 1);
+
+    // A changed launch cannot silently convert an own-slot action to a donor-slot write.
+    ++l->attempt;
+    activate_listed_history(&b, app, false);
+    assert(strstr(b.history_message, "Could not set") && l->settings.self_slot == 3);
+    expect_text(selection, bound);
+    --l->attempt;
+    ++l->preview.pinned_launch_nonce;
+    activate_listed_history(&b, app, false);
+    assert(strstr(b.history_message, "Could not set") && l->settings.self_slot == 3);
+    --l->preview.pinned_launch_nonce;
+    strcpy(l->data, "sdmc:/changed-data-root");
+    activate_listed_history(&b, app, false);
+    assert(strstr(b.history_message, "Could not set") && l->settings.self_slot == 3);
+    snprintf(l->data, sizeof l->data, "%s", data);
+    IzLayeredSettings changed = cfg;
+    changed.mode = IZ_DONOR_TITLE;
+    changed.donor = title + 0x2000;
+    assert(iz_layered_settings_write(data, &changed));
+    activate_listed_history(&b, app, false);
+    assert(strstr(b.history_message, "Could not set") && l->settings.self_slot == 3);
+    expect_text(selection, bound);
+    assert(iz_layered_settings_write(data, &cfg));
+
+    activate_listed_history(&b, app, true);
+    assert(strstr(b.history_message, "Could not set") && l->preview_ready);
+    activate_listed_history(&b, app, false);
+    assert(b.history_active == 1 && strstr(b.history_message, "using its installed copy") && !l->preview_ready);
+    assert(iz_layered_settings_read(data, &cfg) && cfg.mode == IZ_DONOR_AUTO && cfg.self_slot == 1 && cfg.slot == 5);
+    assert(l->settings.self_slot == 1 && l->settings.slot == 5 && l->profile_slot == 7);
+    expect_text(selection, bound);
+    update_save_history(&b, app, HidNpadButton_R); wait_list(&b, app);
+    assert(b.history_slot == 2 && b.history_active == 1);
+    activate_listed_history(&b, app, false);
+    assert(b.history_active == 2 && l->settings.self_slot == 2 && l->profile_slot == 7);
+    expect_text(selection, bound);
+    open_and_wait(&b, app);
+    assert(!l->preview_ready && b.history_active == 2 && b.history_route.nonce == 5);
+
+    // A later failure with another donor using direct microSD edits the actual bound slot.
+    l->preview = (LfsPreview){.donor=title+0x2000,.sdsaves=true,.pinned_launch_nonce=6};
+    l->preview_ready = true;
+    l->fallback_donor = title+0x2000;
+    activate_history_menu(&b, app, 3, false);
+    assert(b.history_active == 3 && l->settings.self_slot == 2 && l->profile_slot == 3);
+    assert(!l->preview_ready && !l->fallback_donor && !b.history_route.nonce);
+    assert(iz_layered_settings_read(data, &cfg) && cfg.mode == IZ_DONOR_AUTO && cfg.self_slot == 2 && cfg.slot == 5);
+    expect_text(selection, "/slot=3\nTranslation\n");
+    l->settings_only = true;
+    l->screen = IZ_LFS_CONFIRM_ROUTE;
+    l->preview.sdsaves = false;
+    activate_history_menu(&b, app, 2, false);
+    assert(l->profile_slot == 2 && l->settings.self_slot == 2 && l->settings.slot == 5);
+    expect_text(selection, "/slot=2\nTranslation\n");
+    l->settings_only = false;
+    l->screen = IZ_LFS_GAME_ERROR;
+
+    // With no mod binding, an own-slot retry still leaves its separate donor slot intact.
+    assert(!unlink(selection));
+    l->profile_slot = 0;
+    l->preview = (LfsPreview){.donor=title, .self=true, .pinned_launch_nonce=7};
+    l->preview_ready = true;
+    activate_history_menu(&b, app, 3, false);
+    assert(l->settings.slot == 5 && l->settings.self_slot == 3 && !l->profile_slot);
+    assert(iz_layered_settings_read(data, &cfg) && cfg.self_slot == 3 && cfg.slot == 5);
+    assert(access(selection, F_OK) && errno == ENOENT);
+
+    cfg.self_slot = 0;
+    assert(iz_layered_settings_write(data, &cfg));
+    l->settings = cfg;
+    l->preview.pinned_launch_nonce = 8;
+    l->preview_ready = true;
+    open_and_wait(&b, app);
+    assert(!b.history_active && b.history_slot == 1 && b.history_route.nonce == 8);
+    activate_listed_history(&b, app, false);
+    assert(b.history_active == 1 && l->settings.self_slot == 1 && l->settings.slot == 5);
+    assert(iz_layered_settings_read(data, &cfg) && cfg.mode == IZ_DONOR_AUTO && cfg.self_slot == 1 && cfg.slot == 5);
+    snprintf(folder, sizeof folder, "%s/save-lfs/" UID "/save.bin", data);
+    expect_text(folder, "coins");
+    update_save_history(&b, app, HidNpadButton_B);
+    stop_history_reader(&b.history_reader);
+    puts("Save history: pinned Automatic own route, system save, stale attempt/data/config, repeated selections and direct SD donor retry passed.");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--retained-kai"))
+        return retained_slot_ui(KAI "/launcher.nro", KAI "/nup-0400000000001000", UINT64_C(0x0400000000001000));
+    if (argc==2 && !strcmp(argv[1],"--retained-iz")) {
+        folders("sdmc:/iz2s");
+        write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
+        return retained_slot_ui(IZ "/launcher.nro", IZ "/nup-0400000000001000", UINT64_C(0x0400000000001000));
+    }
     if (argc==2 && !strcmp(argv[1],"--self-kai"))
         return self_slot_ui(KAI "/launcher.nro", KAI GAME, UINT64_C(0x0100000000001000), true);
     if (argc==2 && !strcmp(argv[1],"--self-iz")) {

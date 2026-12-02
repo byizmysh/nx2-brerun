@@ -21,9 +21,26 @@ static void history_refresh(Browser *b, const char *self) {
         strcpy(b->history_message, "Could not read the save folders on the SD card.");
 }
 
+static bool history_same_session(const Browser *b) {
+    return b->layered_recovery_tools && b->layered.data[0] &&
+        b->layered.nsz == b->options_game.switch1 &&
+        iz_layered_donor_is_self(b->layered.id, b->options_game.title_id);
+}
+
+static bool history_pinned_own(const IzLayeredSession *l) {
+    return l->preview.pinned_launch_nonce && l->preview.self && !l->preview.sdsaves && l->settings.self &&
+        l->settings.method != IZ_LAYERED_DIRECT && iz_layered_donor_is_self(l->preview.donor, l->id);
+}
+
 static IzSaveHistoryGame history_game(const Browser *b) {
-    return (IzSaveHistoryGame){.title = b->options_game.title_id, .host = b->host_program_id,
-                               .switch1 = b->options_game.switch1};
+    IzSaveHistoryGame game = {.title = b->options_game.title_id, .host = b->host_program_id,
+                              .switch1 = b->options_game.switch1, .route = b->history_route};
+    const IzLayeredSession *l = &b->layered;
+    if (game.route.attempt && (!history_same_session(b) || !history_pinned_own(l) ||
+        game.route.nonce != l->preview.pinned_launch_nonce || game.route.attempt != l->attempt ||
+        game.route.title != l->id || game.route.mode != l->settings.mode || strcmp(game.route.data, l->data)))
+        game.route.nonce = 0;
+    return game;
 }
 
 static bool read_history_list(HistoryReader *r) {
@@ -44,6 +61,15 @@ static void request_history_list(Browser *b, const char *self) {
 }
 
 static void open_save_history_at(Browser *b, const char *self, unsigned slot) {
+    b->history_route = (IzSaveHistoryRoute){0};
+    const IzLayeredSession *l = &b->layered;
+    const bool recovery = l->screen == IZ_LFS_GAME_ERROR || l->screen == IZ_LFS_DONOR_ERROR ||
+        l->screen == IZ_LFS_CONFIRM_ROUTE;
+    if (recovery && history_same_session(b) && l->attempt && history_pinned_own(l)) {
+        b->history_route = (IzSaveHistoryRoute){.attempt = l->attempt, .nonce = l->preview.pinned_launch_nonce,
+                                               .title = l->id, .mode = l->settings.mode};
+        strcpy(b->history_route.data, l->data);
+    }
     b->history_active = b->history_shift = 0;
     b->history_slot = slot <= 9 ? slot : 0;
     b->dialog = DIALOG_SAVE_HISTORY;
@@ -112,7 +138,7 @@ static void history_run_job(Browser *b, const char *self) {
         }
         // The recovery shortcut returns to an already open LayeredFS session.
         IzLayeredSession *l = &b->layered;
-        if (b->layered_recovery_tools && !strcmp(l->data, roots[0])) {
+        if (history_same_session(b) && !strcmp(l->data, roots[0])) {
             if (selected == IZ_SAVE_SELECTION_SELF) l->settings.self_slot = slot;
             else if (selected == IZ_SAVE_SELECTION_PROFILE) l->profile_slot = (int)slot;
             else {
@@ -120,10 +146,14 @@ static void history_run_job(Browser *b, const char *self) {
                 l->profile_slot = 0;
             }
             l->preview_ready = false;
+            l->fallback_donor = 0;
         }
         b->history_active = slot;
         history_refresh(b, self);
-        snprintf(b->history_message, sizeof b->history_message, "Slot %u selected for this game's next LayeredFS launch.", b->history_slot);
+        const char *message = selected == IZ_SAVE_SELECTION_SELF ?
+            "Slot %u selected for launches using its installed copy." :
+            "Slot %u selected for this game's next LayeredFS launch.";
+        snprintf(b->history_message, sizeof b->history_message, ui_label(message), slot);
         return;
     }
     bool enough = false;

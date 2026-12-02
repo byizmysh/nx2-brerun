@@ -15,6 +15,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 (cd "$test_dir" && ./history)
 mkdir "$test_dir/blocked-kai" "$test_dir/blocked-iz" "$test_dir/list" "$test_dir/alias-kai" "$test_dir/alias-iz"
 mkdir "$test_dir/self-kai" "$test_dir/self-iz"
+mkdir "$test_dir/retained-kai" "$test_dir/retained-iz"
 (cd "$test_dir/list" && ../history --lists)
 (cd "$test_dir/blocked-kai" && ../history --blocked)
 (cd "$test_dir/blocked-iz" && ../history --blocked-iz)
@@ -22,6 +23,8 @@ mkdir "$test_dir/self-kai" "$test_dir/self-iz"
 (cd "$test_dir/alias-iz" && ../history --alias-iz)
 (cd "$test_dir/self-kai" && ../history --self-kai)
 (cd "$test_dir/self-iz" && ../history --self-iz)
+(cd "$test_dir/retained-kai" && ../history --retained-kai)
+(cd "$test_dir/retained-iz" && ../history --retained-iz)
 python3 "$project/tests/save_history_profiles.py" "$test_dir/history"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$project/src" "$project/tests/layered_save_snapshot.c" "$project/src/save_backup.c" \

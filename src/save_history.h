@@ -29,8 +29,14 @@ typedef struct {
     size_t count;
 } IzSaveProfiles;
 typedef struct {
+    uint64_t attempt, nonce, title;
+    unsigned mode;
+    char data[IZ_HISTORY_PATH];
+} IzSaveHistoryRoute;
+typedef struct {
     uint64_t title, host;
     bool switch1;
+    IzSaveHistoryRoute route;
 } IzSaveHistoryGame;
 typedef enum {
     IZ_SAVE_SELECTION_FAILED, IZ_SAVE_SELECTION_DONOR, IZ_SAVE_SELECTION_PROFILE, IZ_SAVE_SELECTION_SELF

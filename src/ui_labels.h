@@ -332,6 +332,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"Show this screen before launch", "Показывать перед запуском"},
     {"Slot", "Слот"},
     {"Slot %u is visible. Card write unconfirmed.", "Слот %u виден. Ошибка подтверждения записи на карту."},
+    {"Slot %u selected for launches using its installed copy.", "Слот %u выбран для запуска через установленную копию этой игры."},
     {"Slot binding", "Привязка слота"},
     {"Slot files updated", "Изменение файлов слота"},
     {"Slot history", "История слота"},

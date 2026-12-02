@@ -61,6 +61,7 @@ code += section(session, "int iz_layered_start(", "const char *iz_layered_kind("
 code += r'''
 int lfs_launch(const LfsGame *game, LfsPreview *preview, char *message, size_t room) {
     assert(game->chosen == preview->donor && game->recovery_nonce == 7);
+    assert(!preview->pinned_launch_nonce);
     if (preview->sdsaves) assert(sd_slot_valid(game));
     const char *path = preview->self ? game->self_saves : game->saves;
     snprintf(launched, sizeof launched, "%s", path ? path : "");
@@ -77,6 +78,7 @@ static void check(IzLayeredSession *l, const char *app, const char *path, uint64
     const unsigned slot = l->preview.self ? l->settings.self_slot : iz_layered_effective_slot(l);
     IzSpaceAmount estimate = iz_space_slot_files(l->data, slot);
     unsigned before = launches;
+    l->preview.pinned_launch_nonce = 6;
     if (path) {
         assert(!l->save_folder_unavailable && !*l->preview.why);
         assert(!strcmp(card.slot_path, path) && strstr(card.accounts, profile));
@@ -88,6 +90,7 @@ static void check(IzLayeredSession *l, const char *app, const char *path, uint64
         assert(!*card.slot_path && (strstr(card.accounts,"unavailable") || strstr(card.route,"unavailable")));
         assert(estimate.kind == IZ_SPACE_UNKNOWN && !iz_layered_check_save_folder(l));
         assert(iz_layered_start(l, app, NULL, NULL) == -1 && launches == before);
+        assert(!l->preview.pinned_launch_nonce);
         assert(strstr(l->message, "Check the slot on microSD"));
     }
     assert(recoveries > before);

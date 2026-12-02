@@ -108,6 +108,7 @@ typedef struct {
     int note;                // how the game's save size is known: 0 its control data, 1 its saves on the card, 2 not at all
     uint64_t save, journal;  // the title's save (0 0: none yet)
     uint64_t need, need_journal;  // target data and journal sizes
+    uint64_t pinned_launch_nonce; // nonzero after this launch reselects its pinned donor
     char why[300];
     char save_reason[300];    // why a requested direct SD route is unavailable
 } LfsPreview;

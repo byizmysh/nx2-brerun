@@ -239,6 +239,7 @@ typedef struct {
 #endif
     IzSaveHistory history;
     IzSaveProfiles history_profiles;
+    IzSaveHistoryRoute history_route;
     unsigned history_slot, history_active;
     size_t history_cursor, history_profile;
     bool history_details, history_loading, history_menu;
@@ -3896,18 +3897,8 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
 
     if (b->dialog == DIALOG_STORAGE) return update_storage(b, self, keys);
     if (b->dialog == DIALOG_SAVE_HISTORY) {
-        const unsigned previous = b->history_active;
-        const bool activating = b->history_job == HISTORY_ACTIVATE;
         const bool changed = update_save_history(b, self, keys);
-        if (b->layered_recovery_tools) {
-            if (activating && previous != b->history_active) {
-                b->layered.profile_slot = iz_modsets_binding(b->layered.data);
-                if (!b->layered.profile_slot) b->layered.settings.slot = b->history_active;
-                b->layered.preview_ready = false;
-                b->layered.fallback_donor = 0;
-            }
-            if (b->dialog == DIALOG_SWITCH_SAVES) return_from_recovery_tool(b);
-        }
+        if (b->dialog == DIALOG_SWITCH_SAVES) return_from_recovery_tool(b);
         return changed;
     }
     if (!keys) return false;

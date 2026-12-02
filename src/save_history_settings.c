@@ -69,16 +69,27 @@ static HistorySettings read_slot_config(const char *self, const char *root, bool
     return found;
 }
 
-static bool uses_self_slot(const IzLayeredSettings *cfg, IzSaveHistoryGame game) {
-    return iz_layered_donor_is_self(iz_layered_configured_donor(cfg, game.switch1, game.host), game.title);
+static bool resolve_slot_route(const IzLayeredSettings *cfg, const char *root, IzSaveHistoryGame game, bool *own) {
+    const uint64_t configured = iz_layered_configured_donor(cfg, game.switch1, game.host);
+    *own = iz_layered_donor_is_self(configured, game.title);
+    if (!game.route.attempt) return true;
+    /* A changed launch context must not turn a requested own-slot edit into a
+     * write to the ordinary slot or mod selection. */
+    if (!game.route.nonce || !iz_layered_donor_is_self(game.route.title, game.title) ||
+        game.route.mode != cfg->mode || strcmp(game.route.data, root) || !cfg->self ||
+        cfg->method == IZ_LAYERED_DIRECT || (configured && !*own)) return false;
+    *own = true;
+    return true;
 }
 
 unsigned iz_save_history_active_slot(const char *self, const char *root, IzSaveHistoryGame game) {
     IzLayeredSettings cfg;
-    if (read_slot_config(self, root, game.switch1, &cfg) == SETTINGS_UNREADABLE) return 0;
+    bool own;
+    if (read_slot_config(self, root, game.switch1, &cfg) == SETTINGS_UNREADABLE ||
+        !resolve_slot_route(&cfg, root, game, &own)) return 0;
     const int bound = iz_modsets_binding(root);
     if (bound < 0) return 0;
-    if (uses_self_slot(&cfg, game)) return cfg.self_slot;
+    if (own) return cfg.self_slot;
     return bound ? (unsigned)bound : cfg.slot;
 }
 
@@ -130,8 +141,8 @@ IzSaveSelection iz_save_history_activate(const char *self, const char *root, IzS
     IzLayeredSettings cfg;
     const HistorySettings found = read_slot_config(self, root, game.switch1, &cfg);
     IzSaveSelection selected = IZ_SAVE_SELECTION_FAILED;
-    if (found != SETTINGS_UNREADABLE) {
-        const bool own = uses_self_slot(&cfg, game);
+    bool own;
+    if (found != SETTINGS_UNREADABLE && resolve_slot_route(&cfg, root, game, &own)) {
         if (own) {
             if (iz_modsets_binding(root) >= 0 && activate_slot(root, found, cfg, true, slot))
                 selected = IZ_SAVE_SELECTION_SELF;

@@ -702,6 +702,7 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
 }
 
 int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver handoff, void *context) {
+    l->preview.pinned_launch_nonce = 0;
     const bool requested_paths = l->paths_grant.pid != 0;
     if (requested_paths && !iz_path_observe(&l->paths_grant).confirmed_paths) {
         l->support.confirmed_paths = false;

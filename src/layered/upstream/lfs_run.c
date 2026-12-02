@@ -1808,6 +1808,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     recovery_save_warning[0] = 0;
     preview->choose_again = 0;
     preview->return_donor = 0;
+    preview->pinned_launch_nonce = 0;
     preview->standin = preview->sdsaves = 0;
     char path[FS_MAX_PATH];
     mkdir(g->data, 0777);
@@ -1884,6 +1885,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
     preview->donor = donor;
     preview->self = is_self(donor);
+    if (g->mode == MODE_TITLE && g->chosen == donor) preview->pinned_launch_nonce = g->recovery_nonce;
     donor_selected = true;
     expected_program = run_id(donor);
     report_step = "Checking the donor and selected save route";

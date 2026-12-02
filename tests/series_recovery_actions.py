@@ -28,7 +28,7 @@ static bool update_diagnostics(Browser *b,const char *self,u64 keys) {
     assert(!strcmp(self,"app") && keys==HidNpadButton_A && b->layered_recovery_tools); ++checks;return true;
 }
 static void open_save_history_at(Browser *b,const char *self,unsigned slot) {
-    assert(!strcmp(self,"app") && slot>=1 && slot<=9);
+    assert(!strcmp(self,"app") && !slot);
     b->dialog=DIALOG_SAVE_HISTORY; b->history_slot=slot; ++refreshes;
 }
 static void choose_another_donor(Browser *b,const char *self,const char *why) {
@@ -56,10 +56,10 @@ int main(void) {
     assert(diagnostic_image_path(&b,&b.options_game,path) && !strcmp(path,"other-folder/Archive.nsz"));
     assert(!return_from_recovery_tool(&b));
     l->profile_slot=7; l->settings.slot=2;
-    assert(layered_recovery_action(&b,app,HidNpadButton_ZL) && b.history_slot==7 && refreshes==1);
+    assert(layered_recovery_action(&b,app,HidNpadButton_ZL) && !b.history_slot && refreshes==1);
     assert(return_from_recovery_tool(&b));
     l->preview.self=true;l->settings.self_slot=3;
-    assert(layered_recovery_action(&b,app,HidNpadButton_ZL) && b.history_slot==3 && refreshes==2);
+    assert(layered_recovery_action(&b,app,HidNpadButton_ZL) && !b.history_slot && refreshes==2);
     assert(return_from_recovery_tool(&b));l->preview.self=false;
     l->fallback_donor=44;l->preview_ready=l->bits_ok=l->services_ok=true;
     assert(layered_recovery_action(&b,app,HidNpadButton_ZR) && l->screen==IZ_LFS_CLEAN_CONFIRM && !l->clean_once);

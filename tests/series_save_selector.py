@@ -93,7 +93,7 @@ static void switch_view(Browser *b,void *s,int v){(void)s;b->view=v;}
 '''
 selector = section("static bool add_switch_save_folder(", '#include "save_history_switch.inc"')
 keys = section('    if (b->dialog == DIALOG_SWITCH_SAVES) {', '    if (b->dialog == DIALOG_SWITCH_CONTENT)',
-               src.index('    if (!keys) return false;', src.index('if (b->dialog == DIALOG_SAVE_HISTORY) {\n        const unsigned previous')))
+               src.index('static bool update_dialog('))
 controls = 'static bool key(Browser *b,unsigned keys){const char *self=b->self;void *scan=NULL;\n'+keys+'return false;}\n'
 cases = r'''
 static void game(Browser *b,uint64_t id,bool switch1,const char *name){
