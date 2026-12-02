@@ -1,3 +1,4 @@
+#include "../install_layout.h"
 #ifndef IZ_LAYERED_BRIDGE_H
 #define IZ_LAYERED_BRIDGE_H
 
@@ -10,7 +11,7 @@
 
 enum { IZ_DONOR_AUTO, IZ_DONOR_CURRENT, IZ_DONOR_RANDOM, IZ_DONOR_TITLE };
 enum { IZ_LAYERED_AUTO, IZ_LAYERED_DIRECT, IZ_LAYERED_ENABLED };
-#define IZ_SWITCH_STAGE_ROOT "sdmc:/nx2-brerun/native-switch"
+#define IZ_SWITCH_STAGE_ROOT IZ_SHARED_DATA "/native-switch"
 
 typedef struct {
     uint64_t title, save, journal, bytes;

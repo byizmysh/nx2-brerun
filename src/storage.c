@@ -1,3 +1,4 @@
+#include "install_layout.h"
 #include "storage.h"
 #include "layered/bridge.h"
 #include "nup_parts.h"
@@ -71,7 +72,7 @@ static void source_usage(const char *source, IzStorageUsage *usage) {
 }
 
 static void prepared_sizes(const char *id, bool switch1, IzStorageUsage *usage) {
-    if (!switch1) { add_usage(usage, "sdmc:/nx2-brerun/games", id); return; }
+    if (!switch1) { add_usage(usage, IZ_SHARED_DATA "/games", id); return; }
     DIR *dir = opendir(IZ_SWITCH_STAGE_ROOT);
     if (!dir) { if (errno != ENOENT) usage->incomplete = true; return; }
     for (;;) {

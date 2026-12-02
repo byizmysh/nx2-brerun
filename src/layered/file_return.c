@@ -1,3 +1,4 @@
+#include "../install_layout.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "file_return.h"
 #include "../library_cache.h"
@@ -14,8 +15,8 @@
 #include <unistd.h>
 
 #define CONTENT "sdmc:/kaihen/contents"
-#define GAMES "sdmc:/nx2-brerun/games"
-#define NATIVE "sdmc:/nx2-brerun/native-switch"
+#define GAMES IZ_SHARED_DATA "/games"
+#define NATIVE IZ_SHARED_DATA "/native-switch"
 #define RECORD "sdmc:/nx2-flow/.brerun-file-return"
 static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
 enum { PARTS = sizeof parts / sizeof *parts };
@@ -534,7 +535,7 @@ bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExe
     if (!donor || !home || iz_return_pending() || iz_return_detect(donor) != 1) return false;
     if (create) {
         if (!under(home, GAMES) || strchr(home + sizeof GAMES, '/') || !component(home + sizeof GAMES) ||
-            !directory("sdmc:/nx2-brerun") || !directory(GAMES) || !home_path(home, true) || mkdir(home, 0777))
+            !directory(IZ_SHARED_DATA) || !directory(GAMES) || !home_path(home, true) || mkdir(home, 0777))
             return false;
     }
     if (!home_path(home, false)) return false;

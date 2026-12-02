@@ -189,7 +189,7 @@ static void draw_layered(const Browser *b) {
                 const char *folder = i ? iz_return_choice(i-1) : "Create a new game folder";
                 game_menu_row(310 + (int)(i-first) * 62, folder, i==1 && iz_return_suggested() ? "Suggested" : "", (int)i==l->cursor, false);
             }
-            const char *selected = l->cursor ? iz_return_choice((size_t)l->cursor-1) : "sdmc:/nx2-brerun/games";
+            const char *selected = l->cursor ? iz_return_choice((size_t)l->cursor-1) : IZ_SHARED_DATA "/games";
             if (selected) layered_text(770, selected, MUTED);
             if (l->message[0]) layered_text(860, l->message, GOLD);
         }

@@ -34,8 +34,7 @@ bool iz_sibling_path(const char *self, const char *leaf, char *out, size_t capac
     return true;
 }
 
-#define IZ2S_APP_ROOT "sdmc:/iz2s/modules/nx2-brerun"
-#define KAIHEN_APP_ROOT "sdmc:/switch/nx2-brerun"
+#include "install_layout.h"
 #define IZ2S_MARKER "sdmc:/iz2s/iz2sciv-sd-manifest.json"
 
 static const char *json_space(const char *p, const char *end) {
@@ -122,6 +121,11 @@ const char *iz_install_root(void) {
 }
 
 static bool app_root(const char *self, char *out, size_t capacity, bool *standard) {
+#ifdef IZ_BRERUN_TEST_INSTALL
+    // A cached or missing launch path from an older menu must still select the test pair.
+    (void)self;
+    *standard = true;
+#else
     *standard = !self;
     if (self) {
         if (!iz_sibling_path(self, "", out, capacity)) return false;
@@ -130,6 +134,7 @@ static bool app_root(const char *self, char *out, size_t capacity, bool *standar
         *standard = !strcmp(out, IZ2S_APP_ROOT) || !strcmp(out, KAIHEN_APP_ROOT);
         if (!*standard) return true;
     }
+#endif
     const int n = snprintf(out, capacity, "%s", iz_install_root());
     return n >= 0 && (size_t)n < capacity;
 }
@@ -267,8 +272,11 @@ bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
         !iz_title_data_path(self, title, prefix, suffix, switch1, roots[0], IZ_HISTORY_PATH)) return false;
     *count = 1;
     const char *installs[] = {local, !strcmp(local, KAIHEN_APP_ROOT) ? IZ2S_APP_ROOT : KAIHEN_APP_ROOT,
-                              "sdmc:/iz2s/modules/nx-brerun"};
-    for (size_t i = 0; i < (standard ? 3u : 1u); ++i) {
+#ifndef IZ_BRERUN_TEST_INSTALL
+                              "sdmc:/iz2s/modules/nx-brerun",
+#endif
+    };
+    for (size_t i = 0; i < (standard ? sizeof installs / sizeof installs[0] : 1u); ++i) {
         for (size_t layout = 0; layout < (switch1 ? 2u : 1u); ++layout) {
             char path[IZ_HISTORY_PATH];
             const int n = snprintf(path, sizeof path, "%s%s%s%016llx%s", installs[i],
@@ -776,7 +784,7 @@ static FILE *open_library_settings(void) {
     if (file || errno != ENOENT) return file;
     // Earlier builds kept this shared file. Read it until the selected profile
     // has its own settings; never remove or rewrite the old installation's copy.
-    return open_library_in("sdmc:/nx2-brerun");
+    return open_library_in(IZ_SHARED_DATA);
 }
 
 bool iz_layered_progress_screens(void) {

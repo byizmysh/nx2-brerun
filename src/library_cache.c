@@ -1,3 +1,4 @@
+#include "install_layout.h"
 #include "library_cache.h"
 #include "switch_archive.h"
 #include "settings.h"
@@ -11,8 +12,8 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/nx2-brerun",
-    "nx2-flow/games", "nx2-brerun/games", "nx2", "switch/nx2-brerun", "switch/nx2-relink", NULL};
+const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/" IZ_INSTALL_FOLDER,
+    "nx2-flow/games", IZ_INSTALL_FOLDER "/games", "nx2", "switch/" IZ_INSTALL_FOLDER, "switch/nx2-relink", NULL};
 
 enum { NUP = 1, LOOSE = 2, NEEDS_EXEFS = 4, SPLIT = 8, INCOMPLETE = 16, ARCHIVE = 32, LAYERED_ONLY = 64,
        SWITCH1 = 128, SWITCH2_EDITION = 256, LAYERED_PREPARED = 512, ALL_FLAGS = 1023 };

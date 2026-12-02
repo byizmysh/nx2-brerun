@@ -1,3 +1,4 @@
+#include "../install_layout.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "prepared_romfs.h"
 #include "modsets.h"
@@ -568,7 +569,7 @@ bool game_data_for_slot(const char *value, string &data) {
     const auto slash = data.rfind('/');
     if (slash == string::npos) return false;
     const string parent = data.substr(0, slash), leaf = data.substr(slash + 1);
-    if (parent != "sdmc:/switch/nx2-brerun" && parent != "sdmc:/iz2s/modules/nx2-brerun") return false;
+    if (parent != KAIHEN_APP_ROOT && parent != IZ2S_APP_ROOT) return false;
     if (leaf.size() < 20 || (leaf.compare(0, 4, "nsz-") && leaf.compare(0, 4, "nup-"))) return false;
     uint64_t id;
     if (!parse_id(leaf.substr(4, 16), id) || !id || (id & 0xfff)) return false;

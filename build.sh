@@ -5,8 +5,15 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.9.0-44
+test_install=false
+if [[ ${1:-} == --test-nro ]]; then
+    test_install=true
+    title='NX2 BreRun Test'
+    shift
+fi
+version=0.9.0-45
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
+if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
 platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
 release=false
@@ -116,6 +123,10 @@ offset, size = struct.unpack_from("<QQ", program, image_end + 8)
 if program[image_end + offset:image_end + offset + size] != brand:
     sys.exit("The NRO launcher icon differs from the generated icon.")
 PY
+if "$test_install"; then
+    install -m 0644 "$nro" "$output/nx2-brerun-test-v$version.nro"
+    exit 0
+fi
 if "$release"; then
     release_name="$name-v$version"
     zip="$build/$release_name.zip"

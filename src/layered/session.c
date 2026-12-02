@@ -1,3 +1,4 @@
+#include "../install_layout.h"
 #include "session.h"
 #include "host_donor.h"
 #include "environment.h"
@@ -18,7 +19,7 @@ extern void r129_iz_nsz_import(void *);
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define GAME_ROOT "sdmc:/nx2-brerun/games"
+#define GAME_ROOT IZ_SHARED_DATA "/games"
 
 #ifdef IZ_HAS_SWITCH1
 static IzNszImport nsz_job;
@@ -513,7 +514,7 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
             started = start_nsz_import(l, false);
         } else if (!l->nsz_target[0]) {
             snprintf(l->message, sizeof l->message, "The matching Switch import has incomplete ExeFS or RomFS files.");
-        } else if (!ready_folder("sdmc:/nx2-brerun") || !ready_folder(IZ_SWITCH_STAGE_ROOT)) {
+        } else if (!ready_folder(IZ_SHARED_DATA) || !ready_folder(IZ_SWITCH_STAGE_ROOT)) {
             snprintf(l->message, sizeof l->message, "Could not create the LayeredFS copy directory.");
         } else {
             struct stat st;
@@ -531,7 +532,7 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
         return;
     }
 #endif
-    if (!l->id || !l->data[0] || !ready_folder("sdmc:/nx2-brerun") || !ready_folder(GAME_ROOT)) {
+    if (!l->id || !l->data[0] || !ready_folder(IZ_SHARED_DATA) || !ready_folder(GAME_ROOT)) {
         snprintf(l->message, sizeof(l->message), "Could not create the extraction folder on the SD card.");
     } else {
         char destination[256];

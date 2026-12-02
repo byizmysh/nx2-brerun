@@ -403,14 +403,22 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
 }
 
 #ifdef IZ_HAS_SWITCH1
+#ifndef IZ_BRERUN_TEST_INSTALL
 static const char legacy_nro[] = "sdmc:/iz2s/modules/nx-brerun/launcher.nro";
+#endif
 
 bool iz_switch1_data_location(const char *self, uint64_t title, char *out, size_t capacity) {
     return iz_title_data_path(self, title, "nsz-", "", false, out, capacity);
 }
 
 bool iz_switch1_legacy_location(uint64_t title, char *out, size_t capacity) {
+#ifdef IZ_BRERUN_TEST_INSTALL
+    (void)title;
+    if (capacity) out[0] = 0;
+    return false;
+#else
     return iz_switch1_data_location(legacy_nro, title, out, capacity);
+#endif
 }
 
 bool iz_switch1_layered_location(const char *self, uint64_t title, char *out, size_t capacity) {
@@ -423,10 +431,14 @@ bool iz_switch1_save_source(const char *self, uint64_t title, char *out, size_t 
     strcat(out, IZ_SAVE_SUFFIX);
     struct stat st;
     if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
+#ifdef IZ_BRERUN_TEST_INSTALL
+    return errno == ENOENT;
+#else
     if (errno != ENOENT ||
         !iz_switch1_legacy_location(title, out, capacity - sizeof(IZ_SAVE_SUFFIX) + 1)) return false;
     strcat(out, IZ_SAVE_SUFFIX);
     return true;
+#endif
 }
 
 bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
@@ -435,6 +447,9 @@ bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t ca
     struct stat st;
     if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
     if (errno != ENOENT) return false;
+#ifdef IZ_BRERUN_TEST_INSTALL
+    return true;
+#else
 
     /* Copy old standalone Switch data once. The old installation can still use it. */
     char legacy[PATH_SIZE];
@@ -462,5 +477,6 @@ bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t ca
         return !lstat(out, &st) && S_ISDIR(st.st_mode);
     }
     return false;
+#endif
 }
 #endif
