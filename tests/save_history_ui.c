@@ -46,7 +46,7 @@ static void *entrypoint(void *context) {
 static int threadStart(Thread *t) { ++starts; return pthread_create(&t->id,NULL,entrypoint,t); }
 static void threadWaitForExit(Thread *t) { ++joins; assert(!pthread_join(t->id,NULL)); }
 static void threadClose(Thread *t) { (void)t; }
-#include "../src/save_profile_reader.h"
+#include "../src/save_history_reader.h"
 
 typedef uint64_t u64;
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_L=4, HidNpadButton_R=8,
@@ -57,7 +57,9 @@ typedef struct {
     unsigned history_slot, history_active;
     size_t history_cursor, history_profile;
     bool history_details, history_loading, history_menu;
-    SaveProfileReader history_reader;
+    bool history_list_loading, history_list_failed;
+    unsigned history_shift;
+    HistoryReader history_reader;
     HistoryAction history_job;
     size_t history_action;
     unsigned history_target, history_available;
@@ -116,6 +118,25 @@ static void history_profile_names_checked(IzSaveProfiles *p, IzSaveContinue run,
 }
 static const char *ui_label(const char *text) { return text; }
 #include "../src/save_history_input.inc"
+
+static void wait_list(Browser *b,const char *app) {
+    for (unsigned i=0;i<10000 && b->history_list_loading;++i) {
+        update_save_history(b,app,0);
+        usleep(100);
+    }
+    assert(!b->history_list_loading && !b->history_list_failed);
+}
+
+static void open_and_wait(Browser *b,const char *app) {
+    open_save_history(b,app);
+    wait_list(b,app);
+}
+
+static unsigned configured_slot(Browser *b,const char *app) {
+    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH]; size_t count;
+    assert(iz_save_history_roots(app,b->options_game.title_id,b->options_game.switch1,roots,&count) && count);
+    return history_active_at(roots[0]);
+}
 
 static void wait_details(Browser *b,const char *app) {
     for (unsigned i=0;i<5000 && b->history_loading;++i) {
@@ -234,7 +255,7 @@ static int run_profile_action(char **argv) {
     Browser b = {.options_game={UINT64_C(0x0100000000001000),true}};
     const char *app=argv[1], *selected=argv[2], *fault=argv[4];
     const unsigned target=(unsigned)atoi(argv[3]);
-    open_save_history(&b,app);
+    open_and_wait(&b,app);
     assert(b.history_active==1);
     char path[IZ_HISTORY_PATH];
     for (;;) {
@@ -249,6 +270,7 @@ static int run_profile_action(char **argv) {
         assert(b.history_target);
         if (!(b.history_available & (1u<<target))) {
             puts("Occupied");
+            stop_history_reader(&b.history_reader);
             iz_save_history_free(&b.history);
             return 0;
         }
@@ -261,6 +283,7 @@ static int run_profile_action(char **argv) {
     update_save_history(&b,app,0);
     puts(b.history_message);
     assert(b.history_active==1);
+    stop_history_reader(&b.history_reader);
     iz_save_history_free(&b.history);
     return 0;
 }
@@ -281,11 +304,8 @@ static int blocked_details(const char *app, const char *one, const char *two) {
     char file[512];
     snprintf(file,sizeof file,"%s/save.bin",two);
     write_text(file,"second slot");
-    open_save_history(&b,app);
-    fail_create=true;
-    update_save_history(&b,app,HidNpadButton_A);
-    assert(!b.history_loading && !b.history_details && b.history_message[0]);
-    fail_create=false; atomic_store(&block_read,true);
+    open_and_wait(&b,app);
+    atomic_store(&block_read,true);
     update_save_history(&b,app,HidNpadButton_A); wait_blocked(&blocked_reads);
     uint64_t start=nanos();
     for (unsigned i=0;i<1000;++i) {
@@ -299,8 +319,8 @@ static int blocked_details(const char *app, const char *one, const char *two) {
     update_save_history(&b,app,HidNpadButton_B);
     update_save_history(&b,app,HidNpadButton_R);
     assert(b.history_slot==2);
-    update_save_history(&b,app,HidNpadButton_A);
-    atomic_store(&block_read,false); wait_details(&b,app);
+    atomic_store(&block_read,false); wait_list(&b,app);
+    update_save_history(&b,app,HidNpadButton_A); wait_details(&b,app);
     assert(b.history_details && b.history_profiles.count==1 && b.history_profiles.items[0].bytes==11);
     update_save_history(&b,app,HidNpadButton_B);
     // Let the first attempt finish all SD reads but pause nickname resolution.
@@ -309,9 +329,6 @@ static int blocked_details(const char *app, const char *one, const char *two) {
     atomic_store(&block_names,true);
     update_save_history(&b,app,HidNpadButton_A); wait_blocked(&blocked_names);
     update_save_history(&b,app,HidNpadButton_B);
-    update_save_history(&b,app,HidNpadButton_B);
-    assert(b.dialog==DIALOG_SWITCH_SAVES);
-    open_save_history(&b,app); update_save_history(&b,app,HidNpadButton_R);
     update_save_history(&b,app,HidNpadButton_A);
     write_text(file,"new version");
     FILE *f=fopen(file,"ab"); assert(f && fputs("!",f)>=0 && !fclose(f));
@@ -327,13 +344,64 @@ static int blocked_details(const char *app, const char *one, const char *two) {
     assert(b.history_details && b.history_profiles.items[0].bytes==12);
     update_save_history(&b,app,HidNpadButton_B);
     update_save_history(&b,app,HidNpadButton_B);
-    stop_profile_reader(&b.history_reader);
+    stop_history_reader(&b.history_reader);
     assert(joins==1 && starts==1);
-    printf("1,000 cancel/reopens during blocked SD took %.3f ms on host. Slot change, stale same-path result, busy account lookup and creation retry passed.\n",elapsed/1e6);
+    printf("1,000 cancel/reopens during blocked SD took %.3f ms on host. Slot change, stale same-path result, busy account lookup and read retry passed.\n",elapsed/1e6);
+    return 0;
+}
+
+static int blocked_lists(void) {
+    const char *app=KAI "/launcher.nro";
+    Browser b={.options_game={UINT64_C(0x0100000000001000),true}};
+    fixture(KAI GAME "/save-lfs-4/" UID);
+    fixture(KAI GAME "/save-lfs-3.backups/manual-deadbeef-000/" UID);
+    assert(iz_save_history_activate(app,KAI GAME,true,4));
+    fixture(KAI "/nsz-0100000000002000-layeredfs/save-lfs-1/" UID);
+    // Cold start and a failed creation can both return before opening any slot.
+    fail_create=true; open_save_history(&b,app);
+    assert(b.history_list_failed && !b.history_list_loading && !starts);
+    atomic_store(&block_read,true); fail_create=false;
+    update_save_history(&b,app,HidNpadButton_A); wait_blocked(&blocked_reads);
+    uint64_t start=nanos();
+    for(unsigned i=0;i<1000;++i) {
+        update_save_history(&b,app,HidNpadButton_L);
+        update_save_history(&b,app,HidNpadButton_R);
+    }
+    update_save_history(&b,app,HidNpadButton_L);
+    assert(!b.history_slot && b.history_list_loading && !joins && starts==1);
+    uint64_t elapsed=nanos()-start;
+    atomic_store(&block_read,false); wait_list(&b,app);
+    assert(b.history_active==4 && b.history_slot==3 && b.history.count==1 &&
+           !strcmp(b.history.items[0].name,"manual-deadbeef-000"));
+    // A previous game's still-running refresh can't publish into a new game,
+    // even after leaving and reopening the same numbered page.
+    atomic_store(&blocked_reads,0); atomic_store(&block_read,true);
+    open_save_history_at(&b,app,3); wait_blocked(&blocked_reads);
+    update_save_history(&b,app,HidNpadButton_B);
+    assert(b.dialog==DIALOG_SWITCH_SAVES && !joins);
+    b.options_game.title_id=UINT64_C(0x0100000000002000);
+    open_save_history(&b,app);
+    atomic_store(&block_read,false); wait_list(&b,app);
+    assert(b.history_active==1 && b.history_slot==1 && b.history.count==1 &&
+           strstr(b.history.slots[0],"0100000000002000") && !b.history.items[0].name[0]);
+    // A real listing error has a retry affordance and recovers in place.
+    const char *broken=KAI "/nsz-0100000000002000-layeredfs/save-lfs-2.backups";
+    write_text(broken,"unreadable history");
+    update_save_history(&b,app,HidNpadButton_R);
+    for(unsigned i=0;i<10000 && b.history_list_loading;++i) { update_save_history(&b,app,0); usleep(100); }
+    assert(b.history_list_failed && !b.history_list_loading && b.history_slot==2);
+    assert(!unlink(broken));
+    update_save_history(&b,app,HidNpadButton_A); wait_list(&b,app);
+    assert(!b.history.count && b.history_active==1 && b.history_slot==2);
+    update_save_history(&b,app,HidNpadButton_B);
+    stop_history_reader(&b.history_reader);
+    assert(starts==1 && joins==1);
+    printf("2,001 slot changes during blocked SD took %.3f ms on host; relative active slot, later title, cancellation, failure and retry passed.\n",elapsed/1e6);
     return 0;
 }
 
 int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--lists")) return blocked_lists();
     if (argc==2 && !strcmp(argv[1],"--blocked")) return blocked_details(KAI "/launcher.nro",KAI GAME "/save-lfs-1/" UID,KAI GAME "/save-lfs-2/" UID);
     if (argc==2 && !strcmp(argv[1],"--blocked-iz")) {
         folders("sdmc:/iz2s");
@@ -352,20 +420,20 @@ int main(int argc, char **argv) {
         folders(KAI GAME "/modsets.profiles/test");
         write_text(named, "/slot=7\nTranslation\nTextures\n");
         write_text(selection, "/slot=7\nTranslation\nTextures\n");
-        assert(history_active_slot(&b, apps[0]) == 7);
-        assert(history_active_slot(&b, apps[1]) == 7);
+        assert(configured_slot(&b, apps[0]) == 7);
+        assert(configured_slot(&b, apps[1]) == 7);
         fail_sync = true;
         assert(!iz_save_history_activate(apps[1], KAI GAME, true, 6));
-        assert(history_active_slot(&b, apps[1]) == 7);
+        assert(configured_slot(&b, apps[1]) == 7);
         assert(iz_save_history_activate(apps[0], KAI GAME, true, 6));
-        assert(history_active_slot(&b, apps[1]) == 6);
+        assert(configured_slot(&b, apps[1]) == 6);
         char bytes[128] = {0};
         FILE *f = fopen(selection, "rb");
         assert(f && fread(bytes, 1, sizeof bytes, f) > 0 && !fclose(f));
         assert(!strcmp(bytes, "/slot=6\nTranslation\nTextures\n"));
         assert(iz_modsets_binding(KAI GAME "/modsets.profiles/test") == 7);
         write_text(selection, "/slot=bad\n");
-        assert(!history_active_slot(&b, apps[0]));
+        assert(!configured_slot(&b, apps[0]));
         assert(!iz_save_history_activate(apps[0], KAI GAME, true, 5));
         assert(!unlink(selection));
         puts("Save history: mod-bound slot read and reassignment, named preset, corrupt list and failed write passed.");
@@ -375,7 +443,7 @@ int main(int argc, char **argv) {
     folders(IZ OLD "/save-lfs.backups/random-directory");
     for (size_t i=0; i<2; ++i) {
         const char *app=apps[i];
-        open_save_history(&b,app);
+        open_and_wait(&b,app);
         assert(b.dialog==DIALOG_SAVE_HISTORY && b.history_slot==1 && b.history.count==2);
         assert(!b.history.items[0].name[0]);
         update_save_history(&b,app,grid_down);
@@ -385,14 +453,14 @@ int main(int argc, char **argv) {
         assert(!strcmp(b.history_profiles.items[0].uid, UID));
         assert(b.history_profiles.items[0].bytes==5 && b.history_profiles.items[0].files==1);
         update_save_history(&b,app,HidNpadButton_B);
-        update_save_history(&b,app,HidNpadButton_L);
+        update_save_history(&b,app,HidNpadButton_L); wait_list(&b,app);
         assert(b.history_slot==9 && !b.history.count);
-        update_save_history(&b,app,HidNpadButton_R);
+        update_save_history(&b,app,HidNpadButton_R); wait_list(&b,app);
         assert(b.history.count==2 && b.history_slot==1);
         update_save_history(&b,app,HidNpadButton_B);
         assert(b.dialog==DIALOG_SWITCH_SAVES && !b.history.items);
     }
-    open_save_history(&b, apps[0]);
+    open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0], HidNpadButton_Y);
     assert(b.history_menu);
     pending = true;
@@ -422,18 +490,18 @@ int main(int argc, char **argv) {
     char bytes[8]={0};
     assert(restored && fread(bytes,1,sizeof bytes,restored)==5 && !fclose(restored) && !strcmp(bytes,"coins"));
     update_save_history(&b, apps[0], HidNpadButton_B);
-    open_save_history(&b, apps[0]);
-    update_save_history(&b, apps[0], HidNpadButton_R);
+    open_and_wait(&b, apps[0]);
+    update_save_history(&b, apps[0], HidNpadButton_R); wait_list(&b,apps[0]);
     update_save_history(&b, apps[0], HidNpadButton_Y);
     update_save_history(&b, apps[0], grid_down);
     update_save_history(&b, apps[0], HidNpadButton_A);
     update_save_history(&b, apps[0], 0);
     assert(b.history_active==2 && !b.history_menu);
     update_save_history(&b, apps[0], HidNpadButton_B);
-    open_save_history(&b, apps[1]);
+    open_and_wait(&b, apps[1]);
     assert(b.history_slot==2 && b.history_active==2);
     update_save_history(&b, apps[1], HidNpadButton_B);
-    open_save_history(&b, apps[0]);
+    open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0], HidNpadButton_Y);
     update_save_history(&b, apps[0], grid_down);
     update_save_history(&b, apps[0], grid_down);
@@ -451,7 +519,7 @@ int main(int argc, char **argv) {
     assert(!iz_save_history_label(KAI GAME "/save-lfs-2", "failed write"));
     iz_save_history_read_label(KAI GAME "/save-lfs-2", saved_name);
     assert(!strcmp(saved_name, "Odyssey 72 coins"));
-    open_save_history(&b, apps[0]);
+    open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0], HidNpadButton_Y);
     for (int i=0;i<3;++i) update_save_history(&b, apps[0], grid_down);
     update_save_history(&b, apps[0], HidNpadButton_A);
@@ -485,7 +553,7 @@ int main(int argc, char **argv) {
     race_destination=KAI GAME "/save-lfs-4";
     assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4")==IZ_SAVE_BACKUP_ERROR);
     assert(!race_destination && !rmdir(KAI GAME "/save-lfs-4"));
-    open_save_history(&b, apps[0]);
+    open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0],grid_down);
     update_save_history(&b, apps[0],HidNpadButton_Y);
     for (int i=0;i<3;++i) update_save_history(&b,apps[0],grid_down);
@@ -502,7 +570,7 @@ int main(int argc, char **argv) {
     assert(!b.history.items[b.history_cursor].pinned && !iz_save_history_is_pinned(file));
     assert(!iz_save_history_set_pin(file,true) && !iz_save_history_is_pinned(file));
     update_save_history(&b,apps[0],HidNpadButton_B);
-    open_save_history(&b, apps[0]);
+    open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0],HidNpadButton_Y);
     for (int i=0;i<8;++i) update_save_history(&b,apps[0],grid_down);
     update_save_history(&b,apps[0],HidNpadButton_A);
@@ -544,11 +612,11 @@ int main(int argc, char **argv) {
     assert(!access(manual,F_OK) && !access(new_auto,F_OK));
     assert(iz_save_set_retention("policy",0) && !iz_save_retention("policy"));
     assert(!symlink("/missing", KAI GAME "/save-lfs-1/" UID "/broken"));
-    open_save_history(&b,apps[0]);
+    open_and_wait(&b,apps[0]);
     update_save_history(&b,apps[0],HidNpadButton_A);
     wait_details(&b,apps[0]);
     assert(!b.history_details && b.history_message[0]);
     update_save_history(&b,apps[0],HidNpadButton_B);
-    stop_profile_reader(&b.history_reader);
+    stop_history_reader(&b.history_reader);
     puts("Save history: both installations, old alias, profiles, bounded navigation and invalid entries passed.");
 }

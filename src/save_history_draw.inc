@@ -9,8 +9,13 @@ static void draw_save_history(const Browser *b) {
     char heading[96], line[160];
     snprintf(heading, sizeof heading, "Save slot %u%s", b->history_slot,
              b->history_slot == b->history_active ? "  (active)" : "");
-    text(524, 100, heading, TEXT, PANEL, TITLE_TEXT, 872);
+    text(524, 100, b->history_slot ? heading : ui_label("Save history"), TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 168, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    if (b->history_list_loading || b->history_list_failed) {
+        text(524, 278, ui_label(b->history_list_failed ? "Could not read save history. Press A to retry." :
+                               "Reading save history…"), MUTED, PANEL, BODY_TEXT, 872);
+        return;
+    }
     if (b->history_policy) {
         const char *labels[] = {"Keep every snapshot", "Keep at least 5 automatic snapshots", "Keep at least 10 automatic snapshots"};
         for (size_t i = 0; i < 3; ++i)

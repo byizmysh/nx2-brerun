@@ -12,7 +12,8 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     "$project/src/settings.c" "$project/src/save_history_settings.c" "$project/src/save_backup.c" \
     "$test_dir/bridge.o" "$test_dir/modsets.o" -lstdc++ -pthread -Wl,--gc-sections -Wl,--wrap=fsync -Wl,--wrap=readdir -o "$test_dir/history"
 (cd "$test_dir" && ./history)
-mkdir "$test_dir/blocked-kai" "$test_dir/blocked-iz"
+mkdir "$test_dir/blocked-kai" "$test_dir/blocked-iz" "$test_dir/list"
+(cd "$test_dir/list" && ../history --lists)
 (cd "$test_dir/blocked-kai" && ../history --blocked)
 (cd "$test_dir/blocked-iz" && ../history --blocked-iz)
 python3 "$project/tests/save_history_profiles.py" "$test_dir/history"

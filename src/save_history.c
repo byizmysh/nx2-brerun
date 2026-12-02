@@ -98,7 +98,9 @@ static bool add_generation(IzSaveHistory *h, const char *name, const char *path,
     return true;
 }
 
-static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size_t *capacity) {
+static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size_t *capacity,
+                      IzSaveContinue run, void *context) {
+    if (run && !run(context)) return false;
     char *slot = h->slots[h->sources++];
     char folder[IZ_HISTORY_PATH];
     if (!path_join(slot, root, leaf) || !backup_dir(folder, slot)) return false;
@@ -112,7 +114,7 @@ static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size
     if (!dir) return false;
     bool ok;
     struct dirent *entry;
-    while ((ok = next_entry(dir, &entry)) && entry) {
+    while ((ok = (!run || run(context)) && next_entry(dir, &entry)) && entry) {
         if (!is_generation(entry->d_name)) continue;
         char path[IZ_HISTORY_PATH];
         if (!path_join(path, folder, entry->d_name) || lstat(path, &st)) { ok = false; break; }
@@ -134,21 +136,30 @@ void iz_save_history_free(IzSaveHistory *h) {
     *h = (IzSaveHistory){0};
 }
 
-bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *h) {
+bool iz_save_history_list_checked(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *h,
+                                  IzSaveContinue run, void *context) {
     iz_save_history_free(h);
     if (!count || count > IZ_HISTORY_ROOTS || slot < 1 || slot > 9) return false;
     size_t capacity = 0;
     char leaf[20];
     snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
     for (size_t i = 0; i < count; ++i) {
-        if (!scan_slot(h, roots[i], leaf, &capacity) ||
-            (slot == 1 && !scan_slot(h, roots[i], "save-lfs", &capacity))) {
+        if (!scan_slot(h, roots[i], leaf, &capacity, run, context) ||
+            (slot == 1 && !scan_slot(h, roots[i], "save-lfs", &capacity, run, context))) {
             iz_save_history_free(h);
             return false;
         }
     }
+    if (run && !run(context)) {
+        iz_save_history_free(h);
+        return false;
+    }
     if (h->count > 1) qsort(h->items, h->count, sizeof *h->items, generation_order);
     return true;
+}
+
+bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *h) {
+    return iz_save_history_list_checked(roots, count, slot, h, NULL, NULL);
 }
 
 static bool absent(const char *path, bool *free_slot) {

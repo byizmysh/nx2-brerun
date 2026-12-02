@@ -34,7 +34,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <switch.h>
-#include "save_profile_reader.h"
+#include "save_history_reader.h"
 #include "layered/session.h"
 #include "layered/return_snapshot.h"
 #endif
@@ -214,8 +214,10 @@ typedef struct {
     unsigned history_slot, history_active;
     size_t history_cursor, history_profile;
     bool history_details, history_loading, history_menu;
+    bool history_list_loading, history_list_failed;
+    unsigned history_shift;
 #ifndef IZ_PREVIEW
-    SaveProfileReader history_reader;
+    HistoryReader history_reader;
 #endif
     HistoryAction history_job;
     size_t history_action;
@@ -731,6 +733,11 @@ static void draw_footer(const Browser *b) {
     if (b->dialog == DIALOG_SAVE_HISTORY) {
         int next = shortcut(64, "B", "Back");
         if (b->history_job != HISTORY_NO_ACTION) return;
+        if (b->history_list_loading || b->history_list_failed) {
+            next = shortcut(next, "L/R", "Change slot");
+            if (b->history_list_failed) shortcut(next, "A", "Retry");
+            return;
+        }
         if (b->history_policy) {
             next = shortcut(next, "A", "Save policy");
         } else if (b->history_target) {
@@ -3638,9 +3645,10 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     if (b->dialog == DIALOG_STORAGE) return update_storage(b, self, keys);
     if (b->dialog == DIALOG_SAVE_HISTORY) {
         const unsigned previous = b->history_active;
+        const bool activating = b->history_job == HISTORY_ACTIVATE;
         const bool changed = update_save_history(b, self, keys);
         if (b->layered_recovery_tools) {
-            if (previous != b->history_active) {
+            if (activating && previous != b->history_active) {
                 b->layered.profile_slot = iz_modsets_binding(b->layered.data);
                 if (!b->layered.profile_slot) b->layered.settings.slot = b->history_active;
                 b->layered.preview_ready = false;
@@ -4056,7 +4064,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = true;
         }
     }
-    stop_profile_reader(&b.history_reader);
+    stop_history_reader(&b.history_reader);
     stop_presenter(&frame);
 #ifdef IZ_BRERUN_TEST_INSTALL
     if (pending_navigation) ++timings.undrawn;

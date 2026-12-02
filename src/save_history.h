@@ -31,6 +31,9 @@ typedef struct {
 
 bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
                            char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count);
+typedef bool (*IzSaveContinue)(void *);
+bool iz_save_history_list_checked(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *out,
+                                  IzSaveContinue run, void *context);
 bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *out);
 bool iz_save_history_path(const IzSaveHistory *history, size_t index, char out[IZ_HISTORY_PATH]);
 bool iz_save_history_set_pin(const char *path, bool pinned);
@@ -41,7 +44,6 @@ bool iz_save_history_export(const char *source, uint64_t title, unsigned slot, c
 bool iz_save_history_activate(const char *self, const char *root, bool switch1, unsigned slot);
 bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned *available);
 bool iz_save_history_profiles(const char *path, IzSaveProfiles *out);
-typedef bool (*IzSaveContinue)(void *);
 bool iz_save_history_profiles_checked(const char *path, IzSaveProfiles *out, IzSaveContinue run, void *context);
 bool iz_save_slot_modified(const char *path, time_t *latest, IzSaveContinue run, void *context);
 bool iz_save_latest_snapshot(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, time_t *latest,

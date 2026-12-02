@@ -27,8 +27,10 @@ static void open_diagnostics(Browser *b,bool game) { assert(game); b->dialog=DIA
 static bool update_diagnostics(Browser *b,const char *self,u64 keys) {
     assert(!strcmp(self,"app") && keys==HidNpadButton_A && b->layered_recovery_tools); ++checks;return true;
 }
-static void open_save_history(Browser *b,const char *self) { assert(!strcmp(self,"app"));b->dialog=DIALOG_SAVE_HISTORY;b->history_slot=1; }
-static void history_refresh(Browser *b,const char *self) { assert(!strcmp(self,"app") && b->history_slot);++refreshes; }
+static void open_save_history_at(Browser *b,const char *self,unsigned slot) {
+    assert(!strcmp(self,"app") && slot>=1 && slot<=9);
+    b->dialog=DIALOG_SAVE_HISTORY; b->history_slot=slot; ++refreshes;
+}
 static void choose_another_donor(Browser *b,const char *self,const char *why) {
     assert(!strcmp(self,"app") && *why && !b->layered.fallback_donor && !b->layered.preview_ready); ++picks;
 }

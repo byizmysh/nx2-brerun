@@ -1,35 +1,67 @@
-static void history_refresh(Browser *b, const char *self) {
-    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
-    size_t count;
+static bool poll_history_reader(Browser *b, const char *self);
+
+static void clear_history_page(Browser *b) {
     b->history_cursor = b->history_profile = b->history_target = 0;
-    invalidate_profile_read(&b->history_reader);
+    invalidate_history_read(&b->history_reader);
     b->history_details = b->history_loading = b->history_menu = b->history_policy = false;
     b->history_message[0] = 0;
     iz_save_profiles_free(&b->history_profiles);
+    b->history_list_loading = b->history_list_failed = false;
+}
+
+// After a verified user mutation, refresh immediately so its status and
+// selection refer to the entry just created, renamed or restored.
+static void history_refresh(Browser *b, const char *self) {
+    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+    size_t count;
+    clear_history_page(b);
     iz_save_history_free(&b->history);
     if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
         !iz_save_history_list(roots, count, b->history_slot, &b->history))
         strcpy(b->history_message, "Could not read the save folders on the SD card.");
 }
 
-static unsigned history_active_slot(const Browser *b, const char *self) {
-    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
-    size_t count;
+static unsigned history_active_at(const char *root) {
     IzLayeredSettings cfg;
-    if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) || !count)
-        return 0;
-    int binding = iz_modsets_binding(roots[0]);
+    int binding = iz_modsets_binding(root);
     if (binding < 0) return 0;
     if (binding > 0) return (unsigned)binding;
-    if (iz_layered_settings_read(roots[0], &cfg)) return cfg.slot;
+    if (iz_layered_settings_read(root, &cfg)) return cfg.slot;
     return iz_load_library_settings().save_slot;
 }
 
-static void open_save_history(Browser *b, const char *self) {
-    b->history_active = history_active_slot(b, self);
-    b->history_slot = b->history_active ? b->history_active : 1;
-    history_refresh(b, self);
+static bool read_history_list(HistoryReader *r) {
+    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+    size_t count;
+    if (!iz_save_history_roots(r->default_app ? NULL : r->path, r->game, r->switch1, roots, &count) ||
+        !count || !history_read_current(r)) return false;
+    r->active = history_active_at(roots[0]);
+    if (!r->slot) r->slot = ((r->active ? r->active - 1 : 0) + r->shift) % 9 + 1;
+    return iz_save_history_list_checked(roots, count, r->slot, &r->history, history_read_current, r);
+}
+
+static void request_history_list(Browser *b, const char *self) {
+    clear_history_page(b);
+    b->history_list_loading = true;
+    poll_history_reader(b, self);
+}
+
+static void open_save_history_at(Browser *b, const char *self, unsigned slot) {
+    b->history_active = b->history_shift = 0;
+    b->history_slot = slot <= 9 ? slot : 0;
     b->dialog = DIALOG_SAVE_HISTORY;
+    request_history_list(b, self);
+}
+
+static void open_save_history(Browser *b, const char *self) {
+    open_save_history_at(b, self, 0);
+}
+
+static void move_history_slot(Browser *b, const char *self, u64 keys) {
+    const unsigned step = keys & HidNpadButton_R ? 1 : 8;
+    if (b->history_slot) b->history_slot = (b->history_slot - 1 + step) % 9 + 1;
+    else b->history_shift = (b->history_shift + step) % 9;
+    request_history_list(b, self);
 }
 
 static bool history_writable(Browser *b) {
@@ -134,12 +166,27 @@ static void history_run_job(Browser *b, const char *self) {
                   "This slot contains no saved profile files." : "Snapshot failed. Check free space and the SD card.");
 }
 
-static bool poll_history_profiles(Browser *b) {
-    SaveProfileReader *r = &b->history_reader;
+static bool poll_history_reader(Browser *b, const char *self) {
+    HistoryReader *r = &b->history_reader;
     if (r->busy) {
         if (!atomic_load_explicit(&r->done, memory_order_acquire)) return false;
         r->busy = false;
-        if (b->history_loading && profile_read_current(r)) {
+        if (b->history_list_loading && r->list && history_read_current(r)) {
+            b->history_list_loading = false;
+            b->history_list_failed = !r->ok;
+            if (r->ok) {
+                // Transfer only the old allocation back to the reader for cleanup.
+                IzSaveGeneration *previous = b->history.items;
+                b->history = r->history;
+                r->history.items = previous;
+                r->history.count = r->history.sources = 0;
+                b->history_active = r->active;
+                b->history_slot = r->slot;
+                b->history_shift = 0;
+            }
+            return true;
+        }
+        if (b->history_loading && !r->list && history_read_current(r)) {
             b->history_loading = false;
             if (r->ok) {
                 b->history_profiles = r->profiles;
@@ -151,10 +198,22 @@ static bool poll_history_profiles(Browser *b) {
             return true;
         }
     }
-    if (!b->history_loading) return false;
-    if (!start_profile_reader(r) || !iz_save_history_path(&b->history, b->history_cursor, r->path)) {
-        b->history_details = b->history_loading = false;
-        strcpy(b->history_message, ui_label("Could not read the profiles in this save."));
+    if (!b->history_loading && !b->history_list_loading) return false;
+    bool ok = start_history_reader(r);
+    r->list = b->history_list_loading;
+    if (r->list) {
+        r->default_app = !self;
+        if (self && strlen(self) >= sizeof r->path) ok = false;
+        if (self && ok) strcpy(r->path, self);
+        r->game = b->options_game.title_id;
+        r->switch1 = b->options_game.switch1;
+        r->slot = b->history_slot;
+        r->shift = b->history_shift;
+    } else if (ok) ok = iz_save_history_path(&b->history, b->history_cursor, r->path);
+    if (!ok) {
+        b->history_list_failed = r->list;
+        b->history_details = b->history_loading = b->history_list_loading = false;
+        if (!r->list) strcpy(b->history_message, ui_label("Could not read the profiles in this save."));
         return true;
     }
     r->reading = atomic_load_explicit(&r->generation, memory_order_acquire);
@@ -167,14 +226,31 @@ static bool poll_history_profiles(Browser *b) {
 static bool update_save_history(Browser *b, const char *self, u64 keys) {
     if (b->history_job != HISTORY_NO_ACTION) { history_run_job(b, self); return true; }
     if (b->history_details && (keys & HidNpadButton_B)) {
-        invalidate_profile_read(&b->history_reader);
+        invalidate_history_read(&b->history_reader);
         iz_save_profiles_free(&b->history_profiles);
         b->history_loading = b->history_details = false;
         b->history_message[0] = 0;
         return true;
     }
-    const bool profiles_changed = poll_history_profiles(b);
-    if (!keys) return profiles_changed;
+    if (b->history_list_loading || b->history_list_failed) {
+        if (keys & HidNpadButton_B) {
+            clear_history_page(b);
+            iz_save_history_free(&b->history);
+            b->dialog = DIALOG_SWITCH_SAVES;
+            return true;
+        }
+        if (keys & (HidNpadButton_L | HidNpadButton_R)) {
+            move_history_slot(b, self, keys);
+            return true;
+        }
+        if (b->history_list_failed && (keys & HidNpadButton_A)) {
+            request_history_list(b, self);
+            return true;
+        }
+        return poll_history_reader(b, self);
+    }
+    const bool reader_changed = poll_history_reader(b, self);
+    if (!keys) return reader_changed;
     if (b->history_policy) {
         if (keys & HidNpadButton_B) b->history_policy = false;
         else if ((keys & grid_up) && b->history_keep) --b->history_keep;
@@ -253,13 +329,12 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
     } else if ((keys & grid_up) && *cursor) --*cursor;
     else if ((keys & grid_down) && *cursor + 1 < count) ++*cursor;
     else if (!b->history_details && (keys & (HidNpadButton_L | HidNpadButton_R))) {
-        b->history_slot = keys & HidNpadButton_R ? b->history_slot % 9 + 1 : (b->history_slot + 7) % 9 + 1;
-        history_refresh(b, self);
+        move_history_slot(b, self, keys);
     } else if (!b->history_details && count && (keys & HidNpadButton_A)) {
         b->history_profile = 0;
         b->history_message[0] = 0;
         b->history_details = b->history_loading = true;
-        poll_history_profiles(b);
+        poll_history_reader(b, self);
     }
     return true;
 }
