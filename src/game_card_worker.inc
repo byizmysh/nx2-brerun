@@ -11,22 +11,55 @@ static bool card_still_wanted(void *context) {
 
 static void card_worker_read(void *context) {
     CardWorker *work = context;
-    iz_game_card_read(work->self, &work->request, work->host_usable, work->host_id, history_profile_names, &work->result);
-    atomic_store_explicit(&work->basics_ready, true, memory_order_release);
-    iz_game_card_times(work->self, &work->request, &work->result, card_still_wanted, work, &work->times);
-    atomic_store_explicit(&work->done, true, memory_order_release);
+    for (;;) {
+        waitSingle(waiterForUEvent(&work->wake), UINT64_MAX);
+        if (atomic_load_explicit(&work->stopping, memory_order_acquire)) return;
+        if (work->reading_dates)
+            iz_game_card_times(work->self, &work->request, &work->result, card_still_wanted, work, &work->times);
+        else
+            iz_game_card_read(work->self, &work->request, work->host_usable, work->host_id, history_profile_names, &work->result);
+        atomic_store_explicit(&work->done, true, memory_order_release);
+    }
+}
+
+static bool start_card_reader(CardWorker *work) {
+    if (work->started || work->unavailable) return work->started;
+    ueventCreate(&work->wake, true);
+    atomic_init(&work->done, false);
+    atomic_init(&work->stopping, false);
+    atomic_init(&work->stop, false);
+    Result rc = threadCreate(&work->thread, card_worker_read, work, NULL, 0x18000, 0x32, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&work->thread);
+        if (R_FAILED(rc)) threadClose(&work->thread);
+    }
+    work->started = R_SUCCEEDED(rc);
+    work->unavailable = !work->started;
+    if (work->started) work->recent = calloc(IZ_CARD_RECENT_COUNT, sizeof *work->recent);
+    return work->started;
 }
 
 static void card_worker_join(CardWorker *work) {
-    if (!work->active) return;
-    atomic_store_explicit(&work->stop, true, memory_order_relaxed);
+    if (!work->started) return;
+    atomic_store_explicit(&work->stop, true, memory_order_release);
+    atomic_store_explicit(&work->stopping, true, memory_order_release);
+    ueventSignal(&work->wake);
     threadWaitForExit(&work->thread);
     threadClose(&work->thread);
-    work->active = false;
+    free(work->recent);
+    work->recent = NULL;
+    work->recent_count = work->next_recent = 0;
+    work->started = work->active = false;
 }
 
-// Only the menu thread changes wanted, key or generation. A worker owns the
-// request and result until joined. Moving away and back invalidates both jobs.
+static IzRecentCard *recent_card(CardWorker *work, const Entry *entry) {
+    for (unsigned i = 0; i < work->recent_count; ++i)
+        if (card_key_equal(entry, &work->recent[i].game)) return &work->recent[i];
+    return NULL;
+}
+
+// The reader owns a single copied request until done. Only the UI owns the
+// selection. A superseded or invalidated result cannot replace the active card.
 static bool update_game_card(Browser *b, const char *self, uint64_t now, bool idle) {
     CardWorker *work = &b->card;
     const Entry *entry = library_game(b) && b->dialog == DIALOG_NONE && b->selected < b->count ?
@@ -38,13 +71,10 @@ static bool update_game_card(Browser *b, const char *self, uint64_t now, bool id
         ++work->generation;
         work->selected_at = now;
         b->card_ready = false;
-        for (unsigned i = 0; i < work->recent_count; ++i) {
-            const IzRecentCard *cached = &work->recent[i];
-            if (now - cached->read_at < IZ_CARD_REUSE_NS && card_key_equal(entry, &cached->game)) {
-                b->card_details = cached->details;
-                b->card_ready = true;
-                break;
-            }
+        const IzRecentCard *cached = recent_card(work, entry);
+        if (cached && now - cached->read_at < IZ_CARD_REUSE_NS) {
+            b->card_details = cached->details;
+            b->card_ready = true;
         }
         if (entry->nup) {
             b->card_details = iz_direct_card();
@@ -59,46 +89,44 @@ static bool update_game_card(Browser *b, const char *self, uint64_t now, bool id
     }
     if (work->active && work->request_generation != work->generation)
         atomic_store_explicit(&work->stop, true, memory_order_relaxed);
-    if (work->active && work->wanted && !b->card_ready && work->request_generation == work->generation &&
-        atomic_load_explicit(&work->basics_ready, memory_order_acquire)) {
-        b->card_details = work->result;
-        b->card_ready = true;
-        changed = true;
-    }
-    if (idle && work->active && atomic_load_explicit(&work->done, memory_order_acquire)) {
-        card_worker_join(work);
+    if (work->active && atomic_load_explicit(&work->done, memory_order_acquire)) {
+        work->active = false;
         if (work->wanted && work->request_generation == work->generation) {
             b->card_details = work->result;
-            b->card_details.times = work->times;
-            IzRecentCard *cached = &work->recent[work->next_recent];
-            *cached = (IzRecentCard){.game=work->request, .details=b->card_details, .read_at=now};
-            const unsigned capacity = sizeof work->recent / sizeof work->recent[0];
-            work->next_recent = (work->next_recent + 1) % capacity;
-            if (work->recent_count < capacity) ++work->recent_count;
+            if (work->reading_dates) b->card_details.times = work->times;
             b->card_ready = true;
+            IzRecentCard *cached = recent_card(work, &work->request);
+            if (!cached && work->recent) {
+                cached = &work->recent[work->next_recent];
+                work->next_recent = (work->next_recent + 1) % IZ_CARD_RECENT_COUNT;
+                if (work->recent_count < IZ_CARD_RECENT_COUNT) ++work->recent_count;
+            }
+            if (cached) *cached = (IzRecentCard){.game=work->request, .details=b->card_details, .read_at=now};
             changed = true;
         }
     }
-    if (work->active || !work->wanted || b->card_ready || !idle || now - work->selected_at < IZ_CARD_SETTLE_NS)
-        return changed;
+    if (work->active || !work->wanted) return changed;
+    if (b->card_ready) {
+        // Recursive timestamp reads may wait for quiet without holding back the route and profile.
+        if (!idle || b->card_details.times.modified.state != IZ_CARD_TIME_READING ||
+            now - work->selected_at < IZ_CARD_SETTLE_NS) return changed;
+    } else if (now - work->selected_at < IZ_CARD_BASICS_NS) return changed;
+    if (!start_card_reader(work)) {
+        b->card_details = (IzGameCardDetails){0};
+        strcpy(b->card_details.route, "Could not read game details");
+        b->card_ready = true;
+        return true;
+    }
+    work->reading_dates = b->card_ready;
+    if (work->reading_dates) work->result = b->card_details;
     work->self = self;
     work->request = work->key;
     work->request_generation = work->generation;
     work->host_usable = b->layered.support.usable;
     work->host_id = b->host_program_id;
-    atomic_init(&work->done, false);
-    atomic_init(&work->basics_ready, false);
-    atomic_init(&work->stop, false);
-    Result rc = threadCreate(&work->thread, card_worker_read, work, NULL, 0x18000, 0x31, -2);
-    if (R_SUCCEEDED(rc)) {
-        rc = threadStart(&work->thread);
-        if (R_FAILED(rc)) threadClose(&work->thread);
-    }
-    if (R_SUCCEEDED(rc)) work->active = true;
-    else {
-        b->card_details = (IzGameCardDetails){0};
-        strcpy(b->card_details.route, "Could not read game details");
-        b->card_ready = true;
-    }
-    return b->card_ready || changed;
+    atomic_store_explicit(&work->done, false, memory_order_relaxed);
+    atomic_store_explicit(&work->stop, false, memory_order_relaxed);
+    work->active = true;
+    ueventSignal(&work->wake);
+    return changed;
 }

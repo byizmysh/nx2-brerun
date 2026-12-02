@@ -16,6 +16,8 @@ typedef struct {
 // Keep recent cards in RAM during a visit to the library. Edits and rescans
 // invalidate the cache. External changes can be reused only for a short time.
 #define IZ_CARD_SETTLE_NS UINT64_C(200000000)
+#define IZ_CARD_BASICS_NS UINT64_C(32000000)
+#define IZ_CARD_RECENT_COUNT 16
 #define IZ_CARD_REUSE_NS UINT64_C(10000000000)
 typedef struct {
     IzLibraryEntry game;

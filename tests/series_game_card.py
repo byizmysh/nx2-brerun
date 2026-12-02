@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as temp:
     run('cc','-std=gnu17',*flags,'-c','tests/game_card.c','-o',root/'main.o')
     run('c++','-std=c++17',*flags,'src/layered/modsets.cpp',root/'main.o',root/'card.o','-Wl,--gc-sections','-o',root/'card')
     run(root/'card',cwd=root)
-    run('cc','-std=gnu17',*flags,'tests/game_card_worker.c','-o',root/'worker')
+    run('cc','-std=gnu17',*flags,'-pthread','tests/game_card_worker.c','-o',root/'worker')
     run(root/'worker')
     for install,stamp in (('switch/nx2-brerun',100),('iz2s/modules/nx2-brerun',200)):
         slot=root/'sdmc:'/install/'nsz-0100000000001000-layeredfs/save-lfs-2'

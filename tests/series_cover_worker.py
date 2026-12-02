@@ -10,7 +10,7 @@ worker = (root / "src/cover_worker.inc").read_text()
 def extract(start, end):
     return browser[browser.index(start):browser.index(end, browser.index(start))]
 
-worker_type = extract("typedef struct {\n    Thread thread;\n    UEvent wake;", "typedef struct {\n    Thread thread;\n    atomic_bool done, basics_ready")
+worker_type = extract("typedef struct {\n    Thread thread;\n    UEvent wake;", "} CachedCovers;") + "} CachedCovers;\n"
 cover_type = extract("typedef struct {\n    char name[512];\n    uint64_t key;", "typedef struct {\n    IzGameCardDetails card_details;")
 preamble = r'''
 #define _POSIX_C_SOURCE 200809L

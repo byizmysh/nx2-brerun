@@ -129,10 +129,11 @@ typedef struct {
 
 typedef struct {
     Thread thread;
-    atomic_bool done, basics_ready, stop;
-    bool wanted, active, host_usable;
+    UEvent wake;
+    atomic_bool done, stop, stopping;
+    bool started, unavailable, wanted, active, host_usable, reading_dates;
     uint64_t generation, request_generation, host_id, selected_at;
-    IzRecentCard recent[4];
+    IzRecentCard *recent;
     unsigned recent_count, next_recent;
     const char *self;
     Entry key, request;
@@ -3838,9 +3839,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         const bool navigation_input = b.dialog == DIALOG_NONE && library_game(&b) && (keys & navigation);
         const size_t selection_before = b.selected;
 #endif
-        if (in_grid && ((held & navigation) || repeat.direction))
-            resume_library_io = now + IZ_CARD_SETTLE_NS;
-        const bool library_idle = !library_game(&b) || now >= resume_library_io;
+        const bool directional_input = in_grid && (keys & navigation);
+        const bool library_idle = !library_game(&b) || (!directional_input && now >= resume_library_io);
         if (keys == HidNpadButton_Plus && b.dialog < DIALOG_LAYERED &&
             !(b.dialog == DIALOG_SAVE_BACKUP && b.backup_queued)) {
             if (b.dialog != DIALOG_CONFIRM_SETTINGS) {
@@ -3879,6 +3879,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
                 const bool moving = in_grid && !(keys & ~navigation);
                 const size_t previous = b.selected;
                 go = browse(&b, &scan, self, keys);
+                if (directional_input && b.selected != previous) resume_library_io = now + IZ_CARD_SETTLE_NS;
                 if (!moving || b.selected != previous) dirty = true;
             }
         }
@@ -3935,6 +3936,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         first_frame = false;
         if (initial_scan && b.dialog != DIALOG_LAYERED_WAIT) {
             initial_scan = false;
+            start_card_reader(&b.card);
             scan_begin(&b, &scan);
             dirty = true;
         }
