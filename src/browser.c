@@ -43,7 +43,8 @@
 enum { WIDTH = 1920, HEIGHT = 1080, GAME_COLUMNS = 4, GAME_ROWS = 2,
        GAME_PAGE = GAME_COLUMNS * GAME_ROWS, FILE_PAGE = 10 };
 enum { GRID_X = 88, GRID_Y = 222, GRID_BOTTOM = 938, TILE_WIDTH = 268, TILE_HEIGHT = 480,
-       TILE_X_GAP = 17, TILE_Y_GAP = 18, TILE_STRIDE = TILE_HEIGHT + TILE_Y_GAP };
+       TILE_X_GAP = 17, TILE_Y_GAP = 18, TILE_STRIDE = TILE_HEIGHT + TILE_Y_GAP,
+       TILE_ART_Y = 65, TILE_ART_HEIGHT = 242 };
 enum { BRAND_X = 64, BRAND_Y = 42, BRAND_SIZE = 70 };
 enum {
     BG = 0x0d1421, PANEL = 0x131d30, CARD = 0x1b2940, CONTROL = 0x242e42,
@@ -1573,7 +1574,7 @@ static void draw_tile(const Browser *b, const Entry *entry, int x, int y, bool a
     rounded_panel(x + edge, y + edge, TILE_WIDTH - 2 * edge, TILE_HEIGHT - 2 * edge,
                   21 - edge, tile_color(entry), 0x141b2e);
     draw_tile_badges(entry, x, y + 16);
-    artwork(b, entry, x + 13, y + 65, TILE_WIDTH - 26, 242);
+    artwork(b, entry, x + 13, y + TILE_ART_Y, TILE_WIDTH - 26, TILE_ART_HEIGHT);
     rect(x + 16, y + 326, TILE_WIDTH - 32, 1, outer);
     wrapped_title(x + 15, y + 341, display_name(entry), BODY_TEXT, TILE_WIDTH - 30);
     if (!entry->directory) {
@@ -2573,21 +2574,34 @@ static const u64 grid_down = HidNpadButton_Down | HidNpadButton_StickLDown;
 #include "grid_navigation.h"
 
 static bool update_grid_scroll(Browser *b, uint64_t now) {
-    const double max = (double)grid_max(b);
-    const double wanted = (double)(b->first / GAME_COLUMNS) * TILE_STRIDE;
-    const double target = wanted < max ? wanted : max;
     const double previous = b->scroll;
-    if (b->view != VIEW_LIBRARY || !b->count || b->dialog != DIALOG_NONE) {
-        b->scroll = b->scroll_to = b->view == VIEW_LIBRARY ? target : 0;
+    if (b->view != VIEW_LIBRARY || !b->count) {
+        b->scroll = b->scroll_to = 0;
     } else {
+        const double max = (double)grid_max(b);
+        const double height = GRID_BOTTOM - GRID_Y;
+        const double top = (double)(b->selected / GAME_COLUMNS) * TILE_STRIDE;
+        double target = b->scroll_to;
+        if (target > top) target = top;
+        if (target < top + TILE_HEIGHT - height) target = top + TILE_HEIGHT - height;
+        if (target > max) target = max;
         if (b->scroll > max) b->scroll = max;
+        if (b->dialog != DIALOG_NONE) {
+            b->scroll = b->scroll_to = target;
+            return previous != b->scroll;
+        }
         if (b->scroll_to != target) {
-            b->scroll_from = b->scroll;
+            // Show the new focus on the very first frame, even after a page key.
+            // Keep at least a strip of its artwork inside the clipped viewport.
+            const double art_top = top + TILE_ART_Y;
+            b->scroll_from = b->scroll + (target - b->scroll) * 0.20;
+            if (b->scroll_from < art_top + 64 - height) b->scroll_from = art_top + 64 - height;
+            if (b->scroll_from > art_top + TILE_ART_HEIGHT - 64) b->scroll_from = art_top + TILE_ART_HEIGHT - 64;
             b->scroll_to = target;
             b->scroll_started = now;
         }
         if (b->scroll != b->scroll_to) {
-            const double t = (double)(now - b->scroll_started) / 120000000.0;
+            const double t = (double)(now - b->scroll_started) / 90000000.0;
             const double rest = 1.0 - t;
             b->scroll = t >= 1.0 ? target : target + (b->scroll_from - target) * rest * rest * rest;
             if (b->scroll > max) b->scroll = max;
@@ -3862,8 +3876,10 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         } else {
             if (!first_frame && !keys && library_idle && b.scroll == b.scroll_to && scan_step(&b, &scan)) dirty = true;
             if (keys) {
+                const bool moving = in_grid && !(keys & ~navigation);
+                const size_t previous = b.selected;
                 go = browse(&b, &scan, self, keys);
-                dirty = true;
+                if (!moving || b.selected != previous) dirty = true;
             }
         }
         if (update_grid_scroll(&b, now)) dirty = true;
