@@ -168,7 +168,12 @@ static void run_layered_work(void *argument) {
     if (!work->compact_progress && layered_donor_progress(work->action))
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
+        case LAYERED_PATCH_CHANGE:
+            l->message[0] = 0;
+            work->result = iz_patch_catalog_toggle(l->data,l->folder,l->cursor,l->message,sizeof l->message);
+            break;
         case LAYERED_PATCH_CATALOG:
+            l->message[0] = 0;
             iz_patch_catalog_scan(l->data,l->folder);
             break;
         case LAYERED_HOME_REVIEW:
@@ -542,6 +547,11 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_PATCH_CHANGE:
+            while ((l->screen==IZ_LFS_PATCH_CONFIRM || l->screen==IZ_LFS_PATCH_DETAIL) && iz_layered_back(l)) {}
+            if (l->cursor>=iz_patch_catalog_count()) l->cursor=0;
+            if (!work->result) iz_layered_show(l,IZ_LFS_MESSAGE);
+            break;
         case LAYERED_PATCH_CATALOG:
             iz_layered_show(l,IZ_LFS_PATCHES);
             l->cursor = 0;
@@ -801,7 +811,15 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         else if (keys & HidNpadButton_X) start_layered_work(b,self,LAYERED_PATCH_CATALOG);
         return keys != 0;
     }
-    if (l->screen == IZ_LFS_PATCH_DETAIL) return keys != 0;
+    if (l->screen == IZ_LFS_PATCH_DETAIL) {
+        if ((keys & HidNpadButton_X) && iz_patch_catalog_can_toggle(l->cursor))
+            iz_layered_show(l,IZ_LFS_PATCH_CONFIRM);
+        return keys != 0;
+    }
+    if (l->screen == IZ_LFS_PATCH_CONFIRM) {
+        if (keys & HidNpadButton_A) start_layered_work(b,self,LAYERED_PATCH_CHANGE);
+        return keys != 0;
+    }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL) && iz_modsets_count()) {
         start_layered_work(b, self, LAYERED_HOME_REVIEW); return true;
     }

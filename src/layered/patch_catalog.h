@@ -13,6 +13,15 @@ const char *iz_patch_catalog_summary(void);
 const char *iz_patch_catalog_name(int row);
 const char *iz_patch_catalog_status(int row);
 const char *iz_patch_catalog_detail(int row);
+bool iz_patch_catalog_can_toggle(int row);
+bool iz_patch_catalog_held(int row);
+bool iz_patch_catalog_toggle(const char *data, const char *prepared, int row, char *message, size_t room);
+/* An unreadable selection makes the caller skip that optional staging step.
+   A new scan replaces the selection from the previous game. */
+bool iz_patch_prepare_selection(const char *data, const char *prepared);
+bool iz_patch_file_selected(const char *name);
+bool iz_patch_publish_selected(const char *name, const char *temporary, const char *final);
+bool iz_patch_file_held(const char *name);
 #ifdef __cplusplus
 }
 #endif

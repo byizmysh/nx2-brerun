@@ -9,11 +9,45 @@ with tempfile.TemporaryDirectory() as work:
     card = Path(work)
     exe = card / "catalog"
     harness = card / "test.cpp"
+    production = (repo/"src/layered/upstream/lfs_run.c").read_text()
+    start = production.index("static int mods_errors, mods_files;")
+    copy_function = production[start:production.index("static int move_back(",start)]
     harness.write_text('''
 #include "patch_catalog.h"
+#include "modsets.h"
+#include <cerrno>
 #include <cstdio>
-int main() {
+#include <cstring>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define FS_MAX_PATH 0x300
+static unsigned char buf[8192];
+static bool is_dir(const char *p) { struct stat s{}; return !lstat(p,&s) && S_ISDIR(s.st_mode); }
+static void (*lfs_copied)(void *,const char *);
+static void *lfs_progress_context;
+static void say(const char *,...) {}
+'''+copy_function+'''
+int main(int argc, char **argv) {
+    if (argc>1 && !std::strcmp(argv[1],"stage")) {
+        if (!iz_patch_prepare_selection("game-data","prepared")) return 5;
+        if (mkdir("generated",0777)) return 4;
+        copy_tree("game-data/exefs_patches","generated",false,0,true);
+        return mods_errors ? 3 : 0;
+    }
     iz_patch_catalog_scan("game-data","prepared");
+    if (argc==3) {
+        for (int i=0;i<iz_patch_catalog_count();++i) if (!std::strcmp(argv[2],iz_patch_catalog_name(i))) {
+            if (!std::strcmp(argv[1],"change-between")) {
+                FILE *f=std::fopen("game-data/exefs_patches/9876.ips","ab"); if (!f) return 7;
+                std::fputc(0,f); std::fclose(f);
+            }
+            char message[300];
+            const bool ok=iz_patch_catalog_toggle("game-data","prepared",i,message,sizeof message);
+            std::puts(message); return ok ? 0 : 1;
+        }
+        return 2;
+    }
     std::puts(iz_patch_catalog_summary());
     for (int i=0; i<iz_patch_catalog_count(); ++i)
         std::printf("%s\\t%s\\t%s\\n",iz_patch_catalog_name(i),iz_patch_catalog_status(i),iz_patch_catalog_detail(i));
@@ -21,7 +55,7 @@ int main() {
 ''')
     subprocess.run(["c++","-std=c++17","-Wall","-Wextra","-Werror",
                     "-I"+str(repo/"src/layered"), str(harness),
-                    str(repo/"src/layered/patch_catalog.cpp"), "-o", str(exe)],check=True)
+                    str(repo/"src/layered/patch_catalog.cpp"), "-lcrypto", "-o", str(exe)],check=True)
     local=card/"game-data/exefs_patches"
     global_nso=card/"sdmc:/kaihen/exefs_patches"
     global_nro=card/"sdmc:/kaihen/nro_patches"
@@ -100,4 +134,43 @@ int main() {
     (home/"exefs.nsp").symlink_to(card/"external")
     put(card/"external",package(nso("abcd")))
     assert "inventory incomplete" in scan()[0]
-print("IPS and IPS32 catalog: prepared and loose IDs, changed builds, overlap, headers, malformed files, bounds and partial inventory passed.")
+    # Switch to an intact package for local selection and real filesystem staging.
+    (home/"exefs.nsp").unlink()
+    put(home/"exefs.nsp",package(nso("9876")))
+    original=(local/"9876.ips").read_bytes()
+    def choose(name, result=0, action="toggle"):
+        r=subprocess.run([exe,action,name],cwd=card,capture_output=True,text=True)
+        assert r.returncode==result,(name,result,r.returncode,r.stdout)
+    def staged(expected, code=0):
+        import shutil
+        target=card/"generated"
+        shutil.rmtree(target,ignore_errors=True)
+        result=subprocess.run([exe,"stage"],cwd=card)
+        assert result.returncode==code
+        files=list(target.glob("*.brerun-part"))
+        assert not files
+        assert (target/"9876.ips").exists()==expected
+    choose("other/9876.ips",1)
+    choose("abcd.ips",1)
+    pending=card/"sdmc:/nx2-flow/.layered.previous"
+    put(pending,b"pending"); choose("9876.ips",1); pending.unlink()
+    choose("9876.ips",1,"change-between")
+    put(local/"9876.ips",original)
+    choose("9876.ips"); staged(False)
+    assert (local/"9876.ips").read_bytes()==original and "paused" in scan()[1]["9876.ips"][0]
+    put(local/"9876.ips",patch(0x230)); staged(False); choose("9876.ips",1)
+    put(local/"9876.ips",original)
+    collision=global_nso/"overlap-current/9876.ips"
+    put(collision,original); choose("9876.ips",1); collision.unlink()
+    choose("9876.ips"); staged(True)
+    assert (card/"generated/9876.ips").read_bytes()==original
+    put(local/"9876.ips",patch(0x265)); staged(False)
+    put(local/"9876.ips",original); put(home/"exefs.nsp",package(nso("8888"))); staged(False)
+    put(home/"exefs.nsp",package(nso("9876"))); staged(True)
+    marker=next((card/"game-data/.brerun-paused-ips").glob("*.on.*"))
+    put(marker/"foreign",b"owner"); choose("9876.ips",1); staged(False)
+    assert (marker/"foreign").read_bytes()==b"owner"
+    (marker/"foreign").unlink()
+    choose("9876.ips"); staged(False)
+    assert (global_nso/"other/9876.ips").read_bytes()==patch(0x115)
+print("IPS and IPS32 catalog: prepared and loose IDs, changed builds, overlap, headers, malformed files, bounds, partial inventory, change detection and reversible game-local selection through real staging passed.")

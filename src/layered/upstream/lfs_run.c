@@ -23,6 +23,7 @@
 #include "../save_audit.h"
 #include "../../library_cache.h"
 #include "../../save_backup.h"
+#include "../patch_catalog.h"
 #include "../../settings.h"
 #include "../launch_observation.h"
 
@@ -256,7 +257,7 @@ static int state_read(FlowState *s) {
 
 // Copy only RomFS data from flat sets. Atmosphere-style sets supply their romfs/ root.
 static int mods_errors, mods_files;
-static void copy_tree(const char *from, const char *to, bool flat_mods, int depth) {
+static void copy_tree(const char *from, const char *to, bool flat_mods, int depth, bool skip_held_patches) {
     if (depth > 24) { mods_errors++; return; }
     DIR *d = opendir(from);
     if (!d) { mods_errors++; return; }
@@ -265,7 +266,7 @@ static void copy_tree(const char *from, const char *to, bool flat_mods, int dept
         struct dirent *e = readdir(d);
         if (!e) { if (errno) mods_errors++; break; }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (flat_mods && iz_modset_flat_metadata(e->d_name)) continue;
+        if ((flat_mods && iz_modset_flat_metadata(e->d_name)) || (skip_held_patches && iz_patch_file_held(e->d_name))) continue;
         char src[FS_MAX_PATH], dst[FS_MAX_PATH];
         if (snprintf(src, sizeof src, "%s/%s", from, e->d_name) >= (int)sizeof src ||
             snprintf(dst, sizeof dst, "%s/%s", to, e->d_name) >= (int)sizeof dst) { mods_errors++; break; }
@@ -273,11 +274,15 @@ static void copy_tree(const char *from, const char *to, bool flat_mods, int dept
         if (lstat(src, &st)) { mods_errors++; break; }
         if (S_ISDIR(st.st_mode)) {
             if (mkdir(dst, 0777) && (errno != EEXIST || !is_dir(dst))) { mods_errors++; break; }
-            copy_tree(src, dst, false, depth + 1);
+            copy_tree(src, dst, false, depth + 1, false);
             continue;
         }
         if (!S_ISREG(st.st_mode)) { mods_errors++; break; }
-        FILE *in = fopen(src, "rb"), *out = in ? fopen(dst, "wb") : NULL;
+        const bool selected = skip_held_patches && iz_patch_file_selected(e->d_name);
+        char part[FS_MAX_PATH];
+        if (selected && snprintf(part,sizeof part,"%s.brerun-part",dst) >= (int)sizeof part) { mods_errors++; break; }
+        FILE *in = fopen(src, "rb"), *out = in ? fopen(selected ? part : dst, selected ? "wbx" : "wb") : NULL;
+        const bool owns_part = selected && out;
         size_t n = 0;
         int ok = in && out;
         while (ok && (n = fread(buf, 1, sizeof buf, in)) > 0)
@@ -285,6 +290,10 @@ static void copy_tree(const char *from, const char *to, bool flat_mods, int dept
         if (in && ferror(in)) ok = 0;
         if (out && fclose(out)) ok = 0;
         if (in) fclose(in);
+        if (owns_part && (!ok || !iz_patch_publish_selected(e->d_name,part,dst))) {
+            unlink(part);  // An incomplete temporary never has a host-recognized patch filename.
+            if (ok) { say("Skipped a game-local patch whose contents or destination changed.\n"); continue; }
+        }
         if (ok) {
             mods_files++;
             if (lfs_copied) lfs_copied(lfs_progress_context, src);
@@ -1248,7 +1257,7 @@ static bool copy_modset(void *context, const char *root, bool flat) {
         if (state_write(copy->state) || mkdir(copy->destination, 0777)) return false;
     }
     mods_files = mods_errors = 0;
-    copy_tree(root, copy->destination, flat, 0);
+    copy_tree(root, copy->destination, flat, 0, false);
     say("RomFS mods: %s (%d files, %d errors)\n", root, mods_files, mods_errors);
     return mods_errors == 0;
 }
@@ -1457,7 +1466,8 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             s->patches[0] = 0;
             state_write(s);
         } else {
-            copy_tree(from, PATCHES, false, 0);
+            if (iz_patch_prepare_selection(G->data, at)) copy_tree(from, PATCHES, false, 0, true);
+            else say("Skipped optional game-local patches: the selection could not be read.\n");
             say("the patches: %d files copied to " PATCHES "%s\n", mods_files, mods_errors ? " WITH ERRORS" : "");
         }
     }

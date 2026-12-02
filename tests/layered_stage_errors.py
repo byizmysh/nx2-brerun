@@ -67,6 +67,7 @@ static int flow_put_back(void) { ++rollbacks; return 0; }
 #define iz_paths_fingerprint(...) (1)
 #define iz_paths_temp_available(hash) (strcmp(scenario, "config"))
 #define iz_paths_install(...) (true)
+#define iz_patch_prepare_selection(...) 1
 #define copy_tree(...) ((void)0)
 
 static int rename_card(const char *source, const char *target) {

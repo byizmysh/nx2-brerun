@@ -87,7 +87,7 @@ typedef struct { size_t entry; bool marked; } Duplicate;
 typedef struct { char path[512], label[64]; } SwitchSaveFolder;
 #ifndef IZ_PREVIEW
 typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_ENLARGE, LAYERED_LAUNCH,
-               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG } LayeredAction;
+               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE } LayeredAction;
 typedef struct {
     Thread thread;
     atomic_bool finished;
@@ -652,7 +652,12 @@ static void draw_footer(const Browser *b) {
             shortcut(next, "X", "Rescan");
             return;
         }
-        if (screen == IZ_LFS_PATCH_DETAIL) return;
+        if (screen == IZ_LFS_PATCH_DETAIL) {
+            if (iz_patch_catalog_can_toggle(b->layered.cursor))
+                shortcut(next,"X",iz_patch_catalog_held(b->layered.cursor)?"Restore selection":"Pause patch");
+            return;
+        }
+        if (screen == IZ_LFS_PATCH_CONFIRM) { shortcut(next,"A","Confirm selection"); return; }
         if (screen == IZ_LFS_HOME_CONFIRM) { shortcut(next, "A", "Confirm HOME change"); return; }
         if (screen == IZ_LFS_MODZIP || screen == IZ_LFS_MODZIP_CONFIRM) {
             if (screen == IZ_LFS_MODZIP_CONFIRM || iz_modarchives_count())

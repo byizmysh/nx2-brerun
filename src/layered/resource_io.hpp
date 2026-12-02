@@ -81,7 +81,7 @@ inline bool card_spelling(const std::string &parent, const std::string &leaf) {
         errno = 0;
         const dirent *entry = readdir(d);
         if (!entry) { ok = !errno; break; }
-        if (leaf == entry->d_name) { exact = true; break; }
+        if (leaf == entry->d_name) { exact = true; continue; }
         if (fold(leaf) == fold(entry->d_name)) { ok = false; break; }
     }
     return !closedir(d) && ok && (exact || kind(parent + "/" + leaf) == Kind::missing);

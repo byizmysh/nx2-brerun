@@ -22,6 +22,7 @@ static void layered_text(int y, const char *message, unsigned ink) {
 static const char *const layered_actions[] = {
     [LAYERED_RETURN_CHOICES] = "Finding game folders",
     [LAYERED_RETURN_FILES] = "Returning game files",
+    [LAYERED_PATCH_CHANGE] = "Saving the game-local patch selection",
     [LAYERED_PATCH_CATALOG] = "Reading installed patch files and game Build IDs",
     [LAYERED_HOME_REVIEW] = "Reviewing installed game resources",
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
@@ -113,9 +114,14 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
-    if (l->screen == IZ_LFS_PATCHES || l->screen == IZ_LFS_PATCH_DETAIL) {
+    if (l->screen == IZ_LFS_PATCHES || l->screen == IZ_LFS_PATCH_DETAIL || l->screen == IZ_LFS_PATCH_CONFIRM) {
         text(x,227,"Patch compatibility",TEAL,PANEL,BODY_TEXT,width);
-        if (l->screen == IZ_LFS_PATCH_DETAIL) {
+        if (l->screen == IZ_LFS_PATCH_CONFIRM) {
+            layered_text(306,iz_patch_catalog_name(l->cursor),TEXT);
+            layered_text(460,iz_patch_catalog_held(l->cursor) ?
+                "Restore this verified game's original patch selection for future launches?" :
+                "Skip this game-local patch on future launches? Its file stays in the game folder.",GOLD);
+        } else if (l->screen == IZ_LFS_PATCH_DETAIL) {
             layered_text(306,iz_patch_catalog_name(l->cursor),TEXT);
             layered_text(434,iz_patch_catalog_status(l->cursor),GOLD);
             layered_text(545,iz_patch_catalog_detail(l->cursor),MUTED);
@@ -126,7 +132,7 @@ static void draw_layered(const Browser *b) {
             for (int i=first; i<count && i<first+5; ++i)
                 game_menu_row(407+(i-first)*64,iz_patch_catalog_name(i),iz_patch_catalog_status(i),i==l->cursor,false);
             if (!count) layered_text(416,"No IPS or IPS32 files found in the game or kaiHEN patch directories.",TEXT);
-            layered_text(765,"Game files, prepared ExeFS and loose NROs on the card are checked on each scan.",MUTED);
+            layered_text(765,l->message[0] ? l->message : "Game files, prepared ExeFS and loose NROs on the card are checked on each scan.",MUTED);
         }
         return;
     }
