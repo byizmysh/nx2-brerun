@@ -1,5 +1,6 @@
 #include "save_history.h"
 #include "layered/bridge.h"
+#include "layered/modsets.h"
 #include "settings.h"
 
 #include <errno.h>
@@ -88,7 +89,8 @@ static bool activate_slot(const char *self, const char *root, bool switch1, unsi
 
 bool iz_save_history_activate(const char *self, const char *root, bool switch1, unsigned slot) {
     if (!iz_save_metadata_begin()) return false;
-    bool ok = activate_slot(self, root, switch1, slot);
+    int bound = iz_modsets_rebind_if_set(root, slot);
+    bool ok = bound == 1 || (bound == 0 && activate_slot(self, root, switch1, slot));
     iz_save_metadata_end();
     return ok;
 }

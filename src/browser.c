@@ -3232,7 +3232,8 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         const bool changed = update_save_history(b, self, keys);
         if (b->layered_recovery_tools) {
             if (previous != b->history_active) {
-                b->layered.settings.slot = b->history_active;
+                b->layered.profile_slot = iz_modsets_binding(b->layered.data);
+                if (!b->layered.profile_slot) b->layered.settings.slot = b->history_active;
                 b->layered.preview_ready = false;
                 b->layered.fallback_donor = 0;
             }

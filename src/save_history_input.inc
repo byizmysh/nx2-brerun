@@ -15,13 +15,18 @@ static unsigned history_active_slot(const Browser *b, const char *self) {
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t count;
     IzLayeredSettings cfg;
-    if (iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) &&
-        iz_layered_settings_read(roots[0], &cfg)) return cfg.slot;
+    if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) || !count)
+        return 0;
+    int binding = iz_modsets_binding(roots[0]);
+    if (binding < 0) return 0;
+    if (binding > 0) return (unsigned)binding;
+    if (iz_layered_settings_read(roots[0], &cfg)) return cfg.slot;
     return iz_load_library_settings().save_slot;
 }
 
 static void open_save_history(Browser *b, const char *self) {
-    b->history_slot = b->history_active = history_active_slot(b, self);
+    b->history_active = history_active_slot(b, self);
+    b->history_slot = b->history_active ? b->history_active : 1;
     history_refresh(b, self);
     b->dialog = DIALOG_SAVE_HISTORY;
 }

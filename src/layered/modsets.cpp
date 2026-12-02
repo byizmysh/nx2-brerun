@@ -197,6 +197,17 @@ int iz_modsets_binding(const char *data) {
     return data && *data && read_selection(data, names, nullptr, &bound) ? bound : -1;
 }
 
+int iz_modsets_rebind_if_set(const char *data, unsigned slot) {
+    if (!data || !*data || slot < 1 || slot > 9) return -1;
+    int current = 0;
+    Names enabled;
+    std::vector<std::string> order;
+    if (!read_selection(data, enabled, &order, &current)) return -1;
+    if (!current) return 0;
+    if (current != static_cast<int>(slot) && !write_selection(data, order, enabled, slot)) return -1;
+    return 1;
+}
+
 static std::string profile_root() { return editor.folder + "/modsets.profiles"; }
 static bool profile_name(const std::string &name) {
     if (name.empty() || name.size() > 64 || name.front() == '.' || name.back() == '.' || name.back() == ' ') return false;

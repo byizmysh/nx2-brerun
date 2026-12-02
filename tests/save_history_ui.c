@@ -3,6 +3,7 @@
 #include "save_backup.h"
 #include "settings.h"
 #include "layered/bridge.h"
+#include "layered/modsets.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -166,6 +167,30 @@ int main(void) {
     const char *apps[] = {KAI "/launcher.nro", IZ "/launcher.nro"};
     interrupted_metadata(apps[0]);
     fixture(KAI GAME "/save-lfs-1/" UID);
+    {
+        const char *selection = KAI GAME "/modsets.enabled";
+        const char *named = KAI GAME "/modsets.profiles/test/modsets.enabled";
+        folders(KAI GAME "/modsets.profiles/test");
+        write_text(named, "/slot=7\nTranslation\nTextures\n");
+        write_text(selection, "/slot=7\nTranslation\nTextures\n");
+        assert(history_active_slot(&b, apps[0]) == 7);
+        assert(history_active_slot(&b, apps[1]) == 7);
+        fail_sync = true;
+        assert(!iz_save_history_activate(apps[1], KAI GAME, true, 6));
+        assert(history_active_slot(&b, apps[1]) == 7);
+        assert(iz_save_history_activate(apps[0], KAI GAME, true, 6));
+        assert(history_active_slot(&b, apps[1]) == 6);
+        char bytes[128] = {0};
+        FILE *f = fopen(selection, "rb");
+        assert(f && fread(bytes, 1, sizeof bytes, f) > 0 && !fclose(f));
+        assert(!strcmp(bytes, "/slot=6\nTranslation\nTextures\n"));
+        assert(iz_modsets_binding(KAI GAME "/modsets.profiles/test") == 7);
+        write_text(selection, "/slot=bad\n");
+        assert(!history_active_slot(&b, apps[0]));
+        assert(!iz_save_history_activate(apps[0], KAI GAME, true, 5));
+        assert(!unlink(selection));
+        puts("Save history: mod-bound slot read and reassignment, named preset, corrupt list and failed write passed.");
+    }
     fixture(IZ OLD "/save-lfs.backups/1234567890abcdef-000/" UID);
     folders(IZ OLD "/save-lfs.backups/.pending-1234567890abcdef-000");
     folders(IZ OLD "/save-lfs.backups/random-directory");

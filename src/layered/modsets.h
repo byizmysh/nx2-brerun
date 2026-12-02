@@ -34,6 +34,9 @@ void iz_modset_toggle(int row);
 int iz_modset_move(int row, int direction);
 bool iz_modsets_save(void);
 int iz_modsets_binding(const char *data);
+// Update only the current mod selection. Return 0 when it has no slot binding,
+// 1 when the requested slot is effective, or -1 on a read or write failure.
+int iz_modsets_rebind_if_set(const char *data, unsigned slot);
 int iz_modsets_edit_binding(void);
 bool iz_modsets_unbind(void);
 bool iz_modprofiles_list(void);
