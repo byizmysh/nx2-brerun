@@ -11,3 +11,12 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" \
     "$project/tests/storage_kit.c" "$project/src/storage_verify.c" -o "$d/kit"
 mkdir "$d/verify"
 (cd "$d/verify" && "$d/kit")
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" -c "$project/src/storage_verify.c" -o "$d/verify.o"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" -c "$project/tests/storage_cleanup.c" -o "$d/harness.o"
+c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$project/src" -I"$project/tests/save_audit_host" \
+    "$project/src/layered/storage_cleanup.cpp" "$d/verify.o" "$d/harness.o" -Wl,--wrap=rename,--wrap=unlink,--wrap=fsync -lcrypto -o "$d/cleanup"
+for scenario in split borrowed pin session foreign links source space intent parked undo partial changed_receipt changed_source changed_copy parked_foreign newkit; do
+    mkdir "$d/$scenario"
+    (cd "$d/$scenario" && "$d/cleanup" "$scenario")
+done
+echo 'Prepared-copy cleanup: original imports, both save layouts, pinned and active games, changed contents, disk-full, interrupted state and rollback passed.'

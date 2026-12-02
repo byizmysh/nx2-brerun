@@ -7,10 +7,20 @@ static void draw_storage(const Browser *b) {
     text(524, 100, "SD card storage", TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 172, display_name(&b->options_game), MUTED, PANEL, BODY_TEXT, 872);
     if (b->storage_scan) { text(524, 278, "Measuring files on the SD card...", GOLD, PANEL, BODY_TEXT, 872); return; }
+    if (b->storage_confirm) {
+        text(524, 280, b->storage_action == STORAGE_UNDO ? "Restore the intact prepared copy?" :
+             b->storage_pending ? "Resume removing the verified copy?" : "Free this prepared copy's space?", GOLD, PANEL, BODY_TEXT, 872);
+        text(524, 363, b->storage_action == STORAGE_UNDO ? "BreRun checks the parked files before returning them." :
+             "BreRun compares the copy with the original import before removal.", TEXT, PANEL, FOOTER_TEXT, 872);
+        text(524, 424, "You can prepare the game again from its import. Saved progress stays on the card.", MUTED, PANEL, FOOTER_TEXT, 872);
+        return;
+    }
     if (b->storage_verifying) {
         char size[48], line[96];
         bytes_label(size, sizeof size, b->storage_shown);
-        snprintf(line, sizeof line, "Checking prepared files / %s read", size);
+        const char *job = b->storage_action == STORAGE_VERIFY ? "Checking prepared files" :
+                          b->storage_action == STORAGE_UNDO ? "Restoring the parked copy" : "Checking and freeing prepared files";
+        snprintf(line, sizeof line, "%s / %s read", job, size);
         text(524, 280, line, GOLD, PANEL, BODY_TEXT, 872);
         return;
     }

@@ -38,7 +38,7 @@ typedef struct { FsDirectoryEntry *entries; size_t cursor, count; } FsDir;
 typedef SHA256_CTX Sha256Context;
 static inline void sha256ContextCreate(Sha256Context *ctx) { SHA256_Init(ctx); }
 static inline void sha256ContextUpdate(Sha256Context *ctx, const void *p, size_t n) { SHA256_Update(ctx, p, n); }
-static inline void sha256ContextGetHash(Sha256Context *ctx, void *p) { SHA256_Final(p, ctx); }
+static inline void sha256ContextGetHash(Sha256Context *ctx, void *p) { SHA256_Final((unsigned char *)p, ctx); }
 Result fsOpenSaveDataInfoReader(FsSaveDataInfoReader *, FsSaveDataSpaceId);
 Result fsSaveDataInfoReaderRead(FsSaveDataInfoReader *, FsSaveDataInfo *, size_t, s64 *);
 void fsSaveDataInfoReaderClose(FsSaveDataInfoReader *);

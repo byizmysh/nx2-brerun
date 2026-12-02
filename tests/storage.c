@@ -13,12 +13,13 @@
 #define STAGE "sdmc:/nx2-brerun/native-switch/0100000000001000-0011223344556677"
 #define TID UINT64_C(0x0100000000001000)
 typedef uint64_t u64;
-enum { HidNpadButton_B=1, HidNpadButton_X=2, HidNpadButton_Y=4, DIALOG_OPTIONS=1, DIALOG_STORAGE=2 };
+enum { HidNpadButton_B=1, HidNpadButton_X=2, HidNpadButton_Y=4, HidNpadButton_R=8, HidNpadButton_ZL=16, HidNpadButton_A=32, DIALOG_OPTIONS=1, DIALOG_STORAGE=2 };
 typedef struct {
     IzStorageReport storage;
     bool options_from_layered, storage_scan;
     char storage_source[512], storage_import[512], storage_target[256];
-    bool storage_verifying;
+    bool storage_verifying, storage_confirm, storage_pending;
+    enum {STORAGE_VERIFY,STORAGE_CLEAN,STORAGE_UNDO} storage_action;
     IzKitCheck storage_check;
     int dialog;
     struct { char path[512]; } layered;
@@ -34,6 +35,8 @@ static bool iz_switch1_import(const char *file,char dir[512],uint64_t *id) {
 static bool iz_layered_switch_kit_location(const char *s,uint64_t t,char p[256]) {
     assert(t==TID && !strcmp(s,"sdmc:/import")); strcpy(p,STAGE); return true;
 }
+static bool pending;
+static bool iz_storage_cleanup_pending(const char *target,uint64_t id) { assert(id==TID && !strcmp(target,STAGE)); return pending; }
 static void storage_begin_worker(Browser *b) { b->storage_verifying=true; }
 static bool storage_worker_update(Browser *b,u64 keys) { (void)keys; b->storage_verifying=false; return true; }
 #include "../src/storage_input.inc"
@@ -67,6 +70,15 @@ int main(void) {
     assert(b.storage_verifying);
     update_storage(&b,KAI "/loader.nro",0);
     assert(!b.storage_verifying);
+    assert(update_storage(&b,KAI,HidNpadButton_R) && b.storage_confirm && !b.storage_verifying);
+    assert(update_storage(&b,KAI,HidNpadButton_B) && !b.storage_confirm && b.dialog==DIALOG_STORAGE);
+    assert(update_storage(&b,KAI,HidNpadButton_R) && update_storage(&b,KAI,HidNpadButton_A));
+    assert(b.storage_action==STORAGE_CLEAN && b.storage_verifying);
+    update_storage(&b,KAI,0); pending=true;
+    update_storage(&b,KAI,HidNpadButton_X); update_storage(&b,KAI,0);
+    assert(b.storage_pending && update_storage(&b,KAI,HidNpadButton_ZL));
+    assert(b.storage_action==STORAGE_UNDO && update_storage(&b,KAI,HidNpadButton_B));
+    pending=false;
     assert(b.storage.groups[IZ_STORAGE_SOURCE].bytes==5 && b.storage.groups[IZ_STORAGE_IMPORT].bytes==3);
     update_storage(&b,KAI "/loader.nro",HidNpadButton_X);
     assert(b.storage_scan);

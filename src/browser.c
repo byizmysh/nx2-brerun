@@ -8,6 +8,7 @@
 #include "save_history.h"
 #include "storage.h"
 #include "storage_verify.h"
+#include "storage_cleanup.h"
 #include "save_history_menu.h"
 #include "settings.h"
 #include "switch_archive_internal.h"
@@ -150,7 +151,8 @@ typedef struct {
     IzStorageReport storage;
     bool storage_scan;
     char storage_source[512], storage_import[512], storage_target[256];
-    bool storage_verifying;
+    bool storage_verifying, storage_confirm, storage_pending;
+    enum { STORAGE_VERIFY, STORAGE_CLEAN, STORAGE_UNDO } storage_action;
     uint64_t storage_shown;
     IzKitCheck storage_check;
 #ifndef IZ_PREVIEW
@@ -597,10 +599,18 @@ static void draw_footer(const Browser *b) {
         return;
     }
     if (b->dialog == DIALOG_STORAGE) {
-        if (b->storage_verifying) shortcut(64, "B", "Cancel check");
+        if (b->storage_verifying) shortcut(64, "B", b->storage_action == STORAGE_VERIFY ? "Cancel check" : "Pause");
+        else if (b->storage_confirm) {
+            int next = shortcut(64, "B", "Cancel");
+            shortcut(next, "A", b->storage_action == STORAGE_UNDO ? "Restore prepared copy" : "Confirm cleanup");
+        }
         else if (!b->storage_scan) {
             int next = shortcut(shortcut(64, "B", "Back"), "X", "Refresh");
-            if (b->storage_target[0]) shortcut(next, "Y", "Verify prepared copy");
+            if (b->storage_target[0]) {
+                if (b->storage_pending) next = shortcut(next, "ZL", "Restore parked copy");
+                else next = shortcut(next, "Y", "Verify prepared copy");
+                shortcut(next, "R", b->storage_pending ? "Resume cleanup" : "Free prepared space");
+            }
         }
         return;
     }

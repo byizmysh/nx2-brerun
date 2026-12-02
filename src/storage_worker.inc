@@ -6,8 +6,12 @@ static bool storage_report_progress(void *context, uint64_t bytes) {
 
 static void storage_run_worker(void *context) {
     Browser *b = context;
-    iz_storage_verify_kit(b->storage_import, b->storage_target, b->options_game.title_id & ~UINT64_C(0xfff),
-                          storage_report_progress, b, &b->storage_check);
+    const uint64_t title = b->options_game.title_id & ~UINT64_C(0xfff);
+    if (b->storage_action == STORAGE_VERIFY)
+        iz_storage_verify_kit(b->storage_import, b->storage_target, title, storage_report_progress, b, &b->storage_check);
+    else
+        iz_storage_cleanup(b->storage_import, b->storage_target, title, b->storage_action == STORAGE_UNDO,
+                           storage_report_progress, b, &b->storage_check);
     atomic_store(&b->storage_done, true);
 }
 
@@ -35,7 +39,11 @@ static void storage_join_worker(Browser *b, bool cancel) {
 
 static bool storage_worker_update(Browser *b, u64 keys) {
     if (keys & HidNpadButton_B) atomic_store(&b->storage_cancel, true);
-    if (atomic_load(&b->storage_done)) { storage_join_worker(b, false); return true; }
+    if (atomic_load(&b->storage_done)) {
+        storage_join_worker(b, false);
+        if (b->storage_action != STORAGE_VERIFY) b->storage_scan = true;
+        return true;
+    }
     uint64_t seen = atomic_load(&b->storage_progress);
     if ((seen >> 20) != (b->storage_shown >> 20)) { b->storage_shown = seen; return true; }
     return false;
