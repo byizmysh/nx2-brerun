@@ -13,6 +13,15 @@ const char *iz_patch_catalog_summary(void);
 const char *iz_patch_catalog_name(int row);
 const char *iz_patch_catalog_status(int row);
 const char *iz_patch_catalog_detail(int row);
+typedef enum { IZ_PATCH_ORIGIN_UNREADABLE, IZ_PATCH_ORIGIN_NO_LIST, IZ_PATCH_ORIGIN_BAD_LIST,
+               IZ_PATCH_ORIGIN_UNLISTED, IZ_PATCH_ORIGIN_MATCH } IzPatchOrigin;
+/* These UI-only details reread the selected file and its selected game's optional source list. */
+void iz_patch_source_open(int row, const char *data);
+IzPatchOrigin iz_patch_source_state(void);
+const char *iz_patch_source_digest(void);
+int iz_patch_source_count(void);
+const char *iz_patch_source_package(int record);
+const char *iz_patch_source_location(int record);
 bool iz_patch_catalog_can_toggle(int row);
 bool iz_patch_catalog_held(int row);
 bool iz_patch_catalog_toggle(const char *data, const char *prepared, int row, char *message, size_t room);

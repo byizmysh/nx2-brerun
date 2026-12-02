@@ -19,9 +19,68 @@ static void layered_text(int y, const char *message, unsigned ink) {
     }
 }
 
+/* Source notes may contain long URLs or Cyrillic names without spaces. */
+static void draw_source_value(const char *value, int y, int rows) {
+    for (int i = 0; *value && i < rows; ++i, y += 30) {
+        char line[256];
+        const char *end = value, *space = NULL;
+        int width = 0;
+        while (*end) {
+            const char *next = end;
+            unsigned point = next_utf8(&next);
+            const unsigned char *glyph_info = font_find(point, FOOTER_TEXT);
+            if (glyph_info) width += glyph_info[12];
+            if (width > 872 || (size_t)(next - value) >= sizeof line) break;
+            end = next;
+            if (point == ' ') space = end;
+        }
+        if (*end && space) end = space;
+        if (end == value) break;
+        size_t used = (size_t)(end - value);
+        memcpy(line, value, used);
+        line[used] = 0;
+        text(524, y, line, TEXT, PANEL, FOOTER_TEXT, 872);
+        value = end;
+        while (*value == ' ') ++value;
+    }
+}
+
+static void draw_patch_source(const IzLayeredSession *l) {
+    text(524, 227, ui_label("Package source"), TEAL, PANEL, BODY_TEXT, 872);
+    text(524, 288, iz_patch_catalog_name(l->cursor), TEXT, PANEL, FOOTER_TEXT, 872);
+    text(524, 347, "SHA-256", MUTED, PANEL, FOOTER_TEXT, 872);
+    const char *digest = iz_patch_source_digest();
+    if (*digest) {
+        char first[33];
+        snprintf(first, sizeof first, "%.32s", digest);
+        text(524, 384, first, TEXT, PANEL, FOOTER_TEXT, 872);
+        text(524, 413, digest + 32, TEXT, PANEL, FOOTER_TEXT, 872);
+    } else text(524, 384, ui_label("Unavailable"), MUTED, PANEL, FOOTER_TEXT, 872);
+    const IzPatchOrigin state = iz_patch_source_state();
+    const char *status = state == IZ_PATCH_ORIGIN_MATCH ? "SHA-256 matches a local source note." :
+        state == IZ_PATCH_ORIGIN_NO_LIST ? "Source unknown. This game has no source notes." :
+        state == IZ_PATCH_ORIGIN_UNLISTED ? "Source unknown. No note matches this SHA-256." :
+        state == IZ_PATCH_ORIGIN_BAD_LIST ? "Source unknown. Check this game's patch-sources.tsv." :
+        "Source unknown. The file could not be hashed.";
+    text(524, 472, ui_label(status), state == IZ_PATCH_ORIGIN_MATCH ? TEAL : GOLD, PANEL, FOOTER_TEXT, 872);
+    if (state != IZ_PATCH_ORIGIN_MATCH) return;
+    char record[100];
+    const int count = iz_patch_source_count();
+    const char *label = ui_label("Package");
+    if (count > 1) {
+        snprintf(record, sizeof record, "%s  %d / %d", label, l->source_record + 1, count);
+        label = record;
+    }
+    text(524, 533, label, MUTED, PANEL, FOOTER_TEXT, 872);
+    draw_source_value(iz_patch_source_package(l->source_record), 568, 3);
+    text(524, 674, ui_label("Recorded source"), MUTED, PANEL, FOOTER_TEXT, 872);
+    draw_source_value(iz_patch_source_location(l->source_record), 709, 7);
+}
+
 static const char *const layered_actions[] = {
     [LAYERED_RETURN_CHOICES] = "Finding game folders",
     [LAYERED_RETURN_FILES] = "Returning game files",
+    [LAYERED_PATCH_SOURCE] = "Reading package source notes",
     [LAYERED_PATCH_CHANGE] = "Saving the game-local patch selection",
     [LAYERED_PATCH_CATALOG] = "Reading installed patch files and game Build IDs",
     [LAYERED_HOME_TITLES] = "Reading installed games",
@@ -136,8 +195,9 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_PATCH_SOURCE) { draw_patch_source(l); return; }
     if (l->screen == IZ_LFS_PATCHES || l->screen == IZ_LFS_PATCH_DETAIL || l->screen == IZ_LFS_PATCH_CONFIRM) {
-        text(x,227,"Patch compatibility",TEAL,PANEL,BODY_TEXT,width);
+        text(x,227,ui_label("Patch compatibility"),TEAL,PANEL,BODY_TEXT,width);
         if (l->screen == IZ_LFS_PATCH_CONFIRM) {
             layered_text(306,iz_patch_catalog_name(l->cursor),TEXT);
             layered_text(460,iz_patch_catalog_held(l->cursor) ?

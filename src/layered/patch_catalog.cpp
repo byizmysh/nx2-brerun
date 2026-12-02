@@ -520,6 +520,8 @@ const char *iz_patch_catalog_detail(int i) {
     return p ? p->detail.c_str() : "";
 }
 
+#include "patch_sources.inc"
+
 namespace {
 bool empty_marker(const string &path) {
     if (kind(path) != Kind::dir)

@@ -221,6 +221,9 @@ static void run_layered_work(void *argument) {
             l->message[0] = 0;
             work->result = iz_patch_catalog_toggle(l->data,l->folder,l->cursor,l->message,sizeof l->message);
             break;
+        case LAYERED_PATCH_SOURCE:
+            iz_patch_source_open(l->cursor, l->data);
+            break;
         case LAYERED_PATCH_CATALOG:
             l->message[0] = 0;
             iz_patch_catalog_scan(l->data,l->folder);
@@ -610,7 +613,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     }
     join_layered_work(work);
     char path[512];
-    if (work->action != LAYERED_SAVE_SWITCH_SETTINGS &&
+    if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
         iz_app_data_path(self, IZ_LAYERED_TIMING_LOG, path, sizeof path)) {
         FILE *log = fopen(path, "a");
         if (log) {
@@ -644,6 +647,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             while ((l->screen==IZ_LFS_PATCH_CONFIRM || l->screen==IZ_LFS_PATCH_DETAIL) && iz_layered_back(l)) {}
             if (l->cursor>=iz_patch_catalog_count()) l->cursor=0;
             if (!work->result) iz_layered_show(l,IZ_LFS_MESSAGE);
+            break;
+        case LAYERED_PATCH_SOURCE:
+            l->source_record = 0;
+            iz_layered_show(l, IZ_LFS_PATCH_SOURCE);
             break;
         case LAYERED_PATCH_CATALOG:
             iz_layered_show(l,IZ_LFS_PATCHES);
@@ -1026,8 +1033,15 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         else if (keys & HidNpadButton_X) start_layered_work(b,self,LAYERED_PATCH_CATALOG);
         return keys != 0;
     }
+    if (l->screen == IZ_LFS_PATCH_SOURCE) {
+        if ((keys & grid_up) && l->source_record > 0) --l->source_record;
+        else if ((keys & grid_down) && l->source_record + 1 < iz_patch_source_count()) ++l->source_record;
+        else if (keys & HidNpadButton_X) start_layered_work(b, self, LAYERED_PATCH_SOURCE);
+        return keys != 0;
+    }
     if (l->screen == IZ_LFS_PATCH_DETAIL) {
-        if ((keys & HidNpadButton_X) && iz_patch_catalog_can_toggle(l->cursor))
+        if (keys & HidNpadButton_Y) start_layered_work(b, self, LAYERED_PATCH_SOURCE);
+        else if ((keys & HidNpadButton_X) && iz_patch_catalog_can_toggle(l->cursor))
             iz_layered_show(l,IZ_LFS_PATCH_CONFIRM);
         return keys != 0;
     }
