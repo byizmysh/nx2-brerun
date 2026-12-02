@@ -365,9 +365,25 @@ static bool publish_new_directory(const char *stage, const char *target) {
 #endif
 }
 
+static bool sync_save_directory(const char *path) {
+#ifdef __SWITCH__
+    (void)path;
+    if (R_SUCCEEDED(fsdevCommitDevice("sdmc"))) return true;
+    errno = EIO;
+    return false;
+#else
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return false;
+    int result = fsync(fd), error = errno;
+    if (close(fd) && !result) return false;
+    if (result) errno = error;
+    return !result;
+#endif
+}
+
 #include "save_export_inventory.inc"
 
-static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target, bool exporting) {
+static IzSaveBackupResult copy_and_verify_accounts(const char *source, const char *stage, bool exporting) {
     unsigned char *buffers = malloc(2 * BUFFER_SIZE);
     ExportInventory inventory = {0};
     bool has_files = false, verified_files = false;
@@ -378,28 +394,136 @@ static IzSaveBackupResult verified_copy(const char *source, const char *stage, c
         (!exporting || verify_export(&inventory, source, stage, buffers, buffers + BUFFER_SIZE));
     free_export_inventory(&inventory);
     free(buffers);
-    if (verified && publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_DONE;
-    struct stat st;
-    if (!lstat(stage, &st) && S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL)) rmdir(stage);
+    if (verified) return IZ_SAVE_BACKUP_DONE;
     return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
 }
 
-static IzSaveBackupResult copy_accounts_new(const char *source, const char *root, const char *leaf, bool exporting) {
-    char target[PATH_SIZE], stage[PATH_SIZE], pending[96];
-    const int n = snprintf(pending, sizeof pending, ".pending-%s", leaf);
+static bool clear_save_stage(const char *stage) {
     struct stat st;
-    if (n <= 0 || (size_t)n >= sizeof pending || !join(target, root, leaf) || !join(stage, root, pending) ||
-        lstat(source, &st) || !S_ISDIR(st.st_mode) || lstat(root, &st) || !S_ISDIR(st.st_mode) ||
-        !lstat(target, &st) || errno != ENOENT || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
-    return verified_copy(source, stage, target, exporting);
+    if (lstat(stage, &st)) return errno == ENOENT;
+    return S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL) && !rmdir(stage);
+}
+
+static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target, bool exporting) {
+    const IzSaveBackupResult result = copy_and_verify_accounts(source, stage, exporting);
+    if (result == IZ_SAVE_BACKUP_DONE && publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_DONE;
+    clear_save_stage(stage);
+    return result == IZ_SAVE_BACKUP_EMPTY ? result : IZ_SAVE_BACKUP_ERROR;
+}
+
+static bool new_save_destination(const char *source, const char *root, const char *leaf, char target[PATH_SIZE]) {
+    struct stat st;
+    return join(target, root, leaf) && !lstat(source, &st) && S_ISDIR(st.st_mode) &&
+           !lstat(root, &st) && S_ISDIR(st.st_mode) && lstat(target, &st) && errno == ENOENT;
+}
+
+#define RESTORE_STAGE_PREFIX ".restore-"
+#define RESTORE_STAGE_RECEIPT "BreRun-restore.txt"
+#define RESTORE_RECEIPT_HEADER "BreRun save restore staging v1\nTarget: "
+
+static bool write_restore_receipt(const char *path, const char *leaf) {
+    FILE *f = fopen(path, "wx");
+    if (!f) return false;
+    bool ok = fprintf(f, RESTORE_RECEIPT_HEADER "%s\n", leaf) > 0 && !fflush(f) && !fsync(fileno(f));
+    if (fclose(f)) ok = false;
+    if (!ok) unlink(path);
+    return ok;
+}
+
+bool iz_save_restore_work_left(const char *root) {
+    static const char ascii_alnum[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    DIR *dir = opendir(root);
+    if (!dir) return false;
+    bool found = false;
+    struct dirent *entry;
+    while (!found && (entry = readdir(dir))) {
+        const char *name = entry->d_name;
+        const size_t prefix = sizeof RESTORE_STAGE_PREFIX - 1;
+        if (strncmp(name, RESTORE_STAGE_PREFIX, prefix) || strlen(name + prefix) != 6 ||
+            strspn(name + prefix, ascii_alnum) != 6) continue;
+        char attempt[PATH_SIZE], marker[PATH_SIZE], header[sizeof RESTORE_RECEIPT_HEADER];
+        struct stat st;
+        if (!join(attempt, root, name) || lstat(attempt, &st) || !S_ISDIR(st.st_mode) ||
+            !join(marker, attempt, RESTORE_STAGE_RECEIPT)) continue;
+        FILE *f = snapshot_open_read(marker);
+        if (!f) continue;
+        found = fread(header, 1, sizeof header - 1, f) == sizeof header - 1 &&
+                !memcmp(header, RESTORE_RECEIPT_HEADER, sizeof header - 1);
+        if (fclose(f)) found = false;
+    }
+    closedir(dir);
+    return found;
+}
+
+#ifndef __SWITCH__
+static bool sync_save_tree(const char *path, unsigned depth) {
+    if (!depth) return false;
+    uint64_t remaining;
+    DIR *dir = open_snapshot_directory(path, &remaining);
+    if (!dir) return false;
+    bool ok = true;
+    while (ok) {
+        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        if (!entry) break;
+        char child[PATH_SIZE];
+        struct stat st;
+        ok = join(child, path, entry->d_name) && !lstat(child, &st) &&
+             (S_ISDIR(st.st_mode) ? sync_save_tree(child, depth - 1) : S_ISREG(st.st_mode));
+    }
+    if (closedir(dir)) ok = false;
+    return ok && sync_save_directory(path);
+}
+#endif
+
+static bool sync_restore_parents(const char *attempt, const char *root) {
+#ifdef __SWITCH__
+    (void)attempt;
+    return sync_save_directory(root); // The commit covers the entire card.
+#else
+    const bool stage_parent = sync_save_directory(attempt);
+    return sync_save_directory(root) && stage_parent;
+#endif
+}
+
+static IzSaveBackupResult restore_accounts(const char *source, const char *stage, const char *target,
+                                           const char *attempt, const char *root) {
+    const IzSaveBackupResult result = copy_and_verify_accounts(source, stage, false);
+    if (result != IZ_SAVE_BACKUP_DONE) return result;
+#ifndef __SWITCH__
+    if (!sync_save_tree(stage, MAX_DEPTH + 1)) return IZ_SAVE_BACKUP_ERROR;
+#endif
+    // On the console this saves the entire prepared tree. On the host the
+    // scan above flushes child directory entries before their parents.
+    if (!sync_save_directory(attempt) || !publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_ERROR;
+    return sync_restore_parents(attempt, root) ? IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
 }
 
 IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf) {
-    return copy_accounts_new(source, root, leaf, false);
+    char target[PATH_SIZE], attempt[PATH_SIZE], stage[PATH_SIZE], marker[PATH_SIZE];
+    if (!new_save_destination(source, root, leaf, target) ||
+        !join(attempt, root, RESTORE_STAGE_PREFIX "XXXXXX") || !mkdtemp(attempt)) return IZ_SAVE_BACKUP_ERROR;
+    // The receipt stays outside the account tree. A retry owns a fresh path,
+    // and publication never replaces a slot another attempt already created.
+    bool named = join(marker, attempt, RESTORE_STAGE_RECEIPT) && write_restore_receipt(marker, leaf);
+    IzSaveBackupResult result = IZ_SAVE_BACKUP_ERROR;
+    if (named && sync_restore_parents(attempt, root) &&
+        join(stage, attempt, "tmp") && !mkdir(stage, 0777)) {
+        result = restore_accounts(source, stage, target, attempt, root);
+        if (result == IZ_SAVE_BACKUP_EMPTY || result == IZ_SAVE_BACKUP_ERROR) {
+            if (!clear_save_stage(stage)) return result;
+        }
+    }
+    if (named) unlink(marker);
+    rmdir(attempt);
+    return result;
 }
 
 IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf) {
-    return copy_accounts_new(source, root, leaf, true);
+    char target[PATH_SIZE], stage[PATH_SIZE], pending[96];
+    const int n = snprintf(pending, sizeof pending, ".pending-%s", leaf);
+    if (n <= 0 || (size_t)n >= sizeof pending || !join(stage, root, pending) ||
+        !new_save_destination(source, root, leaf, target) || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
+    return verified_copy(source, stage, target, true);
 }
 
 #include "save_retention.inc"

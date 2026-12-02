@@ -85,6 +85,32 @@ struct dirent *__wrap_readdir(DIR *dir) {
 }
 static const char *race_destination;
 static const char *rename_during_write;
+static unsigned stop_after_sync;
+static bool resume_on_input;
+static enum { SYNC_NO_FAULT, SYNC_STAGED_DIRECTORY, SYNC_PUBLISHED_SLOT } restore_sync_fault;
+static char restore_game_root[IZ_HISTORY_PATH], restore_game_target[IZ_HISTORY_PATH];
+
+static bool fail_restore_sync(int fd) {
+    struct stat synced, root;
+    if (!restore_sync_fault || fstat(fd, &synced) || !S_ISDIR(synced.st_mode)) return false;
+    bool fail;
+    if (restore_sync_fault == SYNC_STAGED_DIRECTORY) {
+        char fd_path[40], path[1024];
+        snprintf(fd_path, sizeof fd_path, "/proc/self/fd/%d", fd);
+        ssize_t got = readlink(fd_path, path, sizeof path - 1);
+        if (got < 0) return false;
+        path[got] = 0;
+        const char *stage = strstr(path, "/.restore-");
+        const char *leaf = strrchr(path, '/');
+        fail = stage && strstr(stage, "/tmp/") && leaf && !strcmp(leaf, "/chapter");
+    } else {
+        fail = !access(restore_game_target, F_OK) && !stat(restore_game_root, &root) &&
+            synced.st_dev == root.st_dev && synced.st_ino == root.st_ino;
+    }
+    if (fail) restore_sync_fault = SYNC_NO_FAULT;
+    return fail;
+}
+
 int __real_fsync(int fd);
 int __wrap_fsync(int fd) {
     if (rename_during_write) {
@@ -93,11 +119,18 @@ int __wrap_fsync(int fd) {
         assert(!iz_save_history_label(path, "Concurrent name"));
     }
     if (fail_sync) { fail_sync=false; errno=ENOSPC; return -1; }
+    if (fail_restore_sync(fd)) { errno=EIO; return -1; }
     if (race_destination) {
         assert(!mkdir(race_destination,0700));
         race_destination=NULL;
     }
-    return __real_fsync(fd);
+    int result = __real_fsync(fd);
+    if (!result && stop_after_sync && !--stop_after_sync) {
+        if (!resume_on_input) _exit(86);
+        puts("Copy paused");
+        assert(!fflush(stdout) && getchar() == '\n');
+    }
+    return result;
 }
 
 int lfs_in_place(void) { return pending; }
@@ -279,8 +312,22 @@ static int run_profile_action(char **argv) {
     }
     assert(b.history_job==(target?HISTORY_RESTORE:HISTORY_SNAPSHOT));
     fail_sync=!strcmp(fault,"ENOSPC");
-    if (*fault && !fail_sync) skip_save_entry=fault;
+    if (!strcmp(fault,"cut-claim")) stop_after_sync=1;
+    else if (!strcmp(fault,"cut-copy") || !strcmp(fault,"pause-copy")) {
+        // The receipt and parent directories are flushed before a profile file.
+        stop_after_sync=4;
+        resume_on_input=!strcmp(fault,"pause-copy");
+    } else if (!strcmp(fault,"sync-stage") || !strcmp(fault,"sync-published")) {
+        char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+        size_t count;
+        assert(target && iz_save_history_roots(app,b.options_game.title_id,b.options_game.switch1,roots,&count));
+        strcpy(restore_game_root,roots[0]);
+        int length = snprintf(restore_game_target,sizeof restore_game_target,"%s/save-lfs-%u",roots[0],target);
+        assert(length > 0 && (size_t)length < sizeof restore_game_target);
+        restore_sync_fault = !strcmp(fault,"sync-stage") ? SYNC_STAGED_DIRECTORY : SYNC_PUBLISHED_SLOT;
+    } else if (*fault && !fail_sync) skip_save_entry=fault;
     update_save_history(&b,app,0);
+    assert(!restore_sync_fault);
     puts(b.history_message);
     assert(b.history_active==1);
     stop_history_reader(&b.history_reader);

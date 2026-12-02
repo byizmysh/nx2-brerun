@@ -110,22 +110,6 @@ static bool return_directory(const char *path) {
     return !lstat(path, &st) && S_ISDIR(st.st_mode);
 }
 
-static bool return_sync_dir(const char *path) {
-#ifdef __SWITCH__
-    (void)path;
-    if (R_SUCCEEDED(fsdevCommitDevice("sdmc"))) return true;
-    errno = EIO;
-    return false;
-#else
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    if (fd < 0) return false;
-    int result = fsync(fd), error = errno;
-    if (close(fd) && !result) return false;
-    if (result) errno = error;
-    return !result;
-#endif
-}
-
 /* The format is small, exact and independent of readdir order and timestamps. */
 static bool return_read_seal(const char *root, const char *identity, char digest[65]) {
     char path[PATH_SIZE], raw[SEAL_CAPACITY];
@@ -238,11 +222,11 @@ static bool return_claim(const ReturnPaths *p, const char *digest, bool *full) {
         }
     }
     if (ok) {
-        ok = return_sync_dir(claim) && publish_new_directory(claim, p->stage);
+        ok = sync_save_directory(claim) && publish_new_directory(claim, p->stage);
         if (!ok)
             return_space(full);
         else {
-            ok = return_sync_dir(p->folder);
+            ok = sync_save_directory(p->folder);
             if (!ok) return_space(full);
             return ok;
         }
@@ -329,13 +313,13 @@ static bool return_fill(const ReturnPaths *p, const char *slot, const ExportInve
         if (!list->entries[i - 1].directory) continue;
         char path[PATH_SIZE];
         if (snprintf(path, sizeof path, "%s/%s", p->stage, list->entries[i - 1].relative) >= (int)sizeof path ||
-            !return_sync_dir(path)) {
+            !sync_save_directory(path)) {
             return_space(full);
             return false;
         }
     }
 #endif
-    if (!return_sync_dir(p->stage)) {
+    if (!sync_save_directory(p->stage)) {
         return_space(full);
         return false;
     }
@@ -351,7 +335,7 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
         if (!return_read_seal(p->target, p->identity, saved) || !return_ready(p->target, NULL) ||
             !return_check_tree(p->target, saved, buf))
             return IZ_SAVE_BACKUP_ERROR;
-        if (!return_sync_dir(p->folder)) {
+        if (!sync_save_directory(p->folder)) {
             return_space(full);
             return IZ_SAVE_BACKUP_ERROR;
         }
@@ -363,7 +347,7 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
         return IZ_SAVE_BACKUP_ERROR;
     if (pending && return_ready(p->stage, NULL)) {
         if (!return_check_tree(p->stage, saved, buf)) return IZ_SAVE_BACKUP_ERROR;
-        if (!publish_new_directory(p->stage, p->target) || !return_sync_dir(p->folder)) {
+        if (!publish_new_directory(p->stage, p->target) || !sync_save_directory(p->folder)) {
             return_space(full);
             return IZ_SAVE_BACKUP_ERROR;
         }
@@ -390,7 +374,7 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
     }
     if (!folder) {
         char parent[PATH_SIZE];
-        if (!return_parent(slot, parent) || !return_sync_dir(parent)) {
+        if (!return_parent(slot, parent) || !sync_save_directory(parent)) {
             return_space(full);
             goto done;
         }
@@ -402,8 +386,8 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
     list = (ExportInventory){0};
     if (!return_digest(slot, &list, buf, saved) || strcmp(saved, digest)) goto done;
     char ready[PATH_SIZE];
-    if (!join(ready, p->stage, RETURN_READY) || mkdir(ready, 0777) || !return_sync_dir(p->stage) ||
-        !publish_new_directory(p->stage, p->target) || !return_sync_dir(p->folder)) {
+    if (!join(ready, p->stage, RETURN_READY) || mkdir(ready, 0777) || !sync_save_directory(p->stage) ||
+        !publish_new_directory(p->stage, p->target) || !sync_save_directory(p->folder)) {
         return_space(full);
         goto done;
     }

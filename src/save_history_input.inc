@@ -118,7 +118,8 @@ static void history_run_job(Browser *b, const char *self) {
         return;
     }
     bool enough = false;
-    if (!iz_save_history_has_space(path, path, &enough) || !enough) {
+    const bool space_checked = iz_save_history_has_space(path, path, &enough);
+    if (job != HISTORY_RESTORE && (!space_checked || !enough)) {
         strcpy(b->history_message, "Check the SD card's available space and that the save is readable.");
         return;
     }
@@ -133,24 +134,32 @@ static void history_run_job(Browser *b, const char *self) {
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], leaf[20];
         unsigned free_slots;
         size_t count;
-        unsigned target = b->history_target;
+        const unsigned target = b->history_target;
+        b->history_target = 0;
         if (target < 1 || target > 9 ||
             !iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
             !iz_save_free_slots(roots, count, &free_slots) || !(free_slots & (1u << target))) {
-            b->history_target = 0;
             strcpy(b->history_message, "The destination is no longer free. Choose another slot.");
             return;
         }
         snprintf(leaf, sizeof leaf, "save-lfs-%u", target);
-        if ((mkdir(roots[0], 0777) && errno != EEXIST) ||
-            iz_copy_save_accounts_new(path, roots[0], leaf) != IZ_SAVE_BACKUP_DONE) {
-            b->history_target = 0;
+        IzSaveBackupResult restored = IZ_SAVE_BACKUP_ERROR;
+        if (space_checked && enough && (!mkdir(roots[0], 0777) || errno == EEXIST))
+            restored = iz_copy_save_accounts_new(path, roots[0], leaf);
+        if (restored != IZ_SAVE_BACKUP_DONE && restored != IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
+            for (size_t i = 0; i < count; ++i) {
+                if (!iz_save_restore_work_left(roots[i])) continue;
+                strcpy(b->history_message, ui_label("Restore failed. Check .restore- folders in the game's data folder."));
+                return;
+            }
             strcpy(b->history_message, "Restore failed. Check free space and the SD card.");
             return;
         }
         b->history_slot = target;
         history_refresh(b, self);
-        snprintf(b->history_message, sizeof b->history_message, "Verified copy restored to slot %u.", target);
+        const char *message = restored == IZ_SAVE_BACKUP_DONE ? "Verified copy restored to slot %u." :
+            "Slot %u is visible. Card write unconfirmed.";
+        snprintf(b->history_message, sizeof b->history_message, ui_label(message), target);
         return;
     }
     if (job != HISTORY_SNAPSHOT) return;

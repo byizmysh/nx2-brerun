@@ -179,8 +179,8 @@ bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsig
             snprintf(leaf, sizeof leaf, "save-lfs-%u", number);
             if (!path_join(path, roots[i], leaf) || !backup_dir(backups, path) ||
                 !absent(path, &unused) || !absent(backups, &unused)) return false;
-            snprintf(leaf, sizeof leaf, ".pending-save-lfs-%u", number);
-            if (!path_join(path, roots[i], leaf) || !absent(path, &unused)) return false;
+            /* Hidden staging from interrupted restores is separate from slots
+             * and backups, and does not reserve a destination after reopening. */
             if (number == 1 && (!path_join(path, roots[i], "save-lfs") || !backup_dir(backups, path) ||
                                 !absent(path, &unused) || !absent(backups, &unused))) return false;
         }

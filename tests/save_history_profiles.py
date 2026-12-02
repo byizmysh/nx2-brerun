@@ -1,6 +1,7 @@
 """Verify every profile and byte through the real History menu in both layouts."""
 from pathlib import Path
 import hashlib
+import selectors
 import shutil
 import subprocess
 import sys
@@ -24,8 +25,85 @@ def populate(root, value):
         name.write_bytes(data+value if data else b'')
     (root/empty).mkdir(parents=True)
 
-def action(card,app,selected,target=0,fault=''):
-    return subprocess.check_output([exe,app,str(selected.relative_to(card)),str(target),fault],cwd=card,text=True).strip()
+def restore_command(card, app, selected, target, fault):
+    return [exe, app, str(selected.relative_to(card)), str(target), fault]
+
+def action(card, app, selected, target=0, fault=''):
+    return subprocess.check_output(restore_command(card, app, selected, target, fault),
+                                   cwd=card, timeout=5, text=True).strip()
+
+def interrupted_restores(card, app, root, snapshot, another_snapshot):
+    target = root/'save-lfs-5'
+    legacy = root/'.pending-save-lfs-5'
+    populate(legacy, b'legacy partial')
+    ambiguous = root/'.restore-u9K4rB'
+    ambiguous.mkdir()
+    (ambiguous/'unrelated.txt').write_text('keep this directory')
+    source_files, legacy_files, unrelated = map(inventory, (snapshot, legacy, ambiguous))
+
+    owned = set()
+    for mode in ('cut-claim', 'cut-copy', 'cut-copy'):
+        stopped = subprocess.run(restore_command(card, app, snapshot, 5, mode),
+                                 cwd=card, timeout=5)
+        assert stopped.returncode == 86 and not target.exists()
+        candidates = set(root.glob('.restore-*')) - {ambiguous} - owned
+        assert len(candidates) == 1
+        stage = candidates.pop()
+        assert (stage/'BreRun-restore.txt').read_text() == 'BreRun save restore staging v1\nTarget: save-lfs-5\n'
+        if mode == 'cut-copy':
+            copied = [p for p in (stage/'tmp').rglob('*') if p.is_file()]
+            assert len(copied) == 1
+            for path in copied:
+                assert path.read_bytes() == (snapshot/path.relative_to(stage/'tmp')).read_bytes()
+        else:
+            assert not (stage/'tmp').exists()
+        owned.add(stage)
+    old_attempts = {stage: inventory(stage) for stage in owned}
+    assert '.restore- folders' in action(card, app, snapshot, 5, 'ENOSPC')
+    assert action(card, app, snapshot, 5) == 'Verified copy restored to slot 5.'
+    assert inventory(target) == source_files and action(card, app, another_snapshot, 5) == 'Occupied'
+    assert {stage: inventory(stage) for stage in owned} == old_attempts
+    assert inventory(legacy) == legacy_files and inventory(ambiguous) == unrelated
+
+    # A second live worker can publish first. This owner's scratch data stays
+    # available while it waits, and the final rename rejects the losing copy.
+    with subprocess.Popen(restore_command(card, app, snapshot, 6, 'pause-copy'),
+                          cwd=card, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as work:
+        try:
+            with selectors.DefaultSelector() as events:
+                events.register(work.stdout, selectors.EVENT_READ)
+                assert events.select(5) and work.stdout.readline().strip() == 'Copy paused'
+            stages = set(root.glob('.restore-*')) - {ambiguous} - owned
+            assert len(stages) == 1
+            working_stage = stages.pop()
+            working_files = inventory(working_stage)
+            assert action(card, app, another_snapshot, 6) == 'Verified copy restored to slot 6.'
+            assert inventory(working_stage) == working_files
+            output, _ = work.communicate('\n', timeout=5)
+            assert work.returncode == 0 and 'Restore failed' in output
+        finally:
+            if work.poll() is None:
+                work.kill()
+    assert not working_stage.exists()
+    assert inventory(root/'save-lfs-6') == inventory(another_snapshot)
+    assert inventory(snapshot) == source_files and inventory(target) == source_files
+
+    # Fail the actual nested-directory flush before publishing, then fail the
+    # destination-parent flush after publishing a different free slot.
+    before_flush = root/'save-lfs-7'
+    assert 'Restore failed' in action(card, app, snapshot, 7, 'sync-stage')
+    assert not before_flush.exists() and set(root.glob('.restore-*')) == owned | {ambiguous}
+    assert action(card, app, snapshot, 7) == 'Verified copy restored to slot 7.'
+    assert inventory(before_flush) == source_files
+
+    after_flush = root/'save-lfs-8'
+    assert action(card, app, snapshot, 8, 'sync-published') == 'Slot 8 is visible. Card write unconfirmed.'
+    assert inventory(after_flush) == source_files
+    assert action(card, app, another_snapshot, 8) == 'Occupied'
+    assert inventory(after_flush) == source_files and inventory(snapshot) == source_files
+    assert (root/'save-lfs-1').is_dir() and (root/'save-lfs-2').is_dir()
+    assert set(root.glob('.restore-*')) == owned | {ambiguous}
 
 def exercise(card,iz):
     sd=card/'sdmc:'
@@ -57,6 +135,7 @@ def exercise(card,iz):
     assert 'restored to slot 4' in action(card,app,shots[0],4)
     assert inventory(active.parent/'save-lfs-4')==before
     assert [inventory(p) for p in (active,old,occupied,restored)]==[before,history,other,history]
+    interrupted_restores(card, app, active.parent, old, shots[0])
     return restored
 
 def check_fat32(work,slot):
@@ -76,3 +155,5 @@ with tempfile.TemporaryDirectory() as work:
     for iz in (False,True): restored=exercise(work/('iz' if iz else 'kai'),iz)
     check_fat32(work,restored)
 print('Both History UIs restored two complete profiles from active and legacy sources. ENOSPC, omitted entries, retry, occupied destinations, Unicode and empty files passed.')
+print('Both History UIs recovered after real process cuts at the receipt and file flush, preserved old staging, and kept the winner of concurrent restores.')
+print('Both History UIs retried after a failed nested-directory flush and kept complete slot data after an unconfirmed publication.')
