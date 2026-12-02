@@ -130,7 +130,6 @@ static void layered_end_clean(IzLayeredSession *l) {
 }
 static void layered_back(Browser *b) {
     IzLayeredSession *l = &b->layered;
-    if (l->screen == IZ_LFS_MODFILES) cancel_modfiles_read(&b->mod_files);
     const bool back = iz_layered_back(l);
     if (!back || l->screen == IZ_LFS_CLEAN_CONFIRM) layered_end_clean(l);
     if (back && !(l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
@@ -1021,6 +1020,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return true;
     }
     if ((keys & HidNpadButton_B) || ((l->screen == IZ_LFS_MESSAGE || l->screen == IZ_LFS_GAME_ERROR) && (keys & HidNpadButton_A))) {
+        if (l->screen == IZ_LFS_MODFILES) cancel_modfiles_read(&b->mod_files);
         l->fallback_donor = 0;
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
         else layered_back(b);

@@ -74,7 +74,8 @@ DIR *__wrap_opendir(const char *path) {
 }
 
 typedef uint64_t u64;
-typedef enum { IZ_LFS_SETTINGS, IZ_LFS_CLEAN_CONFIRM, IZ_LFS_MODSETS, IZ_LFS_MODFILES, IZ_LFS_MESSAGE } IzLayeredScreen;
+typedef enum { IZ_LFS_SETTINGS, IZ_LFS_CLEAN_CONFIRM, IZ_LFS_MODSETS, IZ_LFS_MODFILES,
+               IZ_LFS_MESSAGE, IZ_LFS_GAME_ERROR, IZ_LFS_DONOR_ERROR } IzLayeredScreen;
 typedef struct { IzLayeredScreen screen; int cursor; } IzLayeredPage;
 typedef struct {
     IzLayeredScreen screen;
@@ -82,6 +83,7 @@ typedef struct {
     IzLayeredPage history[8];
     unsigned history_count;
     bool nsz, settings_only, home_catalog;
+    uint64_t fallback_donor;
     char name[64], data[512];
 } IzLayeredSession;
 typedef struct {
@@ -102,15 +104,16 @@ static void layered_note(IzLayeredSession *l, const char *text) {
 
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
        grid_up=16, grid_down=32 };
-static void input(Browser *b, u64 keys) {
+static bool input(Browser *b, u64 keys) {
     IzLayeredSession *l = &b->layered;
-    if (keys & HidNpadButton_B) { layered_back(b); return; }
+#include "close.inc"
 #include "open.inc"
     const bool accept = keys & HidNpadButton_A;
     switch (l->screen) {
 #include "files.inc"
         default: break;
     }
+    return keys != 0;
 }
 
 static void select_game(Browser *b, uint64_t id) {
@@ -191,9 +194,10 @@ with tempfile.TemporaryDirectory() as work:
     (directory/'test.c').write_text(test)
     (directory/'pages.inc').write_text(section(session, 'void iz_layered_show(', 'void iz_layered_choose_archive('))
     (directory/'back.inc').write_text(section(ui, 'static void layered_back(', 'static void read_layered_donors('))
+    (directory/'close.inc').write_text(section(ui, '    if ((keys & HidNpadButton_B) || ((l->screen == IZ_LFS_MESSAGE',
+                                                '    if (layered_recovery_action('))
     (directory/'open.inc').write_text(section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y)',
-                                               '    if ((keys & HidNpadButton_Y) && b->layered_entry')
-                                      .replace('return true;', 'return;'))
+                                               '    if ((keys & HidNpadButton_Y) && b->layered_entry'))
     (directory/'files.inc').write_text(section(ui, '        case IZ_LFS_MODFILES: {', '        case IZ_LFS_MODSETS:'))
     flags = ['-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections', '-Isrc', '-I'+work]
     cc = [os.environ.get('CC', 'cc'), *shlex.split(os.environ.get('CFLAGS', ''))]
