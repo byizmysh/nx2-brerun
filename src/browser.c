@@ -141,6 +141,8 @@ typedef struct {
     HistoryAction history_job;
     size_t history_action;
     unsigned history_target, history_available;
+    unsigned history_keep;
+    bool history_policy;
     char history_message[180];
     bool switch_saves_active;
     View save_return_view;
@@ -582,7 +584,9 @@ static void draw_footer(const Browser *b) {
     if (b->dialog == DIALOG_SAVE_HISTORY) {
         int next = shortcut(64, "B", "Back");
         if (b->history_job != HISTORY_NO_ACTION) return;
-        if (b->history_target) {
+        if (b->history_policy) {
+            next = shortcut(next, "A", "Save policy");
+        } else if (b->history_target) {
             next = shortcut(next, "A", "Restore");
         } else if (b->history_menu) {
             next = shortcut(next, "A", "Select");

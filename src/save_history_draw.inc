@@ -11,6 +11,15 @@ static void draw_save_history(const Browser *b) {
              b->history_slot == b->history_active ? "  (active)" : "");
     text(524, 100, heading, TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 168, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    if (b->history_policy) {
+        const char *labels[] = {"Keep every snapshot", "Keep at least 5 automatic snapshots", "Keep at least 10 automatic snapshots"};
+        for (size_t i = 0; i < 3; ++i)
+            game_menu_row(232 + 63 * i, labels[i], i ? "Trim older exact duplicates after a verified automatic copy" :
+                          "Default / automatic cleanup disabled", b->history_keep == i, false);
+        text(524, 458, "Unique, pinned, named and manual snapshots are always kept.", MUTED, PANEL, FOOTER_TEXT, 872);
+        if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
+        return;
+    }
     if (b->history_target) {
         text(524, 236, "Restore a copy to an unused slot", TEXT, PANEL, BODY_TEXT, 872);
         snprintf(line, sizeof line, "Slot %u", b->history_target);

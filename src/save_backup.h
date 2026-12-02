@@ -1,6 +1,7 @@
 #ifndef IZ_SAVE_BACKUP_H
 #define IZ_SAVE_BACKUP_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -12,6 +13,11 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
 
 /* Verify profile trees before publishing into a previously nonexistent directory. */
 IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf);
+
+/* Zero keeps every generation. Nonzero policies protect unique, pinned,
+ * named, manual, historical and recently created recovery points. */
+unsigned iz_save_retention(const char *slot);
+bool iz_save_set_retention(const char *slot, unsigned keep);
 
 /* Immutable, verified copy of populated account UID folders before a direct-SD
  * launch. ERROR blocks launch; EMPTY means there were no account save files.

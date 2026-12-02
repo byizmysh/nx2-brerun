@@ -2,7 +2,7 @@ static void history_refresh(Browser *b, const char *self) {
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t count;
     b->history_cursor = b->history_profile = b->history_target = 0;
-    b->history_details = b->history_menu = false;
+    b->history_details = b->history_menu = b->history_policy = false;
     b->history_message[0] = 0;
     iz_save_profiles_free(&b->history_profiles);
     iz_save_history_free(&b->history);
@@ -131,6 +131,19 @@ static void history_run_job(Browser *b, const char *self) {
 static bool update_save_history(Browser *b, const char *self, u64 keys) {
     if (b->history_job != HISTORY_NO_ACTION) { history_run_job(b, self); return true; }
     if (!keys) return false;
+    if (b->history_policy) {
+        if (keys & HidNpadButton_B) b->history_policy = false;
+        else if ((keys & grid_up) && b->history_keep) --b->history_keep;
+        else if ((keys & grid_down) && b->history_keep < 2) ++b->history_keep;
+        else if ((keys & HidNpadButton_A) && history_writable(b)) {
+            const char *slot = b->history.slots[b->history.items[b->history_cursor].source];
+            if (iz_save_set_retention(slot, b->history_keep * 5)) {
+                b->history_policy = b->history_menu = false;
+                strcpy(b->history_message, "Snapshot retention saved for this slot.");
+            } else strcpy(b->history_message, "Could not save this slot's retention policy.");
+        }
+        return true;
+    }
     if (b->history_target) {
         if (keys & HidNpadButton_B) b->history_target = 0;
         else if (keys & (grid_up | grid_down)) {
@@ -151,6 +164,13 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
         else if ((keys & grid_down) && b->history_action + 1 < n) ++b->history_action;
         else if ((keys & HidNpadButton_A) && b->history_action < n && history_writable(b)) {
             HistoryAction action = rows[b->history_action];
+            if (action == HISTORY_RETENTION) {
+                const char *slot = b->history.slots[b->history.items[b->history_cursor].source];
+                b->history_policy = true;
+                b->history_keep = iz_save_retention(slot) / 5;
+                b->history_message[0] = 0;
+                return true;
+            }
             if (action == HISTORY_RESTORE) {
                 char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
                 size_t count;

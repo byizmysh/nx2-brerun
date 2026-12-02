@@ -346,6 +346,8 @@ IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *roo
     return verified_copy(source, stage, target);
 }
 
+#include "save_retention.inc"
+
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity) {
     if (out_path && capacity) out_path[0] = 0;
@@ -373,7 +375,10 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
             return IZ_SAVE_BACKUP_ERROR;
         }
         const IzSaveBackupResult result = verified_copy(slot, stage, target);
-        if (result == IZ_SAVE_BACKUP_DONE) strcpy(out_path, target);
+        if (result == IZ_SAVE_BACKUP_DONE) {
+            strcpy(out_path, target);
+            retain_after_verification(slot, folder, target, name);
+        }
         return result;
     }
     return IZ_SAVE_BACKUP_ERROR;

@@ -3,16 +3,17 @@
 
 #include "save_history.h"
 
-typedef enum { HISTORY_NO_ACTION, HISTORY_SNAPSHOT, HISTORY_RESTORE, HISTORY_ACTIVATE, HISTORY_RENAME, HISTORY_EXPORT, HISTORY_PIN, HISTORY_UNPIN, HISTORY_ACTION_COUNT } HistoryAction;
+typedef enum { HISTORY_NO_ACTION, HISTORY_SNAPSHOT, HISTORY_RESTORE, HISTORY_ACTIVATE, HISTORY_RENAME, HISTORY_EXPORT, HISTORY_PIN, HISTORY_UNPIN, HISTORY_RETENTION, HISTORY_ACTION_COUNT } HistoryAction;
 
 static const char *const history_action_name[HISTORY_ACTION_COUNT] = {
-    "", "Create snapshot", "Restore to a free slot", "Use this slot on next launch", "Edit name", "Export to SD card", "Pin snapshot", "Unpin snapshot"
+    "", "Create snapshot", "Restore to a free slot", "Use this slot on next launch", "Edit name", "Export to SD card", "Pin snapshot", "Unpin snapshot", "Automatic snapshot retention"
 };
 static const char *const history_action_detail[HISTORY_ACTION_COUNT] = {
     "", "Copy all profiles in the current slot and verify the copy", "Choose an unused slot for a verified copy",
     "Set this game's LayeredFS SD slot", "Give this slot or snapshot a name",
     "Create a verified, PC-readable copy under /BreRun/exports",
-    "Protect this snapshot from cleanup", "Allow this snapshot to follow the slot retention policy"
+    "Protect this snapshot from cleanup", "Allow this snapshot to follow the slot retention policy",
+    "Choose how long to keep duplicate automatic snapshots"
 };
 
 static inline size_t history_actions(const IzSaveHistory *h, size_t index, HistoryAction rows[HISTORY_ACTION_COUNT]) {
@@ -23,6 +24,7 @@ static inline size_t history_actions(const IzSaveHistory *h, size_t index, Histo
     if (index < h->count) rows[n++] = HISTORY_RENAME;
     if (index < h->count) rows[n++] = HISTORY_EXPORT;
     if (index < h->count && h->items[index].name[0]) rows[n++] = h->items[index].pinned ? HISTORY_UNPIN : HISTORY_PIN;
+    if (index < h->count) rows[n++] = HISTORY_RETENTION;
     return n;
 }
 #endif
