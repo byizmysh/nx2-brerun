@@ -660,14 +660,15 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
     return IZ_SAVE_BACKUP_ERROR;
 }
 
+/* The library can inspect existing Switch 1 logs in every build. */
+bool iz_switch1_data_location(const char *self, uint64_t title, char *out, size_t capacity) {
+    return iz_title_data_path(self, title, "nsz-", "", false, out, capacity);
+}
+
 #ifdef IZ_HAS_SWITCH1
 #ifndef IZ_BRERUN_TEST_INSTALL
 static const char legacy_nro[] = "sdmc:/iz2s/modules/nx-brerun/launcher.nro";
 #endif
-
-bool iz_switch1_data_location(const char *self, uint64_t title, char *out, size_t capacity) {
-    return iz_title_data_path(self, title, "nsz-", "", false, out, capacity);
-}
 
 bool iz_switch1_legacy_location(uint64_t title, char *out, size_t capacity) {
 #ifdef IZ_BRERUN_TEST_INSTALL
