@@ -30,8 +30,14 @@ typedef struct {
 } Browser;
 static bool pending, fail_sync;
 static const char *race_destination;
+static const char *rename_during_write;
 int __real_fsync(int fd);
 int __wrap_fsync(int fd) {
+    if (rename_during_write) {
+        const char *path = rename_during_write;
+        rename_during_write = NULL;
+        assert(!iz_save_history_label(path, "Concurrent name"));
+    }
     if (fail_sync) { fail_sync=false; errno=ENOSPC; return -1; }
     if (race_destination) {
         assert(!mkdir(race_destination,0700));
@@ -80,9 +86,84 @@ static void fixture(const char *path) {
     assert(f && fwrite("coins",1,5,f)==5 && !fclose(f));
 }
 
+static void write_text(const char *path, const char *value) {
+    FILE *f = fopen(path, "wb");
+    assert(f && fputs(value, f) >= 0 && !fclose(f));
+}
+
+static void interrupted_metadata(const char *app) {
+    const char *root = "retry";
+    const char *slot = "retry/save-lfs-1";
+    const char *label = "retry/save-lfs-1.label";
+    const char *old_label = "retry/save-lfs-1.label.previous";
+    const char *label_tmp = "retry/save-lfs-1.label.tmp";
+    const char *cfg = "retry/layered.cfg";
+    const char *old_cfg = "retry/layered.cfg.previous";
+    const char *cfg_tmp = "retry/layered.cfg.slot.tmp";
+    const char *policy = "retry/save-lfs-1.retention";
+    const char *old_policy = "retry/save-lfs-1.retention.previous";
+    const char *policy_tmp = "retry/save-lfs-1.retention.tmp";
+    char name[64], line[256];
+    IzLayeredSettings settings = {.slot = 1};
+    folders(slot);
+    assert(iz_save_history_label(slot, "Old name") && iz_layered_settings_write(root, &settings));
+    assert(iz_save_set_retention(slot, 5));
+    FILE *f = fopen(cfg, "a");
+    assert(f && fputs("future=keep\n", f) >= 0 && !fclose(f));
+
+    for (unsigned step = 0; step < 2; ++step) {
+        write_text(label_tmp, "Interrupted partial label");
+        write_text(cfg_tmp, "slot=9\n");
+        write_text(policy_tmp, "Partial policy");
+        if (step) assert(!rename(label, old_label) && !rename(cfg, old_cfg) && !rename(policy, old_policy));
+        iz_save_history_read_label(slot, name);
+        assert(!strcmp(name, step ? "Second name" : "Old name"));
+        assert(iz_layered_settings_read(root, &settings) && settings.slot == step + 1);
+        fail_sync = true;
+        assert(!iz_save_history_label(slot, "Interrupted retry"));
+        iz_save_history_read_label(slot, name);
+        assert(!strcmp(name, step ? "Second name" : "Old name"));
+        write_text(label_tmp, "Different partial write");
+        rename_during_write = slot;
+        assert(iz_save_history_label(slot, step ? "Final name" : "Second name") && !rename_during_write);
+        fail_sync = true;
+        assert(!iz_save_history_activate(app, root, true, step + 2));
+        assert(iz_layered_settings_read(root, &settings) && settings.slot == step + 1);
+        write_text(cfg_tmp, "Another interrupted write");
+        assert(iz_save_history_activate(app, root, true, step + 2));
+        assert(iz_layered_settings_read(root, &settings) && settings.slot == step + 2);
+        assert(access(label_tmp, F_OK) && errno == ENOENT && access(cfg_tmp, F_OK) && errno == ENOENT);
+        unsigned old_keep = step ? 10 : 5, new_keep = step ? 0 : 10;
+        assert(iz_save_retention(slot) == old_keep);
+        fail_sync = true;
+        assert(!iz_save_set_retention(slot, new_keep) && iz_save_retention(slot) == old_keep);
+        write_text(policy_tmp, "Interrupted policy retry");
+        rename_during_write = slot;
+        assert(iz_save_set_retention(slot, new_keep) && !rename_during_write && iz_save_retention(slot) == new_keep);
+        assert(access(policy_tmp, F_OK) && errno == ENOENT);
+    }
+    f = fopen(cfg, "r");
+    bool retained = false;
+    assert(f);
+    while (fgets(line, sizeof line, f))
+        if (!strcmp(line, "future=keep\n")) retained = true;
+    assert(retained && !fclose(f));
+    assert(!symlink("save-lfs-1.label", label_tmp) && !mkdir(cfg_tmp, 0700) && !mkdir(policy_tmp, 0700));
+    assert(!iz_save_history_label(slot, "Rejected") && !iz_save_history_activate(app, root, true, 4));
+    assert(!iz_save_set_retention(slot, 10) && iz_save_retention(slot) == 0);
+    struct stat item;
+    assert(!lstat(label_tmp, &item) && S_ISLNK(item.st_mode));
+    assert(!lstat(cfg_tmp, &item) && S_ISDIR(item.st_mode));
+    assert(!lstat(policy_tmp, &item) && S_ISDIR(item.st_mode));
+    iz_save_history_read_label(slot, name);
+    assert(!strcmp(name, "Final name") && iz_layered_settings_read(root, &settings) && settings.slot == 3);
+    puts("Save history: interrupted name, slot and retention writes, previous-file recovery, failed retries and writer exclusion passed.");
+}
+
 int main(void) {
     Browser b = {.options_game={UINT64_C(0x010000000000100a),true}};
     const char *apps[] = {KAI "/launcher.nro", IZ "/launcher.nro"};
+    interrupted_metadata(apps[0]);
     fixture(KAI GAME "/save-lfs-1/" UID);
     fixture(IZ OLD "/save-lfs.backups/1234567890abcdef-000/" UID);
     folders(IZ OLD "/save-lfs.backups/.pending-1234567890abcdef-000");

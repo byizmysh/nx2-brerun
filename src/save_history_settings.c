@@ -4,14 +4,37 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+static atomic_flag metadata_writer = ATOMIC_FLAG_INIT;
+
+bool iz_save_metadata_begin(void) {
+    return !atomic_flag_test_and_set(&metadata_writer);
+}
+
+void iz_save_metadata_end(void) {
+    atomic_flag_clear(&metadata_writer);
+}
+
+/* These exact names are reserved for uncommitted writes. If power failed,
+ * the reader still uses the active or previous file. Start a fresh write
+ * under the launcher lock; never open or follow the old file for writing. */
+int iz_save_metadata_create_temp(const char *path) {
+    const int flags = O_CREAT | O_EXCL | O_WRONLY;
+    int fd = open(path, flags, 0666);
+    if (fd >= 0 || errno != EEXIST) return fd;
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode) || unlink(path)) return -1;
+    return open(path, flags, 0666);
+}
+
 /* Retain unknown settings written by newer launchers. The normal LayeredFS
  * reader also recognizes the previous file if an earlier FAT rename stopped. */
-bool iz_save_history_activate(const char *self, const char *root, bool switch1, unsigned slot) {
+static bool activate_slot(const char *self, const char *root, bool switch1, unsigned slot) {
     if (slot < 1 || slot > 9 || strlen(root) + sizeof "/layered.cfg.slot.tmp" > IZ_HISTORY_PATH) return false;
     char path[IZ_HISTORY_PATH], prev[IZ_HISTORY_PATH], temp[IZ_HISTORY_PATH];
     snprintf(path, sizeof path, "%s/layered.cfg", root);
@@ -39,7 +62,7 @@ bool iz_save_history_activate(const char *self, const char *root, bool switch1, 
     if (cfg.slot == slot) return true;
     FILE *input = fopen(active ? path : prev, "rb");
     if (!input) return false;
-    int fd = open(temp, O_CREAT | O_EXCL | O_WRONLY, 0666);
+    int fd = iz_save_metadata_create_temp(temp);
     if (fd < 0) { fclose(input); return false; }
     FILE *output = fdopen(fd, "wb");
     if (!output) { close(fd); unlink(temp); fclose(input); return false; }
@@ -61,6 +84,13 @@ bool iz_save_history_activate(const char *self, const char *root, bool switch1, 
     if (fclose(input)) ok = false;
     if (fclose(output)) ok = false;
     return iz_finish_config(path, prev, temp, active, ok);
+}
+
+bool iz_save_history_activate(const char *self, const char *root, bool switch1, unsigned slot) {
+    if (!iz_save_metadata_begin()) return false;
+    bool ok = activate_slot(self, root, switch1, slot);
+    iz_save_metadata_end();
+    return ok;
 }
 
 static bool name_valid(const char *s) {
@@ -92,7 +122,7 @@ void iz_save_history_read_label(const char *path, char out[64]) {
     if (!fclose(f) && ok) strcpy(out, input);
 }
 
-bool iz_save_history_label(const char *path, const char *label) {
+static bool write_label(const char *path, const char *label) {
     char name[IZ_HISTORY_PATH], prev[IZ_HISTORY_PATH], temp[IZ_HISTORY_PATH];
     struct stat st;
     if (!name_valid(label) || lstat(path, &st) || !S_ISDIR(st.st_mode) ||
@@ -100,10 +130,17 @@ bool iz_save_history_label(const char *path, const char *label) {
         !metadata_path(temp, path, ".label.tmp")) return false;
     bool active = !lstat(name, &st);
     if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
-    int fd = open(temp, O_CREAT | O_EXCL | O_WRONLY, 0666);
+    int fd = iz_save_metadata_create_temp(temp);
     if (fd < 0) return false;
     size_t n = strlen(label);
     bool ok = write(fd, label, n) == (ssize_t)n && !fsync(fd);
     if (close(fd)) ok = false;
     return iz_finish_config(name, prev, temp, active, ok);
+}
+
+bool iz_save_history_label(const char *path, const char *label) {
+    if (!iz_save_metadata_begin()) return false;
+    bool ok = write_label(path, label);
+    iz_save_metadata_end();
+    return ok;
 }

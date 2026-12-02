@@ -1,6 +1,8 @@
 /* Included by save_backup.c so prelaunch snapshots and manual history use the
  * same verification and no-replace semantics. Older, unmarked snapshots keep
  * their original retention behavior. */
+#include "save_history.h"
+
 static const char auto_signature[] = "BreRun automatic snapshot v1\n";
 
 static bool retention_path(char out[PATH_SIZE], const char *path, const char *suffix) {
@@ -27,7 +29,7 @@ unsigned iz_save_retention(const char *slot) {
     return 0;
 }
 
-bool iz_save_set_retention(const char *slot, unsigned keep) {
+static bool write_retention(const char *slot, unsigned keep) {
     if (keep && keep != 5 && keep != 10) return false;
     char config[PATH_SIZE], previous[PATH_SIZE], temp[PATH_SIZE];
     if (!retention_path(config, slot, ".retention") || !retention_path(previous, slot, ".retention.previous") ||
@@ -35,13 +37,20 @@ bool iz_save_set_retention(const char *slot, unsigned keep) {
     struct stat st;
     const bool active = !lstat(config, &st);
     if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
-    const int fd = open(temp, O_CREAT | O_EXCL | O_WRONLY, 0666);
+    const int fd = iz_save_metadata_create_temp(temp);
     if (fd < 0) return false;
     char data[48];
     int n = snprintf(data, sizeof data, "BreRun duplicates v1 keep=%u\n", keep);
     bool ok = n > 0 && write(fd, data, n) == n && !fsync(fd);
     if (close(fd)) ok = false;
     return iz_finish_config(config, previous, temp, active, ok);
+}
+
+bool iz_save_set_retention(const char *slot, unsigned keep) {
+    if (!iz_save_metadata_begin()) return false;
+    bool ok = write_retention(slot, keep);
+    iz_save_metadata_end();
+    return ok;
 }
 
 static bool auto_name(const char *name) {

@@ -46,4 +46,10 @@ bool iz_save_history_has_space(const char *source, const char *volume_directory,
 void iz_save_history_free(IzSaveHistory *);
 void iz_save_profiles_free(IzSaveProfiles *);
 
+/* Serialize metadata changes before reading the active or previous file.
+ * Only a writer holding this guard may recreate its reserved temporary. */
+bool iz_save_metadata_begin(void);
+void iz_save_metadata_end(void);
+int iz_save_metadata_create_temp(const char *path);
+
 #endif
