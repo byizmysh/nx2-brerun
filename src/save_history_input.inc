@@ -41,6 +41,17 @@ static void history_run_job(Browser *b, const char *self) {
         strcpy(b->history_message, "The selected save is unavailable.");
         return;
     }
+    if (job == HISTORY_RENAME) {
+        char label[64] = {0};
+        const IzSaveGeneration *item = &b->history.items[b->history_cursor];
+        if (!history_keyboard(item->label, label)) { b->history_message[0] = 0; return; }
+        if (!iz_save_history_label(path, label)) { strcpy(b->history_message, "Could not save this name."); return; }
+        size_t selected = b->history_cursor;
+        history_refresh(b, self);
+        if (selected < b->history.count) b->history_cursor = selected;
+        strcpy(b->history_message, "Name saved.");
+        return;
+    }
     if (job == HISTORY_ACTIVATE) {
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], target[IZ_HISTORY_PATH];
         size_t count;
@@ -137,7 +148,8 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
                 return true;
             }
             b->history_job = action;
-            strcpy(b->history_message, action == HISTORY_ACTIVATE ? "Saving slot selection..." : "Copying and verifying saved data...");
+            strcpy(b->history_message, action == HISTORY_ACTIVATE ? "Saving slot selection..." :
+                   action == HISTORY_RENAME ? "Opening keyboard..." : "Copying and verifying saved data...");
         }
         return true;
     }
@@ -170,9 +182,10 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
         char path[IZ_HISTORY_PATH];
         b->history_profile = 0;
         b->history_message[0] = 0;
-        if (iz_save_history_path(&b->history, *cursor, path) && iz_save_history_profiles(path, &b->history_profiles))
+        if (iz_save_history_path(&b->history, *cursor, path) && iz_save_history_profiles(path, &b->history_profiles)) {
+            history_profile_names(&b->history_profiles);
             b->history_details = true;
-        else strcpy(b->history_message, "Could not read the profiles in this save.");
+        } else strcpy(b->history_message, "Could not read the profiles in this save.");
     }
     return true;
 }

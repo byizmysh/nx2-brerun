@@ -36,7 +36,7 @@ static void draw_save_history(const Browser *b) {
         char label[96], date[32];
         if (b->history_details) {
             const IzSaveProfile *p = &b->history_profiles.items[i];
-            snprintf(label, sizeof label, "Profile %s", p->uid);
+            snprintf(label, sizeof label, "%s  %s", p->nickname[0] ? p->nickname : "Profile", p->uid);
             history_date(p->modified, date);
             snprintf(line, sizeof line, "%llu files / %llu bytes / %s", (unsigned long long)p->files,
                      (unsigned long long)p->bytes, date);
@@ -45,7 +45,9 @@ static void draw_save_history(const Browser *b) {
             history_date(g->created, date);
             snprintf(label, sizeof label, "%s%s", g->name[0] ? (!strncmp(g->name, "manual-", 7) ? "Manual snapshot  " : "Snapshot  ") : "Current files",
                      g->name[0] ? date : "");
-            snprintf(line, sizeof line, "%s%s", g->source ? "Earlier folder / " : "",
+            if (g->label[0]) snprintf(label, sizeof label, "%s", g->label);
+            snprintf(line, sizeof line, "%s%s%s%s", g->label[0] && g->name[0] ? date : "",
+                     g->label[0] && g->name[0] ? " / " : "", g->source ? "Earlier folder / " : "",
                      g->name[0] ? g->name : b->history.slots[g->source]);
         }
         game_menu_row(232 + 63 * (i - first), label, line, cursor == i, false);

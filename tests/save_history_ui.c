@@ -40,6 +40,14 @@ int __wrap_fsync(int fd) {
 
 int lfs_in_place(void) { return pending; }
 int lfs_language_pending(void) { return false; }
+static bool history_keyboard(const char *current, char out[64]) {
+    (void)current;
+    strcpy(out, "Odyssey 72 coins");
+    return true;
+}
+static void history_profile_names(IzSaveProfiles *p) {
+    if (p->count) strcpy(p->items[0].nickname, "Player");
+}
 #include "../src/save_history_input.inc"
 
 static void folders(const char *path) {
@@ -136,6 +144,23 @@ int main(void) {
     open_save_history(&b, apps[1]);
     assert(b.history_slot==2 && b.history_active==2);
     update_save_history(&b, apps[1], HidNpadButton_B);
+    open_save_history(&b, apps[0]);
+    update_save_history(&b, apps[0], HidNpadButton_Y);
+    update_save_history(&b, apps[0], grid_down);
+    update_save_history(&b, apps[0], grid_down);
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    update_save_history(&b, apps[0], 0);
+    assert(!b.history_menu && !strcmp(b.history.items[0].label,"Odyssey 72 coins"));
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    assert(!strcmp(b.history_profiles.items[0].nickname, "Player"));
+    update_save_history(&b, apps[0], HidNpadButton_B);
+    update_save_history(&b, apps[0], HidNpadButton_B);
+    assert(!iz_save_history_label(KAI GAME "/save-lfs-2", "bad\nlabel"));
+    char saved_name[64];
+    fail_sync=true;
+    assert(!iz_save_history_label(KAI GAME "/save-lfs-2", "failed write"));
+    iz_save_history_read_label(KAI GAME "/save-lfs-2", saved_name);
+    assert(!strcmp(saved_name, "Odyssey 72 coins"));
     FILE *cfg = fopen(KAI GAME "/layered.cfg", "ab");
     assert(cfg && fputs("future=keep\n",cfg)>=0 && !fclose(cfg));
     fail_sync=true;

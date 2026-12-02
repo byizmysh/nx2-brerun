@@ -41,7 +41,7 @@ static bool next_entry(DIR *dir, struct dirent **entry) {
     return *entry || errno == 0;
 }
 
-static bool add_generation(IzSaveHistory *h, const char *name, time_t created, size_t *capacity) {
+static bool add_generation(IzSaveHistory *h, const char *name, const char *path, time_t created, size_t *capacity) {
     if (h->count == *capacity) {
         if (*capacity > SIZE_MAX / 2 / sizeof *h->items) return false;
         size_t next = *capacity ? *capacity * 2 : 16;
@@ -53,6 +53,7 @@ static bool add_generation(IzSaveHistory *h, const char *name, time_t created, s
     IzSaveGeneration *item = &h->items[h->count++];
     *item = (IzSaveGeneration){.source = (unsigned)h->sources - 1, .created = created};
     strcpy(item->name, name);
+    iz_save_history_read_label(path, item->label);
     return true;
 }
 
@@ -62,7 +63,7 @@ static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size
     if (!path_join(slot, root, leaf) || !backup_dir(folder, slot)) return false;
     struct stat st;
     if (!lstat(slot, &st)) {
-        if (!S_ISDIR(st.st_mode) || !add_generation(h, "", st.st_mtime, capacity)) return false;
+        if (!S_ISDIR(st.st_mode) || !add_generation(h, "", slot, st.st_mtime, capacity)) return false;
     } else if (errno != ENOENT) return false;
     if (lstat(folder, &st)) return errno == ENOENT;
     if (!S_ISDIR(st.st_mode)) return false;
@@ -74,7 +75,7 @@ static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size
         if (!is_generation(entry->d_name)) continue;
         char path[IZ_HISTORY_PATH];
         if (!path_join(path, folder, entry->d_name) || lstat(path, &st)) { ok = false; break; }
-        if (S_ISDIR(st.st_mode) && !add_generation(h, entry->d_name, st.st_mtime, capacity)) { ok = false; break; }
+        if (S_ISDIR(st.st_mode) && !add_generation(h, entry->d_name, path, st.st_mtime, capacity)) { ok = false; break; }
     }
     return !closedir(dir) && ok;
 }

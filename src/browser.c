@@ -2475,6 +2475,7 @@ static void open_saves(Browser *b, Scan *scan, const char *self) {
     b->dialog = DIALOG_SWITCH_SAVES;
 }
 
+#include "save_history_switch.inc"
 #include "save_history_input.inc"
 
 static void delete_save(Browser *b, Scan *scan) {

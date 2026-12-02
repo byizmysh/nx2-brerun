@@ -11,6 +11,7 @@ typedef struct {
     char name[IZ_HISTORY_NAME]; /* Empty for the writable slot. */
     unsigned source;
     time_t created;
+    char label[64];
 } IzSaveGeneration;
 typedef struct {
     char slots[2 * IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
@@ -18,7 +19,7 @@ typedef struct {
     IzSaveGeneration *items;
 } IzSaveHistory;
 typedef struct {
-    char uid[33];
+    char uid[33], nickname[33];
     uint64_t bytes, files;
     time_t modified;
 } IzSaveProfile;
@@ -31,6 +32,8 @@ bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
                            char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count);
 bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *out);
 bool iz_save_history_path(const IzSaveHistory *history, size_t index, char out[IZ_HISTORY_PATH]);
+bool iz_save_history_label(const char *path, const char *label);
+void iz_save_history_read_label(const char *path, char out[64]);
 bool iz_save_history_activate(const char *self, const char *root, bool switch1, unsigned slot);
 bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned *available);
 bool iz_save_history_profiles(const char *path, IzSaveProfiles *out);
