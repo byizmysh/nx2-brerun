@@ -25,6 +25,46 @@ with tempfile.TemporaryDirectory() as tmp:
         r=subprocess.run([exe,action],cwd=card,capture_output=True,text=True,env=env)
         assert r.returncode==code,(action,cut,r.stdout,r.stderr)
         return r.stdout
+    record=card/'data/home-resources/040013c00e930000/Tex'
+    owner=record/'owner'
+    receipt=b'BreRun HOME resources 1\n040013c00e930000\nTex\n'
+    run(code=77,cut='owner-directory')
+    assert record.is_dir() and not list(record.iterdir())
+    assert 'Could not create' in run(code=1,fault={'BRERUN_WRITE_FULL':'/Tex/owner'})
+    assert owner.read_bytes()==b'' and not (target/'shared/text').exists()
+    run('recover'); run()
+    assert owner.read_bytes()==receipt
+
+    # Older builds could leave a partially written owner too. Its presence
+    # cannot authorize touching any other state or live RomFS contents.
+    prefix=receipt[:31]
+    live=target/'shared/text'
+    owner.write_bytes(prefix); write(live,'hand-installed')
+    assert 'Another mod owns' in run(code=1)
+    assert owner.read_bytes()==receipt and live.read_text()=='hand-installed'
+    live.unlink()
+    for name in ('active','enabling','notes'):
+        owner.write_bytes(prefix)
+        protected=record/name
+        write(protected,'protected')
+        assert 'foreign or unreadable' in run(code=1)
+        assert owner.read_bytes()==prefix and protected.read_text()=='protected'
+        protected.unlink()
+    owner.write_bytes(b'foreign owner')
+    assert 'foreign or unreadable' in run(code=1)
+    assert owner.read_bytes()==b'foreign owner'
+    owner.unlink()
+    foreign=card/'other-owner'
+    foreign.write_bytes(prefix)
+    owner.symlink_to(foreign)
+    assert 'foreign or unreadable' in run(code=1)
+    assert owner.is_symlink() and foreign.read_bytes()==prefix
+    owner.unlink()
+    os.link(foreign,owner)
+    assert 'foreign or unreadable' in run(code=1)
+    assert owner.read_bytes()==foreign.read_bytes()==prefix
+    owner.unlink()
+
     assert 'revision' in run('versioned',1,fault={'BRERUN_NEW_REVISION':'1'})
     assert not (target/'shared/text').exists() and (target/'shared/manual').read_text()=='manual'
     run('versioned')
@@ -61,4 +101,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (target/'shared/text').exists()==active
         assert (target/'shared/manual').read_text()=='manual'
     assert not (target/'tex').exists() and not (target/'shared/text').exists()
-print('Installed HOME resources, 01/04 identity, ownership, edited files and six interrupted changes passed.')
+print('Installed HOME resources, 01/04 identity, resumable owner record, protected files and six interrupted changes passed.')
