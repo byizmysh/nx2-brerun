@@ -144,12 +144,17 @@ static void history_run_job(Browser *b, const char *self) {
         }
         snprintf(leaf, sizeof leaf, "save-lfs-%u", target);
         IzSaveBackupResult restored = IZ_SAVE_BACKUP_ERROR;
-        if (space_checked && enough && (!mkdir(roots[0], 0777) || errno == EEXIST))
-            restored = iz_copy_save_accounts_new(path, roots[0], leaf);
+        const bool may_copy = space_checked && enough;
+        if (!may_copy || !mkdir(roots[0], 0777) || errno == EEXIST)
+            restored = iz_copy_save_accounts_new(path, roots[0], leaf, may_copy);
         if (restored != IZ_SAVE_BACKUP_DONE && restored != IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
             for (size_t i = 0; i < count; ++i) {
-                if (!iz_save_restore_work_left(roots[i])) continue;
-                strcpy(b->history_message, ui_label("Restore failed. Check .restore- folders in the game's data folder."));
+                IzSaveRestoreWork work;
+                if (!iz_save_restore_work_left(roots[i], target, &work)) continue;
+                const char *message = work.ready && !i && work.slot == target ?
+                    "Prepared copy %s. Retry its snapshot for slot %u." :
+                    "Restore stopped. Check %s for slot %u on a PC.";
+                snprintf(b->history_message, sizeof b->history_message, ui_label(message), work.name, work.slot);
                 return;
             }
             strcpy(b->history_message, "Restore failed. Check free space and the SD card.");

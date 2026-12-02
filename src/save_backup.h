@@ -15,11 +15,16 @@ typedef enum {
 IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]);
 IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count);
 
-/* Verify profile trees before publishing into a previously nonexistent directory.
+/* Reuse a verified, complete restore or prepare a new copy if allow_copy is set.
  * PUBLISHED_UNCONFIRMED leaves the new slot in place when the final flush fails. */
-IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf);
-/* A receipt marks temporary restore files. Their owner may still be running. */
-bool iz_save_restore_work_left(const char *root);
+IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy);
+typedef struct {
+    char name[16];
+    unsigned slot;
+    bool ready;
+} IzSaveRestoreWork;
+/* Find a recognized stage for the selected slot, or the first stage left for this game. */
+bool iz_save_restore_work_left(const char *root, unsigned slot, IzSaveRestoreWork *out);
 /* Include a readable inventory of the profile files verified by path. */
 IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf);
 

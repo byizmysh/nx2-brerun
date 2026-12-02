@@ -10,7 +10,8 @@ g++ -std=gnu++20 -O1 -g -Wall -Wextra -ffunction-sections -fdata-sections \
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$project/src" "$project/tests/save_history_ui.c" "$project/src/save_history.c" \
     "$project/src/settings.c" "$project/src/save_history_settings.c" "$project/src/save_backup.c" \
-    "$test_dir/bridge.o" "$test_dir/modsets.o" -lstdc++ -pthread -Wl,--gc-sections -Wl,--wrap=fsync -Wl,--wrap=readdir -o "$test_dir/history"
+    "$test_dir/bridge.o" "$test_dir/modsets.o" -lstdc++ -pthread -Wl,--gc-sections \
+    -Wl,--wrap=fsync -Wl,--wrap=readdir -Wl,--wrap=renameat2 -Wl,--wrap=statvfs -o "$test_dir/history"
 (cd "$test_dir" && ./history)
 mkdir "$test_dir/blocked-kai" "$test_dir/blocked-iz" "$test_dir/list"
 (cd "$test_dir/list" && ../history --lists)

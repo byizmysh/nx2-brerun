@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <utime.h>
 #include <unistd.h>
 
@@ -87,6 +88,7 @@ static const char *race_destination;
 static const char *rename_during_write;
 static unsigned stop_after_sync;
 static bool resume_on_input;
+static bool low_space, stop_after_ready, pause_after_ready;
 static enum { SYNC_NO_FAULT, SYNC_STAGED_DIRECTORY, SYNC_PUBLISHED_SLOT } restore_sync_fault;
 static char restore_game_root[IZ_HISTORY_PATH], restore_game_target[IZ_HISTORY_PATH];
 
@@ -128,6 +130,26 @@ int __wrap_fsync(int fd) {
     if (!result && stop_after_sync && !--stop_after_sync) {
         if (!resume_on_input) _exit(86);
         puts("Copy paused");
+        assert(!fflush(stdout) && getchar() == '\n');
+    }
+    return result;
+}
+
+int __real_statvfs(const char *, struct statvfs *);
+int __wrap_statvfs(const char *path, struct statvfs *space) {
+    const int result = __real_statvfs(path, space);
+    if (!result && low_space) space->f_bavail = 0;
+    return result;
+}
+
+int __real_renameat2(int, const char *, int, const char *, unsigned);
+int __wrap_renameat2(int old_dir, const char *old_path, int new_dir, const char *new_path, unsigned flags) {
+    const int result = __real_renameat2(old_dir, old_path, new_dir, new_path, flags);
+    if (!result && stop_after_ready && strstr(old_path, "/.restore-") &&
+        !strcmp(strrchr(old_path, '/'), "/tmp") && !strcmp(strrchr(new_path, '/'), "/ready")) {
+        stop_after_ready = false;
+        if (!pause_after_ready) _exit(86);
+        puts("Copy ready");
         assert(!fflush(stdout) && getchar() == '\n');
     }
     return result;
@@ -312,11 +334,15 @@ static int run_profile_action(char **argv) {
     }
     assert(b.history_job==(target?HISTORY_RESTORE:HISTORY_SNAPSHOT));
     fail_sync=!strcmp(fault,"ENOSPC");
+    low_space=!strcmp(fault,"low-space");
     if (!strcmp(fault,"cut-claim")) stop_after_sync=1;
     else if (!strcmp(fault,"cut-copy") || !strcmp(fault,"pause-copy")) {
         // The receipt and parent directories are flushed before a profile file.
         stop_after_sync=4;
         resume_on_input=!strcmp(fault,"pause-copy");
+    } else if (!strcmp(fault,"cut-ready") || !strcmp(fault,"pause-ready")) {
+        stop_after_ready=true;
+        pause_after_ready=!strcmp(fault,"pause-ready");
     } else if (!strcmp(fault,"sync-stage") || !strcmp(fault,"sync-published")) {
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
         size_t count;
@@ -325,9 +351,9 @@ static int run_profile_action(char **argv) {
         int length = snprintf(restore_game_target,sizeof restore_game_target,"%s/save-lfs-%u",roots[0],target);
         assert(length > 0 && (size_t)length < sizeof restore_game_target);
         restore_sync_fault = !strcmp(fault,"sync-stage") ? SYNC_STAGED_DIRECTORY : SYNC_PUBLISHED_SLOT;
-    } else if (*fault && !fail_sync) skip_save_entry=fault;
+    } else if (*fault && !fail_sync && !low_space) skip_save_entry=fault;
     update_save_history(&b,app,0);
-    assert(!restore_sync_fault);
+    assert(!restore_sync_fault && !stop_after_ready);
     puts(b.history_message);
     assert(b.history_active==1);
     stop_history_reader(&b.history_reader);
@@ -594,11 +620,11 @@ int main(int argc, char **argv) {
     char text[1024]={0};
     assert(cfg && fread(text,1,sizeof text-1,cfg)>0 && !fclose(cfg) && strstr(text,"future=keep\n"));
     fail_sync=true;
-    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4")==IZ_SAVE_BACKUP_ERROR);
+    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4", true)==IZ_SAVE_BACKUP_ERROR);
     assert(access(KAI GAME "/save-lfs-4", F_OK) && errno==ENOENT);
     assert(access(KAI GAME "/.pending-save-lfs-4", F_OK) && errno==ENOENT);
     race_destination=KAI GAME "/save-lfs-4";
-    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4")==IZ_SAVE_BACKUP_ERROR);
+    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4", true)==IZ_SAVE_BACKUP_ERROR);
     assert(!race_destination && !rmdir(KAI GAME "/save-lfs-4"));
     open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0],grid_down);

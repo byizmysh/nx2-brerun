@@ -49,7 +49,7 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
         candidates = set(root.glob('.restore-*')) - {ambiguous} - owned
         assert len(candidates) == 1
         stage = candidates.pop()
-        assert (stage/'BreRun-restore.txt').read_text() == 'BreRun save restore staging v1\nTarget: save-lfs-5\n'
+        assert (stage/'BreRun-restore.txt').read_text() == 'BreRun save restore staging v2\nTarget: save-lfs-5\n'
         if mode == 'cut-copy':
             copied = [p for p in (stage/'tmp').rglob('*') if p.is_file()]
             assert len(copied) == 1
@@ -59,7 +59,8 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
             assert not (stage/'tmp').exists()
         owned.add(stage)
     old_attempts = {stage: inventory(stage) for stage in owned}
-    assert '.restore- folders' in action(card, app, snapshot, 5, 'ENOSPC')
+    low = action(card, app, snapshot, 5, 'low-space')
+    assert any(low == f'Restore stopped. Check {stage.name} for slot 5 on a PC.' for stage in owned)
     assert action(card, app, snapshot, 5) == 'Verified copy restored to slot 5.'
     assert inventory(target) == source_files and action(card, app, another_snapshot, 5) == 'Occupied'
     assert {stage: inventory(stage) for stage in owned} == old_attempts
@@ -81,18 +82,20 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
             assert action(card, app, another_snapshot, 6) == 'Verified copy restored to slot 6.'
             assert inventory(working_stage) == working_files
             output, _ = work.communicate('\n', timeout=5)
-            assert work.returncode == 0 and 'Restore failed' in output
+            assert work.returncode == 0 and f'Prepared copy {working_stage.name}' in output
         finally:
             if work.poll() is None:
                 work.kill()
-    assert not working_stage.exists()
+    assert inventory(working_stage/'ready') == source_files
+    owned.add(working_stage)
     assert inventory(root/'save-lfs-6') == inventory(another_snapshot)
     assert inventory(snapshot) == source_files and inventory(target) == source_files
 
     # Fail the actual nested-directory flush before publishing, then fail the
     # destination-parent flush after publishing a different free slot.
     before_flush = root/'save-lfs-7'
-    assert 'Restore failed' in action(card, app, snapshot, 7, 'sync-stage')
+    warning = action(card, app, snapshot, 7, 'sync-stage')
+    assert any(stage.name in warning for stage in owned)
     assert not before_flush.exists() and set(root.glob('.restore-*')) == owned | {ambiguous}
     assert action(card, app, snapshot, 7) == 'Verified copy restored to slot 7.'
     assert inventory(before_flush) == source_files
@@ -105,7 +108,7 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
     assert (root/'save-lfs-1').is_dir() and (root/'save-lfs-2').is_dir()
     assert set(root.glob('.restore-*')) == owned | {ambiguous}
 
-def exercise(card,iz):
+def card_fixture(card,iz):
     sd=card/'sdmc:'
     if iz:
         (sd/'iz2s').mkdir(parents=True)
@@ -118,6 +121,10 @@ def exercise(card,iz):
     app=str((root/'launcher.nro').relative_to(card))
     for directory,marker in ((active,b'active'),(old,b'old snapshot'),(occupied,b'other slot')):
         populate(directory,marker)
+    return active, old, occupied, app
+
+def exercise(card,iz):
+    active, old, occupied, app = card_fixture(card,iz)
     before,history,other=map(inventory,(active,old,occupied))
     assert action(card,app,old,2)=='Occupied'
     for fault in ('ENOSPC', b, '進行 100%.bin'):
@@ -138,6 +145,75 @@ def exercise(card,iz):
     interrupted_restores(card, app, active.parent, old, shots[0])
     return restored
 
+def prepared_restores(card, iz):
+    active, source, occupied, app = card_fixture(card, iz)
+    root = active.parent
+    target = root/'save-lfs-3'
+    source_files, occupied_files = map(inventory, (source, occupied))
+
+    def fake_stage(folder, version, slot=3):
+        shutil.copytree(source, folder/'ready')
+        (folder/'BreRun-restore.txt').write_text(f'BreRun save restore staging v{version}\nTarget: save-lfs-{slot}\n')
+
+    # A previous build never sealed data. Unknown contents, unrelated slots,
+    # and ready trees in the other layout also stay where they were found.
+    legacy = root/'.restore-Legacy'
+    fake_stage(legacy, 1)
+    extra = root/'.restore-Extras'
+    fake_stage(extra, 2)
+    (extra/'note.txt').write_text('external file')
+    wrong_slot = root/'.restore-Slot04'
+    fake_stage(wrong_slot, 2, 4)
+    other_install = 'switch/nx2-brerun' if iz else 'iz2s/modules/nx2-brerun'
+    other_root = card/'sdmc:'/other_install/root.name
+    other = other_root/'.restore-mirror'
+    fake_stage(other, 2)
+    foreign = {folder: inventory(folder) for folder in (legacy, extra, wrong_slot, other)}
+    clear = action(card, app, source, 3, 'low-space')
+    assert 'Restore stopped' in clear and not any(stage.name in clear for stage in (legacy, extra))
+    assert not target.exists() and {folder: inventory(folder) for folder in foreign} == foreign
+
+    cut = subprocess.run(restore_command(card, app, source, 3, 'cut-ready'), cwd=card, timeout=5)
+    assert cut.returncode == 86 and not target.exists()
+    stages = set(root.glob('.restore-*')) - set(foreign)
+    assert len(stages) == 1
+    attempt = stages.pop()
+    ready = attempt/'ready'
+    assert inventory(ready) == source_files and not (attempt/'tmp').exists()
+    inode = ready.stat().st_ino
+    changed = next(path for path in ready.rglob('*') if path.is_file() and path.stat().st_size)
+    original = changed.read_bytes()
+    changed.write_bytes(original + b'changed')
+    assert 'slot 3' in action(card, app, source, 3, 'low-space')
+    assert not target.exists() and changed.read_bytes() == original + b'changed'
+    changed.write_bytes(original)
+    assert action(card, app, source, 3, 'low-space') == 'Verified copy restored to slot 3.'
+    assert target.stat().st_ino == inode and inventory(target) == source_files and not attempt.exists()
+
+    # At the publication boundary the other process owns no writers in the
+    # prepared tree. The resumed attempt wins without creating a second copy.
+    with subprocess.Popen(restore_command(card, app, source, 5, 'pause-ready'),
+                          cwd=card, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as work:
+        try:
+            with selectors.DefaultSelector() as events:
+                events.register(work.stdout, selectors.EVENT_READ)
+                assert events.select(5) and work.stdout.readline().strip() == 'Copy ready'
+            stages = set(root.glob('.restore-*')) - set(foreign)
+            assert len(stages) == 1
+            publishing = stages.pop()
+            publishing_inode = (publishing/'ready').stat().st_ino
+            assert action(card, app, source, 5, 'low-space') == 'Verified copy restored to slot 5.'
+            work.communicate('\n', timeout=5)
+            assert work.returncode == 0 and not publishing.exists()
+            winner = root/'save-lfs-5'
+            assert winner.stat().st_ino == publishing_inode and inventory(winner) == source_files
+        finally:
+            if work.poll() is None:
+                work.kill()
+    assert {folder: inventory(folder) for folder in foreign} == foreign
+    assert inventory(source) == source_files and inventory(occupied) == occupied_files
+
 def check_fat32(work,slot):
     if not shutil.which('mkfs.fat') or not shutil.which('mcopy'): return
     image=work/'sd-fat32.img'
@@ -152,8 +228,12 @@ def check_fat32(work,slot):
 
 with tempfile.TemporaryDirectory() as work:
     work=Path(work)
-    for iz in (False,True): restored=exercise(work/('iz' if iz else 'kai'),iz)
+    for iz in (False,True):
+        name = 'iz' if iz else 'kai'
+        restored=exercise(work/name,iz)
+        prepared_restores(work/(name+'-ready'), iz)
     check_fat32(work,restored)
 print('Both History UIs restored two complete profiles from active and legacy sources. ENOSPC, omitted entries, retry, occupied destinations, Unicode and empty files passed.')
 print('Both History UIs recovered after real process cuts at the receipt and file flush, preserved old staging, and kept the winner of concurrent restores.')
 print('Both History UIs retried after a failed nested-directory flush and kept complete slot data after an unconfirmed publication.')
+print('Both History UIs resumed sealed copies with no free payload space, rejected changed and foreign data, and preserved a no-replace winner.')
