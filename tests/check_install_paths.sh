@@ -11,3 +11,4 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DIZ_HAS_SWITCH1 \
   cd "$test_dir"
   ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 ./paths
 )
+python3 "$project/tests/install_manifest.py"

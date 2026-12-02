@@ -37,68 +37,7 @@ bool iz_sibling_path(const char *self, const char *leaf, char *out, size_t capac
 #include "install_layout.h"
 #define IZ2S_MARKER "sdmc:/iz2s/iz2sciv-sd-manifest.json"
 
-static const char *json_space(const char *p, const char *end) {
-    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
-    return p;
-}
-
-static const char *json_string_end(const char *p, const char *end) {
-    if (p == end || *p++ != '"') return NULL;
-    while (p < end) {
-        const unsigned char c = (unsigned char)*p++;
-        if (c < 32) return NULL;
-        if (c == '"') return p;
-        if (c == '\\') {
-            if (p == end || (unsigned char)*p < 32) return NULL;
-            ++p;
-        }
-    }
-    return NULL;
-}
-
-/* The manifest can be large. Its stable top-level format field is in the
-   header; inspect at most 4 KiB, ignoring quoted/nested lookalikes. */
-static bool iz2s_marker(void) {
-    FILE *f = fopen(IZ2S_MARKER, "rb");
-    if (!f) return false;
-    char bytes[4096];
-    const size_t count = fread(bytes, 1, sizeof bytes, f);
-    const bool ok = !ferror(f);
-    fclose(f);
-    if (!ok) return false;
-    const char *end = bytes + count, *p = json_space(bytes, end);
-    if (p == end || *p++ != '{') return false;
-    for (;;) {
-        p = json_space(p, end);
-        const char *key = p, *after = json_string_end(p, end);
-        if (!after) return false;
-        p = json_space(after, end);
-        if (p == end || *p++ != ':') return false;
-        p = json_space(p, end);
-        if (after - key == 8 && !memcmp(key, "\"format\"", 8)) {
-            static const char signature[] = "\"iz2sciv.sd.v1\"";
-            const size_t n = sizeof signature - 1;
-            if ((size_t)(end - p) < n || memcmp(p, signature, n)) return false;
-            p = json_space(p + n, end);
-            return p < end && (*p == ',' || *p == '}');
-        }
-        unsigned depth = 0;
-        while (p < end) {
-            if (*p == '"') {
-                p = json_string_end(p, end);
-                if (!p) return false;
-                continue;
-            }
-            if (*p == '{' || *p == '[') ++depth;
-            else if (*p == '}' || *p == ']') {
-                if (!depth) break;
-                --depth;
-            } else if (*p == ',' && !depth) break;
-            ++p;
-        }
-        if (p == end || *p++ != ',') return false;
-    }
-}
+#include "iz2s_marker.inc"
 
 const char *iz_install_root(void) {
 #ifdef __SWITCH__
