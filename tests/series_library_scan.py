@@ -28,9 +28,10 @@ adapter=r'''
 typedef IzLibraryEntry Entry;
 typedef long long s64;
 typedef unsigned Result,FsDirEntryType;
+typedef uint64_t u64;
 typedef struct {int unused;} FsFileSystem;
 typedef struct {DIR *handle;char path[512];} FsDir;
-typedef struct {char name[256];bool directory;} FsDirectoryEntry;
+typedef struct {char name[256];bool directory;unsigned type;int64_t file_size;} FsDirectoryEntry;
 typedef struct {pthread_t id;void (*fn)(void*);void *arg;} Thread;
 typedef struct {pthread_mutex_t guard;pthread_cond_t wait;bool set;} UEvent;
 #define R_VALUE(value) (value)
@@ -44,6 +45,15 @@ static pthread_t controller;
 static atomic_bool slow, entered, clear, deny_start, fail_dir, fail_alloc;
 static atomic_bool block_directory, directory_entered, block_entry, entry_entered;
 static unsigned cache_reopens;
+static atomic_bool slow_save_read, entered_save_read;static atomic_uint open_save_dirs;
+static bool deleting;
+#ifdef IZ_BRERUN_TEST_INSTALL
+#define INSTALL "nx2-brerun-test"
+#else
+#define INSTALL "nx2-brerun"
+#endif
+#define TITLE_ROOT "sdmc:/switch/" INSTALL "/nup-0100123456789000"
+enum {FsDirEntryType_Dir=1,FsDirEntryType_File};
 static atomic_uint opens, rows, joins;
 static void rest(unsigned ms) {struct timespec n={ms/1000,(ms%1000)*1000000};nanosleep(&n,NULL);}
 static uint64_t armGetSystemTick(void) {
@@ -78,10 +88,17 @@ typedef struct {
 } Browser;
 static bool join_path(char o[512],const char *a,const char *b){return snprintf(o,512,"%s%s%s",a,a[strlen(a)-1]=='/'?"":"/",b)<512;}
 typedef int View;
-enum {DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUNCH_ERROR};
+enum {DIALOG_NONE,DIALOG_DELETE,DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUNCH_ERROR};
+enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8,HidNpadButton_Minus=16,
+    HidNpadButton_L=32,HidNpadButton_R=64,HidNpadButton_Left=128,HidNpadButton_Right=256,
+    HidNpadButton_StickLLeft=512,HidNpadButton_StickLRight=1024,grid_up=2048,grid_down=4096,GAME_ROWS=2};
+static void open_game_options(Browser *b,const Entry *e,bool opt){(void)b;(void)e;(void)opt;abort();}
+static void open_diagnostics(Browser *b,bool opt){(void)b;(void)opt;abort();}
+static void move(Browser *b,int n){(void)b;(void)n;abort();}
+static void move_game(Browser *b,int h,int v){(void)b;(void)h;(void)v;abort();}
 static bool library_game(const Browser *b){return b->view==VIEW_LIBRARY && b->count;}
 static void load_library_cache(Browser *b){(void)b;++cache_reopens;}
-static const char *view_path(const Browser *b){return b->view==VIEW_FILES?b->path:sd_root;}
+static const char *view_path(const Browser *b){return b->view==VIEW_SAVES?b->save_path:b->view==VIEW_FILES?b->path:sd_root;}
 static void notice(Browser *b,const char *s){snprintf(b->notice,sizeof b->notice,"%s",s?s:"");}
 static const char *ui_label(const char *s){return s;}
 static void clear_covers(Browser *b){(void)b;}
@@ -89,29 +106,46 @@ static void assert_io(void){assert(!pthread_equal(controller,pthread_self()));}
 static void iz_find_import_keys(const char *self,char *dst,size_t cap){assert_io();(void)self;snprintf(dst,cap,"fixture");}
 static bool iz_app_data_path(const char *self,const char *leaf,char *out,size_t cap){assert_io();(void)self;return snprintf(out,cap,"cache/%s",leaf)<(int)cap;}
 static FsFileSystem *fsdevGetDeviceFileSystem(const char *name){static FsFileSystem fs;(void)name;
-    assert_io();return &fs;}
+    if(pthread_equal(controller,pthread_self()))assert(deleting);
+    return &fs;}
 static Result fsFsOpenDirectory(FsFileSystem *fs,const char *path,int flags,FsDir *d){
     (void)fs;(void)flags;assert_io();++opens;assert(snprintf(d->path,sizeof d->path,"sdmc:%s",path)<(int)sizeof d->path);
     if (!strcmp(d->path,"sdmc:/browse-old/child") && atomic_load(&block_directory)) {
         atomic_store(&directory_entered,true);
         while(atomic_load(&block_directory))rest(1);
     }
-    d->handle=opendir(d->path);return !d->handle;
+    d->handle=opendir(d->path);if(d->handle && strstr(d->path,"/save-lfs-"))++open_save_dirs;
+    return !d->handle;
 }
 static Result fsDirRead(FsDir *d,s64 *n,size_t cap,FsDirectoryEntry *dest){
     assert_io(); *n=0;
+    if(!strcmp(d->path,TITLE_ROOT "/save-lfs-1/nested") && atomic_load(&slow_save_read)){
+        atomic_store(&entered_save_read,true);while(atomic_load(&slow_save_read))rest(1);
+    }
     if(atomic_load(&fail_dir) && strstr(d->path,"switch/nx2-relink"))return EIO;
     while ((size_t)*n<cap){struct dirent *entry=readdir(d->handle);if(!entry)break;if(entry->d_name[0]=='.')continue;
         snprintf(dest[*n].name,sizeof dest[*n].name,"%s",entry->d_name);
-        dest[*n].directory=entry->d_type==DT_DIR;++*n;}return 0;
+        dest[*n].directory=entry->d_type==DT_DIR;
+        dest[*n].type=dest[*n].directory?FsDirEntryType_Dir:FsDirEntryType_File;dest[*n].file_size=10;++*n;}return 0;
 }
-static Result fsDirClose(FsDir *d){assert_io();return closedir(d->handle);}
+static Result fsDirClose(FsDir *d){assert_io();if(strstr(d->path,"/save-lfs-"))--open_save_dirs;return closedir(d->handle);}
 static Result fsFsGetEntryType(FsFileSystem *f,const char *p,FsDirEntryType *t){
-    assert_io();(void)f;(void)t;char path[544];snprintf(path,sizeof path,"sdmc:%s",p);struct stat st;return stat(path,&st)?0x202:0;
+    if(pthread_equal(controller,pthread_self()))assert(deleting);
+    (void)f;char path[544];snprintf(path,sizeof path,"sdmc:%s",p);
+    struct stat st;if(lstat(path,&st))return 0x202;*t=S_ISDIR(st.st_mode)?FsDirEntryType_Dir:FsDirEntryType_File;return 0;
 }
-static bool iz_save_child_path(const char *root,const char *parent,const char *name,bool mode,char *out,size_t cap){
-    (void)root;(void)mode;(void)cap;return join_path(out,parent,name);
+static bool lfs_in_place(void){return false;}
+static bool lfs_language_pending(void){return false;}
+static Result fsFsDeleteFile(FsFileSystem *fs,const char *p){
+    assert(fs && deleting && !atomic_load(&open_save_dirs));
+    char path[544];snprintf(path,sizeof path,"sdmc:%s",p);
+    assert(!strcmp(path,TITLE_ROOT "/save-lfs-2/remove.dat"));return unlink(path)!=0;
 }
+static Result fsFsDeleteDirectoryRecursively(FsFileSystem *fs,const char *p){(void)fs;(void)p;abort();}
+static int scan_stat(const char *p,struct stat *st){assert_io();return stat(p,st);}
+#define stat(p,st) scan_stat(p,st)
+static bool has_extension(const char *name,const char *ext){(void)name;(void)ext;abort();}
+#define IZ_SAVE_SUFFIX "/save"
 static bool host_blocks_game(const Browser *b,const Entry *e){(void)b;(void)e;abort();}
 static const char *display_name(const Entry *e){return e->name;}
 static void show_switch2_host_required(Browser *b,const char *label){(void)b;(void)label;abort();}
@@ -131,6 +165,7 @@ static void scan_entry(Browser *b,Scan *s,const FsDirectoryEntry *row){
         atomic_store(&entered,true);
         while(!atomic_load(&clear))rest(1);
     }
+    if (b->view==VIEW_SAVES){scan_save_entry(b,s,row);return;}
     if (b->view==VIEW_FILES) {
         if (!strcmp(s->path,"sdmc:/browse-old") && b->count && atomic_load(&block_entry)) {
             atomic_store(&entry_entered,true);
@@ -222,6 +257,53 @@ static void files_navigation(Browser *b,Scan *scan){
     finish(b,scan);assert(!strcmp(b->items[b->selected].name,selected) && b->cache_generation==generation);
     printf("Files: 10,000 polls behind a blocked entry %.3f ms; back/open/filter plus 10,000 polls behind a blocked directory %.3f ms; index reopens %u.\n",poll_ms,navigate_ms,cache_reopens);
 }
+static void save_navigation(Browser *b,Scan *scan){
+    Entry *library=b->items;size_t focus=b->selected;unsigned joined=joins;
+    uint64_t generation=b->cache_generation;
+    b->dialog=DIALOG_NONE;b->switch_saves_active=true;b->save_return_view=VIEW_LIBRARY;
+    strcpy(b->save_root,TITLE_ROOT "/save-lfs-1");strcpy(b->save_path,b->save_root);
+    switch_view(b,scan,VIEW_SAVES);finish(b,scan);assert(b->count==2);
+    const Entry *child=find_game(b->items,b->count,"nested");assert(child && child->directory);
+    select_entry(b,child-b->items);atomic_store(&slow_save_read,true);
+    assert(browse(b,scan,b->self,HidNpadButton_A));
+    for(unsigned i=0;i<5000 && !atomic_load(&entered_save_read);++i){scan_step(b,scan);rest(1);}
+    assert(atomic_load(&entered_save_read) && !b->count && b->scanning && atomic_load(&open_save_dirs)==1);
+    uint64_t t=armGetSystemTick();
+    assert(browse(b,scan,b->self,HidNpadButton_Y) && b->dialog==DIALOG_NONE);
+    for(unsigned i=0;i<10000;++i)scan_step(b,scan);
+    assert(browse(b,scan,b->self,HidNpadButton_B) && !strcmp(b->save_path,b->save_root));
+    assert(browse(b,scan,b->self,HidNpadButton_B) && b->view==VIEW_LIBRARY && b->dialog==DIALOG_SWITCH_SAVES);
+    assert(b->items==library && b->selected==focus && !cache_reopens && joined==joins);
+    // Pick a different slot while the old directory remains blocked.
+    b->dialog=DIALOG_NONE;strcpy(b->save_root,TITLE_ROOT "/save-lfs-2");strcpy(b->save_path,b->save_root);
+    switch_view(b,scan,VIEW_SAVES);
+    for(unsigned i=0;i<10000;++i){scan_step(b,scan);assert(!b->count);}
+    assert(browse(b,scan,b->self,HidNpadButton_Y) && b->dialog==DIALOG_NONE);
+    const double ms=(armGetSystemTick()-t)/1.e6;assert(ms<500 && joined==joins);
+    atomic_store(&slow_save_read,false);
+    finish(b,scan);assert(!atomic_load(&open_save_dirs) && b->count==2 && !strcmp(b->items[0].name,"only-" INSTALL));
+    assert(!strcmp(b->items[1].name,"remove.dat") && b->cache_generation==generation);
+    select_entry(b,1);
+    assert(browse(b,scan,b->self,HidNpadButton_Y) && b->dialog==DIALOG_DELETE);
+    // Type changed after opening the confirmation. The directory is preserved.
+    const char *target=TITLE_ROOT "/save-lfs-2/remove.dat";
+    assert(!unlink(target) && !mkdir(target,0700));
+    deleting=true;delete_save(b,scan);deleting=false;assert(strstr(b->notice,"no longer available"));
+    assert(!rmdir(target));put(target);finish(b,scan);select_entry(b,1);
+    assert(browse(b,scan,b->self,HidNpadButton_Y) && b->dialog==DIALOG_DELETE);
+    deleting=true;delete_save(b,scan);deleting=false;finish(b,scan);
+    assert(b->count==1 && !strcmp(b->items[0].name,"only-" INSTALL) && access(target,F_OK));
+    assert(!access(TITLE_ROOT "/save-lfs-1/nested/stale.dat",F_OK));
+    strcpy(b->save_path,TITLE_ROOT "/save-lfs-2/missing");scan_begin(b,scan);finish(b,scan);assert(!b->count);
+    // A changed root or LayeredFS mode must not make an old path browsable.
+    strcpy(b->save_path,TITLE_ROOT "/save-lfs-1");scan_begin(b,scan);finish(b,scan);assert(!b->count);
+    strcpy(b->save_path,b->save_root);b->switch_saves_active=false;scan_begin(b,scan);finish(b,scan);assert(!b->count);
+    strcpy(b->save_root,TITLE_ROOT "/save");strcpy(b->save_path,b->save_root);scan_begin(b,scan);finish(b,scan);
+    assert(b->count==1 && !strcmp(b->items[0].name,"direct.dat"));
+    assert(browse(b,scan,b->self,HidNpadButton_B) && b->view==VIEW_LIBRARY && b->dialog==DIALOG_OPTIONS);
+    assert(b->items==library && b->selected==focus && !cache_reopens && b->cache_generation==generation);
+    printf("Saved folders: two back presses, slot change and 20,000 polls while directory read blocked %.3f ms; correct target after confirmation.\n",ms);
+}
 int main(void){
     controller=pthread_self();
     Browser b={.view=VIEW_LIBRARY,.count=1,.capacity=1,.self="fixture"};
@@ -268,15 +350,19 @@ int main(void){
     atomic_store(&slow,false);atomic_store(&deny_start,true);
     scan_begin(&b,&scan);assert(scan_step(&b,&scan) && !b.scanning && strstr(b.notice,"retry") && b.count==9);
     atomic_store(&deny_start,false);scan_begin(&b,&scan);finish(&b,&scan);assert(b.count==8);
-    assert(!find_game(b.items,b.count,"Games/new.nup"));files_navigation(&b,&scan);stop_library_scan(&b,&w);
+    assert(!find_game(b.items,b.count,"Games/new.nup"));files_navigation(&b,&scan);save_navigation(&b,&scan);stop_library_scan(&b,&w);
     free(b.items);
 }
 '''
-code=(adapter+select("typedef struct PendingFolder","static void load_library_cache(")
+settings=(root/"src/settings.c").read_text()
+save_path=settings[settings.index("static bool save_component("):settings.index("enum { CONFIG_LINE")]
+save_rows=select("static void scan_entry(","    if (!join_path(path, scan->path, row->name))").replace("static void scan_entry(","static void scan_save_entry(")+"(void)library;}\n"
+code=(adapter+save_path+select("typedef struct PendingFolder","static void load_library_cache(")
       +select("static void merge_layered_cards(","static bool scan_switch1_archive(")
-      +entries+faults+select("static bool scan_step_io(","static void move(Browser")
+      +save_rows+entries+faults+select("static bool scan_step_io(","static void move(Browser")
       +select("static void switch_view(","static bool add_switch_save_folder(")
-      +select("static void back(","static bool browse(")+main)
+      +select("static void delete_save(","static bool delete_layered_romfs(")
+      +select("static void back(",'\n#include "library_performance.h"')+main)
 with tempfile.TemporaryDirectory() as temp:
     tmp=Path(temp); (tmp/"scanner.c").write_text(code)
     for edition in ("nx2-brerun","nx2-brerun-test"):
@@ -288,9 +374,15 @@ with tempfile.TemporaryDirectory() as temp:
                            ("browse-new",("notes.txt","alpha.nup"))):
             d=card/"sdmc:"/sub;d.mkdir(parents=True,exist_ok=True)
             for name in leaves: (d/name).touch()
+        for install in ("nx2-brerun","nx2-brerun-test"):
+            title=card/"sdmc:/switch"/install/"nup-0100123456789000"
+            for sub,leaves in (("save",("direct.dat",)),("save-lfs-1/nested",("stale.dat",)),
+                               ("save-lfs-1",("local.dat",)),("save-lfs-2",("only-"+install,"remove.dat"))):
+                d=title/sub;d.mkdir(parents=True,exist_ok=True)
+                for name in leaves: (d/name).touch()
         flags=["-DIZ_BRERUN_TEST_INSTALL"] if edition.endswith("-test") else []
         subprocess.run([os.environ.get("CC","cc"), "-O2", *shlex.split(os.environ.get("CFLAGS","")), *flags,"-std=gnu17","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-function",
                     "-ffunction-sections","-fdata-sections","-Isrc",tmp/"scanner.c","src/library_cache.c","src/switch_archive.c",
                     "-Wl,--gc-sections","-o",tmp/"scan"],cwd=root,check=True)
         subprocess.run([tmp/"scan"],cwd=card,check=True,timeout=20)
-print("Library and Files passed blocked reads, directory navigation, partial lists, stale results, focus, filtering, retries and shutdown.")
+print("Library, Files, and Saved Data passed blocked reads, directory navigation, partial lists, stale results, focus, filtering, retries and shutdown.")

@@ -2050,7 +2050,7 @@ typedef struct {
     LibraryScanWork *coordinator;  // on the browser cursor
     LibraryScanWork *job;          // on the private discovery cursor
     PendingFolder *todo;
-    // Keep the displayed library while visiting Files. Back should not have
+    // Keep the displayed library while browsing folders. Back should not have
     // to reopen the on-card index before it can show the previous selection.
     Entry *parked_library;
     size_t parked_count, parked_capacity, parked_selection;
@@ -2170,8 +2170,7 @@ static void scan_begin(Browser *b, Scan *scan) {
         clear_covers(b);
         b->count = b->selected = b->first = 0;
     }
-    if (b->view == VIEW_SAVES) scan_open_roots(b, scan);
-    else b->scanning = true;
+    b->scanning = true;
 }
 
 static void select_entry(Browser *b, size_t index) {
@@ -2556,7 +2555,7 @@ static bool scan_step_io(Browser *b, Scan *scan) {
 #include "library_scan_worker.inc"
 
 static bool scan_step(Browser *b, Scan *scan) {
-    return b->view == VIEW_SAVES ? scan_step_io(b, scan) : poll_library_scan(b, scan->coordinator);
+    return poll_library_scan(b, scan->coordinator);
 }
 
 static void move(Browser *b, int step) {
@@ -2795,7 +2794,7 @@ static void switch_view(Browser *b, Scan *scan, View view) {
             b->restore_game = true;
             b->library_first = b->first;
         }
-        if (b->view == VIEW_LIBRARY && view == VIEW_FILES) {
+        if (b->view == VIEW_LIBRARY) {
             scan->library_parked = true;
             scan->parked_library = b->items;
             scan->parked_count = b->count;
@@ -2908,15 +2907,16 @@ static void delete_save(Browser *b, Scan *scan) {
     const Entry *entry = &b->items[b->selected];
     char target[512];
     FsDirEntryType type;
-    scan_stop(scan);
-    if (!scan->sd ||
+    // A save row becomes selectable only after the worker closes its directory.
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!sd ||
         !iz_save_child_path(b->save_root, b->save_path, entry->name, b->switch_saves_active, target, sizeof(target)) ||
-        R_FAILED(fsFsGetEntryType(scan->sd, target + 5, &type)) ||
+        R_FAILED(fsFsGetEntryType(sd, target + 5, &type)) ||
         type != (entry->directory ? FsDirEntryType_Dir : FsDirEntryType_File)) {
         notice(b, "The selected save entry is no longer available.");
     } else {
-        const Result result = entry->directory ? fsFsDeleteDirectoryRecursively(scan->sd, target + 5) :
-            fsFsDeleteFile(scan->sd, target + 5);
+        const Result result = entry->directory ? fsFsDeleteDirectoryRecursively(sd, target + 5) :
+            fsFsDeleteFile(sd, target + 5);
         notice(b, R_SUCCEEDED(result) ? "Saved data deleted." : "Could not finish deleting the selected entry.");
     }
     scan_begin(b, scan);

@@ -5,8 +5,9 @@ struct LibraryScanWork {
     UEvent wake, decision;
     atomic_bool stopping, canceled, awaiting, approved, finished;
     atomic_size_t found;
-    bool started, busy, retiring, files, show_all;
-    char path[512], keys[512];
+    bool started, busy, retiring, show_all, switch_saves_active;
+    View view;
+    char path[512], keys[512], save_root[512];
     // Unsorted immutable prefixes allow entering a folder before the final
     // sort. The producer owns/cleans the displaced array after each handoff.
     Entry *preview;
@@ -92,11 +93,15 @@ static void read_library_scan(void *context) {
         Browser *catalog = calloc(1, sizeof *catalog);
         if (catalog) {
             catalog->self = w->self;
-            catalog->view = w->files ? VIEW_FILES : VIEW_LIBRARY;
-            if (w->files) {
+            catalog->view = w->view;
+            if (w->view == VIEW_FILES) {
                 strcpy(catalog->path, w->path);
                 strcpy(catalog->switch_keys, w->keys);
                 catalog->show_all = w->show_all;
+            } else if (w->view == VIEW_SAVES) {
+                strcpy(catalog->save_path, w->path);
+                strcpy(catalog->save_root, w->save_root);
+                catalog->switch_saves_active = w->switch_saves_active;
             }
             catalog->items = w->baseline;
             catalog->count = catalog->capacity = w->count;
@@ -105,11 +110,11 @@ static void read_library_scan(void *context) {
             strcpy(catalog->cache_dir, w->cache);
             w->baseline = NULL;
             Scan scan = {.job = w};
-            if (!w->files) iz_find_import_keys(catalog->self, catalog->switch_keys, sizeof catalog->switch_keys);
+            if (w->view == VIEW_LIBRARY) iz_find_import_keys(catalog->self, catalog->switch_keys, sizeof catalog->switch_keys);
             scan_open_roots(catalog, &scan);
             while (catalog->scanning && !atomic_load_explicit(&w->canceled, memory_order_acquire)) {
                 scan_step_io(catalog, &scan);
-                atomic_store_explicit(&w->found, w->files ? catalog->count : catalog->scan_count, memory_order_relaxed);
+                atomic_store_explicit(&w->found, w->view == VIEW_LIBRARY ? catalog->scan_count : catalog->count, memory_order_relaxed);
             }
             scan_stop(&scan);
         }
@@ -185,14 +190,19 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
     }
     if (w->busy) {
         const bool current = !atomic_load_explicit(&w->canceled, memory_order_acquire) &&
-            (w->files ? b->view == VIEW_FILES && !strcmp(w->path,b->path) && w->show_all == b->show_all :
-                        b->view == VIEW_LIBRARY);
+            w->view == b->view &&
+            (w->view == VIEW_LIBRARY || !strcmp(w->path, view_path(b))) &&
+            (w->view != VIEW_FILES || w->show_all == b->show_all) &&
+            (w->view != VIEW_SAVES || (w->switch_saves_active == b->switch_saves_active &&
+                                       !strcmp(w->save_root, b->save_root)));
         if (current && atomic_load_explicit(&w->awaiting, memory_order_acquire) &&
             !atomic_exchange_explicit(&w->approved, true, memory_order_acq_rel))
             ueventSignal(&w->decision);
         if (!atomic_load_explicit(&w->finished, memory_order_acquire)) {
             const size_t found = current ? atomic_load_explicit(&w->found, memory_order_relaxed) : 0;
-            const bool preview = current && w->files && take_file_rows(b, w);
+            // Save deletion confirms a displayed row. Publish that list only
+            // after sorting and closing the underlying directory.
+            const bool preview = current && w->view == VIEW_FILES && take_file_rows(b, w);
             const bool changed = preview || (!b->count && b->scan_count != found);
             b->scan_count = found;
             return changed;
@@ -234,11 +244,14 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
     w->copied += n;
     if (w->copied < w->count) return false;
     w->self = b->self;
-    w->files = b->view == VIEW_FILES;
-    if (w->files) {
-        strcpy(w->path, b->path);
+    w->view = b->view;
+    if (w->view != VIEW_LIBRARY) strcpy(w->path, view_path(b));
+    if (w->view == VIEW_FILES) {
         strcpy(w->keys, b->switch_keys);
         w->show_all = b->show_all;
+    } else if (w->view == VIEW_SAVES) {
+        strcpy(w->save_root, b->save_root);
+        w->switch_saves_active = b->switch_saves_active;
     }
     w->next_preview = 1;
     atomic_store(&w->preview_ready, false);
