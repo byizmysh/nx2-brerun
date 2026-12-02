@@ -286,7 +286,7 @@ static void draw_layered(const Browser *b) {
         text(x,227,ui_label("Prepare a full RomFS image?"),TEAL,PANEL,BODY_TEXT,width);
         layered_text(306,ui_label("Save this mod order and build a separate copy of the base image with its update and selected resources."),TEXT);
         layered_text(485,ui_label("Allow space for a second image. Press B while it is being prepared to cancel."),MUTED);
-        layered_text(630,ui_label("Normal launches can use the copy with Whole RomFS and confirmed External RomFS paths. Source and output hashes are checked at launch."),MUTED);
+        layered_text(630,ui_label("Whole RomFS uses the verified copy on a compatible host. Standard mode moves the copy into place and returns it when you reopen BreRun."),MUTED);
         return;
     }
     if (l->screen == IZ_LFS_CLEAN_CONFIRM) {

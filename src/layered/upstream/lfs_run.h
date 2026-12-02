@@ -30,6 +30,7 @@ void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)
 /// A game to start.
 typedef struct {
     const char* home;       // the game's own folder: exefs/ (or exefs.nsp) and romfs.bin (or romfs/), as the C library takes it
+    int standard_whole;     // active host reports a known standard whole-image protocol
     int confirmed_paths;    // enable external RomFS paths only for an explicitly confirmed host
     const char* romfs_source; // a whole RomFS in a verified Switch import, or NULL to use home
     const char* data;       // nx2-flow's folder of the game (sdmc:/nx2-flow/<id>): its log is written there

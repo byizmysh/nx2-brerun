@@ -61,6 +61,9 @@ static int flow_put_back(void) { ++rollbacks; return 0; }
 #define state_write(state) (!strcmp(scenario, "journal"))
 #define iz_modsets_visit(...) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
 #define iz_modsets_enabled(data) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
+#define iz_prepared_stock_lookup(...) false
+#define iz_prepared_stock_move(...) false
+#define iz_prepared_stock_space(...) false
 #define iz_prepared_romfs_plan(plan,attempt,confirmed,whole,skip,home,borrow,data) (!strcmp(scenario,"prepared") && confirmed && whole && !skip)
 #define iz_paths_init(plan, attempt) memset(plan, 0, sizeof *plan)
 #define iz_paths_image(...) ((void)0)
@@ -172,21 +175,22 @@ def run_case(executable, directory, scenario, expected, rollbacks=0):
         assert (card / DONOR / "romfs.bin").read_bytes() == b"guest"
 
 
-with tempfile.TemporaryDirectory(prefix="brerun-stage-errors-") as temp:
-    directory = Path(temp)
-    executable = compile_harness(directory)
-    run_case(executable, directory, "code", ("exefs/main", "exefs.nsp", "game"))
-    for clean in ("clean-copy", "clean-loose", "clean-external"):
-        run_case(executable, directory, clean, ())
-    run_case(executable, directory, "image", ("romfs.bin", "romfs/", "game"))
-    run_case(executable, directory, "import", ("invalid-romfs.bin",))
-    run_case(executable, directory, "backup", (str(DONOR_BACKUP),))
-    run_case(executable, directory, "journal", ("journal",))
-    run_case(executable, directory, "config", ("RomFS",))
-    run_case(executable, directory, "rename", ("exefs", str(DONOR)), rollbacks=1)
-    run_case(executable, directory, "unreadable", (str(DONOR),))
-    run_case(executable, directory, "stranded", ("recovery",))
-    run_case(executable, directory, "mod", ())
-    run_case(executable, directory, "prepared", ())
-    run_case(executable, directory, "ready", ())
-    print("15 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="brerun-stage-errors-") as temp:
+        directory = Path(temp)
+        executable = compile_harness(directory)
+        run_case(executable, directory, "code", ("exefs/main", "exefs.nsp", "game"))
+        for clean in ("clean-copy", "clean-loose", "clean-external"):
+            run_case(executable, directory, clean, ())
+        run_case(executable, directory, "image", ("romfs.bin", "romfs/", "game"))
+        run_case(executable, directory, "import", ("invalid-romfs.bin",))
+        run_case(executable, directory, "backup", (str(DONOR_BACKUP),))
+        run_case(executable, directory, "journal", ("journal",))
+        run_case(executable, directory, "config", ("RomFS",))
+        run_case(executable, directory, "rename", ("exefs", str(DONOR)), rollbacks=1)
+        run_case(executable, directory, "unreadable", (str(DONOR),))
+        run_case(executable, directory, "stranded", ("recovery",))
+        run_case(executable, directory, "mod", ())
+        run_case(executable, directory, "prepared", ())
+        run_case(executable, directory, "ready", ())
+        print("15 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")

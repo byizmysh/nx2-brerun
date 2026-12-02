@@ -1,0 +1,115 @@
+"""Run stock image staging and recovery on disposable host SD trees."""
+import os
+from pathlib import Path
+import subprocess
+from layered_stage_errors import ROOT, RUN, CORE, HARNESS, function, section
+
+
+def compile_stock_harness(tmp, cc):
+    # Keep real journal, movement and owned image operations. Stub console-only
+    # services and assert the save swap / optional edits are never entered.
+    src = HARNESS[:HARNESS.index('static int flow_put_back(')]
+    src += r'''
+#include "layered/prepared_romfs.h"
+#include "layered/modsets.h"
+#define FLOW_STATE "sdmc:/nx2-flow/test-state"
+#define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
+#define SAVES_ROOT "saves"
+#define stand_in_out(...) true
+#define flow_check_direct_saves(...) ((void)0)
+#define swap_out_dir_mode(...) (abort(),-1)
+#define iz_layered_restore_game_sdk(...) (abort(),false)
+#define iz_native_resource_restore(...) (abort(),false)
+#define iz_patch_prepare_selection(...) (abort(),false)
+#define remove_generated_dir(...) (abort(),false)
+#define copy_tree(...) abort()
+'''
+    src += section(RUN,'enum { FLOW_ROMFS_SOURCE_CAPACITY','#define FLOW_STATE_PREVIOUS')
+    for name in ('exists','is_dir','listed_in','listed_path'):
+        src += function(CORE,'static int '+name+'(')
+    src += function(CORE,'static bool clear_state(')
+    for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(',
+                        'static int move_back(','static int flow_clear_state(','static bool flow_home_ready(',
+                        'static int flow_put_back(','static int stage_error('):
+        src += function(RUN,declaration)
+    src += section(RUN,'typedef struct {\n    FlowState *state;','static bool copy_modset')
+    src += 'static bool copy_modset(void *ctx,const char *path,bool flat) {abort();}\n'
+    src += function(RUN, 'static int move_in(')
+    src += r'''
+int iz_stock_harness(const char *action,const char *home,const char *data) {
+    if (!strcmp(action,"restore")) return flow_put_back()==0 ? 0 : 1;
+    char slot[256];
+    snprintf(slot,sizeof slot,"%s/save-lfs-1",data);
+    game.home=home; game.data=data; game.saves=slot; game.romfs_source=getenv("BORROW");
+    game.standard_whole=!getenv("OLD"); game.whole=1;
+    FlowState state;
+    int result=move_in(0x1000,0x1000,&state);
+    if (result<0) fprintf(stderr,"%s\n",why);
+    return result<0;
+}
+'''
+    file = tmp/'stock.c'; obj=tmp/'stock.o'; file.write_text(src)
+    subprocess.run(cc+['-c',file,'-o',obj],cwd=ROOT,check=True)
+    return obj
+
+
+def check_stock_launch(tmp,exe,synthetic,read_image):
+    for short, install, split in [('kaihen','switch/nx2-brerun',False),('iz2s','iz2s/modules/nx2-brerun',True)]:
+        card=tmp/('card-'+short); card.mkdir()
+        sd=Path('sdmc:')
+        data=sd/install/'nsz-0100000000010000-layeredfs'; home=sd/'guest'
+        donor=sd/'kaihen/contents/0000000000001000'; state=card/sd/'nx2-flow/test-state'
+        cache=data/'.brerun-resource-cache-v1/active/romfs.bin'
+        def put(path,contents):
+            out=card/path;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(contents)
+        def run(action,rc=0,**env):
+            result=subprocess.run([exe,action,str(home),str(data)],cwd=card,capture_output=True,text=True,
+                                  env={**os.environ,**env})
+            assert result.returncode==rc,(action,env,rc,result.returncode,result.stdout,result.stderr)
+        base=synthetic({'orig':b'x'*(25000 if split else 20),'shared':b'base'})
+        update=synthetic({'shared':b'update','updated':b'present'})
+        put(home/'romfs.bin',base);put(home/'romfs.layer.bin',update);put(home/'exefs/main',b'guest code')
+        put(home/'romfs/shared',b'loose');put(home/'romfs.whole',b'original marker')
+        put(data/'mods/shared',b'chosen mod');put(data/'save-lfs-1/user/save',b'progress')
+        put(donor/'romfs/donor.txt',b'donor resource')
+        run('build')
+        assert (card/cache).is_dir()==split
+        run('stage',1,NO_ROOM='1')
+        assert not state.exists() and (card/cache).exists()
+        for stop in ('stock-staged',None):
+            run('stage',86 if stop else 0,**({'CUT':stop} if stop else {}))
+            assert 'romfs_source\tprepared-image-v1\n' in state.read_text()
+            assert not (card/cache).exists()
+            assert read_image(card/donor/'romfs.bin')['shared']==b'chosen mod'
+            assert (card/home/'romfs.bin').read_bytes()==base and (card/home/'romfs.layer.bin').read_bytes()==update
+            assert (card/home/'romfs.whole').read_bytes()==b'original marker'
+            if not stop:
+                original_journal=state.read_bytes()
+                stripped=original_journal.replace(b'romfs_source\tprepared-image-v1\n',b'')
+                state.write_bytes(stripped); run('restore',1)
+                assert not (card/cache).exists() and (card/donor/'romfs.bin').exists()
+                state.write_bytes(original_journal)
+                assert (card/donor/'romfs.replace').read_bytes()==b''
+                assert not (card/donor/'romfs').exists() and not (card/donor/'nx2.ini').exists()
+                # A replacement at the cache destination must never be overwritten.
+                put(cache,b'foreign');run('restore',1); assert (card/cache).read_bytes()==b'foreign'
+                (card/cache).unlink()
+                # An edited staged image must stay available for inspection and retry.
+                checked=card/donor/'romfs.bin'
+                if split: checked=checked/'00'
+                before=checked.read_bytes(); checked.write_bytes(b'!'+before[1:])
+                run('restore',1); assert checked.read_bytes()[0]==ord('!')
+                checked.write_bytes(before)
+            run('restore',86,CUT='stock-returned')
+            run('restore')
+            assert not state.exists() and read_image(card/cache)['updated']==b'present'
+            assert (card/donor/'romfs/donor.txt').read_bytes()==b'donor resource'
+            assert (card/home/'exefs/main').read_bytes()==b'guest code'
+            assert (card/data/'save-lfs-1/user/save').read_bytes()==b'progress'
+        # An unconfirmed older host retains its ordinary base/loose overlay route.
+        run('stage',OLD='1')
+        assert b'romfs_loan' not in state.read_bytes() and (card/cache).exists()
+        assert (card/donor/'romfs.bin').read_bytes()==base
+        run('restore')
+        assert (card/home/'romfs.bin').read_bytes()==base and (card/cache).exists()
+    print('Standard whole-image move, real journal recovery, space, split output and refusals passed for both SD layouts.')

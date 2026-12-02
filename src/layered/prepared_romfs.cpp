@@ -530,7 +530,7 @@ bool compose(Inputs &in, const string *slot, string &digest) {
     digest = out.digest.finish();
     return !digest.empty();
 }
-bool verified(const string &slot, const string &key, Inputs &in) {
+bool verified(const string &slot, const string &key, Inputs &in, string *hash = nullptr) {
     if (!recognized_slot(slot)) return false;
     const auto ready = read_text(slot + "/ready");
     if (ready.size() != 130 || ready.substr(0, 65) != key + "\n" || ready.back() != '\n') return false;
@@ -538,8 +538,45 @@ bool verified(const string &slot, const string &key, Inputs &in) {
     Image image;
     // The local receipt is replaceable too. Independently derive the expected output
     // from the effective input tree before accepting an existing image.
-    return compose(in, nullptr, expected) && expected == ready.substr(65, 64) && image.open(slot + "/romfs.bin") &&
-           image.hash(in.w) == expected;
+    if (!compose(in, nullptr, expected) || expected != ready.substr(65, 64) || !image.open(slot + "/romfs.bin") ||
+        image.hash(in.w) != expected)
+        return false;
+    if (hash) *hash = expected;
+    return true;
+}
+bool current_image(const char *home, const char *borrowed, const char *data, string &slot,
+                   string *hash = nullptr) {
+    if (!home || !data) return false;
+    const string root = string(data) + Root;
+    if (kind(root) != Kind::dir) return false;
+    slot = root + "/active";
+    if (kind(slot) == Kind::missing) slot = root + "/previous";
+    if (!recognized_slot(slot)) return false;
+    Work w{nullptr, nullptr, nullptr, nullptr, 0};
+    Inputs in{w};
+    string key;
+    return in.load(home, borrowed, data, key) && verified(slot, key, in, hash);
+}
+
+bool game_data_for_slot(const char *value, string &data) {
+    if (!value) return false;
+    string slot(value);
+    const auto suffix = slot.rfind("/save-lfs-");
+    if (suffix == string::npos || slot.size() != suffix + 11 || slot.back() < '1' || slot.back() > '9')
+        return false;
+    data = slot.substr(0, suffix);
+    const auto slash = data.rfind('/');
+    if (slash == string::npos) return false;
+    const string parent = data.substr(0, slash), leaf = data.substr(slash + 1);
+    if (parent != "sdmc:/switch/nx2-brerun" && parent != "sdmc:/iz2s/modules/nx2-brerun") return false;
+    if (leaf.size() < 20 || (leaf.compare(0, 4, "nsz-") && leaf.compare(0, 4, "nup-"))) return false;
+    uint64_t id;
+    if (!parse_id(leaf.substr(4, 16), id) || !id || (id & 0xfff)) return false;
+    if (leaf.size() != 20 && (leaf.compare(0, 4, "nsz-") || leaf.substr(20) != "-layeredfs")) return false;
+    // Do not traverse redirected directories on host-backed filesystems.
+    for (size_t i = 6; i < data.size(); ++i)
+        if (data[i] == '/' && kind(data.substr(0, i)) != Kind::dir) return false;
+    return kind(data) == Kind::dir;
 }
 } // namespace
 
@@ -606,18 +643,68 @@ bool iz_prepare_romfs(const char *home, const char *borrowed, const char *data, 
 bool iz_prepared_romfs_plan(IzRomfsPaths *plan, uint64_t attempt, bool confirmed_paths, bool whole, bool skip_mods,
                             const char *home, const char *borrowed, const char *data) {
     if (!plan || !confirmed_paths || !whole || skip_mods || !home || !data) return false;
-    const string root = string(data) + Root;
-    if (kind(root) != Kind::dir) return false;
-    string slot = root + "/active";
-    if (kind(slot) == Kind::missing) slot = root + "/previous";
-    if (!recognized_slot(slot)) return false;
-    Work w{nullptr, nullptr, nullptr, nullptr, 0};
-    Inputs in{w};
-    string key;
-    if (!in.load(home, borrowed, data, key) || !verified(slot, key, in)) return false;
+    string slot;
+    if (!current_image(home, borrowed, data, slot)) return false;
     iz_paths_init(plan, attempt);
     iz_paths_image(plan, (slot + "/romfs.bin").c_str(), nullptr, true);
     if (!plan->fallback) return true;
     iz_paths_init(plan, attempt);
     return false;
+}
+
+bool iz_prepared_stock_lookup(const char *home, const char *borrowed, const char *data, const char *save_slot,
+                              bool *previous, char digest[65]) {
+    string derived, slot, hash;
+    if (!data || !previous || !digest || !game_data_for_slot(save_slot, derived) || derived != data ||
+        !current_image(home, borrowed, data, slot, &hash))
+        return false;
+    *previous = slot == derived + Root + "/previous";
+    std::memcpy(digest, hash.c_str(), 65);
+    return true;
+}
+bool iz_prepared_stock_space(const char *data) {
+    // The image already occupies all its clusters. Reserve four allocation units
+    // for the journal, new title directory and filesystem metadata.
+    struct statvfs space{};
+    if (!data || statvfs(data, &space)) return false;
+    uint64_t block = space.f_frsize ? space.f_frsize : space.f_bsize;
+    return block && block <= UINT64_MAX / 4 && iz_romfs_free(data) >= 4 * block;
+}
+bool iz_prepared_stock_move(const char *save_slot, bool previous, const char *digest, const char *title,
+                            bool returning) {
+    string data;
+    if (!digest || std::strlen(digest) != 64 || std::strspn(digest, "0123456789abcdef") != 64 ||
+        !game_data_for_slot(save_slot, data) || !title)
+        return false;
+    const string target(title), title_root = "sdmc:/kaihen/contents/";
+    uint64_t id;
+    if (target.compare(0, title_root.size(), title_root) || !parse_id(target.substr(title_root.size()), id) ||
+        !id || (id & 0xfff) || kind("sdmc:/kaihen") != Kind::dir || kind("sdmc:/kaihen/contents") != Kind::dir)
+        return false;
+    Kind title_kind = kind(target);
+    if (returning && title_kind == Kind::missing) return true;
+    if (title_kind != Kind::dir) return false;
+    string staged = target + "/romfs.bin";
+    if (returning && kind(staged) == Kind::missing) return true;
+    string root = data + Root, slot = root + (previous ? "/previous" : "/active");
+    if (kind(root) != Kind::dir || !recognized_slot(slot)) return false;
+    const auto ready = read_text(slot + "/ready");
+    if (ready.size() != 130 || ready[64] != '\n' || ready.back() != '\n' || ready.substr(65, 64) != digest)
+        return false;
+    const string cache = slot + "/romfs.bin";
+    const string &from = returning ? staged : cache, &to = returning ? cache : staged;
+    Work w{nullptr, nullptr, nullptr, nullptr, 0};
+    Image image;
+    if (kind(to) != Kind::missing || !image.open(from) || image.hash(w) != digest) return false;
+    // Close FAT file handles before renaming their parent directory or the file itself.
+    if (image.f) {
+        if (std::fclose(image.f)) {
+            image.f = nullptr;
+            return false;
+        }
+        image.f = nullptr;
+    }
+    if (!move_new(from, to)) return false;
+    iz_romfs_checkpoint(returning ? "stock-returned" : "stock-staged");
+    return true;
 }

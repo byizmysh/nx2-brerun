@@ -118,7 +118,8 @@ void lfs_support(LfsSupport *o) {
 enum { FLOW_ROMFS_SOURCE_CAPACITY = 544 };
 typedef struct {
     char home[256], slot[256], mods[256], patches[256];
-    char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY];
+    char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY], prepared_sha[65];
+    bool prepared_previous;
     u64 folder, donor, ini_fingerprint, save_audit_attempt;
     int kept, saves, sdsaves, stock_standin, romfs_dir, locale_sdk, content_restored, save_roster, romfs_replace;
     IzNativeResourceEdit native_edit;
@@ -149,7 +150,11 @@ static int state_write(const FlowState *s) {
             s->home, (unsigned long long)s->folder, s->kept, (unsigned long long)s->donor, s->saves, s->slot, s->mods, s->patches,
             s->romfs_dir);
     if (s->locale_sdk) fputs("locale_sdk\t1\n", f);
-    if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
+    if (s->prepared_sha[0]) {
+        // Older versions reject the special source and leave this journal untouched.
+        fprintf(f,"romfs_source\tprepared-image-v1\nromfs_loan\t%u %s\n",(unsigned)s->prepared_previous,s->prepared_sha);
+        if (s->romfs_source[0]) fprintf(f,"loan_origin\t%s\n",s->romfs_source);
+    } else if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
     if (s->content_restored) fputs("content_restored\t1\n", f);
     if (s->save_roster) fputs("save_roster\t1\n", f);
     if (s->sdsaves) fputs("sdsaves\t1\n", f);
@@ -179,7 +184,7 @@ static int state_read(FlowState *s) {
     if (!f) return errno == ENOENT ? 0 : -1;
     char line[600];
     int got = 0;
-    bool valid = true;
+    bool valid = true, loan_guard = false, loan_origin = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char *v = strchr(line, '\t');
@@ -241,15 +246,26 @@ static int state_read(FlowState *s) {
         else if (!strcmp(line, "locale_sdk")) {
             s->locale_sdk = !strcmp(v, "1");
             valid = valid && s->locale_sdk;
-        } else if (!strcmp(line, "romfs_source")) {
+        } else if (!strcmp(line,"romfs_loan")) {
+            valid = valid && !s->prepared_sha[0] && strlen(v)==66 && (v[0]=='0' || v[0]=='1') &&
+                v[1]==' ' && strspn(v+2,"0123456789abcdef")==64;
+            if (valid) { s->prepared_previous = v[0]=='1'; memcpy(s->prepared_sha,v+2,65); }
+        } else if (!strcmp(line,"romfs_source") && !strcmp(v,"prepared-image-v1")) {
+            valid = valid && !loan_guard;
+            loan_guard = true;
+        } else if (!strcmp(line,"romfs_source") || !strcmp(line,"loan_origin")) {
             const size_t len = strlen(v);
-            valid = valid && switch_romfs_source(v);
+            valid = valid && !s->romfs_source[0] && switch_romfs_source(v);
             if (valid) memcpy(s->romfs_source, v, len + 1);
+            loan_origin = !strcmp(line,"loan_origin");
         }
     }
     const bool complete = !ferror(f);
     fclose(f);
     return got == 15 && s->home[0] && s->folder && s->folder == folder_of(s->folder) &&
+        (loan_guard == (s->prepared_sha[0] != 0)) &&
+        (!loan_guard || (s->romfs_replace && !s->ini_fingerprint && (!s->romfs_source[0] || loan_origin))) &&
+        (!loan_origin || loan_guard) &&
         !(s->native_edit.mode && s->content_restored) && !(s->sdsaves && s->saves) &&
         (!s->stock_standin || s->sdsaves) &&
         (!s->save_audit_attempt || (s->sdsaves && s->donor && s->slot[0])) &&
@@ -490,17 +506,24 @@ static int flow_put_back(void) {
                 return -1;
             }
         } else {
-            say("Returning game data (RomFS)\n");
-            snprintf(from, sizeof from, "%s/romfs.bin", at);
-            snprintf(to, sizeof to, "%s/romfs.bin", s.home);
-            const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
-            if (s.romfs_source[0] && exists(from) == exists(image_home)) {
-                say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
-                bad = 1;
-            } else move_back(from, image_home, &bad);
-            snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
-            if (exists(from) && exists(to) && remove(from)) bad = 1;
-            move_back(from, to, &bad);
+            if (s.prepared_sha[0]) {
+                if (!iz_prepared_stock_move(s.slot,s.prepared_previous,s.prepared_sha,at,true)) {
+                    say("The staged resource image or its cache destination changed; recovery remains pending.\n");
+                    return -1;
+                }
+            } else {
+                say("Returning game data (RomFS)\n");
+                snprintf(from, sizeof from, "%s/romfs.bin", at);
+                snprintf(to, sizeof to, "%s/romfs.bin", s.home);
+                const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
+                if (s.romfs_source[0] && exists(from) == exists(image_home)) {
+                    say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
+                    bad = 1;
+                } else move_back(from, image_home, &bad);
+                snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
+                if (exists(from) && exists(to) && remove(from)) bad = 1;
+                move_back(from, to, &bad);
+            }
             if (s.romfs_replace) {
                 snprintf(from, sizeof from, "%s/romfs.replace", at);
                 struct stat marker;
@@ -510,10 +533,12 @@ static int flow_put_back(void) {
                     bad = 1;
                 }
             }
-            snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s.home), move_back(from, to, &bad);
-            snprintf(from, sizeof from, "%s/romfs", at);
-            if (s.romfs_dir) snprintf(to, sizeof to, "%s/romfs", s.home), move_back(from, to, &bad);
-            else if (s.mods[0] && !remove_generated_dir(from)) bad = 1;
+            if (!s.prepared_sha[0]) {
+                snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s.home), move_back(from, to, &bad);
+                snprintf(from, sizeof from, "%s/romfs", at);
+                if (s.romfs_dir) snprintf(to, sizeof to, "%s/romfs", s.home), move_back(from, to, &bad);
+                else if (s.mods[0] && !remove_generated_dir(from)) bad = 1;
+            }
         }
         if (bad || (staged && listed_in(at, NULL) != 0) || !flow_home_ready(&s)) {
             say("the donor folder is still in use or the game's files could not be verified; saves were left in place\n");
@@ -1322,7 +1347,12 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             }
         }
     }
-    if (!G->skip_user_mods && loose && !s->ini_fingerprint && G->data && *G->data) {
+    if (!s->ini_fingerprint && G->standard_whole && G->whole && image && !G->skip_user_mods &&
+        iz_prepared_stock_lookup(G->home,G->romfs_source,G->data,s->slot,&s->prepared_previous,s->prepared_sha)) {
+        if (!iz_prepared_stock_space(G->data))
+            return stage_error("Not enough free microSD space for the prepared-image journal and directory.");
+    }
+    if (!G->skip_user_mods && loose && !s->ini_fingerprint && !s->prepared_sha[0] && G->data && *G->data) {
         const int enabled = iz_modsets_enabled(G->data);
         if (enabled < 0) {
             snprintf(why, sizeof why, "Could not read modsets.enabled in the game's data folder.");
@@ -1370,6 +1400,13 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             return -1;
         }
         say("nx2.ini: using the original SD paths for RomFS and %u loose folders\n", plan.dirs);
+    } else if (s->prepared_sha[0]) {
+        if (!iz_prepared_stock_move(s->slot,s->prepared_previous,s->prepared_sha,at,false)) {
+            stage_error("Could not stage the verified full image in %s.",at);
+            flow_put_back();
+            return -1;
+        }
+        say("Using verified prepared RomFS with the standard whole-image marker.\n");
     } else {
         // the whole-RomFS mark (an empty romfs.whole beside romfs.bin): made or deleted in the game's folder as the game's option
         // says, then moved in with the rest. A kaiHEN fork serves romfs.bin with it as the game's whole RomFS, in place of the
@@ -1388,7 +1425,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     }
     static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
     say(s->ini_fingerprint ? "Moving game executables into the donor folder\n" : "Moving game executables and RomFS into the donor folder\n");
-    const int move_count = s->ini_fingerprint ? 2 : 6;
+    const int move_count = s->ini_fingerprint || s->prepared_sha[0] ? 2 : 6;
     for (int k = 0; k < move_count; k++) {
         char source[544];
         snprintf(source, sizeof source, "%s/%s", G->home, parts[k]);
@@ -1402,7 +1439,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         }
         if (lfs_copied) lfs_copied(lfs_progress_context, part);
     }
-    if (G->romfs_source && !s->ini_fingerprint) say("RomFS moved from its Switch import: %s\n", G->romfs_source);
+    if (G->romfs_source && !s->ini_fingerprint && !s->prepared_sha[0]) say("RomFS moved from its Switch import: %s\n", G->romfs_source);
     // The donor's original folder is already set aside. Create the standard
     // marker in our staged folder only; legacy journals do not own this file.
     if (s->romfs_replace) {
@@ -1448,7 +1485,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             say("the name filter couldn't be put in: the console's is used\n");
         } else say("the name filter: the game's sdk with a filter that needs no service (ngc-sdk.nso)\n");
     }
-    if (!s->ini_fingerprint && !loose) {
+    if (!s->ini_fingerprint && !s->prepared_sha[0] && !loose) {
         snprintf(to, sizeof to, "%s/romfs", at);
         ModCopy copy = {s, to};
         if (!G->skip_user_mods && iz_modsets_visit(G->data, G->mods, copy_modset, &copy, why, sizeof why) < 0) {
@@ -1456,7 +1493,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             flow_put_back();
             return -1;
         }
-    } else if (!s->ini_fingerprint) {
+    } else if (!s->ini_fingerprint && !s->prepared_sha[0]) {
         say("RomFS mod sets apply only to a full image; leaving the game's loose files intact\n");
     }
     // the patches of the game's modules, copied where kaiHEN reads them (deleted when everything is put back)

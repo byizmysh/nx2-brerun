@@ -20,8 +20,11 @@ static void note(void *, const char *s) {
     }
 }
 static bool stop(void *) { return std::getenv("CANCEL") && !std::strcmp(phase, std::getenv("CANCEL")); }
+extern "C" int iz_stock_harness(const char *, const char *, const char *);
 int main(int argc, char **argv) {
     if (argc != 4) return 7;
+    if (!std::strcmp(argv[1], "stage") || !std::strcmp(argv[1], "restore"))
+        return iz_stock_harness(argv[1], argv[2], argv[3]);
     char text[1024] = {};
     IzRomfsPaths plan{};
     bool ok =
