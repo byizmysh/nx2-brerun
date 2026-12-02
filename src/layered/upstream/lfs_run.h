@@ -62,6 +62,7 @@ typedef struct {
     const char* name;       // as shown
     uint64_t title;         // the game's title id
     uint64_t attempt;       // shared with the preparation and resize logs
+    uint64_t recovery_nonce; // unique for each actual launch, including retries in the same session
     int kind;               // 1 a compatibility-mode game, 2 a native game, 3 an enhanced edition, 4 a 32-bit compatibility-mode
                             // game (lfs_donor.h)
     int aspace;             // a 32-bit game's address space (its main.npdm's flags, bits 1-3); -1 not known

@@ -108,10 +108,10 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
     for (char *p = kit; *p; ++p)
         if ((unsigned char)*p < 32 || (unsigned char)*p == 127) *p = '?';
     fprintf(f, "Attempt %016llx\nGame %016llx\nDonor %016llx\nExpected program %016llx\n"
-            "Account saves: %s\nRequested slot: %s\nPrepared folder: %s\nRequested RomFS mods:\n%.*s\n%s\n%s\n",
+            "Recovery ID %016llx\nReport folder %s\nAccount saves: %s\nRequested slot: %s\nPrepared folder: %s\nRequested RomFS mods:\n%.*s\n%s\n%s\n",
             (unsigned long long)g->attempt, (unsigned long long)g->title,
             (unsigned long long)preview->donor,(unsigned long long)program,
-            route, slot ? slot+1 : own ? "none" : "unavailable", kit, IZ_MOD_REPORT_CAP-1,
+            (unsigned long long)g->recovery_nonce,g->data,route, slot ? slot+1 : own ? "none" : "unavailable", kit, IZ_MOD_REPORT_CAP-1,
             mod_request, request_state, iz_match_launch_observation(program,before,after));
     if (after && after->valid) {
         const IzHostLaunchEvent *e = &after->event;

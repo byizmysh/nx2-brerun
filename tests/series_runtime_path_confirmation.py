@@ -96,7 +96,8 @@ static bool known_external_romfs_file(const char *p) {
 
 HANDOFF = r'''
 static unsigned rollbacks;
-static void flow_put_back(void) {
+static void flow_put_back(bool rollback) {
+    assert(rollback);
     ++rollbacks;
 }
 static bool check_handoff(LfsGame *g, bool configured, bool sd_saves, char *msg, size_t size) {

@@ -27,6 +27,7 @@
 #include "../patch_catalog.h"
 #include "../../settings.h"
 #include "../launch_observation.h"
+#include "../launch_recovery.h"
 
 #include <fcntl.h>
 #include <strings.h>
@@ -123,6 +124,7 @@ typedef struct {
     char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY], prepared_sha[65];
     bool prepared_previous;
     u64 folder, donor, ini_fingerprint, save_audit_attempt;
+    u64 report_game, report_attempt, report_nonce, report_donor, report_program;
     int kept, saves, sdsaves, stock_standin, romfs_dir, locale_sdk, content_restored, save_roster, romfs_replace;
     IzNativeResourceEdit native_edit;
 } FlowState;
@@ -161,6 +163,9 @@ static int state_write(const FlowState *s) {
     if (s->save_roster) fputs("save_roster\t1\n", f);
     if (s->sdsaves) fputs("sdsaves\t1\n", f);
     if (s->stock_standin) fputs("stock_standin\t1\n", f);
+    if (s->report_nonce) fprintf(f, "report_v1\t%016llx %016llx %016llx %016llx %016llx\n",
+        (unsigned long long)s->report_game, (unsigned long long)s->report_attempt, (unsigned long long)s->report_nonce,
+        (unsigned long long)s->report_donor, (unsigned long long)s->report_program);
     if (s->save_audit_attempt) fprintf(f, "save_audit\t%016llx\n", (unsigned long long)s->save_audit_attempt);
     if (s->ini_fingerprint) fprintf(f, "romfs_ini\t%016llx\n", (unsigned long long)s->ini_fingerprint);
     if (s->native_edit.mode) fprintf(f, "native_memory2\t%u %08x %08x\n", s->native_edit.mode,
@@ -186,6 +191,7 @@ static int state_read(FlowState *s) {
     if (!f) return errno == ENOENT ? 0 : -1;
     char line[600];
     int got = 0;
+    bool report_seen = false;
     bool valid = true, loan_guard = false, loan_origin = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -236,6 +242,26 @@ static int state_read(FlowState *s) {
             s->stock_standin = !strcmp(v, "1");
             valid = valid && s->stock_standin;
         }
+        else if (!strcmp(line, "report_v1")) {
+            // Attribution is optional. A legacy, duplicate or malformed binding must
+            // never identify an attempt or block recovery of the original files.
+            bool ok = !report_seen && strlen(v) == 84;
+            report_seen = true;
+            u64 fields[5] = {0};
+            for (unsigned i = 0; ok && i < 5; ++i) {
+                const char *word = v + 17 * i;
+                ok = strspn(word, "0123456789abcdef") == 16 && word[16] == (i == 4 ? 0 : ' ');
+                if (ok) {
+                    fields[i] = strtoull(word, NULL, 16);
+                    ok = fields[i] != 0;
+                }
+            }
+            s->report_nonce = ok ? fields[2] : 0;
+            s->report_game = fields[0];
+            s->report_attempt = fields[1];
+            s->report_donor = fields[3];
+            s->report_program = fields[4];
+        }
         else if (!strcmp(line, "save_audit")) {
             valid = valid && strlen(v) == 16 && strspn(v, "0123456789abcdef") == 16;
             s->save_audit_attempt = strtoull(v, NULL, 16);
@@ -262,6 +288,8 @@ static int state_read(FlowState *s) {
             loan_origin = !strcmp(line,"loan_origin");
         }
     }
+    if (s->folder != folder_of(s->report_program) || (s->donor && folder_of(s->donor) != folder_of(s->report_donor)))
+        s->report_nonce = 0;
     const bool complete = !ferror(f);
     fclose(f);
     return got == 15 && s->home[0] && s->folder && s->folder == folder_of(s->folder) &&
@@ -444,89 +472,84 @@ static bool flow_home_ready(const FlowState *s) {
     return (exists(code) || exists(package)) && exists(s->romfs_source[0] ? s->romfs_source : image);
 }
 
-static int flow_put_back(void) {
-    FlowState s;
-    const int got = state_read(&s);
-    if (got == 0) return 0;
-    if (got < 0) {
-        say("the state file " FLOW_STATE " can't be read: left as it is\n");
-        return -1;
-    }
+static int flow_restore_files(FlowState *s, const char **step) {
     char at[256], backup[300];
-    snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)s.folder);
+    snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)s->folder);
     snprintf(backup, sizeof backup, "%s.kept", at);
     const int staged = listed_path(at), kept = listed_path(backup);
-    if (staged < 0 || kept < 0 || (!s.kept && kept) || (s.kept && !staged && !kept)) {
+    if (staged < 0 || kept < 0 || (!s->kept && kept) || (s->kept && !staged && !kept)) {
         say("could not verify the donor's original content; leaving files and saves in place\n");
         return -1;
     }
-    if (!s.content_restored && s.kept && !kept) {
+    if (!s->content_restored && s->kept && !kept) {
         // The journal precedes the first rename. Never move an original donor folder as guest data.
-        if (s.saves || s.native_edit.mode || s.patches[0] || !flow_home_ready(&s)) {
+        if (s->saves || s->native_edit.mode || s->patches[0] || !flow_home_ready(s)) {
             say("could not verify the donor backup or pending save work; retaining the recovery journal\n");
             return -1;
         }
         say("the donor folder is still in place and the game's files are home\n");
-        flow_check_direct_saves(&s);
+        flow_check_direct_saves(s);
+        *step = "Clearing the recovery journal.";
         return flow_clear_state();
     }
-    if ((!staged || s.content_restored) && (s.native_edit.mode || !flow_home_ready(&s))) {
+    if ((!staged || s->content_restored) && (s->native_edit.mode || !flow_home_ready(s))) {
         say("could not verify the game's files at home; recovery remains pending\n");
         return -1;
     }
-    if (s.patches[0] && !remove_generated_dir(PATCHES)) {
+    *step = "Returning the game files and removing temporary resources.";
+    if (s->patches[0] && !remove_generated_dir(PATCHES)) {
         say("could not remove the generated directory " PATCHES "; recovery remains pending\n");
         return -1;
     }
-    if (!s.content_restored) {
+    if (!s->content_restored) {
         int bad = 0;
         char from[300], to[300];
         say("Restoring game executables (ExeFS)\n");
         snprintf(from, sizeof from, "%s/exefs", at);
-        if (s.locale_sdk && staged && listed_in(at, "exefs") != 0 && !iz_layered_restore_game_sdk(from)) {
+        if (s->locale_sdk && staged && listed_in(at, "exefs") != 0 && !iz_layered_restore_game_sdk(from)) {
             say("  the original game language modules could not be restored in %s\n", from);
             return -1;
         }
-        if (s.native_edit.mode) {
+        if (s->native_edit.mode) {
             // The edit is completed and journaled before moving the guest files home.
-            if (!iz_native_resource_restore(at, &s.native_edit)) {
+            if (!iz_native_resource_restore(at, &s->native_edit)) {
                 say("could not restore the game's original resource file; retaining the recovery journal\n");
                 return -1;
             }
-            s.native_edit.mode = 0;
-            if (state_write(&s)) return -1;
+            s->native_edit.mode = 0;
+            if (state_write(s)) return -1;
         }
-        if (!stand_in_out(from, s.home)) {
+        if (!stand_in_out(from, s->home)) {
             say("could not restore the original files in %s; retaining the recovery journal\n", from);
             return -1;
         }
-        snprintf(to, sizeof to, "%s/exefs", s.home), move_back(from, to, &bad);
-        snprintf(from, sizeof from, "%s/exefs.nsp", at), snprintf(to, sizeof to, "%s/exefs.nsp", s.home), move_back(from, to, &bad);
-        if (s.ini_fingerprint) {
-            if (!iz_paths_cleanup(at, s.ini_fingerprint)) {
+        snprintf(to, sizeof to, "%s/exefs", s->home), move_back(from, to, &bad);
+        snprintf(from, sizeof from, "%s/exefs.nsp", at), snprintf(to, sizeof to, "%s/exefs.nsp", s->home), move_back(from, to, &bad);
+        if (s->ini_fingerprint) {
+            if (!iz_paths_cleanup(at, s->ini_fingerprint)) {
                 say("  the generated nx2.ini could not be verified and removed; recovery remains pending\n");
                 return -1;
             }
         } else {
-            if (s.prepared_sha[0]) {
-                if (!iz_prepared_stock_move(s.slot,s.prepared_previous,s.prepared_sha,at,true)) {
+            if (s->prepared_sha[0]) {
+                if (!iz_prepared_stock_move(s->slot,s->prepared_previous,s->prepared_sha,at,true)) {
                     say("The staged resource image or its cache destination changed; recovery remains pending.\n");
                     return -1;
                 }
             } else {
                 say("Returning game data (RomFS)\n");
                 snprintf(from, sizeof from, "%s/romfs.bin", at);
-                snprintf(to, sizeof to, "%s/romfs.bin", s.home);
-                const char *image_home = s.romfs_source[0] ? s.romfs_source : to;
-                if (s.romfs_source[0] && exists(from) == exists(image_home)) {
+                snprintf(to, sizeof to, "%s/romfs.bin", s->home);
+                const char *image_home = s->romfs_source[0] ? s->romfs_source : to;
+                if (s->romfs_source[0] && exists(from) == exists(image_home)) {
                     say("  expected exactly one copy of the shared RomFS at %s or %s\n", from, image_home);
                     bad = 1;
                 } else move_back(from, image_home, &bad);
-                snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s.home);
+                snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", s->home);
                 if (exists(from) && exists(to) && remove(from)) bad = 1;
                 move_back(from, to, &bad);
             }
-            if (s.romfs_replace) {
+            if (s->romfs_replace) {
                 snprintf(from, sizeof from, "%s/romfs.replace", at);
                 struct stat marker;
                 const int result = lstat(from, &marker);
@@ -535,22 +558,23 @@ static int flow_put_back(void) {
                     bad = 1;
                 }
             }
-            if (!s.prepared_sha[0]) {
-                snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s.home), move_back(from, to, &bad);
+            if (!s->prepared_sha[0]) {
+                snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", s->home), move_back(from, to, &bad);
                 snprintf(from, sizeof from, "%s/romfs", at);
-                if (s.romfs_dir) snprintf(to, sizeof to, "%s/romfs", s.home), move_back(from, to, &bad);
-                else if (s.mods[0] && !remove_generated_dir(from)) bad = 1;
+                if (s->romfs_dir) snprintf(to, sizeof to, "%s/romfs", s->home), move_back(from, to, &bad);
+                else if (s->mods[0] && !remove_generated_dir(from)) bad = 1;
             }
         }
-        if (bad || (staged && listed_in(at, NULL) != 0) || !flow_home_ready(&s)) {
+        if (bad || (staged && listed_in(at, NULL) != 0) || !flow_home_ready(s)) {
             say("the donor folder is still in use or the game's files could not be verified; saves were left in place\n");
             return -1;
         }
-        s.content_restored = 1;
-        if (state_write(&s)) return -1;
+        s->content_restored = 1;
+        if (state_write(s)) return -1;
     }
-    if (s.saves) {
-        if (s.kept && !kept) {
+    *step = "Returning the donor saves.";
+    if (s->saves) {
+        if (s->kept && !kept) {
             say("the donor's saved content folder is missing; saves were left in place\n");
             return -1;
         }
@@ -559,20 +583,47 @@ static int flow_put_back(void) {
             return -1;
         }
         say("Exporting game saves and restoring the donor's saves\n");
-        if (swap_out_dir_mode(s.donor, s.slot, SAVES_ROOT, s.saves == 1, s.save_roster) < 0) return -1;
-        s.saves = 0;
-        if (state_write(&s)) return -1;
+        if (swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, s->saves == 1, s->save_roster) < 0) return -1;
+        s->saves = 0;
+        if (state_write(s)) return -1;
     }
-    if (!s.kept || kept) {
+    *step = "Returning the original donor folder.";
+    if (!s->kept || kept) {
         if (rmdir(at) && errno != ENOENT) return -1;
         if (kept) {
             say("Restoring the donor's original mods\n");
             if (rename(backup, at)) return -1;
         }
     }
-    say("%s: files and saves restored\n", s.home);
-    flow_check_direct_saves(&s);
+    say("%s: files and saves restored\n", s->home);
+    flow_check_direct_saves(s);
+    *step = "Clearing the recovery journal.";
     return flow_clear_state();
+}
+
+static void flow_record_recovery(const FlowState *s, IzRecoveryPhase phase, const char *detail) {
+    iz_record_recovery(s->slot, s->report_game, s->report_attempt, s->report_nonce,
+                       s->report_donor, s->report_program, phase, detail);
+}
+
+static int flow_put_back(bool rollback) {
+    FlowState s;
+    const int got = state_read(&s);
+    if (got == 0) return 0;
+    if (got < 0) {
+        say("the state file " FLOW_STATE " can't be read: left as it is\n");
+        return -1;
+    }
+    const char *step = "Checking the original donor folder and the staged game files.";
+    recovery_save_warning[0] = 0;
+    flow_record_recovery(&s, rollback ? IZ_RECOVERY_ROLLING_BACK : IZ_RECOVERY_RESTORING, NULL);
+    const int result = flow_restore_files(&s, &step);
+    IzRecoveryPhase phase;
+    if (result < 0) phase = rollback ? IZ_RECOVERY_ROLLBACK_INCOMPLETE : IZ_RECOVERY_INCOMPLETE;
+    else if (recovery_save_warning[0]) phase = rollback ? IZ_RECOVERY_ROLLBACK_WARNING : IZ_RECOVERY_WARNING;
+    else phase = rollback ? IZ_RECOVERY_ROLLED_BACK : IZ_RECOVERY_RESTORED;
+    flow_record_recovery(&s, phase, result < 0 ? step : recovery_save_warning);
+    return result;
 }
 
 static int launch_recorded(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_PREVIOUS) || state_left(); }
@@ -597,12 +648,14 @@ static int check_recovery_journals(char *msg, size_t size) {
     const int legacy = legacy_state_donor(OLD_STATE, &old);
     if (flow < 0 || layered < 0 || legacy < 0) {
         snprintf(msg, size, "A LayeredFS recovery journal could not be read. Files and saves were left in place.");
+        if (flow == 1) flow_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
         return -1;
     }
     if ((flow && ((layered && state.folder == current) || (legacy && state.folder == old))) ||
         (layered && legacy && current == old)) {
         snprintf(msg, size, "Two LayeredFS recovery journals claim the same donor. Close the game and use the launcher that "
                  "started it to restore that donor. Files and saves were left in place.");
+        if (flow == 1) flow_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
         return -1;
     }
     return 0;
@@ -620,6 +673,8 @@ int lfs_put_back(char *msg, size_t size) {
     if (iz_return_pending()) {
         if (launch_recorded()) {
             snprintf(msg, size, "Game file recovery and a launch record are both present. Resolve the conflicting records before continuing.");
+            FlowState state;
+            if (state_read(&state) == 1) flow_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
             return -1;
         }
         if (!iz_return_resume(restore_returned_exefs, msg, size)) return -1;
@@ -634,7 +689,7 @@ int lfs_put_back(char *msg, size_t size) {
     }
     const bool language_ok = iz_layered_language_restore(msg, size);
     say("putting back what an earlier start moved\n");
-    const int a = flow_put_back();
+    const int a = flow_put_back(false);
     const int b = a < 0 ? -1 : put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
     if (a < 0 || b < 0) {
@@ -1303,6 +1358,11 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     mkdir("sdmc:/kaihen", 0777);
     mkdir(CONTENTS, 0777);
     memset(s, 0, sizeof *s);
+    s->report_game = G->title;
+    s->report_attempt = G->attempt;
+    s->report_nonce = G->recovery_nonce;
+    s->report_donor = donor;
+    s->report_program = folder_id;
     s->sdsaves = card_saves_for(donor);
     s->stock_standin = s->sdsaves;
     if (s->sdsaves) {
@@ -1386,32 +1446,33 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     if (state_write(s)) {
         return stage_error("Could not write the donor's content recovery journal.");
     }
+    flow_record_recovery(s, IZ_RECOVERY_STAGED, NULL);
     if (s->kept && rename(at, to)) {
         stage_error("Could not set aside the donor folder (%s): %s", strerror(errno), at);
-        flow_put_back();
+        flow_put_back(true);
         return -1;
     }
     if (mkdir(at, 0777)) {
         stage_error("Could not create the launch folder (%s): %s", strerror(errno), at);
-        flow_put_back();
+        flow_put_back(true);
         return -1;
     }
     if (s->ini_fingerprint) {
         if (!iz_path_observe(G->paths_grant).confirmed_paths) {
             stage_error(IZ_PATH_CONFIRMATION_LOST);
-            flow_put_back();
+            flow_put_back(true);
             return -1;
         }
         if (!iz_paths_install(&plan, at, s->ini_fingerprint)) {
             stage_error("Could not publish the RomFS configuration in %s.", at);
-            flow_put_back();
+            flow_put_back(true);
             return -1;
         }
         say("nx2.ini: using the original SD paths for RomFS and %u loose folders\n", plan.dirs);
     } else if (s->prepared_sha[0]) {
         if (!iz_prepared_stock_move(s->slot,s->prepared_previous,s->prepared_sha,at,false)) {
             stage_error("Could not stage the verified full image in %s.",at);
-            flow_put_back();
+            flow_put_back(true);
             return -1;
         }
         say("Using verified prepared RomFS with the standard whole-image marker.\n");
@@ -1442,7 +1503,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         snprintf(to, sizeof to, "%s/%s", at, parts[k]);
         if (rename(part, to)) {
             stage_error("Could not move %s (%s) to %s.", parts[k], strerror(errno), at);
-            flow_put_back();
+            flow_put_back(true);
             return -1;
         }
         if (lfs_copied) lfs_copied(lfs_progress_context, part);
@@ -1455,7 +1516,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL, 0666);
         if (fd < 0 || close(fd)) {
             stage_error("Could not create the whole-RomFS marker (%s): %s", strerror(errno), to);
-            flow_put_back();
+            flow_put_back(true);
             return -1;
         }
         say("romfs.replace: using the full game image on supported LayeredFS sessions\n");
@@ -1498,7 +1559,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         ModCopy copy = {s, to};
         if (!G->skip_user_mods && iz_modsets_visit(G->data, G->mods, copy_modset, &copy, why, sizeof why) < 0) {
             say("%s\n", why);
-            flow_put_back();
+            flow_put_back(true);
             return -1;
         }
     } else if (!s->ini_fingerprint && !s->prepared_sha[0]) {
@@ -1753,7 +1814,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     if (lfs_in_place()) {
         say("putting back what an earlier start moved\n");
-        if (flow_put_back() < 0 || put_back() < 0) {
+        if (flow_put_back(false) < 0 || put_back() < 0) {
             snprintf(msg, size, "What an earlier start moved couldn't all be put back, so nothing more is done. The game's "
                      "layered-log.txt says what is left.");
             goto end;
@@ -1913,7 +1974,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         snprintf(stage, sizeof stage, CONTENTS "/%016llx", (unsigned long long)s.folder);
         if (!iz_native_resource_plan(stage, native_memory_file, native_bytes, &s.native_edit) || state_write(&s) ||
             !iz_native_resource_apply(stage, native_memory_file, native_bytes, &s.native_edit)) {
-            flow_put_back();
+            flow_put_back(true);
             snprintf(msg, size, "Could not stage the native memory settings. Check the LayeredFS log before retrying.");
             goto end;
         }
@@ -1927,7 +1988,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         if (iz_layered_language_stage_clear(exefs)) {
             s.locale_sdk = 1;
             if (state_write(&s)) {
-                flow_put_back();
+                flow_put_back(true);
                 snprintf(msg, size, "Could not save the game language recovery journal.");
                 goto end;
             }
@@ -1936,7 +1997,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
             if (error) {
                 say("game language skipped: %s\n", error);
                 if (!iz_layered_restore_game_sdk(exefs)) {
-                    if (flow_put_back() < 0)
+                    if (flow_put_back(true) < 0)
                         snprintf(msg, size, "Could not restore the game modules. Reopen BreRun to finish recovery.");
                     else snprintf(msg, size, "The language override failed and the original game files were restored.");
                     goto end;
@@ -1954,7 +2015,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         char stage[256];
         snprintf(stage, sizeof stage, CONTENTS "/%016llx", (unsigned long long)s.folder);
         if (!sd_inject(stage, donor, s.sdsaves ? g->saves : NULL, msg, size)) {
-            flow_put_back();
+            flow_put_back(true);
             const size_t used = strlen(msg);
             snprintf(msg + used, size - used, "\nTo retry without the module, set Service stand-in to Off. This disables direct SD saves.");
             goto end;
@@ -1964,7 +2025,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (s.sdsaves) {
         // Recovery restores executable files and audits donor saves; it never swaps them.
         if (state_write(&s)) {
-            flow_put_back();
+            flow_put_back(true);
             snprintf(msg, size, "Could not commit the direct-save launch journal. The game was not started.");
             goto end;
         }
@@ -1973,13 +2034,13 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         s.donor = folder_of(donor);
         snprintf(s.slot, sizeof s.slot, "%s", slot);
         if (swap_in(donor, slot, &s) < 0) {
-            flow_put_back();
+            flow_put_back(true);
             snprintf(msg, size, "%s", why);
             goto end;
         }
         s.saves = 1;
         if (state_write(&s)) {
-            flow_put_back();
+            flow_put_back(true);
             snprintf(msg, size, "Could not commit the save journal. The game was not started.");
             goto end;
         }
@@ -1987,11 +2048,11 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         say("saves: the console's own (the game runs in place of itself; no slot chosen for that): nothing swapped\n");
     }
     if (s.sdsaves && !sd_layered_ready(g, msg, size)) {
-        flow_put_back();
+        flow_put_back(true);
         goto end;
     }
     if (s.ini_fingerprint && !iz_path_observe(g->paths_grant).confirmed_paths) {
-        flow_put_back();
+        flow_put_back(true);
         snprintf(msg, size, IZ_PATH_CONFIRMATION_LOST);
         goto end;
     }

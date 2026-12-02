@@ -712,6 +712,7 @@ int iz_layered_start(IzLayeredSession *l, const char *app) {
         snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
         return -1;
     }
+    game.recovery_nonce = randomGet64();
     if (l->nsz)
         game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));
     if (l->preview.donor) {

@@ -10,13 +10,15 @@ def compile_stock_harness(tmp, cc):
     # services and assert the save swap / optional edits are never entered.
     src = HARNESS[:HARNESS.index('static int flow_put_back(')]
     src += r'''
+#include "layered/launch_observation.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
 #define FLOW_STATE "sdmc:/nx2-flow/test-state"
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
 #define SAVES_ROOT "saves"
 #define stand_in_out(...) true
-#define flow_check_direct_saves(...) ((void)0)
+static char recovery_save_warning[300];
+#define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
 #define swap_out_dir_mode(...) (abort(),-1)
 #define iz_layered_restore_game_sdk(...) (abort(),false)
 #define iz_native_resource_restore(...) (abort(),false)
@@ -30,18 +32,47 @@ def compile_stock_harness(tmp, cc):
     src += function(CORE,'static bool clear_state(')
     for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(',
                         'static int move_back(','static int flow_clear_state(','static bool flow_home_ready(',
-                        'static int flow_put_back(','static int stage_error('):
+                        'static int flow_restore_files(','static void flow_record_recovery(','static int flow_put_back(','static int stage_error('):
         src += function(RUN,declaration)
     src += section(RUN,'typedef struct {\n    FlowState *state;','static bool copy_modset')
     src += 'static bool copy_modset(void *ctx,const char *path,bool flat) {abort();}\n'
     src += function(RUN, 'static int move_in(')
     src += r'''
 int iz_stock_harness(const char *action,const char *home,const char *data) {
-    if (!strcmp(action,"restore")) return flow_put_back()==0 ? 0 : 1;
+    if (!strcmp(action,"restore")) return flow_put_back(getenv("ROLLBACK")!=NULL)==0 ? 0 : 1;
     char slot[256];
     snprintf(slot,sizeof slot,"%s/save-lfs-1",data);
     game.home=home; game.data=data; game.saves=slot; game.romfs_source=getenv("BORROW");
+    game.title=UINT64_C(0x0100000000010000); game.attempt=17;
+    game.recovery_nonce=getenv("NONCE") ? strtoull(getenv("NONCE"),NULL,16) : 0;
     game.standard_whole=!getenv("OLD"); game.whole=1;
+    if (!strcmp(action,"report")) {
+        bool unresolved = getenv("UNRESOLVED") != NULL;
+        LfsPreview preview = {.donor=unresolved ? 0 : 0x1000};
+        return !iz_write_launch_observation(&game,&preview,preview.donor,NULL,NULL,"Fixture launch.","No user mods.",false);
+    }
+    if (!strcmp(action,"receipt")) {
+        char path[512], raw[4096], detail[320];
+        snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,data);
+        FILE *f=fopen(path,"rb");
+        if (!f) return 1;
+        size_t n=fread(raw,1,sizeof raw-1,f);
+        if (!feof(f) || ferror(f) || fclose(f)) return 1;
+        raw[n]=0;
+        if (getenv("EXPORT")) {
+            IzDiagnosticLog view = {0};
+            const char *error;
+            char name[IZ_LOG_EXPORT_NAME_CAP];
+            if (!iz_read_diagnostic_log(path,&view,&error)) return 1;
+            iz_append_launch_recovery(path,game.title,&view);
+            bool ok=iz_export_diagnostic_view(&view,"exports","Fixture","Last Launch",name);
+            free(view.text);
+            if (!ok) return 1;
+        }
+        IzRecoveryPhase p=iz_read_recovery(path,raw,game.title,detail,sizeof detail);
+        printf("%d\n%s\n%s\n",p,iz_recovery_description(p) ? iz_recovery_description(p) : "legacy",detail);
+        return 0;
+    }
     FlowState state;
     int result=move_in(0x1000,0x1000,&state);
     if (result<0) fprintf(stderr,"%s\n",why);

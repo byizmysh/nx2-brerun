@@ -3,6 +3,7 @@
 #include "game_card.h"
 #include "diagnostic_log.h"
 #include "layered/launch_observation.h"
+#include "layered/launch_recovery.h"
 #include "library_cache.h"
 #include "nup_parts.h"
 #include "save_backup.h"
@@ -3131,6 +3132,7 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
             iz_read_launch_observation(&now);
         if (iz_observe_return(b->log.text, game->title_id, viewer_pid, &now, note, sizeof note))
             iz_append_diagnostic_note(&b->log, note);
+        iz_append_launch_recovery(path, game->title_id, &b->log);
     }
     b->diagnostic_status = NULL;
     b->log_export_name[0] = '\0';

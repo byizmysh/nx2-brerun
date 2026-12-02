@@ -38,6 +38,7 @@ HARNESS = r"""
 #include "library_cache.h"
 #include "layered/file_return.h"
 #include "layered/native_resources.h"
+#include "layered/launch_recovery.h"
 #include "layered/romfs_paths.h"
 #include "layered/upstream/lfs_run.h"
 
@@ -64,8 +65,9 @@ static void *lfs_progress_context;
 static void (*lfs_copied)(void *, const char *);
 static void say(const char *format, ...) { (void)format; }
 static bool card_saves_for(u64 donor) { (void)donor; return false; }
-static int flow_put_back(void) { ++rollbacks; return 0; }
+static int flow_put_back(bool rollback) { if (!rollback) abort(); ++rollbacks; return 0; }
 
+#define flow_record_recovery(...) ((void)0)
 #define state_write(state) (!strcmp(scenario, "journal"))
 #define iz_modsets_visit(...) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
 #define iz_modsets_enabled(data) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
