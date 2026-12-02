@@ -142,8 +142,21 @@ static bool layered_work_can_go_back(LayeredAction action) {
 }
 #endif
 typedef struct {
+    Entry entry;
+    uint64_t cover_revision;
+    bool active, blocked, russian, valid;
+} TileKey;
+// The renderer stores at most one page of fully painted tiles. Rounded
+// corners remain transparent to the screen-position-dependent panel behind them.
+typedef struct {
+    TileKey keys[GAME_PAGE];
+    uint32_t samples[GAME_PAGE][TILE_HEIGHT][TILE_WIDTH];
+} TileCache;
+
+typedef struct {
     char name[512];
     uint64_t key;
+    uint64_t revision;
     Cover image;
     bool used;
 } CoverSlot;
@@ -165,6 +178,8 @@ typedef struct {
     uint32_t switch_update_version;
     bool switch_update_imported, switch_update_embedded;
     CoverSlot covers[GAME_PAGE * 2];
+    TileCache *tiles;
+    bool tried_tiles;
     Cover brand;
     char path[512], notice[200];
     char save_root[512], save_path[512], return_game[512], save_title[128];
@@ -353,16 +368,17 @@ static void show_switch2_host_required(Browser *b, const char *title) {
 #endif
 
 static uint32_t *pixels;
+static int pixel_width = WIDTH;
 static int clip_top, clip_bottom = HEIGHT;
 static uint32_t rgba(unsigned rgb) {
     return 0xff000000u | (rgb & 0xffu) << 16 | (rgb & 0xff00u) | (rgb >> 16);
 }
 
 static void rect(int x, int y, int w, int h, unsigned color) {
-    if (x < 0 || w < 1 || h < 1 || x + w > WIDTH) return;
+    if (x < 0 || w < 1 || h < 1 || x + w > pixel_width) return;
     const uint32_t c = rgba(color);
     for (int iy = y > clip_top ? y : clip_top; iy < y + h && iy < clip_bottom; ++iy) {
-        uint32_t *line = pixels + iy * WIDTH + x;
+        uint32_t *line = pixels + iy * pixel_width + x;
         for (int ix = 0; ix < w; ++ix) line[ix] = c;
     }
 }
@@ -436,11 +452,11 @@ static void glyph(int x, int y, const unsigned char *entry, unsigned ink, int sc
     const unsigned red = (ink >> 16) & 255, green = (ink >> 8) & 255, blue = ink & 255;
     for (int j = 0; j < entry[11]; ++j) {
         if (y + j < clip_top || y + j >= clip_bottom) continue;
-        uint32_t *row = pixels + (y + j) * WIDTH;
+        uint32_t *row = pixels + (y + j) * pixel_width;
         for (int i = 0; i < entry[10]; ++i) {
             const unsigned point = j * entry[10] + i;
             const unsigned opacity = ((alpha[point / 2] >> (4 * (point & 1))) & 15u) * 17u;
-            if (!opacity || x + i < 0 || x + i >= WIDTH || x + i >= right) continue;
+            if (!opacity || x + i < 0 || x + i >= pixel_width || x + i >= right) continue;
             const uint32_t bg = row[x + i];
             const unsigned r = (red * opacity + (bg & 255) * (255 - opacity)) / 255;
             const unsigned g = (green * opacity + ((bg >> 8) & 255) * (255 - opacity)) / 255;
@@ -516,7 +532,6 @@ static void clear_covers(Browser *b) {
         cover_clear(&b->covers[i].image);
         b->covers[i].used = false;
     }
-    b->next_cover = 0;
 }
 
 static void cover_pixels(int x, int y, int width, int height, const Cover *image) {
@@ -526,7 +541,7 @@ static void cover_pixels(int x, int y, int width, int height, const Cover *image
     for (int i = 0; i < width; ++i) source_x[i] = (i * image->width / width) * 4;
     for (int j = start; j < height && y + j < clip_bottom; ++j) {
         const unsigned char *src = image->pixels + (j * image->height / height) * image->width * 4;
-        uint32_t *dest = pixels + (y + j) * WIDTH + x;
+        uint32_t *dest = pixels + (y + j) * pixel_width + x;
         for (int i = 0; i < width; ++i) {
             const unsigned char *p = src + source_x[i];
             if (p[3] == 255)
@@ -552,14 +567,16 @@ static unsigned blend_color(unsigned a, unsigned b, unsigned amount) {
     return color;
 }
 
+static int round_inset(int row, int height, int radius) {
+    const int edge = row < height / 2 ? row : height - row - 1;
+    if (edge >= radius) return 0;
+    const int distance = radius - edge - 1;
+    return radius - (int)sqrt((double)(radius * radius - distance * distance));
+}
+
 static void rounded_panel(int x, int y, int width, int height, int radius, unsigned top, unsigned bottom) {
     for (int row = 0; row < height; ++row) {
-        const int edge = row < height / 2 ? row : height - row - 1;
-        int inset = 0;
-        if (edge < radius) {
-            const int distance = radius - edge - 1;
-            inset = radius - (int)sqrt((double)(radius * radius - distance * distance));
-        }
+        const int inset = round_inset(row, height, radius);
         rect(x + inset, y + row, width - 2 * inset, 1, blend_color(top, bottom, row * 255u / (height - 1)));
     }
 }
@@ -1547,22 +1564,78 @@ static void draw_tile(const Browser *b, const Entry *entry, int x, int y, bool a
     }
 }
 
+static void draw_grid_tile(Browser *b, size_t index, int x, int y, unsigned *remaining) {
+    const Entry *entry = &b->items[index];
+    const bool active = index == b->selected;
+    if (!b->tiles) {
+        draw_tile(b, entry, x, y, active);
+        return;
+    }
+    const size_t slot = index % GAME_PAGE;
+    TileKey *key = &b->tiles->keys[slot];
+    const CoverSlot *image = find_cover(b, entry);
+    const uint64_t revision = image && image->image.pixels ? image->revision : 0;
+    const bool blocked = host_blocks_game(b, entry);
+    if (!key->valid || key->active != active || key->blocked != blocked || key->russian != ui_russian ||
+        key->cover_revision != revision || memcmp(&key->entry, entry, sizeof *entry)) {
+        // Bound cold work when a scan replaces the page or several covers arrive.
+        // Narrow strips about to scroll offscreen can use the clipped renderer.
+        const int shown_top = y < clip_top ? clip_top : y;
+        const int shown_bottom = y + TILE_HEIGHT > clip_bottom ? clip_bottom : y + TILE_HEIGHT;
+        if (!*remaining || shown_bottom - shown_top < TILE_HEIGHT / 4) {
+            draw_tile(b, entry, x, y, active);
+            return;
+        }
+        --*remaining;
+        uint32_t *output = pixels;
+        const int top = clip_top, bottom = clip_bottom;
+        pixels = &b->tiles->samples[slot][0][0];
+        pixel_width = TILE_WIDTH;
+        clip_top = 0;
+        clip_bottom = TILE_HEIGHT;
+        draw_tile(b, entry, 0, 0, active);
+        pixels = output;
+        pixel_width = WIDTH;
+        clip_top = top;
+        clip_bottom = bottom;
+        memcpy(&key->entry, entry, sizeof *entry);
+        key->cover_revision = revision;
+        key->active = active;
+        key->blocked = blocked;
+        key->russian = ui_russian;
+        key->valid = true;
+    }
+    const int first = y < clip_top ? clip_top - y : 0;
+    const int end = y + TILE_HEIGHT > clip_bottom ? clip_bottom - y : TILE_HEIGHT;
+    for (int row = first; row < end; ++row) {
+        const int inset = round_inset(row, TILE_HEIGHT, 21);
+        memcpy(pixels + (row + y) * WIDTH + x + inset, &b->tiles->samples[slot][row][inset],
+               (TILE_WIDTH - 2 * inset) * sizeof(*pixels));
+    }
+}
+
 static size_t grid_max(const Browser *b) {
     const size_t rows = game_rows(b->count);
     const size_t height = rows ? rows * TILE_STRIDE - TILE_Y_GAP : 0;
     return height > GRID_BOTTOM - GRID_Y ? height - (GRID_BOTTOM - GRID_Y) : 0;
 }
 
-static void draw_game_grid(const Browser *b) {
+static void draw_game_grid(Browser *b) {
+    if (!b->tried_tiles) {
+        b->tried_tiles = true;
+        b->tiles = malloc(sizeof *b->tiles);
+        if (b->tiles) memset(b->tiles->keys, 0, sizeof b->tiles->keys);
+    }
     const size_t pos = (size_t)(b->scroll + 0.5), first_row = pos / TILE_STRIDE;
     int y = GRID_Y - (int)(pos % TILE_STRIDE);
     clip_top = GRID_Y;
     clip_bottom = GRID_BOTTOM;
+    unsigned remaining = 2;
     for (size_t row = first_row; y < GRID_BOTTOM && row < game_rows(b->count); ++row, y += TILE_STRIDE) {
         for (size_t col = 0; col < GAME_COLUMNS; ++col) {
             const size_t i = row * GAME_COLUMNS + col;
             if (i >= b->count) break;
-            draw_tile(b, &b->items[i], GRID_X + (int)col * (TILE_WIDTH + TILE_X_GAP), y, i == b->selected);
+            draw_grid_tile(b, i, GRID_X + (int)col * (TILE_WIDTH + TILE_X_GAP), y, &remaining);
         }
     }
     clip_top = 0;
@@ -1619,7 +1692,7 @@ static void draw_card_time(int y, const char *label, IzCardTime value, const cha
     text(1289, y, line, MUTED, PANEL, FOOTER_TEXT, 537);
 }
 
-static void draw(const Browser *b) {
+static void draw(Browser *b) {
     for (int y = 0; y < HEIGHT; ++y)
         rect(0, y, WIDTH, 1, blend_color(0x151e30, BG, y * 255u / (HEIGHT - 1)));
     if (!b->brand.pixels) package_icon(79, 59, TEAL, PANEL);
@@ -3837,6 +3910,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     iz_save_history_free(&b.history);
     iz_save_profiles_free(&b.history_profiles);
     free(b.log.text);
+    free(b.tiles);
     free(b.duplicates);
     framebufferClose(&fb);
     free(b.items);
@@ -3866,6 +3940,7 @@ int main(int argc, char **argv) {
         CoverSlot *slot = &browser.covers[i];
         strcpy(slot->name, rows[i].name);
         slot->used = cover_read_file(&slot->image, argv[i + 1]);
+        slot->revision = ++browser.next_cover;
     }
     pixels = malloc((size_t)WIDTH * HEIGHT * sizeof(*pixels));
     if (!pixels) return 1;
@@ -3875,6 +3950,7 @@ int main(int argc, char **argv) {
         const unsigned char rgb[] = {pixels[i], pixels[i] >> 8, pixels[i] >> 16};
         fwrite(rgb, 1, sizeof(rgb), stdout);
     }
+    free(browser.tiles);
     free(pixels);
     clear_covers(&browser);
     cover_clear(&browser.brand);

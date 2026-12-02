@@ -9,6 +9,7 @@
 enum { WIDTH=1920, HEIGHT=800 };
 static uint32_t pixels[WIDTH*HEIGHT];
 static int clip_top, clip_bottom;
+static const int pixel_width = WIDTH;
 #include "cover_pixels.inc"
 
 static uint32_t expected(uint32_t bg, const unsigned char *p) {

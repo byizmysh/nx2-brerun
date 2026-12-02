@@ -48,7 +48,8 @@ static bool take_cover(Browser *b) {
     if (!work->warm && work->epoch == work->requested_epoch) {
         CoverSlot *slot = &b->covers[b->next_cover++ % (sizeof b->covers / sizeof *b->covers)];
         cover_clear(&slot->image);
-        *slot = (CoverSlot){.used = true, .image = work->image, .key = work->entry.art_key};
+        // A decoded replacement may reuse an address and keep the same art key.
+        *slot = (CoverSlot){.used = true, .revision = b->next_cover, .image = work->image, .key = work->entry.art_key};
         strcpy(slot->name, work->entry.name);
         work->image = (Cover){0};
         changed = slot->image.pixels != NULL;

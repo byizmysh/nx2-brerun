@@ -1,0 +1,95 @@
+"""Compare complete frames against v0.9.0-56 and measure time spent in draw().
+
+Pass --font-dir containing font.h and nx2-brerun-atlas.bin to reuse the release
+font. Otherwise font.py generates the production atlas using build.sh's fonts.
+"""
+import argparse
+import ctypes as C
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import sys
+import tempfile
+
+repo=Path(__file__).resolve().parents[1]
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--font-dir',type=Path)
+parser.add_argument('--reference',type=Path,help='directory containing v0.9.0-56 browser.c (default: Git tag)')
+args=parser.parse_args()
+frames=240
+width,height=1920,1080
+
+def library(work,assets,original):
+    src=repo/'src'
+    include=src
+    if original:
+        include=work/'before'
+        include.mkdir()
+        original_file=(args.reference/'browser.c').read_bytes() if args.reference else subprocess.check_output(
+            ['git','show','v0.9.0-56:src/browser.c'],cwd=repo)
+        (include/'browser.c').write_bytes(original_file)
+    generated=work/('original-present' if original else 'current-present')
+    generated.mkdir()
+    content=(include/'browser.c').read_text()
+    start=content.index('if (!direct) for (int y = 0; y < height; ++y)')
+    end=content.index('framebufferEnd(&fb);',start)
+    (generated/'scene_present.inc').write_text(content[start:end])
+    so=work/('before.so' if original else 'after.so')
+    cmd=['cc','-std=gnu11','-O2','-fPIC','-shared','-fvisibility=hidden','-ffunction-sections','-fdata-sections',
+         '-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun"','-DIZ_NUP_VERSION="0.9.0"']
+    if original: cmd.append('-DORIGINAL_RENDERER')
+    subprocess.run([*cmd,'-I'+str(generated),'-I'+str(include),'-I'+str(src),'-I'+str(assets),'tests/library_scene.c',
+                    'src/settings.c','src/launch_error.c','src/switch_archive.c','src/nup.c','src/nup_lz4b.c',
+                    'src/nup_parts.c',str(work/'font.s'),'-Wa,-I'+str(assets),'-Wl,--gc-sections',
+                    '-Wl,-z,defs','-lm','-lzstd','-o',so],cwd=repo,check=True)
+    lib=C.CDLL(str(so))
+    lib.scene_new.argtypes=[C.c_int,C.c_uint,C.c_uint,C.c_uint];lib.scene_new.restype=C.c_void_p
+    lib.scene_frame.argtypes=[C.c_void_p,C.c_uint];lib.scene_frame.restype=C.c_ulonglong
+    lib.scene_pixels.argtypes=[C.c_void_p];lib.scene_pixels.restype=C.c_void_p
+    lib.scene_present.argtypes=[C.c_void_p];lib.scene_present.restype=C.c_void_p
+    lib.scene_free.argtypes=[C.c_void_p]
+    return lib
+
+def main(tmp):
+    assets=args.font_dir.resolve() if args.font_dir else tmp
+    if not args.font_dir:
+        fonts=[os.getenv(k,v) for k,v in (
+            ('IZ2S_UI_FONT','/usr/share/fonts/noto/NotoSans-Bold.ttf'),
+            ('IZ2S_CJK_FONT','/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc'),
+            ('IZ2S_REGULAR_FONT','/usr/share/fonts/noto/NotoSans-Regular.ttf'))]
+        subprocess.run([sys.executable,'font.py',*fonts,tmp/'font.h',tmp/'nx2-brerun-atlas.bin'],cwd=repo,check=True)
+    (tmp/'font.s').write_text('.section .rodata\n.globl iz_font\n.hidden iz_font\niz_font:\n'
+                              '.incbin "nx2-brerun-atlas.bin"\n.section .note.GNU-stack,"",%progbits\n')
+    before,after=library(tmp,assets,True),library(tmp,assets,False)
+    compare=C.CDLL(None).memcmp
+    compare.argtypes=[C.c_void_p,C.c_void_p,C.c_size_t]
+    compare.restype=C.c_int
+    rounds=[[],[]]
+    for iteration in range(4):
+        sizes=((width,height,width*4),(1280,720,1280*4+32),(width,height,width*4+48),(1280,720,1280*4))
+        w,h,stride=sizes[iteration]
+        instances=[(before,before.scene_new(0,w,h,stride)),(after,after.scene_new(0,w,h,stride))]
+        if iteration==0: instances.append((after,after.scene_new(1,w,h,stride)))
+        times=[[],[]]
+        for frame in range(frames):
+            order=list(enumerate(instances))
+            if (frame+iteration)%2: order.reverse()
+            for index,(lib,scene) in order:
+                elapsed=lib.scene_frame(scene,frame)
+                if index<2: times[index].append(elapsed/1e6)
+            reference=before.scene_pixels(instances[0][1])
+            scanout=before.scene_present(instances[0][1])
+            for lib,scene in instances[1:]:
+                assert not compare(reference,lib.scene_pixels(scene),width*height*4),(iteration,frame)
+                assert not compare(scanout,lib.scene_present(scene),stride*h),(iteration,frame,w,h,stride)
+        for group,values in zip(rounds,times): group.extend(values)
+        for lib,scene in instances: lib.scene_free(scene)
+    assert after.scene_allocations()==5  # also includes the one deliberately failed allocation
+    for name,values in zip(('v0.9.0-56','tile cache'),rounds):
+        p95=statistics.quantiles(values,n=100)[94]
+        print(f'{name}: whole scene mean {statistics.mean(values):.3f} ms, median {statistics.median(values):.3f}, p95 {p95:.3f}.')
+    print('960 frames and their Full HD/720p scanout matched byte for byte, including padded strides and compact branding. Another 240 matched with allocation failure.')
+
+with tempfile.TemporaryDirectory() as work:
+    main(Path(work))
