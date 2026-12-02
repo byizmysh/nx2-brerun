@@ -6,6 +6,7 @@
 #include "nup_parts.h"
 #include "save_backup.h"
 #include "save_history.h"
+#include "storage.h"
 #include "save_history_menu.h"
 #include "settings.h"
 #include "switch_archive_internal.h"
@@ -52,9 +53,9 @@ typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANS
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_LAUNCH_ERROR,
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
-               DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
+               DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED } Dialog;
-enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_SAVES, GAME_OPTION_BACKUP, GAME_OPTION_DIAGNOSTICS,
+enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_SAVES, GAME_OPTION_BACKUP, GAME_OPTION_STORAGE, GAME_OPTION_DIAGNOSTICS,
        GAME_OPTION_COMPATIBILITY, GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
 enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_REPORTED, GAME_SETTING_NATIVE_NVN,
        GAME_SETTING_RESET };
@@ -145,6 +146,9 @@ typedef struct {
     unsigned history_keep;
     bool history_policy;
     char history_message[180];
+    IzStorageReport storage;
+    bool storage_scan;
+    char storage_source[512], storage_import[512];
     bool switch_saves_active;
     View save_return_view;
     bool show_all, scanning, restore_game;
@@ -227,6 +231,7 @@ static bool host_blocks_game(const Browser *b, const Entry *entry) {
 }
 
 static bool game_option_available(const Entry *game, unsigned option) {
+    if (option == GAME_OPTION_STORAGE) return game->title_id != 0;
     if (option == GAME_OPTION_COMPATIBILITY) return game->switch1;
     if (option == GAME_OPTION_DELETE_IMAGE) return game->nup || game->loose || game->archive || game->switch1;
     if (game->switch1) return ((option == GAME_OPTION_SETTINGS || option == GAME_OPTION_SAVES ||
@@ -582,6 +587,10 @@ static void draw_footer(const Browser *b) {
         shortcut(64, "B", "Back");
         return;
     }
+    if (b->dialog == DIALOG_STORAGE) {
+        if (!b->storage_scan) shortcut(shortcut(64, "B", "Back"), "X", "Refresh");
+        return;
+    }
     if (b->dialog == DIALOG_SAVE_HISTORY) {
         int next = shortcut(64, "B", "Back");
         if (b->history_job != HISTORY_NO_ACTION) return;
@@ -786,6 +795,7 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_SETTINGS] = "Game settings",
         [GAME_OPTION_LAUNCH] = "Launch settings",
         [GAME_OPTION_SAVES] = "Saved data",
+        [GAME_OPTION_STORAGE] = "SD card storage",
         [GAME_OPTION_DIAGNOSTICS] = "Diagnostics",
         [GAME_OPTION_COMPATIBILITY] = "Compatibility mode (experimental)",
         [GAME_OPTION_BACKUP] = "Back up saved data",
@@ -796,6 +806,7 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_SETTINGS] = "Memory, language, graphics and add-on content",
         [GAME_OPTION_LAUNCH] = "Choose LayeredFS or direct launch, the donor and the save slot",
         [GAME_OPTION_SAVES] = "Open this game's save files",
+        [GAME_OPTION_STORAGE] = "View space used by this game, mods and recovery copies",
         [GAME_OPTION_DIAGNOSTICS] = "Check the image and read launch and crash logs",
         [GAME_OPTION_COMPATIBILITY] = "Launch this game with the NX BreRun runtime",
         [GAME_OPTION_BACKUP] = "Copy this game's saves to a dated folder on the SD card",
@@ -947,6 +958,7 @@ static void draw_switch_saves(const Browser *b) {
 
 #ifndef IZ_PREVIEW
 #include "save_history_draw.inc"
+#include "storage_draw.inc"
 #endif
 
 static void draw_launch_error(const IzLaunchError *error) {
@@ -1108,6 +1120,10 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         return;
     }
 #ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_STORAGE) {
+        draw_storage(b);
+        return;
+    }
     if (b->dialog == DIALOG_SAVE_HISTORY) {
         draw_save_history(b);
         return;
@@ -2487,6 +2503,7 @@ static void open_saves(Browser *b, Scan *scan, const char *self) {
 
 #include "save_history_switch.inc"
 #include "save_history_input.inc"
+#include "storage_input.inc"
 
 static void delete_save(Browser *b, Scan *scan) {
     b->dialog = DIALOG_NONE;
@@ -3125,6 +3142,7 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return false;
     }
 
+    if (b->dialog == DIALOG_STORAGE) return update_storage(b, self, keys);
     if (b->dialog == DIALOG_SAVE_HISTORY) return update_save_history(b, self, keys);
     if (!keys) return false;
     if (b->dialog == DIALOG_SWITCH_SAVES) {
@@ -3183,6 +3201,7 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         const Entry *game = &b->options_game;
         if (keys & HidNpadButton_A) {
             if (b->game_option == GAME_OPTION_SAVES) open_saves(b, scan, self);
+            else if (b->game_option == GAME_OPTION_STORAGE) open_storage(b);
             else if (b->game_option == GAME_OPTION_SETTINGS) open_game_settings(b, self);
             else if (b->game_option == GAME_OPTION_BACKUP) {
                 b->backup_queued = true;
