@@ -494,11 +494,11 @@ static void draw_layered(const Browser *b) {
         l->preview.native_memory_small ? "The donor has a smaller native stack or system memory reserve than this game requests." :
         l->preview.services[0] ? "The donor may deny services used by this game." :
         l->preview.sdsaves ? "Account saves use microSD. Other saved data can use the donor's storage." :
-        l->preview.self ? l->settings.self_slot ? "The installed copy uses its selected self slot and restores it after play." :
+        l->preview.self ? l->settings.self_slot ? ui_label("Self slot selected. Close the game and reopen BreRun to restore the installed copy.") :
             "This game will use its own system save." :
         l->preview_ready && l->preview.donor && iz_layered_card_saves(l) ? "Direct SD saves are unavailable for this launch. The donor save route will be used." :
         l->preview.small ? "BreRun will check the donor's save allocation before launch." :
-        l->folder[0] && (!iz_layered_card_saves(l) || l->preview_ready) ? "The donor's existing saves are backed up and restored after play." : NULL;
+        l->folder[0] && (!iz_layered_card_saves(l) || l->preview_ready) ? ui_label("Donor saves are backed up. Close the game and reopen BreRun to restore them.") : NULL;
     if (warning && *warning) layered_text(y + 9, warning, GOLD);
     if (active && iz_layered_card_saves(l) && l->data[0] && (!l->preview_ready || l->preview.sdsaves)) {
         char location[320];

@@ -31,4 +31,6 @@ int main() {
 CPP
 c++ -std=c++17 -Wall -Wextra -Werror -I"$project/src/layered" check.cpp "$project/src/layered/environment.cpp" "$project/src/layered/kaihen_config/config.cpp" -o check
 ./check
+cc -std=gnu11 -Wall -Wextra -Werror -I"$project/src" "$project/tests/foreground_recovery.c" -o retry
+./retry
 echo 'Live environment display and separate on-card settings passed.'

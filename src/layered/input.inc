@@ -323,10 +323,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         char message[160];
         snprintf(message, sizeof message, "Could not start the LayeredFS task (0x%x).", rc);
         if (action == LAYERED_RESTORE) {
-            b->layered.support.usable = 0;
-            snprintf(b->layered.support.why, sizeof b->layered.support.why, "%s", message);
-            iz_layered_log_support(self, &b->layered.support);
-            notice(b, message);
+            recovery_interrupted(b, self, message);
         } else if (action == LAYERED_OPEN) {
             notice(b, message);
             b->dialog = b->layered_parent;
@@ -657,10 +654,11 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             b->transfer_refresh = true;
             b->dialog = work->previous;
             if (work->result < 0) {
-                l->support.usable = 0;
-                snprintf(l->support.why, sizeof l->support.why, "%.*s", (int)sizeof l->support.why - 1, l->message);
-                iz_layered_log_support(self, &l->support);
-                notice(b, l->message);
+                recovery_interrupted(b, self, l->message);
+            } else if (b->recovery_retry) {
+                b->recovery_retry = false;
+                b->diagnostic_ok = true;
+                b->diagnostic_status = ui_label("Donor recovery finished.");
             }
             break;
         case LAYERED_OPEN:

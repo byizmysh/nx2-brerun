@@ -37,6 +37,7 @@ bool iz_layered_environment(const char *app, const LfsSupport *support, uint64_t
     char root[704];
     if (iz_app_data_path(app, "", root, sizeof root)) fprintf(file, "App data directory: %s\n", root);
     fprintf(file, "Executing NRO: %s\n", app ? app : "unknown");
+    fputs("Donor recovery: close the game, then reopen BreRun. This launch route provides no per-request exit event.\n", file);
     fprintf(file, "External RomFS paths: %s\n", support->confirmed_paths ?
             "confirmed by the player for this session" : "unconfirmed; standard staging applies");
     iz_environment_config(file, "sdmc:/kaihen/config/kaihen.ini", program_id);

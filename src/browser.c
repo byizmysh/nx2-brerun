@@ -65,12 +65,12 @@ enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_
 enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_HOME_MODS, GLOBAL_SETTING_COUNT };
 enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
 enum { DIAG_IMAGE, DIAG_LAST_GAME, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
-       DIAG_RESTORE_LOG, DIAG_PREPARE, DIAG_SUPPORT, DIAG_DONORS, DIAG_TIMING, DIAG_SCAN,
+       DIAG_RESTORE_LOG, DIAG_RECOVERY, DIAG_PREPARE, DIAG_SUPPORT, DIAG_DONORS, DIAG_TIMING, DIAG_SCAN,
        DIAG_COUNT, DIAG_VISIBLE = 7, DIAG_LOG_ROWS = 18 };
 
 static const char *const diagnostic_labels[DIAG_COUNT] = {
     "Check game files", "Last LayeredFS launch", "Game log", "LayeredFS log", "Loader crash report", "Launch errors for all games",
-    "kaiHEN LayeredFS status", "LayeredFS restore log", "LayeredFS preparation and launch",
+    "kaiHEN LayeredFS status", "LayeredFS restore log", "Donor recovery", "LayeredFS preparation and launch",
     "Active host and next-start settings", "Donor selection log", "LayeredFS timing log", "Library scan log"
 };
 #define IZ_SCAN_LOG "library-scan.log"
@@ -192,7 +192,7 @@ typedef struct {
     char backup_label[IZ_SAVE_BACKUP_LABEL_SIZE];
     unsigned diagnostic;
     const char *diagnostic_status;
-    bool diagnostic_ok;
+    bool diagnostic_ok, recovery_retry;
     char diagnostic_host[104], diagnostic_memory[128];
     IzDiagnosticLog log;
     char log_path[512], log_export_folder[512], log_export_name[IZ_LOG_EXPORT_NAME_CAP];
@@ -1130,7 +1130,7 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
         const unsigned background = active ? 0x294357 : CARD;
         rounded_panel(x, y, width, 49, 10, background, background);
         if (active) rect(x, y + 7, 4, 35, TEAL);
-        text(x + 26, y + 9, diagnostic_labels[i], active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
+        text(x + 26, y + 9, ui_label(diagnostic_labels[i]), active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
     }
     if (DIAG_COUNT - base > DIAG_VISIBLE) {
         char position[64];
@@ -1141,6 +1141,9 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
         text(x, 704, b->diagnostic_status, b->diagnostic_ok ? TEAL : ALERT_INK, PANEL, FOOTER_TEXT, width);
     else if (b->diagnostic == DIAG_LAYERED_LOG)
         text(x, 704, "Native game crashes are reported by Horizon after the launch request.", MUTED, PANEL, FOOTER_TEXT, width);
+    else if (b->diagnostic == DIAG_RECOVERY)
+        text(x, 704, ui_label(b->recovery_retry ? "Press A to retry the interrupted recovery." :
+             "Close the game, then reopen BreRun to restore the donor."), MUTED, PANEL, FOOTER_TEXT, width);
     rect(x, 738, width, 1, OUTLINE);
     text(x, 776, b->diagnostic_host, TEXT, PANEL, BODY_TEXT, width);
     text(x, 824, b->diagnostic_memory, MUTED, PANEL, BODY_TEXT, width);
@@ -2984,6 +2987,8 @@ static void open_diagnostics(Browser *b, bool for_game) {
     b->dialog = DIALOG_DIAGNOSTICS;
 }
 
+#include "layered/recovery_retry.inc"
+
 static size_t last_log_page(const IzDiagnosticLog *log) {
     return log->lines > DIAG_LOG_ROWS ? log->lines - DIAG_LOG_ROWS : 0;
 }
@@ -3144,7 +3149,8 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
                 }
             }
             b->diagnostic_status = error;
-        } else open_diagnostic_log(b, self, game);
+        } else if (b->diagnostic == DIAG_RECOVERY) retry_previous_recovery(b, self);
+        else open_diagnostic_log(b, self, game);
     }
     return true;
 }
@@ -3490,6 +3496,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     bool initial_scan = true;
     if ((b.layered.support.usable && lfs_in_place()) || iz_return_pending() || lfs_language_pending())
         start_layered_work(&b, self, LAYERED_RESTORE);
+    else if (!b.layered.support.usable && lfs_in_place())
+        recovery_interrupted(&b, self, ui_label("The previous donor needs recovery. Open BreRun with LayeredFS available."));
     else if (b.layered.support.usable && (b.layered.return_donor = iz_return_find()))
         start_layered_work(&b, self, LAYERED_RETURN_CHOICES);
     while (go && appletMainLoop()) {
