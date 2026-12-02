@@ -10,7 +10,7 @@ Press **Y** on a game to open saved data, mod sets, donor selection and updates 
 
 ## Install on Switch 2
 
-Extract `nx2-brerun-v0.9.0-80.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
+Extract `nx2-brerun-v0.9.0-81.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
 
 Native Switch 1 launches use an active LayeredFS session. Writing account saves directly to microSD also requires compatible RO/HEN filesystem access, as provided by kaiHEN 20261201. The launch screen shows the save route available for the selected game and donor. [Account saves on microSD](#account-saves-on-microsd)
 
@@ -21,11 +21,11 @@ To check the shared libraries on a mounted card, run `python3 nx2-brerun-update.
 For an update with a rollback copy, connect the microSD to a computer and keep the release ZIP beside `nx2-brerun-update.pyz`. Close the game and reopen the previous BreRun once to finish any pending donor restoration before removing the card. From a terminal, run the following with Python 3.9 or later. Replace `/path/to/card` with the card's mount point or Windows drive, such as `E:/`.
 
 ```sh
-python3 nx2-brerun-update.pyz install nx2-brerun-v0.9.0-80.zip /path/to/card
+python3 nx2-brerun-update.pyz install nx2-brerun-v0.9.0-81.zip /path/to/card
 python3 nx2-brerun-update.pyz rollback /path/to/card
 ```
 
-The first command verifies the ZIP, backs up the files it is about to replace, and installs both layouts. It checks the files again after writing them. The second command restores the state before that update, including on cards that originally had only one layout. Game folders, mod sets and saves are outside the package file list. If the card was disconnected during installation, reconnect it to the computer and run the first command again or use the second command to restore the previous files before launching BreRun. Keep the hidden `.nx2-brerun-update` directory on the card for rollback. To check a ZIP on the computer, run `python3 nx2-brerun-update.pyz verify nx2-brerun-v0.9.0-80.zip`.
+The first command verifies the ZIP, backs up the files it is about to replace, and installs both layouts. It checks the files again after writing them. The second command restores the state before that update, including on cards that originally had only one layout. Game folders, mod sets and saves are outside the package file list. If the card was disconnected during installation, reconnect it to the computer and run the first command again or use the second command to restore the previous files before launching BreRun. Keep the hidden `.nx2-brerun-update` directory on the card for rollback. To check a ZIP on the computer, run `python3 nx2-brerun-update.pyz verify nx2-brerun-v0.9.0-81.zip`.
 
 If the updater stops while it is still preparing files, `rollback` frees the space used by that attempt and keeps the release already on the card. Repeating the command after reconnecting the card has the same result.
 
@@ -35,7 +35,7 @@ If you last launched a game through LayeredFS, close the game and reopen the cur
 
 IZ2S versions look for either `launcher.nro` or `nx2-brerun.nro` in the module folder. The ZIP supplies the same program under both names.
 
-1. Extract `nx2-brerun-v0.9.0-80.zip` into the **root of the SD card**. Keep the directory structure from the archive.
+1. Extract `nx2-brerun-v0.9.0-81.zip` into the **root of the SD card**. Keep the directory structure from the archive.
 2. Check that `SD:/iz2s/modules/nx2-brerun/` contains the NRO and `standin.nso`.
 3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
 
@@ -48,7 +48,7 @@ A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. Its
 ### kaiHEN and Homebrew Menu
 
 1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-v0.9.0-80.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+2. Copy `nx2-brerun-v0.9.0-81.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
 3. Copy the matching `standin.nso` to `SD:/switch/nx2-brerun/standin.nso`.
 4. Open **NX2 BreRun** in Homebrew Menu.
 
@@ -242,7 +242,7 @@ To use a translation or texture pack when launching the installed game directly 
 
 With a single imported `romfs.bin`, BreRun prepares a small ExeFS copy and temporarily moves RomFS to the donor. When you reopen BreRun after closing the game, it returns RomFS to the import and restores the staged donor files. Use the same BreRun build to restore the donor before switching to an older build.
 
-When an import has sibling files named `romfs.bin.00`, `romfs.bin.01`, and so on, BreRun needs space to prepare the LayeredFS image. For images of 4 GiB or more it tries a regular file, then the Switch filesystem's concatenation format. If the card cannot create either, BreRun writes `romfs.bin/00`, `romfs.bin/01`, and so on, in parts of up to 4000 MiB. A matching import that already has this part directory can be reused directly. Keep all parts together in order. kaiHEN 20261201 supports up to 64 parts in this layout. Before preparing another Switch game, BreRun shows the selected donor and the previous eligible prepared copy. Choose **Replace previous copy** or **Keep both copies**. Replacement checks the previous kit against the matching original import across the eight library folders. A missing import, changed files, an active recovery session or a protected copy prevents removal. If there is enough space, BreRun prepares the new copy before removing the previous one. Turn on **Keep prepared copy** in the game's **LayeredFS settings** and press **X** to protect that title's prepared files. Each preparation step shows the additional space needed and the free space on the microSD before copying. The Switch 1 cards show **Ready**, **Prepare files**, or **Import needed**. Once copying has started, the preparation screen estimates the time remaining as progress is measured.
+When an import has sibling files named `romfs.bin.00`, `romfs.bin.01`, and so on, BreRun needs space to prepare the LayeredFS image. For images of 4 GiB or more it tries a regular file, then the Switch filesystem's concatenation format. If the card cannot create either, BreRun writes `romfs.bin/00`, `romfs.bin/01`, and so on, in parts of up to 4000 MiB. A matching import that already has this part directory can be reused directly. Keep all parts together in order. kaiHEN 20261201 supports up to 64 parts in this layout. Before preparing another Switch game, BreRun shows the selected donor and the previous eligible prepared copy. Choose **Replace previous copy** or **Keep both copies**. Replacement checks the previous kit against the matching original import across the eight library folders. A missing import, changed files, an active recovery session or a protected copy prevents removal. BreRun prepares, verifies and commits the new copy before removing the previous one. If both copies do not fit, the screen shows the shortfall in bytes. To reclaim the old copy separately, open its **Game options → SD card storage**, press **R** and confirm with **A**. Turn on **Keep prepared copy** in the game's **LayeredFS settings** and press **X** to protect that title's prepared files. Each preparation step shows the additional space needed and the free space on the microSD before copying. The Switch 1 cards show **Ready**, **Prepare files**, or **Import needed**. Once copying has started, the preparation screen estimates the time remaining as progress is measured.
 
 Open **Y → SD card storage** on a game to see its source, import, prepared files, mod sets, save slots, snapshots, exports and free space. For a Switch 1 archive with a matching import, **Y** checks the prepared copy in the background. **R** reviews the copy before freeing its space. BreRun checks the files against the import and records their hashes. A protected copy or an open recovery session needs attention before removal.
 
@@ -321,7 +321,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. The release build writes `nx2-brerun-v0.9.0-80.nro` and `nx2-brerun-v0.9.0-80.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
+Use a clean output directory. The release build writes `nx2-brerun-v0.9.0-81.nro` and `nx2-brerun-v0.9.0-81.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
 
 ## License notices
 

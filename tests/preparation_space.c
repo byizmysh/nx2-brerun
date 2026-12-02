@@ -30,6 +30,8 @@ static void verify(IzLayeredSession *l, const char *app, uint64_t module) {
     amount(l->space.temporary, IZ_SPACE_LIMIT, module);
     amount(l->space.total, IZ_SPACE_LIMIT, 1113 + module);
     assert(l->space_checks_donor && l->free_known && l->free_bytes == 5000);
+    assert(iz_space_shortfall(&l->space, 1000, 0) == 1100);
+    assert(iz_space_shortfall(&l->space, 1100, 1100) == 0);
     assert(iz_space_warning(&l->space, 1000, 999, true) == IZ_SPACE_SHORT);
     assert(iz_space_warning(&l->space, 1000, 1099, true) == IZ_SPACE_SHORT);
     assert(iz_space_warning(&l->space, 1000, 1100, true) == IZ_SPACE_MAY_EXCEED);
@@ -100,6 +102,8 @@ int main(void) {
     l.space.imported = (IzSpaceAmount){UINT64_MAX, IZ_SPACE_ESTIMATE};
     l.space.prepared = (IzSpaceAmount){1, IZ_SPACE_ESTIMATE};
     amount(iz_space_total(&l.space), IZ_SPACE_UNKNOWN, 0);
+    assert(iz_space_shortfall(&l.space, 0, UINT64_MAX) == 1);
+    assert(iz_space_shortfall(&l.space, 0, 0) == UINT64_MAX);
     assert(iz_space_after_replacement(UINT64_MAX - 2, 9) == UINT64_MAX);
     puts("Preparation space: both data layouts, split threshold, staged payload counted once, mod overlap, selected slot, self and exchange routes, unreadable files and overflow passed.");
 }

@@ -36,14 +36,27 @@ uint64_t iz_space_after_replacement(uint64_t available, uint64_t reclaim) {
     return reclaim > UINT64_MAX - available ? UINT64_MAX : available + reclaim;
 }
 
+uint64_t iz_space_shortfall(const IzPreparationSpace *plan, uint64_t step, uint64_t available) {
+    const uint64_t step_short = step > available ? step - available : 0;
+    if (plan->imported.kind != IZ_SPACE_ESTIMATE || plan->prepared.kind != IZ_SPACE_ESTIMATE) return step_short;
+    /* The step overlaps the combined import and prepared files. Compare both
+     * needs to the same free space; never count the step or the old kit twice. */
+    const uint64_t imported = plan->imported.bytes, prepared = plan->prepared.bytes;
+    uint64_t combined_short = 0;
+    if (imported > available) {
+        combined_short = imported - available;
+        if (!add_bytes(&combined_short, prepared)) return UINT64_MAX;
+    } else if (prepared > available - imported) {
+        combined_short = prepared - (available - imported);
+    }
+    return combined_short > step_short ? combined_short : step_short;
+}
+
 IzSpaceWarning iz_space_warning(const IzPreparationSpace *plan, uint64_t step, uint64_t available, bool known) {
     if (!known) return IZ_SPACE_NO_WARNING;
-    if (step > available) return IZ_SPACE_SHORT;
+    if (iz_space_shortfall(plan, step, available)) return IZ_SPACE_SHORT;
     /* A fresh import and its prepared copy coexist when preparation finishes.
      * An optional backup or a mod that can be read in place only warrants a warning. */
-    if (plan->imported.kind == IZ_SPACE_ESTIMATE && plan->prepared.kind == IZ_SPACE_ESTIMATE &&
-        (plan->imported.bytes > available || plan->prepared.bytes > available - plan->imported.bytes))
-        return IZ_SPACE_SHORT;
     if (plan->total.kind != IZ_SPACE_UNKNOWN && plan->total.bytes > available)
         return IZ_SPACE_MAY_EXCEED;
     return IZ_SPACE_NO_WARNING;

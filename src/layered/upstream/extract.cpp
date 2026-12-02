@@ -842,7 +842,7 @@ static bool ContinueSwitchCleanup(void*, std::uint64_t) {
 }
 
 void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size,
-               std::string name, std::string replace, u64 reclaim) {
+               std::string name, std::string replace, u64 /*reclaim*/) {
     std::vector<Nup::Part> parts, modules;
     u64 total = 0;
     std::string error;
@@ -860,17 +860,9 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         g_progress.stage = borrow ? "Preparing ExeFS to reuse the existing RomFS" : "Preparing a separate LayeredFS copy";
     }
     u64 space;
-    bool removed_early = false;
     if (ok && QueryFreeSpace("sdmc:/", space) && space < total) {
-        if (!replace.empty() && !g_cancel && total - space <= reclaim &&
-            RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr)) {
-            removed_early = true;
-            Stage("Previous copy removed to free space");
-        }
-        if (!removed_early || (QueryFreeSpace("sdmc:/", space) && space < total)) {
-            error = "Not enough free space for the LayeredFS copy of this game.";
-            ok = false;
-        }
+        error = "Preparation needs " + std::to_string(total - space) + " more bytes. Free space in SD card storage.";
+        ok = false;
     }
     std::string work;
     if (ok) {
@@ -925,23 +917,39 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
             (NpdmProgramId(npdm) & ~0xfffull) == title;
         if (!ok) error = "The staged NPDM did not match the selected Switch game.";
         else {
-            ok = n > 0 && n < static_cast<int>(sizeof info) && WriteSmall(work + "/info.txt", info, n) &&
-                 !g_cancel && lstat(into.c_str(), &before) && errno == ENOENT && rename(work.c_str(), into.c_str()) == 0;
-            if (!ok) error = "Could not publish the completed LayeredFS copy.";
+            ok = n > 0 && n < static_cast<int>(sizeof info) && WriteSmall(work + "/info.txt", info, n);
+            if (ok && !replace.empty()) {
+                Stage("Verifying the new prepared copy");
+                IzKitCheck check{};
+                iz_storage_verify_staged(imported.c_str(), work.c_str(), title, ContinueSwitchCleanup, nullptr, &check);
+                ok = check.verified;
+                if (!ok) error = check.message;
+            }
+            ok = ok && !g_cancel && lstat(into.c_str(), &before) && errno == ENOENT &&
+                 rename(work.c_str(), into.c_str()) == 0;
+            if (!ok && error.empty()) error = "Could not publish the completed LayeredFS copy.";
         }
     }
     if (!ok && !work.empty()) RemoveTree(work);
-    const bool kept = ok && !replace.empty() && !removed_early &&
-        (g_cancel || lfs_in_place() || !RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr));
+    // Commit the verified new directory before reclaiming any allocation of the old one.
+    bool cleanup_pending = false;
+    if (ok && !replace.empty()) {
+        if (g_cancel) ok = false;
+        else if (R_FAILED(fsdevCommitDevice("sdmc"))) {
+            ok = false;
+            error = "Could not confirm the new copy on the SD card. The previous copy was kept.";
+        } else {
+            cleanup_pending = lfs_in_place() ||
+                !RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr);
+        }
+    }
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
-    if (ok) g_progress.stage = kept ? "New copy ready; previous copy kept" : "Done";
+    if (ok) g_progress.stage = cleanup_pending ? "New copy ready. Previous copy cleanup pending." : "Done";
     g_progress.folder = ok ? into : std::string{};
     g_progress.error = ok ? std::string{} : g_cancel ? "Preparation cancelled." :
         error.empty() ? "Could not finish the LayeredFS copy. Check the SD card and free space." : error;
-    if (!ok && removed_early)
-        g_progress.error += " The previous copy was removed to free space.";
 }
 
 // ---------------------------------------------------------------------------------------------

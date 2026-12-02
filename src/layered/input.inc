@@ -379,13 +379,9 @@ static void join_layered_work(LayeredWork *work) {
     work->active = false;
 }
 
-static uint64_t layered_available_space(const IzLayeredSession *l) {
-    return iz_space_after_replacement(l->free_bytes, l->replace_previous ? l->previous_copy.bytes : 0);
-}
-
 static void layered_prepare(IzLayeredSession *l, const char *self) {
     l->free_known = iz_layered_free_space(&l->free_bytes);
-    if (iz_space_warning(&l->space, l->copy_bytes, layered_available_space(l), l->free_known) == IZ_SPACE_SHORT) return;
+    if (iz_space_warning(&l->space, l->copy_bytes, l->free_bytes, l->free_known) == IZ_SPACE_SHORT) return;
     if (l->screen == IZ_LFS_CONFIRM_COPY) {
         l->replace_confirmed = l->replace_previous;
         if (!l->replace_previous) l->keep_previous = true;

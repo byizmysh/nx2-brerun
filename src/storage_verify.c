@@ -328,13 +328,11 @@ static bool check_images(Check *c, const char *imported, const char *prepared, b
     return ok;
 }
 
-void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
+static void verify_contents(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
                            void *context, IzKitCheck *r) {
     *r = (IzKitCheck){0};
-    char prefix[128], info[PATH_CAP];
-    snprintf(prefix, sizeof prefix, IZ_SWITCH_STAGE_ROOT "/%016llx-", (unsigned long long)title);
-    if (!title || !imported[0] || !prepared[0] || strncmp(prepared, prefix, strlen(prefix)) ||
-        strlen(prepared + strlen(prefix)) != 16 || strspn(prepared + strlen(prefix), "0123456789abcdef") != 16 ||
+    char info[PATH_CAP];
+    if (!title || !imported[0] || !prepared[0] ||
         !dir_path(imported) || !dir_path(prepared) || !child(info, prepared, "info.txt") ||
         !read_info(info, title, &r->borrowed)) {
         strcpy(r->message, "The selected import or its prepared metadata is unavailable or invalid.");
@@ -374,4 +372,23 @@ void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t 
     if (ok)
         strcpy(r->message, r->borrowed ? "Program files match. The shared game image is readable."
                                        : "Prepared program files and game image match the import.");
+}
+
+void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
+                           void *context, IzKitCheck *result) {
+    char prefix[128];
+    snprintf(prefix, sizeof prefix, IZ_SWITCH_STAGE_ROOT "/%016llx-", (unsigned long long)title);
+    const size_t n = strlen(prefix);
+    const bool valid = !strncmp(prepared, prefix, n) && strlen(prepared + n) == 16 &&
+                       strspn(prepared + n, "0123456789abcdef") == 16;
+    verify_contents(imported, valid ? prepared : "", title, progress, context, result);
+}
+
+void iz_storage_verify_staged(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
+                              void *context, IzKitCheck *result) {
+    static const char prefix[] = IZ_SWITCH_STAGE_ROOT "/.nsz-preparing-";
+    const size_t n = sizeof prefix - 1;
+    const bool valid = !strncmp(prepared, prefix, n) && prepared[n] &&
+                       prepared[n + strspn(prepared + n, "0123456789")] == 0;
+    verify_contents(imported, valid ? prepared : "", title, progress, context, result);
 }

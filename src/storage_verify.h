@@ -15,6 +15,8 @@ typedef struct {
     char message[160];
 } IzKitCheck;
 
+void iz_storage_verify_staged(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
+                              void *context, IzKitCheck *result);
 void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t title,
                            IzStorageProgress progress, void *context, IzKitCheck *result);
 #ifdef __cplusplus

@@ -163,7 +163,7 @@ static void space_cell(int x, int y, const char *label, IzSpaceAmount amount) {
 
 static void draw_layered_space(const IzLayeredSession *l, int y) {
     const IzPreparationSpace *s = &l->space;
-    const uint64_t usable = iz_space_after_replacement(l->free_bytes, l->replace_previous ? l->previous_copy.bytes : 0);
+    const uint64_t shortfall = iz_space_shortfall(s, l->copy_bytes, l->free_bytes);
     space_cell(544, y, "New import", s->imported);
     space_cell(967, y, "Prepared files", s->prepared);
     space_cell(544, y + 34, "Mod copies", s->mods);
@@ -172,13 +172,16 @@ static void draw_layered_space(const IzLayeredSession *l, int y) {
     space_cell(967, y + 68, "Extra payload", s->total);
     space_cell(544, y + 102, "Free on microSD",
                (IzSpaceAmount){l->free_bytes, l->free_known ? IZ_SPACE_ESTIMATE : IZ_SPACE_UNKNOWN});
-    if (l->replace_previous)
-        space_cell(967, y + 102, "After replacement",
-                   (IzSpaceAmount){usable, l->free_known ? IZ_SPACE_ESTIMATE : IZ_SPACE_UNKNOWN});
-    else if (l->free_known && l->copy_bytes > usable)
-        space_cell(967, y + 102, "Short for this step", (IzSpaceAmount){l->copy_bytes - usable, IZ_SPACE_ESTIMATE});
-    const IzSpaceWarning warning = iz_space_warning(s, l->copy_bytes, usable, l->free_known);
-    const char *note = warning == IZ_SPACE_SHORT ? "More free space is needed to prepare this game." :
+    if (l->free_known && shortfall) {
+        char line[96];
+        snprintf(line, sizeof line, "%s  %llu B", ui_label("Shortfall"),
+                 (unsigned long long)shortfall);
+        text(967, y + 102, line, GOLD, PANEL, FOOTER_TEXT, 407);
+    }
+    const IzSpaceWarning warning = iz_space_warning(s, l->copy_bytes, l->free_bytes, l->free_known);
+    const char *note = warning == IZ_SPACE_SHORT ?
+        (l->replace_previous ? "Free space in the previous game's SD card storage." :
+                               "More free space is needed to prepare this game.") :
         warning == IZ_SPACE_MAY_EXCEED ? "The estimated extra files may exceed the available space." :
         l->space_checks_donor ? "Save routing is confirmed with the donor before launch." :
         s->saves.kind == IZ_SPACE_UNKNOWN ? "The donor's save size will be checked during launch." :
@@ -452,7 +455,7 @@ static void draw_layered(const Browser *b) {
         game_menu_row(323, layered_donor_name(l, donor_id), "Donor for this launch", false, false);
         game_menu_row(397, l->previous_copy.name[0] ? l->previous_copy.name : previous_id, detail, false, false);
         draw_layered_space(l, 468);
-        game_menu_row(665, "Replace previous copy", "Remove the old copy when the new one is ready, or earlier if space is needed.",
+        game_menu_row(665, "Replace previous copy", ui_label("Remove the old copy after verifying the new one."),
                       l->replace_previous, false);
         game_menu_row(737, "Keep both copies", "Prepare this game alongside the previous copy.",
                       !l->replace_previous, false);
@@ -490,7 +493,7 @@ static void draw_layered(const Browser *b) {
                 "The import has several RomFS parts. BreRun will join them into one image for LayeredFS." :
                 "This archive is unpacked once. The original file stays on the card.", MUTED);
         } else if (l->screen == IZ_LFS_EXTRACTING) {
-            text(x, 328, l->extraction.stage, MUTED, PANEL, BODY_TEXT, width);
+            text(x, 328, ui_label(l->extraction.stage), MUTED, PANEL, BODY_TEXT, width);
             if (l->extraction.total) {
                 uint64_t done = l->extraction.done < l->extraction.total ? l->extraction.done : l->extraction.total;
                 rect(x, 400, width, 9, CONTROL);
@@ -533,10 +536,10 @@ static void draw_layered(const Browser *b) {
                 snprintf(translated, sizeof translated, "%s%s", ui_label(IZ_PATH_CONFIRMATION_LOST),
                          l->message + sizeof IZ_PATH_CONFIRMATION_LOST - 1);
                 layered_text(error_y, translated, GOLD);
-            } else layered_text(error_y, l->message, GOLD);
+            } else layered_text(error_y, ui_label(l->message), GOLD);
         } else if (l->screen == IZ_LFS_CONFIRM_IMPORT) {
             layered_text(330, "Copy the direct-loader save into the selected LayeredFS slot for every user on the console. The direct-loader save stays where it is. The destination slot must be unused.", MUTED);
-        } else layered_text(330, l->message, color == GOLD ? GOLD : TEXT);
+        } else layered_text(330, ui_label(l->message), color == GOLD ? GOLD : TEXT);
         if (b->layered_entry.name[0] && (l->screen == IZ_LFS_DONOR_ERROR ||
             l->screen == IZ_LFS_GAME_ERROR || l->screen == IZ_LFS_CONFIRM_ROUTE)) {
             const bool route = l->screen == IZ_LFS_CONFIRM_ROUTE;

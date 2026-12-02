@@ -1,0 +1,65 @@
+#include "extract.h"
+#include "storage_cleanup.h"
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <mutex>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+extern "C" {
+void old_fixture(void);
+void menu_cleanup(const char *);
+void simulated_import(uint64_t);
+int lfs_in_place(void);
+}
+using s64 = int64_t;
+using Result = int;
+struct FsFileSystem {};
+#define R_FAILED(x) ((x) != 0)
+#define R_SUCCEEDED(x) ((x) == 0)
+enum { FsCreateOption_BigFile = 1 };
+static FsFileSystem *fsdevGetDeviceFileSystem(const char *) { return nullptr; }
+static int fsFsCreateFile(FsFileSystem *, const char *, s64, int) { return -1; }
+static int fsFsDeleteFile(FsFileSystem *, const char *) { return -1; }
+static int fsdevCommitDevice(const char *) { return getenv("COMMIT_FAIL") ? -1 : 0; }
+static uint64_t armGetSystemTick() { return 1; }
+static bool iz_switch_save_allocation_read(const char *, uint64_t *, uint64_t *) { return false; }
+static bool iz_layered_split_image(const char *, uint64_t *) { return false; }
+namespace Extract {
+#include "prepared_copy.inc"
+
+bool QueryFreeSpace(const std::string &, uint64_t &space) {
+    space = std::strtoull(std::getenv("AVAILABLE"), nullptr, 10);
+    return true;
+}
+} // namespace Extract
+extern "C" void cancel_file_copy() { Extract::g_cancel = true; }
+int main(int argc, char **argv) {
+    if (argc != 2)
+        return 2;
+    const std::string cmd = argv[1];
+    if (cmd == "fixture") {
+        old_fixture();
+        return 0;
+    }
+    if (cmd == "clean" || cmd == "back" || cmd == "undo") {
+        menu_cleanup(argv[1]);
+        return 0;
+    }
+    if (cmd == "import") {
+        simulated_import(std::strtoull(std::getenv("AVAILABLE"), nullptr, 10));
+        return 0;
+    }
+    Extract::RunSwitch("sdmc:/Games/new.nsz.nxbrerun/game",
+                       "sdmc:/nx2-brerun/native-switch/0100000000002000-0011223344556677",
+                       UINT64_C(0x0100000000002000), 7, "New", "0100000000001000-0011223344556677",
+                       UINT64_C(10000000));
+    std::printf("staging folder=%s error=%s\n", Extract::g_progress.folder.c_str(),
+                Extract::g_progress.error.c_str());
+}

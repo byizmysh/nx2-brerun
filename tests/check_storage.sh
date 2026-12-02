@@ -27,3 +27,4 @@ for scenario in split borrowed pin session foreign links source space intent par
     (cd "$d/$scenario" && "$d/cleanup" "$scenario")
 done
 echo 'Prepared-copy cleanup: original imports, both save layouts, pinned and active games, changed contents, disk-full, interrupted state and rollback passed.'
+python3 "$project/tests/prepared_replacement.py"

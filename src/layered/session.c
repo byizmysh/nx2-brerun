@@ -24,7 +24,6 @@ extern void r129_iz_nsz_import(void *);
 #ifdef IZ_HAS_SWITCH1
 static IzNszImport nsz_job;
 static Thread nsz_worker;
-static bool import_replaced_previous;
 #endif
 
 bool iz_layered_environment(const char *app, const LfsSupport *support, uint64_t program_id) {
@@ -259,12 +258,6 @@ static void read_nsz(IzLayeredSession *l, const char *app) {
     }
 }
 
-static bool continue_import_cleanup(void *context, uint64_t checked) {
-    (void)checked;
-    IzNszImport *job = context;
-    return !atomic_load_explicit(&job->cancelled, memory_order_relaxed);
-}
-
 static void run_switch_import(void *argument) {
     const IzLayeredSession *l = argument;
     if (atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed)) {
@@ -272,18 +265,18 @@ static void run_switch_import(void *argument) {
         return;
     }
     uint64_t space;
-    const bool must_replace = !nsz_job.measure && l->replace_previous &&
-        iz_layered_free_space(&space) && space < l->import_bytes;
-    if (!nsz_job.measure && (lfs_in_place() || (must_replace &&
-        (l->import_bytes - space > l->previous_copy.bytes ||
-         atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed) ||
-         !iz_layered_replace_switch(l->previous_copy.folder, continue_import_cleanup, &nsz_job))))) {
-        snprintf(nsz_job.error, sizeof nsz_job.error,
-                 "Could not safely remove the previous copy. Review its original import, protection and recovery in SD card storage.");
-        atomic_store_explicit(&nsz_job.finished, true, memory_order_release);
-        return;
+    if (!nsz_job.measure) {
+        if (lfs_in_place())
+            snprintf(nsz_job.error, sizeof nsz_job.error, "Restore the previous game before importing.");
+        else if (iz_layered_free_space(&space) && space < l->import_bytes)
+            snprintf(nsz_job.error, sizeof nsz_job.error,
+                     "The import needs %llu more bytes. Free space in SD card storage.",
+                     (unsigned long long)(l->import_bytes - space));
+        if (nsz_job.error[0]) {
+            atomic_store_explicit(&nsz_job.finished, true, memory_order_release);
+            return;
+        }
     }
-    import_replaced_previous = must_replace;
     r129_iz_nsz_import(&nsz_job);
 }
 
@@ -293,7 +286,6 @@ static bool start_nsz_import(IzLayeredSession *l, bool measure) {
         return false;
     }
     nsz_job = (IzNszImport){.keys_path = l->keys, .measure = measure, .native_layered = true};
-    import_replaced_previous = false;
     snprintf(nsz_job.source, sizeof nsz_job.source, "%s", l->path);
     atomic_init(&nsz_job.cancelled, false);
     atomic_init(&nsz_job.finished, false);
@@ -614,11 +606,6 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
             return update_copy_estimate(l) || changed;
         }
         finish_nsz_worker(l);
-        if (import_replaced_previous) {
-            l->replace_confirmed = l->replace_previous = false;
-            l->keep_previous = true;
-            iz_layered_log_step(l, app, "Prepared copy replacement", "Previous copy removed to free space for import");
-        }
         const char *step = nsz_job.measure ? "Measure import" : "Import Switch archive";
         if (nsz_job.succeeded && !atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed)) {
             if (nsz_job.measure) {
