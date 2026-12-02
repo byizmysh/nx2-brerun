@@ -28,6 +28,13 @@ typedef struct {
     IzSaveProfile *items;
     size_t count;
 } IzSaveProfiles;
+typedef struct {
+    uint64_t title, host;
+    bool switch1;
+} IzSaveHistoryGame;
+typedef enum {
+    IZ_SAVE_SELECTION_FAILED, IZ_SAVE_SELECTION_DONOR, IZ_SAVE_SELECTION_PROFILE, IZ_SAVE_SELECTION_SELF
+} IzSaveSelection;
 
 bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
                            char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count);
@@ -41,7 +48,8 @@ bool iz_save_history_is_pinned(const char *path);
 bool iz_save_history_label(const char *path, const char *label);
 void iz_save_history_read_label(const char *path, char out[64]);
 bool iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]);
-bool iz_save_history_activate(const char *self, const char *root, bool switch1, unsigned slot);
+unsigned iz_save_history_active_slot(const char *self, const char *root, IzSaveHistoryGame game);
+IzSaveSelection iz_save_history_activate(const char *self, const char *root, IzSaveHistoryGame game, unsigned slot);
 bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned *available);
 bool iz_save_history_profiles(const char *path, IzSaveProfiles *out);
 bool iz_save_history_profiles_checked(const char *path, IzSaveProfiles *out, IzSaveContinue run, void *context);

@@ -45,6 +45,16 @@ typedef struct {
     IzStandinPreference standin;
 } IzLayeredSettings;
 
+static inline uint64_t iz_layered_configured_donor(const IzLayeredSettings *settings, bool switch1, uint64_t host) {
+    if (settings->mode == IZ_DONOR_TITLE) return settings->donor;
+    /* Current Title may resolve an Edition's live Program ID to its installed base application. */
+    return settings->mode == IZ_DONOR_CURRENT && !switch1 && (host >> 56) != 4 ? host : 0;
+}
+
+static inline bool iz_layered_donor_is_self(uint64_t donor, uint64_t title) {
+    return donor && title && ((donor ^ title) & ~UINT64_C(0xfff)) == 0;
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

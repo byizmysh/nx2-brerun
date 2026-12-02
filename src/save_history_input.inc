@@ -21,21 +21,18 @@ static void history_refresh(Browser *b, const char *self) {
         strcpy(b->history_message, "Could not read the save folders on the SD card.");
 }
 
-static unsigned history_active_at(const char *root) {
-    IzLayeredSettings cfg;
-    int binding = iz_modsets_binding(root);
-    if (binding < 0) return 0;
-    if (binding > 0) return (unsigned)binding;
-    if (iz_layered_settings_read(root, &cfg)) return cfg.slot;
-    return iz_load_library_settings().save_slot;
+static IzSaveHistoryGame history_game(const Browser *b) {
+    return (IzSaveHistoryGame){.title = b->options_game.title_id, .host = b->host_program_id,
+                               .switch1 = b->options_game.switch1};
 }
 
 static bool read_history_list(HistoryReader *r) {
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t count;
-    if (!iz_save_history_roots(r->default_app ? NULL : r->path, r->game, r->switch1, roots, &count) ||
+    const char *self = r->default_app ? NULL : r->path;
+    if (!iz_save_history_roots(self, r->game.title, r->game.switch1, roots, &count) ||
         !count || !history_read_current(r)) return false;
-    r->active = history_active_at(roots[0]);
+    r->active = iz_save_history_active_slot(self, roots[0], r->game);
     if (!r->slot) r->slot = ((r->active ? r->active - 1 : 0) + r->shift) % 9 + 1;
     return iz_save_history_list_checked(roots, count, r->slot, &r->history, history_read_current, r);
 }
@@ -104,15 +101,27 @@ static void history_run_job(Browser *b, const char *self) {
     if (job == HISTORY_ACTIVATE) {
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], target[IZ_HISTORY_PATH];
         size_t count;
-        struct stat st;
-        if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
-            !iz_layered_slot_path(roots[0], b->history_slot, target, sizeof target) ||
-            strcmp(target, path) || lstat(path, &st) || !S_ISDIR(st.st_mode) ||
-            !iz_save_history_activate(self, roots[0], b->options_game.switch1, b->history_slot)) {
+        const unsigned slot = b->history_slot;
+        IzSaveSelection selected = IZ_SAVE_SELECTION_FAILED;
+        if (iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) &&
+            iz_layered_slot_path(roots[0], slot, target, sizeof target) == IZ_SLOT_PRESENT && !strcmp(target, path))
+            selected = iz_save_history_activate(self, roots[0], history_game(b), slot);
+        if (selected == IZ_SAVE_SELECTION_FAILED) {
             strcpy(b->history_message, "Could not set the active save slot.");
             return;
         }
-        b->history_active = b->history_slot;
+        // The recovery shortcut returns to an already open LayeredFS session.
+        IzLayeredSession *l = &b->layered;
+        if (b->layered_recovery_tools && !strcmp(l->data, roots[0])) {
+            if (selected == IZ_SAVE_SELECTION_SELF) l->settings.self_slot = slot;
+            else if (selected == IZ_SAVE_SELECTION_PROFILE) l->profile_slot = (int)slot;
+            else {
+                l->settings.slot = slot;
+                l->profile_slot = 0;
+            }
+            l->preview_ready = false;
+        }
+        b->history_active = slot;
         history_refresh(b, self);
         snprintf(b->history_message, sizeof b->history_message, "Slot %u selected for this game's next LayeredFS launch.", b->history_slot);
         return;
@@ -219,8 +228,7 @@ static bool poll_history_reader(Browser *b, const char *self) {
         r->default_app = !self;
         if (self && strlen(self) >= sizeof r->path) ok = false;
         if (self && ok) strcpy(r->path, self);
-        r->game = b->options_game.title_id;
-        r->switch1 = b->options_game.switch1;
+        r->game = history_game(b);
         r->slot = b->history_slot;
         r->shift = b->history_shift;
     } else if (ok) ok = iz_save_history_path(&b->history, b->history_cursor, r->path);

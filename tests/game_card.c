@@ -45,6 +45,11 @@ int main(void) {
     g.switch1=false;cfg.method=IZ_LAYERED_DIRECT;d=read_card(g);assert(strstr(d.route,"Direct") && !*d.profile);
     cfg.method=IZ_LAYERED_AUTO;d=read_card(g);assert(strstr(d.route,"Auto") && strstr(d.route,"direct save/"));
     g.switch1=true;cfg.mode=IZ_DONOR_CURRENT;d=read_card(g);assert(!strstr(d.route,"Own installed game"));
+    const IzLibraryEntry edition={.title_id=UINT64_C(0x0400111122223000),.layered_only=true};
+    cfg.method=IZ_LAYERED_ENABLED;d=read_card(edition);
+    assert(strstr(d.route,"Donor slot 7") && strstr(d.route,"own game: slot 3"));
+    cfg.mode=IZ_DONOR_TITLE;cfg.donor=edition.title_id;d=read_card(edition);
+    assert(strstr(d.route,"Own installed game") && strstr(d.route,"self slot 3"));
     assert(!unlink("data/modsets.enabled"));saved=false;
     d=read_card(g);assert(strstr(d.route,"slot 6") && !*d.profile && strstr(d.mods,"none selected"));
     assert(!mkdir("data/layered.cfg",0777));d=read_card(g);assert(strstr(d.route,"unavailable"));

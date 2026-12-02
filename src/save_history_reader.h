@@ -8,8 +8,8 @@ typedef struct {
     atomic_bool done, stopping;
     atomic_uint_fast64_t generation;
     uint64_t reading;
-    bool started, busy, ok, list, switch1, default_app;
-    uint64_t game;
+    bool started, busy, ok, list, default_app;
+    IzSaveHistoryGame game;
     unsigned slot, shift, active;
     char path[IZ_HISTORY_PATH];
     IzSaveHistory history;

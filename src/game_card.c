@@ -89,8 +89,8 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     } else strcpy(out->mods, mods.fallback ? "Mods: mods/ folder" : "Mods: none selected");
     if (mods.profile[0]) snprintf(out->profile, sizeof out->profile, "Matches profile: %s", mods.profile);
     unsigned slot = mods.slot > 0 ? (unsigned)mods.slot : cfg.slot;
-    uint64_t donor = cfg.mode == IZ_DONOR_TITLE ? cfg.donor : cfg.mode == IZ_DONOR_CURRENT && !game->switch1 ? host_title : 0;
-    bool own = donor && ((donor ^ game->title_id) & ~UINT64_C(0xfff)) == 0;
+    uint64_t donor = iz_layered_configured_donor(&cfg, game->switch1, host_title);
+    bool own = iz_layered_donor_is_self(donor, game->title_id);
     const bool may_run_direct = direct_possible && cfg.method == IZ_LAYERED_AUTO && !game->layered_prepared;
     if (own) {
         slot = cfg.self_slot;

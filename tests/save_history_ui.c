@@ -5,6 +5,7 @@
 #include "layered/bridge.h"
 #include "layered/modsets.h"
 #include "layered/save_slot.h"
+#include "layered/session.h"
 #include <assert.h>
 #include <errno.h>
 #include <dirent.h>
@@ -69,6 +70,9 @@ typedef struct {
     bool history_policy;
     char history_message[180];
     struct { uint64_t title_id; bool switch1; } options_game;
+    uint64_t host_program_id;
+    IzLayeredSession layered;
+    bool layered_recovery_tools;
     int dialog;
 } Browser;
 static bool pending, fail_sync;
@@ -191,7 +195,7 @@ static void open_and_wait(Browser *b,const char *app) {
 static unsigned configured_slot(Browser *b,const char *app) {
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH]; size_t count;
     assert(iz_save_history_roots(app,b->options_game.title_id,b->options_game.switch1,roots,&count) && count);
-    return history_active_at(roots[0]);
+    return iz_save_history_active_slot(app, roots[0], history_game(b));
 }
 
 static void wait_details(Browser *b,const char *app) {
@@ -237,6 +241,7 @@ static void write_text(const char *path, const char *value) {
 }
 
 static void interrupted_metadata(const char *app) {
+    const IzSaveHistoryGame game = {.switch1 = true};
     const char *root = "retry";
     const char *slot = "retry/save-lfs-1";
     const char *label = "retry/save-lfs-1.label";
@@ -272,10 +277,10 @@ static void interrupted_metadata(const char *app) {
         rename_during_write = slot;
         assert(iz_save_history_label(slot, step ? "Final name" : "Second name") && !rename_during_write);
         fail_sync = true;
-        assert(!iz_save_history_activate(app, root, true, step + 2));
+        assert(!iz_save_history_activate(app, root, game, step + 2));
         assert(iz_layered_settings_read(root, &settings) && settings.slot == step + 1);
         write_text(cfg_tmp, "Another interrupted write");
-        assert(iz_save_history_activate(app, root, true, step + 2));
+        assert(iz_save_history_activate(app, root, game, step + 2));
         assert(iz_layered_settings_read(root, &settings) && settings.slot == step + 2);
         assert(access(label_tmp, F_OK) && errno == ENOENT && access(cfg_tmp, F_OK) && errno == ENOENT);
         unsigned old_keep = step ? 10 : 5, new_keep = step ? 0 : 10;
@@ -294,7 +299,7 @@ static void interrupted_metadata(const char *app) {
         if (!strcmp(line, "future=keep\n")) retained = true;
     assert(retained && !fclose(f));
     assert(!symlink("save-lfs-1.label", label_tmp) && !mkdir(cfg_tmp, 0700) && !mkdir(policy_tmp, 0700));
-    assert(!iz_save_history_label(slot, "Rejected") && !iz_save_history_activate(app, root, true, 4));
+    assert(!iz_save_history_label(slot, "Rejected") && !iz_save_history_activate(app, root, game, 4));
     assert(!iz_save_set_retention(slot, 10) && iz_save_retention(slot) == 0);
     struct stat item;
     assert(!lstat(label_tmp, &item) && S_ISLNK(item.st_mode));
@@ -429,7 +434,7 @@ static int blocked_lists(void) {
     Browser b={.options_game={UINT64_C(0x0100000000001000),true}};
     fixture(KAI GAME "/save-lfs-4/" UID);
     fixture(KAI GAME "/save-lfs-3.backups/manual-deadbeef-000/" UID);
-    assert(iz_save_history_activate(app,KAI GAME,true,4));
+    assert(iz_save_history_activate(app, KAI GAME, history_game(&b), 4));
     fixture(KAI "/nsz-0100000000002000-layeredfs/save-lfs-1/" UID);
     // Cold start and a failed creation can both return before opening any slot.
     fail_create=true; open_save_history(&b,app);
@@ -487,7 +492,7 @@ static int legacy_slot_ui(const char *app, const char *data, const char *earlier
     fixture(second);
     fixture(backup);
     fixture(alternate);
-    assert(iz_save_history_activate(app, data, true, 2));
+    assert(iz_save_history_activate(app, data, history_game(&b), 2));
     open_save_history_at(&b, app, 1);
     wait_list(&b, app);
     assert(b.history_active == 2 && b.history.count == 3 && !strcmp(b.history.slots[0], alias));
@@ -527,7 +532,95 @@ static int legacy_slot_ui(const char *app, const char *data, const char *earlier
     return 0;
 }
 
+static void activate_history_menu(Browser *b, const char *app, unsigned slot, bool fault) {
+    open_save_history_at(b, app, slot);
+    wait_list(b, app);
+    assert(b->history.count && !b->history.items[0].name[0]);
+    update_save_history(b, app, HidNpadButton_Y);
+    update_save_history(b, app, grid_down);
+    update_save_history(b, app, HidNpadButton_A);
+    assert(b->history_job == HISTORY_ACTIVATE);
+    fail_sync = fault;
+    update_save_history(b, app, 0);
+    assert(!fail_sync);
+}
+
+static void expect_text(const char *path, const char *expected) {
+    FILE *f = fopen(path, "rb");
+    char content[512] = {0};
+    assert(f && fread(content, 1, sizeof content - 1, f) == strlen(expected));
+    assert(feof(f) && !ferror(f) && !fclose(f) && !strcmp(content, expected));
+}
+
+static int self_slot_ui(const char *app, const char *data, uint64_t title, bool switch1) {
+    Browser b = {.options_game={title, switch1}};
+    char config[IZ_HISTORY_PATH], previous[IZ_HISTORY_PATH], selection[IZ_HISTORY_PATH];
+    char legacy[IZ_HISTORY_PATH], prior[IZ_HISTORY_PATH], legacy_file[IZ_HISTORY_PATH], prior_file[IZ_HISTORY_PATH];
+    snprintf(config, sizeof config, "%s/layered.cfg", data);
+    snprintf(previous, sizeof previous, "%s/layered.cfg.previous", data);
+    snprintf(selection, sizeof selection, "%s/modsets.enabled", data);
+    snprintf(legacy, sizeof legacy, "%s/save-lfs/" UID, data);
+    snprintf(prior, sizeof prior, "%s/save-lfs-3/" UID, data);
+    fixture(legacy);
+    fixture(prior);
+    snprintf(legacy_file, sizeof legacy_file, "%s/save-lfs/" UID "/save.bin", data);
+    snprintf(prior_file, sizeof prior_file, "%s/save-lfs-3/" UID "/save.bin", data);
+    write_text(legacy_file, "old slot 1 progress");
+    write_text(prior_file, "old slot 3 progress");
+    const unsigned start = switch1 ? 3 : 0;
+    const char *binding = "/slot=7\nTranslation\n";
+    IzLayeredSettings settings = {.method=IZ_LAYERED_ENABLED, .mode=IZ_DONOR_TITLE,
+                                 .donor=title|0xa, .slot=5, .self_slot=start, .self=true};
+    assert(iz_layered_settings_write(data, &settings));
+    FILE *future = fopen(config, "ab");
+    assert(future && fputs("future=keep\n", future) >= 0 && !fclose(future));
+    write_text(selection, binding);
+    open_and_wait(&b, app);
+    assert(b.history_active == start && b.history_slot == (start ? start : 1));
+    b.layered_recovery_tools = true;
+    b.layered.settings = settings;
+    b.layered.profile_slot = 7;
+    b.layered.preview_ready = true;
+    snprintf(b.layered.data, sizeof b.layered.data, "%s", data);
+    activate_history_menu(&b, app, 1, true);
+    assert(strstr(b.history_message, "Could not set") && b.history_active == start);
+    assert(b.layered.preview_ready && b.layered.settings.self_slot == start && b.layered.profile_slot == 7);
+    assert(iz_layered_settings_read(data, &settings) && settings.self_slot == start);
+    assert(!rename(config, previous));
+    activate_history_menu(&b, app, 1, false);
+    assert(strstr(b.history_message, "Slot 1 selected") && b.history_active == 1);
+    assert(!b.layered.preview_ready && b.layered.settings.self_slot == 1);
+    assert(b.layered.settings.slot == 5 && b.layered.profile_slot == 7);
+    assert(iz_layered_settings_read(data, &settings) && settings.self_slot == 1 && settings.slot == 5);
+    assert(settings.donor == (title|0xa) && settings.mode == IZ_DONOR_TITLE);
+    FILE *updated = fopen(config, "rb");
+    char record[512] = {0};
+    assert(updated && fread(record, 1, sizeof record - 1, updated) && !fclose(updated));
+    assert(strstr(record, "\nfuture=keep\n") && strstr(record, "\nself_slot=1\n"));
+    expect_text(selection, binding);
+
+    const char *malformed = "method=2\nmode=3\nslot=5\nself_slot=invalid\n";
+    write_text(config, malformed);
+    activate_history_menu(&b, app, 3, false);
+    assert(!b.history_active && strstr(b.history_message, "Could not set"));
+    expect_text(config, malformed);
+    expect_text(selection, binding);
+    expect_text(legacy_file, "old slot 1 progress");
+    expect_text(prior_file, "old slot 3 progress");
+    update_save_history(&b, app, HidNpadButton_B);
+    stop_history_reader(&b.history_reader);
+    puts("Save history: installed-copy slot, active marker, legacy folder, system save, interrupted writes and invalid settings passed.");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--self-kai"))
+        return self_slot_ui(KAI "/launcher.nro", KAI GAME, UINT64_C(0x0100000000001000), true);
+    if (argc==2 && !strcmp(argv[1],"--self-iz")) {
+        folders("sdmc:/iz2s");
+        write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
+        return self_slot_ui(IZ "/launcher.nro", IZ "/nup-0400000000001000", UINT64_C(0x0400000000001000), false);
+    }
     if (argc==2 && !strcmp(argv[1],"--alias-kai")) return legacy_slot_ui(KAI "/launcher.nro", KAI GAME, IZ OLD);
     if (argc==2 && !strcmp(argv[1],"--alias-iz")) {
         folders("sdmc:/iz2s");
@@ -556,9 +649,9 @@ int main(int argc, char **argv) {
         assert(configured_slot(&b, apps[0]) == 7);
         assert(configured_slot(&b, apps[1]) == 7);
         fail_sync = true;
-        assert(!iz_save_history_activate(apps[1], KAI GAME, true, 6));
+        assert(!iz_save_history_activate(apps[1], KAI GAME, history_game(&b), 6));
         assert(configured_slot(&b, apps[1]) == 7);
-        assert(iz_save_history_activate(apps[0], KAI GAME, true, 6));
+        assert(iz_save_history_activate(apps[0], KAI GAME, history_game(&b), 6));
         assert(configured_slot(&b, apps[1]) == 6);
         char bytes[128] = {0};
         FILE *f = fopen(selection, "rb");
@@ -567,7 +660,7 @@ int main(int argc, char **argv) {
         assert(iz_modsets_binding(KAI GAME "/modsets.profiles/test") == 7);
         write_text(selection, "/slot=bad\n");
         assert(!configured_slot(&b, apps[0]));
-        assert(!iz_save_history_activate(apps[0], KAI GAME, true, 5));
+        assert(!iz_save_history_activate(apps[0], KAI GAME, history_game(&b), 5));
         assert(!unlink(selection));
         puts("Save history: mod-bound slot read and reassignment, named preset, corrupt list and failed write passed.");
     }
@@ -672,10 +765,10 @@ int main(int argc, char **argv) {
     FILE *cfg = fopen(KAI GAME "/layered.cfg", "ab");
     assert(cfg && fputs("future=keep\n",cfg)>=0 && !fclose(cfg));
     fail_sync=true;
-    assert(!iz_save_history_activate(apps[0], KAI GAME, true, 1));
+    assert(!iz_save_history_activate(apps[0], KAI GAME, history_game(&b), 1));
     IzLayeredSettings retained;
     assert(iz_layered_settings_read(KAI GAME,&retained) && retained.slot==2);
-    assert(iz_save_history_activate(apps[0], KAI GAME, true, 1));
+    assert(iz_save_history_activate(apps[0], KAI GAME, history_game(&b), 1));
     cfg=fopen(KAI GAME "/layered.cfg","rb");
     char text[1024]={0};
     assert(cfg && fread(text,1,sizeof text-1,cfg)>0 && !fclose(cfg) && strstr(text,"future=keep\n"));
