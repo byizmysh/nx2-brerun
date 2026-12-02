@@ -175,7 +175,7 @@ static int slot_progress(const char *path) {
     return progress;
 }
 
-static int game_directory_score(const char *path) {
+static int game_directory_score(const char *path, bool alternate_install) {
     struct stat st;
     if (lstat(path, &st)) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return -1;
@@ -192,7 +192,22 @@ static int game_directory_score(const char *path) {
         if (!score) score = 1;
         if (strcmp(name, "save") && !iz_layered_slot_number(name)) continue;
         const int n = snprintf(slot, sizeof slot, "%s/%s", path, name);
-        if (n < 0 || n >= (int)sizeof slot || lstat(slot, &st) || !S_ISDIR(st.st_mode)) { score = -1; break; }
+        if (n < 0 || n >= (int)sizeof slot) { score = -1; break; }
+        int inspected;
+        if (alternate_install && !strcmp(name, "save-lfs")) {
+            // Only a live slot can pull a game across installations. The current
+            // installation can retain its own data alongside archived slot 1.
+            if ((size_t)n + sizeof "-1" > sizeof slot) { score = -1; break; }
+            memcpy(slot + n, "-1", sizeof "-1");
+            inspected = lstat(slot, &st);
+            if (inspected && errno == ENOENT) {
+                slot[n] = '\0';
+                inspected = lstat(slot, &st);
+            }
+        } else {
+            inspected = lstat(slot, &st);
+        }
+        if (inspected || !S_ISDIR(st.st_mode)) { score = -1; break; }
         const int saved = slot_progress(slot);
         if (saved < 0) { score = -1; break; }
         if (saved) { score = 3; break; }
@@ -220,7 +235,7 @@ bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, co
                                    roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/", prefix,
                                    (unsigned long long)title, layout ? "" : suffix);
             if (n < 0 || n >= (int)sizeof candidate) return false;
-            const int score = game_directory_score(candidate);
+            const int score = game_directory_score(candidate, r != 0);
             if (score < 0) return false;
             if (score > best) { best = score; strcpy(selected, candidate); }
         }

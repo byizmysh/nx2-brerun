@@ -48,6 +48,33 @@ static void intact(const char *name, const char *expected) {
     assert(!fclose(f) && !strcmp(bytes, expected));
 }
 
+static void check_shadowed_slot(const char *preferred, const char *alternate, uint64_t title) {
+    char first[160], second[160], live[200], other[200], legacy[256];
+    snprintf(first, sizeof first, "%s/nsz-%016llx-layeredfs", preferred, (unsigned long long)title);
+    snprintf(second, sizeof second, "%s/nsz-%016llx-layeredfs", alternate, (unsigned long long)title);
+    snprintf(live, sizeof live, "%s/save-lfs-1", second);
+    snprintf(other, sizeof other, "%s/save-lfs-1", first);
+    snprintf(legacy, sizeof legacy, "%s/save-lfs/old-profile/progress", second);
+    folders(live);
+    folders(other);
+    write_file(legacy, "archived first slot");
+
+    expect_path(iz_title_data_path(KH "/nx2-brerun.nro", title, "nsz-", "-layeredfs", true, path, sizeof path), first);
+    expect_path(iz_title_data_path(IZ "/launcher.nro", title, "nsz-", "-layeredfs", true, path, sizeof path), first);
+    assert(!rmdir(live));
+    write_file(live, "invalid numbered folder");
+    assert(!iz_title_data_path(NULL, title, "nsz-", "-layeredfs", true, path, sizeof path));
+    assert(!unlink(live));
+    expect_path(iz_title_data_path(NULL, title, "nsz-", "-layeredfs", true, path, sizeof path), second);
+    folders(live);
+    char progress[256];
+    snprintf(progress, sizeof progress, "%s/new-profile/progress", live);
+    write_file(progress, "active first slot");
+    expect_path(iz_title_data_path(NULL, title, "nsz-", "-layeredfs", true, path, sizeof path), second);
+    intact(legacy, "archived first slot");
+    intact(progress, "active first slot");
+}
+
 int main(void) {
     folders("sdmc:");
     assert(!strcmp(iz_install_root(), KH));
@@ -83,8 +110,10 @@ int main(void) {
     // Both installations contain slots: selected root wins deterministically.
     write_file(IZ "/nsz-0100cd801ce5e000-layeredfs/save-lfs-2/uid/file", "other slot");
     expect_path(iz_title_data_path(KH "/nx2-brerun.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), IZ "/nsz-0100cd801ce5e000-layeredfs");
+    check_shadowed_slot(IZ, KH, UINT64_C(0x0100000000002000));
     assert(!unlink(MARKER));
     expect_path(iz_title_data_path(IZ "/launcher.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), KH "/nsz-0100cd801ce5e000");
+    check_shadowed_slot(KH, IZ, UINT64_C(0x0100000000003000));
     expect_path(iz_title_data_path("sdmc:/custom/build.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), "sdmc:/custom/nsz-0100cd801ce5e000-layeredfs");
 
     // Native Switch 2 direct-loader save, loader settings and runtime home agree.
