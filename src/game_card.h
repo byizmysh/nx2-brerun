@@ -13,6 +13,16 @@ typedef struct {
     IzCardTimes times;
 } IzGameCardDetails;
 
+// Keep recent cards in RAM during a visit to the library. Edits and rescans
+// invalidate the cache. External changes can be reused only for a short time.
+#define IZ_CARD_SETTLE_NS UINT64_C(200000000)
+#define IZ_CARD_REUSE_NS UINT64_C(10000000000)
+typedef struct {
+    IzLibraryEntry game;
+    IzGameCardDetails details;
+    uint64_t read_at;
+} IzRecentCard;
+
 static inline IzGameCardDetails iz_direct_card(void) {
     return (IzGameCardDetails){.route="Direct loader  /  save/", .accounts="Per-game save folder",
                                .mods="RomFS sets apply to LayeredFS"};

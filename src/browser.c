@@ -96,7 +96,9 @@ typedef struct {
     Thread thread;
     atomic_bool done, basics_ready, stop;
     bool wanted, active, host_usable;
-    uint64_t generation, request_generation, host_id;
+    uint64_t generation, request_generation, host_id, selected_at;
+    IzRecentCard recent[4];
+    unsigned recent_count, next_recent;
     const char *self;
     Entry key, request;
     IzGameCardDetails result;
@@ -1972,6 +1974,7 @@ static bool scan_queue(Scan *scan, const char *path) {
 
 static void scan_begin(Browser *b, Scan *scan) {
     b->card.wanted = false;
+    b->card.recent_count = b->card.next_recent = 0;
     b->card_ready = false;
     ++b->card.generation;
     scan_stop(scan);
@@ -3625,6 +3628,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     Scan scan = {0};
     NetworkTransfer network = {0};
     GridRepeat repeat = {0};
+    uint64_t resume_library_io = 0;
     bool dirty = true, go = true, controls_ready = false, first_frame = true;
     bool initial_scan = true;
     if ((b.layered.support.usable && lfs_in_place()) || iz_return_pending() || lfs_language_pending())
@@ -3638,6 +3642,12 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         const u64 held = padGetButtons(&pad);
         const u64 pressed = menu_buttons(&controls_ready, held, padGetButtonsDown(&pad));
         u64 keys = repeat_grid(&b, &repeat, controls_ready, held, pressed);
+        const uint64_t now = armTicksToNs(armGetSystemTick());
+        const u64 navigation = grid_up | grid_down | HidNpadButton_Left | HidNpadButton_Right |
+            HidNpadButton_StickLLeft | HidNpadButton_StickLRight | HidNpadButton_L | HidNpadButton_R;
+        if (b.dialog == DIALOG_NONE && library_game(&b) && (held & navigation))
+            resume_library_io = now + IZ_CARD_SETTLE_NS;
+        const bool library_idle = !library_game(&b) || now >= resume_library_io;
         if (keys == HidNpadButton_Plus && b.dialog < DIALOG_LAYERED &&
             !(b.dialog == DIALOG_SAVE_BACKUP && b.backup_queued)) {
             if (b.dialog != DIALOG_CONFIRM_SETTINGS) {
@@ -3648,7 +3658,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             keys = 0;
         }
         if (poll_transfer(&network, &b)) dirty = true;
-        if (!keys && b.transfer_refresh && b.dialog == DIALOG_NONE && b.view != VIEW_SAVES && !b.scanning) {
+        if (!keys && library_idle && b.transfer_refresh && b.dialog == DIALOG_NONE && b.view != VIEW_SAVES && !b.scanning) {
             b.transfer_refresh = false;
             scan_begin(&b, &scan);
             dirty = true;
@@ -3670,15 +3680,15 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             b.dialog = DIALOG_ROOM;
             dirty = true;
         } else {
-            if (!first_frame && b.scroll == b.scroll_to && scan_step(&b, &scan)) dirty = true;
+            if (!first_frame && !keys && library_idle && b.scroll == b.scroll_to && scan_step(&b, &scan)) dirty = true;
             if (keys) {
                 go = browse(&b, &scan, self, keys);
                 dirty = true;
             }
         }
-        if (update_grid_scroll(&b, armTicksToNs(armGetSystemTick()))) dirty = true;
-        if (update_game_card(&b, self)) dirty = true;
-        if (!first_frame && go && b.dialog == DIALOG_NONE && b.scroll == b.scroll_to) {
+        if (update_grid_scroll(&b, now)) dirty = true;
+        if (update_game_card(&b, self, now, library_idle)) dirty = true;
+        if (!first_frame && go && library_idle && b.dialog == DIALOG_NONE && b.scroll == b.scroll_to) {
             if (load_next_cover(&b)) dirty = true;
             else warm_next_cover(&b);
         }

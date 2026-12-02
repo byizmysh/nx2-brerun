@@ -27,7 +27,7 @@ static void card_worker_join(CardWorker *work) {
 
 // Only the menu thread changes wanted, key or generation. A worker owns the
 // request and result until joined. Moving away and back invalidates both jobs.
-static bool update_game_card(Browser *b, const char *self) {
+static bool update_game_card(Browser *b, const char *self, uint64_t now, bool idle) {
     CardWorker *work = &b->card;
     const Entry *entry = library_game(b) && b->dialog == DIALOG_NONE && b->selected < b->count ?
         &b->items[b->selected] : NULL;
@@ -36,10 +36,24 @@ static bool update_game_card(Browser *b, const char *self) {
         work->key = *entry;
         work->wanted = true;
         ++work->generation;
+        work->selected_at = now;
         b->card_ready = false;
+        for (unsigned i = 0; i < work->recent_count; ++i) {
+            const IzRecentCard *cached = &work->recent[i];
+            if (now - cached->read_at < IZ_CARD_REUSE_NS && card_key_equal(entry, &cached->game)) {
+                b->card_details = cached->details;
+                b->card_ready = true;
+                break;
+            }
+        }
+        if (entry->nup) {
+            b->card_details = iz_direct_card();
+            b->card_ready = true;
+        }
         changed = true;
     } else if (!entry && work->wanted) {
         work->wanted = false;
+        work->recent_count = work->next_recent = 0;
         ++work->generation;
         b->card_ready = false;
     }
@@ -56,11 +70,17 @@ static bool update_game_card(Browser *b, const char *self) {
         if (work->wanted && work->request_generation == work->generation) {
             b->card_details = work->result;
             b->card_details.times = work->times;
+            IzRecentCard *cached = &work->recent[work->next_recent];
+            *cached = (IzRecentCard){.game=work->request, .details=b->card_details, .read_at=now};
+            const unsigned capacity = sizeof work->recent / sizeof work->recent[0];
+            work->next_recent = (work->next_recent + 1) % capacity;
+            if (work->recent_count < capacity) ++work->recent_count;
             b->card_ready = true;
             changed = true;
         }
     }
-    if (work->active || !work->wanted || b->card_ready) return changed;
+    if (work->active || !work->wanted || b->card_ready || !idle || now - work->selected_at < IZ_CARD_SETTLE_NS)
+        return changed;
     work->self = self;
     work->request = work->key;
     work->request_generation = work->generation;
@@ -80,5 +100,5 @@ static bool update_game_card(Browser *b, const char *self) {
         strcpy(b->card_details.route, "Could not read game details");
         b->card_ready = true;
     }
-    return true;
+    return b->card_ready || changed;
 }

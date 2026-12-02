@@ -11,7 +11,8 @@ typedef int Result;
 enum { DIALOG_NONE, DIALOG_SETTINGS };
 typedef struct {
     Thread thread; atomic_bool done,basics_ready,stop; bool wanted,active,host_usable;
-    uint64_t generation,request_generation,host_id; const char *self;
+    IzRecentCard recent[4]; unsigned recent_count,next_recent;
+    uint64_t generation,request_generation,host_id,selected_at; const char *self;
     Entry key,request; IzGameCardDetails result; IzCardTimes times;
 } CardWorker;
 typedef struct { CardWorker card; Entry *items; unsigned selected,count; int dialog;
@@ -42,28 +43,51 @@ void iz_game_card_times(const char *s,const Entry *g,const IzGameCardDetails *de
 }
 #include "../src/game_card_worker.inc"
 int main(void) {
-    Entry games[]={{.title_id=1,.name="a"},{.title_id=2,.name="b"}};
-    Browser b={.count=2,.library=true,.items=games};
-    assert(update_game_card(&b,"app") && jobs==1 && !b.card_ready);
-    for(int i=0;i<1000;++i) assert(!update_game_card(&b,"app"));
-    b.selected=1;assert(update_game_card(&b,"app") && jobs==1);
-    pending(job);update_game_card(&b,"app");assert(jobs==2 && !b.card_ready && joins==1 && stopped_dates==1);
-    CardWorker *work=job;
-    strcpy(work->result.route,"Reading files for Game 2");
+    Entry games[] = {{.title_id=1,.name="a"},{.title_id=2,.name="b"},{.name="c",.nup=true}};
+    Browser b = {.count=3,.library=true,.items=games};
+    uint64_t now = 0;
+    assert(update_game_card(&b,"app",now,true) && !jobs && !b.card_ready);
+    // Keys move the highlight each time. Covers and metadata must not delay it.
+    for (unsigned i=0; i<100; ++i) {
+        b.selected = 1 - b.selected;
+        now += 90000000;
+        assert(update_game_card(&b,"app",now,false));
+        assert(!jobs && !reads && !b.card_ready);
+    }
+    update_game_card(&b,"app",now + IZ_CARD_SETTLE_NS - 1,true);
+    assert(!jobs);
+    now += IZ_CARD_SETTLE_NS;
+    update_game_card(&b,"app",now,true);
+    assert(jobs==1 && !b.card_ready);
+    CardWorker *work = job;
+    strcpy(work->result.route,"First part");
     atomic_store(&work->basics_ready,true);
-    assert(update_game_card(&b,"app") && b.card_ready && !strcmp(b.card_details.route,"Reading files for Game 2"));
-    pending(job);assert(update_game_card(&b,"app") && b.card_ready && !strcmp(b.card_details.route,"Game 2"));
-    assert(b.card_details.times.modified.when==2);
-    for(int i=0;i<1000;++i) assert(!update_game_card(&b,"app"));
-    assert(reads==2 && jobs==2);
-    b.dialog=DIALOG_SETTINGS;update_game_card(&b,"app");assert(!b.card_ready);
-    b.dialog=DIALOG_NONE;assert(update_game_card(&b,"app") && jobs==3);
-    b.selected=0;update_game_card(&b,"app");
-    b.selected=1;update_game_card(&b,"app");pending(job);update_game_card(&b,"app");
-    assert(!b.card_ready && jobs==4);
-    pending(job);update_game_card(&b,"app");assert(b.card_ready && joins==4 && closes==4);
-    b.library=false;update_game_card(&b,"app");assert(!b.card_ready);
-    b.library=true;fail=true;update_game_card(&b,"app");assert(b.card_ready && strstr(b.card_details.route,"Could not"));
-    for(int i=0;i<1000;++i) assert(!update_game_card(&b,"app"));
-    assert(jobs==5);
+    assert(update_game_card(&b,"app",now,true) && !strcmp(b.card_details.route,"First part"));
+    pending(job);
+    assert(update_game_card(&b,"app",now,true) && b.card_ready && b.card_details.times.modified.when==1);
+    b.selected=1;
+    assert(update_game_card(&b,"app",++now,true) && !b.card_ready);
+    now += IZ_CARD_SETTLE_NS;
+    update_game_card(&b,"app",now,true);
+    assert(jobs==2);
+    b.selected=0;
+    assert(update_game_card(&b,"app",++now,false) && b.card_ready);
+    assert(!strcmp(b.card_details.route,"Game 1") && jobs==2);
+    pending(job);update_game_card(&b,"app",now,false);
+    assert(stopped_dates==1 && joins==2 && !strcmp(b.card_details.route,"Game 1"));
+    b.selected=2;
+    assert(update_game_card(&b,"app",++now,false) && b.card_ready && !strcmp(b.card_details.route,iz_direct_card().route));
+    // Expired, edited and rescanned entries may not reuse old account/mod information.
+    now += IZ_CARD_REUSE_NS; b.selected=0;
+    assert(update_game_card(&b,"app",now,true) && !b.card_ready);
+    now += IZ_CARD_SETTLE_NS;update_game_card(&b,"app",now,true);pending(job);
+    assert(update_game_card(&b,"app",now,true) && b.card_ready && jobs==3);
+    b.dialog=DIALOG_SETTINGS;update_game_card(&b,"app",++now,true);
+    assert(!b.card_ready && !b.card.recent_count);
+    b.dialog=DIALOG_NONE;assert(update_game_card(&b,"app",++now,true) && !b.card_ready);
+    fail=true;now += IZ_CARD_SETTLE_NS;
+    assert(update_game_card(&b,"app",now,true) && b.card_ready && strstr(b.card_details.route,"Could not"));
+    for (int i=0; i<1000; ++i) assert(!update_game_card(&b,"app",++now,true));
+    assert(jobs==4 && joins==3 && closes==3);
+    puts("Card navigation: 100 focus changes, 0 metadata jobs while navigating, 1 job after settling; warm revisit used RAM.");
 }
