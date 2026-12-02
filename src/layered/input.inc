@@ -41,6 +41,7 @@ static void layered_failure_note(IzLayeredSession *l, const char *reason) {
 }
 
 static void layered_pick_donor(Browser *b, const char *self);
+static void open_selected_layered_section(Browser *b, const char *self);
 
 static void choose_another_donor(Browser *b, const char *self, const char *reason) {
     IzLayeredSession *l = &b->layered;
@@ -470,6 +471,7 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
                     entry->archive, !entry->layered_only && !entry->needs_exefs, false);
     l->settings_only = settings_only;
     b->dialog = DIALOG_LAYERED;
+    if (settings_only) open_selected_layered_section(b, self);
     if (!settings_only && (!l->settings.ask || l->settings.method == IZ_LAYERED_DIRECT ||
         (!l->support.usable && l->direct && l->settings.method == IZ_LAYERED_AUTO) ||
         (l->direct && !l->folder[0] && l->settings.method == IZ_LAYERED_AUTO))) {
@@ -663,6 +665,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             break;
         case LAYERED_OPEN:
             if (!l->settings_only) layered_request_start(b, self);
+            else open_selected_layered_section(b, self);
             break;
         case LAYERED_RETURN_CHOICES:
             if (!work->result) {
@@ -810,6 +813,15 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
             return;
     }
     if (l->cursor != IZ_LAYERED_ASK_ROW) layered_settings_changed(l);
+}
+
+static void open_selected_layered_section(Browser *b, const char *self) {
+    IzLayeredSession *l = &b->layered;
+    if (!l->settings_only || l->screen != IZ_LFS_SETTINGS) return;
+    if (b->game_option == GAME_OPTION_MODS) l->cursor = IZ_LAYERED_MODS_ROW;
+    else if (b->game_option == GAME_OPTION_DONOR) l->cursor = IZ_LAYERED_DONOR_ROW;
+    else return;
+    layered_settings_input(b, self, HidNpadButton_A);
 }
 
 static void open_home_catalog(Browser *b, const char *self) {

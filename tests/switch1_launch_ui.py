@@ -78,6 +78,7 @@ static void layered_choose_archive(Browser *b,const char *s,int i) { (void)b;(vo
 static void start_layered_work(Browser *b,const char *s,int a) { (void)b;(void)s; if (a==LAYERED_RETURN_FILES) { ++returns; return; }
     assert(a==LAYERED_PREVIEW || a==LAYERED_LAUNCH);++starts; }
 static void layered_pick_donor(Browser *b, const char *self) { (void)b; (void)self; ++picks; }
+static void open_selected_layered_section(Browser *b, const char *self) { (void)b; (void)self; }
 static void choose_another_donor(Browser *b,const char *self,const char *why) { assert(*why);layered_pick_donor(b,self); }
 static void layered_settings_changed(IzLayeredSession *l) { l->preview_ready=false; }
 bool iz_layered_settings_write(const char *p,const IzLayeredSettings *s) { assert(*p);saved_donor=s->donor;return true; }

@@ -58,8 +58,10 @@ typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANS
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
                DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED } Dialog;
-enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_SAVES, GAME_OPTION_BACKUP, GAME_OPTION_STORAGE, GAME_OPTION_DIAGNOSTICS,
+enum { GAME_OPTION_SAVES, GAME_OPTION_MODS, GAME_OPTION_DONOR, GAME_OPTION_UPDATES, GAME_OPTION_DIAGNOSTICS,
+       GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_STORAGE, GAME_OPTION_BACKUP,
        GAME_OPTION_COMPATIBILITY, GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
+enum { GAME_OPTION_VISIBLE = 8 };
 enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_REPORTED, GAME_SETTING_NATIVE_NVN,
        GAME_SETTING_RESET };
 enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_HOME_MODS, GLOBAL_SETTING_COUNT };
@@ -183,7 +185,7 @@ typedef struct {
     IzLibrarySettings global_settings, original_global_settings;
     unsigned global_setting;
     bool session_paths, draft_paths, known_paths_file;
-    Dialog settings_return;
+    Dialog settings_return, content_return;
     uint64_t game_settings_title;
     bool settings_discard, settings_error, settings_exit, exit_requested;
     IzLaunchError launch_error;
@@ -243,6 +245,9 @@ static bool host_blocks_game(const Browser *b, const Entry *entry) {
 }
 
 static bool game_option_available(const Entry *game, unsigned option) {
+    if (option == GAME_OPTION_MODS || option == GAME_OPTION_DONOR)
+        return game->title_id && !game->incomplete && (game->switch1 || (!game->nup && (game->loose || game->archive)));
+    if (option == GAME_OPTION_UPDATES) return game->title_id != 0 && !game->incomplete;
     if (option == GAME_OPTION_STORAGE) return game->title_id != 0;
     if (option == GAME_OPTION_COMPATIBILITY) return game->switch1;
     if (option == GAME_OPTION_DELETE_IMAGE) return game->nup || game->loose || game->archive || game->switch1;
@@ -848,6 +853,9 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_SETTINGS] = "Game settings",
         [GAME_OPTION_LAUNCH] = "Launch settings",
         [GAME_OPTION_SAVES] = "Saved data",
+        [GAME_OPTION_MODS] = "RomFS mod sets",
+        [GAME_OPTION_DONOR] = "Donor",
+        [GAME_OPTION_UPDATES] = "Updates & add-ons",
         [GAME_OPTION_STORAGE] = "SD card storage",
         [GAME_OPTION_DIAGNOSTICS] = "Diagnostics",
         [GAME_OPTION_COMPATIBILITY] = "Compatibility mode (experimental)",
@@ -859,6 +867,9 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_SETTINGS] = "Memory, language, graphics and add-on content",
         [GAME_OPTION_LAUNCH] = "Choose LayeredFS or direct launch, the donor and the save slot",
         [GAME_OPTION_SAVES] = "Open this game's save files",
+        [GAME_OPTION_MODS] = "Choose translations, textures and mod profiles",
+        [GAME_OPTION_DONOR] = "Choose the installed game used by LayeredFS",
+        [GAME_OPTION_UPDATES] = current->switch1 ? "View the update associated with this game" : "Configure add-on content for this game",
         [GAME_OPTION_STORAGE] = "View space used by this game, mods and recovery copies",
         [GAME_OPTION_DIAGNOSTICS] = "Check the image and read launch and crash logs",
         [GAME_OPTION_COMPATIBILITY] = "Launch this game with the NX BreRun runtime",
@@ -874,11 +885,24 @@ static void draw_game_options(const Browser *b, const Entry *current) {
     }
     text(524, 294, ui_label("Game options"), TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
-    int y = 419;
+    unsigned active = 0, count = 0;
     for (unsigned i = 0; i < GAME_OPTION_COUNT; ++i) {
         if (!game_option_available(current, i)) continue;
-        game_menu_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_option, i >= GAME_OPTION_DELETE_IMAGE);
-        y += 63;
+        if (i == b->game_option) active = count;
+        ++count;
+    }
+    const unsigned first = active < GAME_OPTION_VISIBLE ? 0 : active + 1 - GAME_OPTION_VISIBLE;
+    if (count > GAME_OPTION_VISIBLE) {
+        char position[32];
+        snprintf(position, sizeof position, "%u / %u", active + 1, count);
+        text(1396 - text_width(position, FOOTER_TEXT), 314, position, MUTED, PANEL, FOOTER_TEXT, 140);
+    }
+    unsigned row = 0;
+    for (unsigned i = 0; i < GAME_OPTION_COUNT; ++i) {
+        if (!game_option_available(current, i)) continue;
+        if (row >= first && row - first < GAME_OPTION_VISIBLE)
+            game_menu_row(419 + 63 * (row - first), ui_label(labels[i]), ui_label(details[i]), i == b->game_option, i >= GAME_OPTION_DELETE_IMAGE);
+        ++row;
     }
 }
 
@@ -1221,7 +1245,7 @@ static void draw_dialog(const Browser *b, const Entry *current) {
     if (b->dialog == DIALOG_OPTIONS) {
         height = 189;
         for (unsigned i = 0; i < GAME_OPTION_COUNT; ++i)
-            if (game_option_available(current, i)) height += 63;
+            if (game_option_available(current, i) && height < 189 + 63 * GAME_OPTION_VISIBLE) height += 63;
     }
     if (b->dialog == DIALOG_SETTINGS) {
         height = 220;
@@ -2883,6 +2907,7 @@ static void edit_memory(Browser *b, u64 keys) {
 static void start_layered_work(Browser *b, const char *self, LayeredAction action);
 
 static void open_switch_content(Browser *b, const Entry *game) {
+    b->content_return = b->dialog;
     char source[512], update[512], imported[512];
     IzSwitchArchivePreview info;
     b->switch_update_name[0] = 0;
@@ -3260,7 +3285,7 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     }
     if (b->dialog == DIALOG_SWITCH_CONTENT) {
         if (!(keys & HidNpadButton_B)) return false;
-        b->dialog = DIALOG_SETTINGS;
+        b->dialog = b->content_return;
         return true;
     }
     if (b->dialog >= DIALOG_GLOBAL_SETTINGS) {
@@ -3300,14 +3325,25 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         const Entry *game = &b->options_game;
         if (keys & HidNpadButton_A) {
             if (b->game_option == GAME_OPTION_SAVES) open_saves(b, scan, self);
+            else if (b->game_option == GAME_OPTION_UPDATES) {
+                if (game->switch1) open_switch_content(b, game);
+                else {
+                    open_game_settings(b, self);
+                    b->game_setting = GAME_SETTING_DLC;
+                }
+            }
             else if (b->game_option == GAME_OPTION_STORAGE) open_storage(b);
             else if (b->game_option == GAME_OPTION_SETTINGS) open_game_settings(b, self);
             else if (b->game_option == GAME_OPTION_BACKUP) {
                 b->backup_queued = true;
                 b->dialog = DIALOG_SAVE_BACKUP;
             } else if (b->game_option == GAME_OPTION_DIAGNOSTICS) open_diagnostics(b, true);
-            else if (b->game_option == GAME_OPTION_LAUNCH && game_option_available(game, GAME_OPTION_LAUNCH)) {
-                if (b->options_from_layered) open_layered_options_editor(b);
+            else if ((b->game_option == GAME_OPTION_LAUNCH || b->game_option == GAME_OPTION_DONOR ||
+                      b->game_option == GAME_OPTION_MODS) && game_option_available(game, b->game_option)) {
+                if (b->options_from_layered) {
+                    open_layered_options_editor(b);
+                    open_selected_layered_section(b, self);
+                }
                 else {
                     char path[512];
                     if (join_path(path, view_path(b), game->name)) open_layered(b, self, path, game, true);
