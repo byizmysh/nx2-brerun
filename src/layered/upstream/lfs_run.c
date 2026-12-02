@@ -20,6 +20,7 @@
 #include "../direct_metadata.h"
 #include "../modsets.h"
 #include "../romfs_paths.h"
+#include "../prepared_romfs.h"
 #include "../save_audit.h"
 #include "../../library_cache.h"
 #include "../../save_backup.h"
@@ -1294,7 +1295,10 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     IzRomfsPaths plan;
     if (G->confirmed_paths) {
         iz_paths_init(&plan, G->attempt);
-        if (image) {
+        const bool use_prepared = image && iz_prepared_romfs_plan(&plan,G->attempt,G->confirmed_paths,G->whole,
+            G->skip_user_mods,G->home,G->romfs_source,G->data);
+        if (use_prepared) say("Using verified prepared RomFS image.\n");
+        if (image && !use_prepared) {
             char local[320], layer[320];
             snprintf(local, sizeof local, "%s/romfs.bin", G->home);
             snprintf(layer, sizeof layer, "%s/romfs.layer.bin", G->home);
@@ -1302,11 +1306,11 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             if (layer_present < 0) return stage_error("Could not check for the RomFS update in %s.", G->home);
             iz_paths_image(&plan, G->romfs_source ? G->romfs_source : local, layer_present ? layer : NULL, G->whole);
         }
-        if (loose) {
+        if (loose && !use_prepared) {
             snprintf(to, sizeof to, "%s/romfs", G->home);
             iz_paths_directory(&plan, to, false);
         }
-        if (!G->skip_user_mods && iz_modsets_visit(G->data, G->mods, iz_paths_directory, &plan, why, sizeof why) < 0) {
+        if (!use_prepared && !G->skip_user_mods && iz_modsets_visit(G->data, G->mods, iz_paths_directory, &plan, why, sizeof why) < 0) {
             say("%s\n", why);
             return -1;
         }

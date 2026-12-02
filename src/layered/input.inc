@@ -201,6 +201,11 @@ static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHo
     return true;
 }
 
+static bool stop_image_work(void *context) {
+    LayeredWork *work = context;
+    return atomic_load_explicit(&work->stop_preparing,memory_order_relaxed);
+}
+
 static void run_layered_work(void *argument) {
     Browser *b = argument;
     LayeredWork *work = &b->layered_work;
@@ -208,6 +213,10 @@ static void run_layered_work(void *argument) {
     if (!work->compact_progress && layered_donor_progress(work->action))
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
+        case LAYERED_BUILD_IMAGE:
+            work->result = iz_prepare_romfs(l->folder,l->romfs_source,l->data,stop_image_work,
+                                             layered_progress_line,work,l->message,sizeof l->message);
+            break;
         case LAYERED_PATCH_CHANGE:
             l->message[0] = 0;
             work->result = iz_patch_catalog_toggle(l->data,l->folder,l->cursor,l->message,sizeof l->message);
@@ -318,6 +327,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     work->result = 0;
     work->started = armGetSystemTick();
     atomic_init(&work->finished, false);
+    atomic_init(&work->stop_preparing, false);
     Result rc = threadCreate(&work->thread, run_layered_work, b, NULL, 0x80000, 0x30, -2);
     if (R_SUCCEEDED(rc)) {
         rc = threadStart(&work->thread);
@@ -576,6 +586,8 @@ static void layered_settings_changed(IzLayeredSession *l) {
 static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     LayeredWork *work = &b->layered_work;
     IzLayeredSession *l = &b->layered;
+    if ((keys & HidNpadButton_B) && work->action == LAYERED_BUILD_IMAGE)
+        atomic_store_explicit(&work->stop_preparing,true,memory_order_relaxed);
     const bool retreat = (keys & HidNpadButton_B) && layered_work_can_go_back(work->action) && !work->back_requested;
     if (retreat) work->back_requested = true;
     if (!atomic_load_explicit(&work->finished, memory_order_acquire)) {
@@ -619,6 +631,15 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_BUILD_IMAGE:
+            iz_layered_back(l);
+            if (work->result) layered_note(l,ui_label("Prepared RomFS verified and ready."));
+            else {
+                const char *reason = ui_label(l->message);
+                if (reason != l->message) snprintf(l->message,sizeof l->message,"%s",reason);
+                iz_layered_show(l,IZ_LFS_MESSAGE);
+            }
+            break;
         case LAYERED_PATCH_CHANGE:
             while ((l->screen==IZ_LFS_PATCH_CONFIRM || l->screen==IZ_LFS_PATCH_DETAIL) && iz_layered_back(l)) {}
             if (l->cursor>=iz_patch_catalog_count()) l->cursor=0;
@@ -1012,6 +1033,19 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
     }
     if (l->screen == IZ_LFS_PATCH_CONFIRM) {
         if (keys & HidNpadButton_A) start_layered_work(b,self,LAYERED_PATCH_CHANGE);
+        return keys != 0;
+    }
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickR)) {
+        if (lfs_in_place()) layered_note(l,ui_label("Finish recovery of the previous game first."));
+        else if (!l->folder[0]) layered_note(l,ui_label("Prepare the game on microSD first."));
+        else iz_layered_show(l,IZ_LFS_PREPARE_IMAGE);
+        return true;
+    }
+    if (l->screen == IZ_LFS_PREPARE_IMAGE) {
+        if (keys & HidNpadButton_A) {
+            if (iz_modsets_save()) start_layered_work(b,self,LAYERED_BUILD_IMAGE);
+            else layered_note(l,"Could not save your mod set selection.");
+        }
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL) && iz_modsets_count()) {

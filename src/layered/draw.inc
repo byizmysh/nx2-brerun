@@ -29,6 +29,7 @@ static const char *const layered_actions[] = {
     [LAYERED_HOME_PACKS] = "Opening the installed game resource packs",
     [LAYERED_HOME_REVIEW] = "Reviewing installed game resources",
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
+    [LAYERED_BUILD_IMAGE] = "Preparing a full resource image",
     [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
     [LAYERED_MOD_INSTALL] = "Verifying and installing resources",
     [LAYERED_RESTORE] = "Restoring the previous donor",
@@ -60,7 +61,7 @@ static void draw_layered_wait(const LayeredWork *work) {
         snprintf(elapsed + length, sizeof elapsed - length, "  /  File operations %u", work->visible_operations);
     }
     text(524, 370, elapsed, TEAL, PANEL, BODY_TEXT, 872);
-    if (work->visible_line[0]) text(524, 429, work->visible_line, MUTED, PANEL, FOOTER_TEXT, 872);
+    if (work->visible_line[0]) text(524, 429, work->action == LAYERED_BUILD_IMAGE ? ui_label(work->visible_line) : work->visible_line, MUTED, PANEL, FOOTER_TEXT, 872);
 }
 
 static const char *layered_donor_name(const IzLayeredSession *l, char identifier[24]) {
@@ -221,6 +222,13 @@ static void draw_layered(const Browser *b) {
         layered_text(824, l->message, GOLD);
         return;
     }
+    if (l->screen == IZ_LFS_PREPARE_IMAGE) {
+        text(x,227,ui_label("Prepare a full RomFS image?"),TEAL,PANEL,BODY_TEXT,width);
+        layered_text(306,ui_label("Save this mod order and build a separate copy of the base image with its update and selected resources."),TEXT);
+        layered_text(485,ui_label("Allow space for a second image. Press B while it is being prepared to cancel."),MUTED);
+        layered_text(630,ui_label("Normal launches can use the copy with Whole RomFS and confirmed External RomFS paths. Source and output hashes are checked at launch."),MUTED);
+        return;
+    }
     if (l->screen == IZ_LFS_CLEAN_CONFIRM) {
         text(x, 227, "Launch without user mods once?", TEAL, PANEL, BODY_TEXT, width);
         layered_text(310, "BreRun will skip the enabled sets, the game's mods/ folder and its optional ExeFS patches for this launch.", TEXT);
@@ -278,12 +286,13 @@ static void draw_layered(const Browser *b) {
                 const char *status = iz_modset_missing(i) ? "Folder missing" : iz_modset_selected(i) ? "On" : "Off";
                 game_menu_row(294 + 63 * (i - first), iz_modset_name(i), status, l->cursor == i, false);
             }
-            layered_text(768, "L/R moves a set. The lowest enabled set wins. ZL opens profiles. With all sets off, the game's mods/ folder is used.", MUTED);
+            layered_text(747, "L/R moves a set. The lowest enabled set wins. ZL opens profiles. With all sets off, the game's mods/ folder is used.", MUTED);
         } else {
             layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
             layered_text(457, l->data, TEAL);
         }
-        layered_text(855, "ZR  ·  Clean launch     Minus  ·  Import ZIP     L stick  ·  HOME resources", TEAL);
+        layered_text(821,ui_label("R stick  ·  Prepare full image"),TEAL);
+        layered_text(866, "ZR  ·  Clean launch     Minus  ·  Import ZIP     L stick  ·  HOME resources", TEAL);
         return;
     }
     if (l->screen == IZ_LFS_DUPLICATES) {

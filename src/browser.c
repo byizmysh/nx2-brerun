@@ -91,7 +91,7 @@ typedef struct { size_t entry; bool marked; } Duplicate;
 typedef struct { char path[512], label[64]; } SwitchSaveFolder;
 #ifndef IZ_PREVIEW
 typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_SPACE, LAYERED_ENLARGE, LAYERED_LAUNCH,
-               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE } LayeredAction;
+               LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL, LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE, LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE } LayeredAction;
 typedef struct {
     Thread thread;
     atomic_bool done, basics_ready, stop;
@@ -105,7 +105,7 @@ typedef struct {
 
 typedef struct {
     Thread thread;
-    atomic_bool finished;
+    atomic_bool finished, stop_preparing;
     const char *self;
     LayeredAction action;
     Dialog previous;
@@ -611,7 +611,8 @@ static void draw_footer(const Browser *b) {
     rect(64, 982, 1792, 1, OUTLINE);
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_LAYERED_WAIT) {
-        if (layered_work_can_go_back(b->layered_work.action))
+        if (b->layered_work.action == LAYERED_BUILD_IMAGE) shortcut(64, "B", "Cancel");
+        else if (layered_work_can_go_back(b->layered_work.action))
             shortcut(64, "B", b->layered_work.back_requested ? "Returning when ready" : "Back");
         return;
     }
@@ -696,6 +697,7 @@ static void draw_footer(const Browser *b) {
                 shortcut(next, "A", screen == IZ_LFS_MODZIP ? "Inspect archive" : "Install resources");
             return;
         }
+        if (screen == IZ_LFS_PREPARE_IMAGE) { shortcut(next,"A","Save and prepare"); return; }
         if (screen == IZ_LFS_CLEAN_CONFIRM) { shortcut(next, "A", "Launch once"); return; }
         if (screen == IZ_LFS_MODPROFILES) {
             next = shortcut(next, "A", b->layered.cursor ? "Apply" : "Save new");
@@ -3665,6 +3667,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     }
     card_worker_join(&b.card);
     if (b.layered_work.active) {
+        if (b.layered_work.action == LAYERED_BUILD_IMAGE) atomic_store(&b.layered_work.stop_preparing,true);
         join_layered_work(&b.layered_work);
         if (b.layered_work.action == LAYERED_LAUNCH && b.layered_work.result == 0) b.layered_exit = true;
     }

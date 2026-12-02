@@ -59,8 +59,9 @@ static bool card_saves_for(u64 donor) { (void)donor; return false; }
 static int flow_put_back(void) { ++rollbacks; return 0; }
 
 #define state_write(state) (!strcmp(scenario, "journal"))
-#define iz_modsets_visit(...) (!strncmp(scenario, "clean", 5) ? (abort(), -1) : 0)
-#define iz_modsets_enabled(data) (!strncmp(scenario, "clean", 5) ? (abort(), -1) : 0)
+#define iz_modsets_visit(...) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
+#define iz_modsets_enabled(data) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
+#define iz_prepared_romfs_plan(plan,attempt,confirmed,whole,skip,home,borrow,data) (!strcmp(scenario,"prepared") && confirmed && whole && !skip)
 #define iz_paths_init(plan, attempt) memset(plan, 0, sizeof *plan)
 #define iz_paths_image(...) ((void)0)
 #define iz_paths_directory(...) ((void)0)
@@ -85,6 +86,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     scenario = argv[1];
     if (!strcmp(scenario, "import")) game.romfs_source = "invalid-romfs.bin";
+    if (!strcmp(scenario,"prepared")) game.confirmed_paths = game.whole = 1;
     if (!strcmp(scenario, "config")) game.confirmed_paths = 1;
     if (!strncmp(scenario, "clean", 5)) game.skip_user_mods = 1;
     if (!strcmp(scenario, "clean-external")) game.confirmed_paths = 1;
@@ -159,6 +161,8 @@ def run_case(executable, directory, scenario, expected, rollbacks=0):
     if scenario.startswith("clean"):
         assert (card / "game/exefs_patches/resource").read_bytes() == b"optional"
         assert not (card / "patches").exists()
+    if scenario == "prepared":
+        assert (card / "game/romfs.bin").read_bytes() == b"guest" and not (card / DONOR / "romfs.bin").exists()
     if scenario == "stranded":
         assert (card / DONOR / "exefs/main").read_bytes() == b"existing game"
         assert (card / "game/exefs/main").read_bytes() == b"guest"
@@ -183,5 +187,6 @@ with tempfile.TemporaryDirectory(prefix="brerun-stage-errors-") as temp:
     run_case(executable, directory, "unreadable", (str(DONOR),))
     run_case(executable, directory, "stranded", ("recovery",))
     run_case(executable, directory, "mod", ())
+    run_case(executable, directory, "prepared", ())
     run_case(executable, directory, "ready", ())
-    print("14 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")
+    print("15 preparation scenarios passed, including a stranded game and a donor's own RomFS mod.")

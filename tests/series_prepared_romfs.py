@@ -1,0 +1,165 @@
+"""Build and parse disposable, synthetic RomFS images independently of the launcher."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+NONE = 2 ** 32 - 1
+S = struct.Struct
+D, F, H = S('<6I'), S('<IIQQII'), S('<10Q')
+
+
+def synthetic(files):
+    """Single root, standard RomFS hash chains and independently calculated data offsets."""
+    ftable, data = bytearray(), bytearray()
+    last, chain = NONE, NONE
+    for name, value in files.items():
+        name = name.encode()
+        entry = F.pack(0, last, len(data), len(value), chain, len(name)) + name
+        last = chain = len(ftable)
+        ftable += entry + bytes(-len(entry) % 4)
+        data += value
+    dirhash = struct.pack('<I', 0)
+    dirs = D.pack(0, NONE, NONE, last, NONE, 0)
+    fhash = struct.pack('<I', chain)  # one bucket accepts any name hash
+    first = 512 + len(data)
+    header = H.pack(80,first,4,first+4,len(dirs),first+4+len(dirs),4,first+8+len(dirs),len(ftable),512)
+    return header + bytes(512-len(header)) + data + dirhash + dirs + fhash + ftable
+
+
+def read_image(path):
+    raw = b''.join(p.read_bytes() for p in sorted(path.iterdir())) if path.is_dir() else path.read_bytes()
+    _, _, _, dm, _, _, _, fm, _, base = H.unpack_from(raw)
+    seen, out = set(), {}
+
+    def walk(at, parent):
+        assert at not in seen
+        seen.add(at)
+        _, _, child, f, _, _ = D.unpack_from(raw, dm+at)
+        while f != NONE:
+            _, nxt, off, size, _, n = F.unpack_from(raw, fm+f)
+            name = raw[fm+f+32:fm+f+32+n].decode()
+            key = parent+name
+            assert key not in out
+            out[key] = raw[base+off:base+off+size]
+            f = nxt
+        while child != NONE:
+            _, nxt, _, _, _, n = D.unpack_from(raw,dm+child)
+            walk(child, parent+raw[dm+child+24:dm+child+24+n].decode()+'/')
+            child = nxt
+    walk(0, '')
+    return out
+
+
+def test(tmp):
+    cc = ['cc','-std=gnu11','-O2','-Isrc','-ffunction-sections','-fdata-sections']
+    objects = []
+    for src in ('nup','nup_lz4b','virtual_romfs','settings','layered/romfs_paths'):
+        obj = tmp/(Path(src).name+'.o')
+        subprocess.run(cc+['-c','src/'+src+'.c','-o',obj],cwd=ROOT,check=True)
+        objects.append(obj)
+    exe=tmp/'tool'
+    subprocess.run(['g++','-std=c++17','-O2','-Wall','-Wextra','-Werror','-Isrc',
+                    '-DIZ_ROMFS_TEST','-ffunction-sections','-fdata-sections',
+                    'tests/romfs_cache.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
+                    'src/layered/modimport.cpp',*objects,'-Wl,--gc-sections','-lminizip','-lz','-lzstd',
+                    '-lcrypto','-o',exe],cwd=ROOT,check=True)
+
+    home, data = tmp/'home', tmp/'data'
+    home.mkdir(); data.mkdir()
+    def run(action='build',result=0,**env):
+        done=subprocess.run([exe,action,home,data],env={**os.environ,**env},capture_output=True,text=True)
+        assert done.returncode == result, (action,env,done.returncode,done.stdout,done.stderr)
+        return done.stdout.strip()
+    def put(path,value):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(value)
+    def digest(p):
+        return hashlib.sha256(p.read_bytes()).digest()
+    base=home/'romfs.bin'
+    base_bytes=synthetic({'base':b'base','common':b'original','empty':b''})
+    for i,chunk in enumerate([base_bytes[:40],base_bytes[40:300],base_bytes[300:]]):
+        put(base/f'{i:02}',chunk)
+    update=home/'romfs.layer.bin'
+    put(update,synthetic({'common':b'update','updated':b'revision'}))
+    put(home/'romfs'/'common',b'loose')
+    a=data/'modsets'/'A'/'romfs'; b=data/'modsets'/'B'
+    put(a/'common',b'first'); put(b/'common',b'last')
+    put(b/'about.txt',b'metadata'); put(b/'exefs'/'main',b'code ignored')
+    put(a/'texts'/'line.txt',b'dialogue')
+    save=data/'save-lfs-1'/'slot'; put(save,b'original save')
+    sel=data/'modsets.enabled'; put(sel,b'A\nB\n')
+    root=data/'.brerun-resource-cache-v1'
+    run()
+    cached=Path(run('use'))
+    assert read_image(cached)=={'base':b'base','common':b'last','empty':b'','updated':b'revision','texts/line.txt':b'dialogue'}
+    for flag in ('UNCONFIRMED','OVERLAY','CLEAN'):
+        run('use',1,**{flag:'1'})
+    old=digest(cached)
+    # Same size and timestamps, reordered winners, editing a base or output byte.
+    st=(b/'common').stat()
+    put(b/'common',b'xxxx'); os.utime(b/'common',ns=(st.st_atime_ns,st.st_mtime_ns)); run('use',1)
+    put(b/'common',b'last'); run('use'); put(sel,b'B\nA\n'); run('use',1)
+    run(result=1,NO_ROOM='1'); assert old==digest(cached)
+    run(result=1,CANCEL='Writing the combined RomFS'); assert old==digest(cached)
+    run(result=1,EDIT=str(a/'common')); assert old==digest(cached)
+    put(a/'common',b'first')
+    run(result=86,CUT='old-parked')
+    put(sel,b'A\nB\n'); assert 'previous' in run('use')
+    put(sel,b'B\nA\n'); run(result=86,CUT='published')
+    assert read_image(Path(run('use')))['common']==b'first'
+    run(); assert not (root/'previous').exists() and not (root/'pending').exists()
+    checked=cached.read_bytes()
+    damaged=bytearray(checked); damaged[513]^=1; put(cached,damaged); run('use',1)
+    # Both cache and its receipt are editable on SD; a forged checksum still must not validate.
+    ready=cached.parent/'ready'
+    source_key=ready.read_text().splitlines()[0]
+    ready.write_text(source_key+'\n'+hashlib.sha256(damaged).hexdigest()+'\n')
+    run('use',1)
+    run(); assert cached.read_bytes()==checked
+    # Incomplete part list, truncated last part, cyclic sibling, invalid hash chain and foreign output files.
+    (base/'01').rename(home/'held'); run(result=1); run('use',1); (home/'held').rename(base/'01')
+    put(base/'02',base_bytes[300:-5]); run(result=1); put(base/'02',base_bytes[300:])
+    up=update.read_bytes(); hdr=H.unpack_from(up)
+    for pos,value in ((hdr[7]+4,0),(hdr[5],123456),(hdr[7]+8,len(up)+100)):
+        bad=bytearray(up); struct.pack_into('<I',bad,pos,value); put(update,bad); run(result=1)
+    put(update,up)
+    (b/'bad-link').symlink_to(save); run(result=1); (b/'bad-link').unlink()
+    put(b/'Common',b'collides'); run(result=1); (b/'Common').unlink()
+    put(b/'innocent.bin',b'\x7fELF'+bytes(22)); run(result=1); (b/'innocent.bin').unlink()
+    put(root/'pending'/'private',b'user'); run(result=1); assert (root/'pending'/'private').read_bytes()==b'user'
+    shutil.rmtree(root/'pending')
+    # No named sets: use mods/. Source replacement and borrowed image paths invalidate the cache.
+    sel.unlink(); put(data/'mods'/'common',b'fallback'); run()
+    assert read_image(Path(run('use')))['common']==b'fallback'
+    borrowed=tmp/'borrowed'; shutil.copytree(base,borrowed)
+    run('use',1,BORROW=str(borrowed)); run(BORROW=str(borrowed)); run('use',BORROW=str(borrowed))
+    assert save.read_bytes()==b'original save' and update.read_bytes()==up
+    assert b''.join(x.read_bytes() for x in sorted(base.iterdir()))==base_bytes
+    # When devkitPro is available, also read a real host-tool-built image.
+    maker=os.environ.get('BUILD_ROMFS') or shutil.which('build_romfs')
+    if maker:
+        other=tmp/'tool-romfs.bin'; source=tmp/'tool-input'
+        put(source/'one'/'nested.txt',b'known')
+        subprocess.run([maker,source,other],check=True,capture_output=True)
+        run(BORROW=str(other))
+        assert read_image(Path(run('use',BORROW=str(other))))['one/nested.txt']==b'known'
+    # Synthetic many-file workload. Size threshold is lowered only in this test build.
+    for i in range(1200):
+        put(data/'mods'/'benchmark'/f'{i:04}.txt',b'data'*4)
+    start=time.monotonic(); run(); build=time.monotonic()-start
+    start=time.monotonic(); combined=Path(run('use')); lookup=time.monotonic()-start
+    contents=read_image(combined)
+    assert combined.is_dir() and len(list(combined.iterdir()))>1 and len(contents)==1204
+    assert contents['benchmark/1199.txt']==b'data'*4
+    print(f'Synthetic host filesystem, 1,200 loose files: build {build:.3f}s, input/output verification {lookup:.3f}s')
+
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as testdir:
+        test(Path(testdir))

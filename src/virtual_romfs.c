@@ -1,5 +1,6 @@
 #include "virtual_romfs.h"
 #include "romfs_header.h"
+#include "romfs_layout.h"
 #include "nup_lz4b.h"
 
 #include <stdlib.h>
@@ -127,7 +128,7 @@ static uint32_t table_at(const Tree *tree, uint32_t node) {
     return node == NUP_NONE ? NUP_NONE : tree->nodes[node].table;
 }
 
-static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
+static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty, IzResourceNode *resources) {
     uint32_t dir_bytes = 0, file_bytes = 0, dirs = 0, files = 0;
     for (uint32_t i = 0; i < tree->count; ++i) {
         Node *n = &tree->nodes[i];
@@ -142,8 +143,8 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
     const size_t table_size = (size_t)(dir_buckets + file_buckets) * 4 + dir_bytes + file_bytes;
     if (table_size > NUP_TOC_LIMIT) return false;
     rom->tables = calloc(1, table_size);
-    if (files) rom->spans = calloc(files, sizeof(*rom->spans));
-    if (!rom->tables || (files && !rom->spans)) return false;
+    if (files && !resources) rom->spans = calloc(files, sizeof(*rom->spans));
+    if (!rom->tables || (files && !resources && !rom->spans)) return false;
     unsigned char *dir_hash = rom->tables;
     unsigned char *dir_table = dir_hash + dir_buckets * 4;
     unsigned char *file_hash = dir_table + dir_bytes;
@@ -165,8 +166,10 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
             iz_put32(entry + 20, n->length);
             memcpy(entry + 24, n->name, n->length);
         } else {
-            NupFile file;
-            if (!nup_file(tree->nup, n->blob, &file) || file.size > INT64_MAX) return false;
+            NupFile file = {0};
+            if (resources) file.size = resources[i].size;
+            else if (!nup_file(tree->nup, n->blob, &file)) return false;
+            if (file.size > INT64_MAX) return false;
             data_size = (data_size + 15) & ~UINT64_C(15);
             if (!iz_span(data_size, file.size, INT64_MAX - DATA_START - table_size - 32)) return false;
             entry = file_table + n->table;
@@ -176,7 +179,8 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
             iz_put32(entry + 24, iz_le32(bucket));
             iz_put32(entry + 28, n->length);
             memcpy(entry + 32, n->name, n->length);
-            if (file.size) rom->spans[rom->count++] = (Span){DATA_START + data_size, file};
+            if (resources) resources[i].offset = DATA_START + data_size;
+            else if (file.size) rom->spans[rom->count++] = (Span){DATA_START + data_size, file};
             data_size += file.size;
         }
         iz_put32(entry, parent);
@@ -191,6 +195,38 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
         rom->tables_at + (uint64_t)(file_table - rom->tables), file_bytes, DATA_START};
     for (size_t i = 0; i < sizeof(header) / sizeof(*header); ++i) iz_put64(rom->header + i * 8, header[i]);
     return true;
+}
+
+bool iz_romfs_layout(IzResourceNode *entries, size_t count, IzRomfsLayout *layout) {
+    if (!entries || !layout || !count || count > NUP_NODE_LIMIT) return false;
+    Tree tree = {.count = count};
+    tree.nodes = calloc(count, sizeof(*tree.nodes));
+    if (!tree.nodes) return false;
+    bool ok = true;
+    VirtualRomFs rom = {0};
+    for (size_t i = 0; i < count; ++i) {
+        const IzResourceNode *r = entries + i;
+        size_t n = r->name ? strlen(r->name) : SIZE_MAX;
+        if (n > NUP_NAME_LIMIT || (i && (!n || r->parent >= i || !entries[r->parent].directory)) ||
+            (!i && (n || r->parent || !r->directory))) { ok = false; break; }
+        Node *node = tree.nodes + i;
+        *node = (Node){.name = r->name, .length = n, .parent = r->parent, .directory = r->directory,
+            .child = NUP_NONE, .file = NUP_NONE, .sibling = NUP_NONE};
+        if (i) {
+            uint32_t *head = r->directory ? &tree.nodes[r->parent].child : &tree.nodes[r->parent].file;
+            node->sibling = *head;
+            *head = i;
+        }
+    }
+    if (ok) ok = build_tables(&rom, &tree, true, entries);
+    if (ok) {
+        memcpy(layout->header, rom.header, sizeof rom.header);
+        layout->tables = rom.tables;
+        layout->tables_at = rom.tables_at;
+        layout->size = rom.size;
+    } else free(rom.tables);
+    free(tree.nodes);
+    return ok;
 }
 
 static VirtualRomReader *virtual_rom_reader_open(void) {
@@ -254,7 +290,7 @@ static VirtualRomFs *virtual_romfs_open(const Nup *nup, const NupPackage *const 
     reason = "Invalid or unsupported RomFS tree in the NUP.";
     for (size_t i = 0; i < count; ++i)
         if (layers[i]->romfs != NUP_NONE && !import_dir(&tree, layers[i]->romfs, 0, 0)) goto fail;
-    if (!build_tables(rom, &tree, allow_empty)) goto fail;
+    if (!build_tables(rom, &tree, allow_empty, NULL)) goto fail;
     free(tree.nodes);
     free(tree.map);
     tree.nodes = NULL;
