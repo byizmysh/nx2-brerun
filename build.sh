@@ -5,7 +5,7 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.9.0-25
+version=0.9.0-26
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
 platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
@@ -119,13 +119,15 @@ PY
 if "$release"; then
     release_name="$name-v$version"
     zip="$build/$release_name.zip"
-    "$python" - "$zip" "$nro" "$project" "$name" "${IZ_SWITCH1_SOURCE:-}" "$standin" <<'PY'
+    "$python" - "$zip" "$nro" "$project" "$name" "${IZ_SWITCH1_SOURCE:-}" "$standin" "$version" <<'PY'
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 import sys
 
-output, program, project_root, name, switch1_source, standin = sys.argv[1:]
+output, program, project_root, name, switch1_source, standin, version = sys.argv[1:]
 project = Path(project_root)
+sys.path.insert(0, str(project / "tools"))
+from release_manifest import write_manifest
 folder = f"iz2s/modules/{name}"
 with ZipFile(output, "w", compression=ZIP_DEFLATED) as bundle:
     bundle.write(program, f"{folder}/launcher.nro")
@@ -148,6 +150,7 @@ with ZipFile(output, "w", compression=ZIP_DEFLATED) as bundle:
         source = Path(switch1_source)
         bundle.write(source / "LICENSE", f"{folder}/LICENSE-NX-BreRun")
         bundle.write(source / "vendor/seedswap-dump/LICENSE", f"{folder}/LICENSE-SeedSwap")
+    write_manifest(bundle, version)
 PY
     install -m 0644 "$nro" "$output/$release_name.nro"
     install -m 0644 "$standin" "$output/standin.nso"
