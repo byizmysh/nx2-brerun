@@ -24,7 +24,7 @@ typedef enum {
     IZ_LFS_SETTINGS, IZ_LFS_DEFAULTS, IZ_LFS_DUPLICATES, IZ_LFS_CHOOSE_ARCHIVE, IZ_LFS_CHOOSE_DONOR, IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING,
     IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES, IZ_LFS_CONFIRM_ROUTE,
     IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
-    IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM, IZ_LFS_MODFILES,
+    IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_GAME_ERROR, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM, IZ_LFS_MODFILES,
     IZ_LFS_MODPROFILES, IZ_LFS_MODPROFILE_REPLACE, IZ_LFS_MODPROFILE_DELETE, IZ_LFS_CLEAN_CONFIRM, IZ_LFS_MODZIP, IZ_LFS_MODZIP_CONFIRM, IZ_LFS_HOME_TITLES, IZ_LFS_HOME_VERSIONS, IZ_LFS_HOME_PACKS, IZ_LFS_HOME_CONFIRM, IZ_LFS_PATCHES, IZ_LFS_PATCH_DETAIL, IZ_LFS_PATCH_CONFIRM
 } IzLayeredScreen;
 
@@ -127,7 +127,7 @@ void iz_layered_choose_archive(IzLayeredSession *, const char *app, int index);
 int iz_layered_start(IzLayeredSession *, const char *app);
 const char *iz_layered_kind(const IzLayeredSession *);
 void iz_layered_log_support(const char *app, const LfsSupport *);
-void iz_layered_environment(const char *app, const LfsSupport *, uint64_t program_id);
+bool iz_layered_environment(const char *app, const LfsSupport *, uint64_t program_id);
 void iz_layered_log_step(const IzLayeredSession *, const char *app, const char *step, const char *result);
 bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity);
 bool iz_layered_duplicate(uint64_t id, const char *version);

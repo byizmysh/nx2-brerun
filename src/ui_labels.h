@@ -12,6 +12,7 @@ static void ui_set_console_language(uint64_t code) {
 }
 
 static const struct { const char *english, *russian; } ui_dictionary[] = {
+    {"A   Choose another donor", "A   Выбрать другого донора"},
     {"Actions", "Действия"},
     {"Add-on content", "Дополнения"},
     {"All SD-card saves for this game will be deleted.", "Будут удалены все сохранения этой игры на карте."},
@@ -113,6 +114,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"Keep at least 5 automatic snapshots", "Хранить не менее 5 автоснимков"},
     {"Keep every snapshot", "Хранить все снимки"},
     {"Keep prepared copy", "Защитить подготовленную копию"},
+    {"L   Choose another donor", "L   Выбрать другого донора"},
     {"Language", "Язык"},
     {"Language, launch options and attached updates", "Язык, параметры запуска и установленные обновления"},
     {"Launch method", "Способ запуска"},
@@ -152,6 +154,8 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"Prepared copy replacement", "Замена подготовленной копии"},
     {"Previously selected donor", "Ранее выбранный донор"},
     {"Protect this snapshot from cleanup", "Защитить снимок от очистки"},
+    {"R   Check active host and SD paths", "R   Проверить хост и пути на карте"},
+    {"R   Check game files", "R   Проверить файлы игры"},
     {"Random compatible title", "Случайная совместимая игра"},
     {"Read about.txt", "Открыть about.txt"},
     {"Refresh", "Обновить"},
@@ -193,6 +197,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"Scroll", "Прокрутка"},
     {"Select", "Выбрать"},
     {"Select a donor", "Выберите донора"},
+    {"Selected donor", "Выбранный донор"},
     {"Selected game files", "Файлы выбранной игры"},
     {"Service stand-in", "Модуль перенаправления"},
     {"Set this game's LayeredFS SD slot", "Назначить слот LayeredFS для этой игры"},
@@ -215,9 +220,12 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"Use donor", "Выбрать донора"},
     {"Use donor once", "Разрешить один раз"},
     {"Use this slot on next launch", "Использовать при следующем запуске"},
+    {"Using the donor once exchanges its system saves and requires recovery after play.", "Разовый запуск использует обмен сейвами донора. После игры откройте BreRun для восстановления."},
     {"Verify prepared copy", "Проверить копию"},
     {"View space used by this game, mods and recovery copies", "Размер игры, модов и резервных копий"},
     {"Whole RomFS", "Полный образ RomFS"},
+    {"ZL  Save slots and snapshot recovery", "ZL  Открыть слоты и восстановить снимок"},
+    {"ZR  Retry without user mods once", "ZR  Повторить запуск без модов один раз"},
 };
 
 static const char *ui_label(const char *label) {

@@ -170,7 +170,7 @@ typedef struct {
     IzHostPlatform host_platform;
     char host_dialog_title[128];
     Entry options_game;
-    bool options_from_layered;
+    bool options_from_layered, layered_recovery_tools;
     unsigned game_option;
     char address[sizeof("http://255.255.255.255:65535")], code[9];
     IzTransferStatus transfer_status;
@@ -697,7 +697,7 @@ static void draw_footer(const Browser *b) {
             if (launch && screen == IZ_LFS_EXTRACT) action = "Prepare game";
             if (screen == IZ_LFS_MODSETS) action = "Toggle";
             if (screen == IZ_LFS_CONFIRM_COPY) action = "Confirm";
-            if (screen == IZ_LFS_MESSAGE) action = "OK";
+            if (screen == IZ_LFS_MESSAGE || screen == IZ_LFS_GAME_ERROR) action = "OK";
             if (screen == IZ_LFS_RETURN_CONFIRM) action = "Return game files";
             if (screen == IZ_LFS_DONOR_ERROR) action = "Choose another donor";
             if (screen == IZ_LFS_CONFIRM_BITS || screen == IZ_LFS_CONFIRM_SERVICES) action = "Continue";
@@ -2996,7 +2996,11 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
         LfsSupport live;
         lfs_support(&live);
         live.confirmed_paths = b->layered.support.confirmed_paths;
-        iz_layered_environment(self, &live, game && game->name[0] ? game->title_id : b->host_program_id);
+        if (!iz_layered_environment(self, &live, game && game->name[0] ? game->title_id : b->host_program_id)) {
+            b->diagnostic_ok = false;
+            b->diagnostic_status = "Could not write a fresh host report. Check the SD card.";
+            return;
+        }
     }
     if (b->diagnostic == DIAG_KAIHEN_STATUS || b->diagnostic == DIAG_RESTORE_LOG) {
         strcpy(path, b->diagnostic == DIAG_KAIHEN_STATUS ? kaihen_status : restore_log);
@@ -3059,6 +3063,22 @@ static bool check_switch_image(const Browser *b, const Entry *game, const char *
     return true;
 }
 
+static bool return_from_recovery_tool(Browser *b) {
+    if (!b->layered_recovery_tools) return false;
+    b->layered_recovery_tools = false;
+    b->dialog = DIALOG_LAYERED;
+    return true;
+}
+
+static bool diagnostic_image_path(const Browser *b, const Entry *game, char path[512]) {
+    if (b->layered_recovery_tools) {
+        if (!b->layered.path[0]) return false;
+        snprintf(path, 512, "%s", b->layered.path);
+        return true;
+    }
+    return join_path(path, view_path(b), game->name);
+}
+
 static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
     if (!keys) return false;
     if (keys & HidNpadButton_B) {
@@ -3067,7 +3087,9 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
             b->log = (IzDiagnosticLog){0};
             b->diagnostic_status = NULL;
             b->dialog = DIALOG_DIAGNOSTICS;
-        } else b->dialog = b->options_game.name[0] ? DIALOG_OPTIONS : DIALOG_NONE;
+        } else if (!return_from_recovery_tool(b)) {
+            b->dialog = b->options_game.name[0] ? DIALOG_OPTIONS : DIALOG_NONE;
+        }
         return true;
     }
     const bool up = keys & (HidNpadButton_Up | HidNpadButton_StickLUp);
@@ -3109,7 +3131,7 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
             const char *error = "The path to this game image is too long.";
             IzLayeredMetadata lfs_metadata;
             b->diagnostic_ok = false;
-            if (join_path(path, view_path(b), game->name)) {
+            if (diagnostic_image_path(b, game, path)) {
                 if (game->switch1) b->diagnostic_ok = check_switch_image(b, game, path, &error);
                 else if (game->layered_only) {
                     b->diagnostic_ok = iz_layered_folder(path, &lfs_metadata) && lfs_metadata.title;
@@ -3199,7 +3221,19 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     }
 
     if (b->dialog == DIALOG_STORAGE) return update_storage(b, self, keys);
-    if (b->dialog == DIALOG_SAVE_HISTORY) return update_save_history(b, self, keys);
+    if (b->dialog == DIALOG_SAVE_HISTORY) {
+        const unsigned previous = b->history_active;
+        const bool changed = update_save_history(b, self, keys);
+        if (b->layered_recovery_tools) {
+            if (previous != b->history_active) {
+                b->layered.settings.slot = b->history_active;
+                b->layered.preview_ready = false;
+                b->layered.fallback_donor = 0;
+            }
+            if (b->dialog == DIALOG_SWITCH_SAVES) return_from_recovery_tool(b);
+        }
+        return changed;
+    }
     if (!keys) return false;
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         if (keys & HidNpadButton_B) {

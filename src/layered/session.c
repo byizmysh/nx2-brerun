@@ -26,11 +26,11 @@ static Thread nsz_worker;
 static bool import_replaced_previous;
 #endif
 
-void iz_layered_environment(const char *app, const LfsSupport *support, uint64_t program_id) {
+bool iz_layered_environment(const char *app, const LfsSupport *support, uint64_t program_id) {
     char path[512];
-    if (!iz_app_data_prepare(app) || !iz_app_data_path(app, IZ_LAYERED_STATUS_LOG, path, sizeof(path))) return;
+    if (!iz_app_data_prepare(app) || !iz_app_data_path(app, IZ_LAYERED_STATUS_LOG, path, sizeof(path))) return false;
     FILE *file = fopen(path, "w");
-    if (!file) return;
+    if (!file) return false;
     fprintf(file, "kaiHEN answered: %s\nProtocol: %d\nLayeredFS phase: %d\nLayeredFS usable: %s\n%s\n",
             support->answered ? "yes" : "no", support->protocol, support->phase,
             support->usable ? "yes" : "no", support->why);
@@ -40,7 +40,8 @@ void iz_layered_environment(const char *app, const LfsSupport *support, uint64_t
     fprintf(file, "External RomFS paths: %s\n", support->confirmed_paths ?
             "confirmed by the player for this session" : "unconfirmed; standard staging applies");
     iz_environment_config(file, "sdmc:/kaihen/config/kaihen.ini", program_id);
-    fclose(file);
+    const bool ok = !ferror(file) && !fflush(file);
+    return fclose(file) == 0 && ok;
 }
 
 void iz_layered_log_support(const char *app, const LfsSupport *support) {

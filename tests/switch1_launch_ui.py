@@ -96,7 +96,7 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancell
 '''
 code += section(session, "void iz_layered_show(", "void iz_layered_choose_archive(")
 code += section(source, "static void layered_note(", "static void layered_pick_donor(")
-code += section(source, "static void layered_end_clean(", "static void read_layered_donors(")
+code += section(source, "static void layered_end_clean(IzLayeredSession *l) {", "static void read_layered_donors(")
 code += section(source, "static void layered_request_start(Browser *b, const char *self) {", "static void open_layered(")
 code += "static void choose(Browser *b,int keys) { IzLayeredSession *l=&b->layered; const char *self=\"app\"; const bool launch=l->nsz&&!l->settings_only, accept=keys==1; const int grid_up=8, grid_down=16;switch(l->screen) {\n"
 code += section(source, "        case IZ_LFS_CHOOSE_DONOR: {", "        case IZ_LFS_CHOOSE_ARCHIVE:")
@@ -149,7 +149,7 @@ int main(void) {
         iz_layered_show(l, IZ_LFS_EXTRACTING);
         unpack_result = IZ_LFS_MESSAGE;
         assert(finish_import(&b, 0) && !starts);
-        assert(l->screen == (!edit && mode==IZ_DONOR_TITLE ? IZ_LFS_DONOR_ERROR : IZ_LFS_MESSAGE));
+        assert(l->screen == (edit ? IZ_LFS_MESSAGE : mode==IZ_DONOR_TITLE ? IZ_LFS_DONOR_ERROR : IZ_LFS_GAME_ERROR));
         layered_back(&b);
         assert(b.dialog == (edit ? DIALOG_LAYERED : b.layered_parent));
 

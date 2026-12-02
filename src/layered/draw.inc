@@ -360,6 +360,7 @@ static void draw_layered(const Browser *b) {
             case IZ_LFS_CONFIRM_ROUTE: title = "Account saves cannot use the selected microSD slot"; color = GOLD; break;
             case IZ_LFS_CONFIRM_SERVICES: title = "The donor lacks some services"; color = GOLD; break;
             case IZ_LFS_CONFIRM_IMPORT: title = "Copy the direct-loader save?"; break;
+            case IZ_LFS_GAME_ERROR:
             case IZ_LFS_DONOR_ERROR: title = "Game could not start"; color = GOLD; break;
             default: break;
         }
@@ -398,7 +399,7 @@ static void draw_layered(const Browser *b) {
         } else if (l->screen == IZ_LFS_CONFIRM_ROUTE) {
             game_menu_row(322, l->preview.name, "Donor for this launch", false, false);
             layered_text(424, l->preview.save_reason[0] ? l->preview.save_reason : "The direct save module is unavailable.", GOLD);
-            layered_text(620, "Open settings or retry after fixing the files. Using the donor once exchanges its system saves and requires recovery after play.", TEXT);
+            layered_text(620, ui_label("Using the donor once exchanges its system saves and requires recovery after play."), TEXT);
         } else if (l->screen == IZ_LFS_CONFIRM_SAVE) {
             char donor_id[24], available[100] = "Unavailable", needed[100];
             game_menu_row(322, layered_donor_name(l, donor_id), "Donor for this launch", false, false);
@@ -410,14 +411,25 @@ static void draw_layered(const Browser *b) {
                      (unsigned long long)(l->preview.need >> 10), (unsigned long long)(l->preview.need_journal >> 10));
             game_menu_row(470, l->preview.small == 2 ? "Fallback minimum" : "Required by this game", needed, false, false);
             layered_text(557, "BreRun backs up the donor's saves, increases the allocation if needed, and launches the game. The larger allocation stays after play.", MUTED);
-        } else if (l->screen == IZ_LFS_DONOR_ERROR) {
-            char donor_id[24];
-            game_menu_row(322, layered_donor_name(l, donor_id), "Selected donor", false, false);
-            layered_text(412, l->message, GOLD);
-            game_menu_row(680, "Choose another donor", "Open the installed games list", true, false);
+        } else if (l->screen == IZ_LFS_DONOR_ERROR || l->screen == IZ_LFS_GAME_ERROR) {
+            if (l->screen == IZ_LFS_DONOR_ERROR) {
+                char donor_id[24];
+                game_menu_row(322, layered_donor_name(l, donor_id), ui_label("Selected donor"), false, false);
+            }
+            layered_text(l->screen == IZ_LFS_DONOR_ERROR ? 412 : 330, l->message, GOLD);
         } else if (l->screen == IZ_LFS_CONFIRM_IMPORT) {
             layered_text(330, "Copy the direct-loader save into the selected LayeredFS slot for every user on the console. The direct-loader save stays where it is. The destination slot must be unused.", MUTED);
         } else layered_text(330, l->message, color == GOLD ? GOLD : TEXT);
+        if (b->layered_entry.name[0] && (l->screen == IZ_LFS_DONOR_ERROR ||
+            l->screen == IZ_LFS_GAME_ERROR || l->screen == IZ_LFS_CONFIRM_ROUTE)) {
+            const bool route = l->screen == IZ_LFS_CONFIRM_ROUTE;
+            if (route && l->nsz && l->support.usable) layered_text(732, ui_label("L   Choose another donor"), TEAL);
+            else if (l->screen == IZ_LFS_DONOR_ERROR) layered_text(732, ui_label("A   Choose another donor"), TEAL);
+            if (route || l->path[0]) layered_text(773, route ? ui_label("R   Check active host and SD paths") : ui_label("R   Check game files"), TEAL);
+            if (l->id) layered_text(814, ui_label("ZL  Save slots and snapshot recovery"), TEAL);
+            if (!route && l->support.usable && l->settings.method != IZ_LAYERED_DIRECT && l->path[0])
+                layered_text(855, ui_label("ZR  Retry without user mods once"), TEAL);
+        }
         return;
     }
 

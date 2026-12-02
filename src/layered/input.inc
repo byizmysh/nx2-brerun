@@ -21,9 +21,23 @@ static void layered_note(IzLayeredSession *l, const char *message) {
     iz_layered_show(l, IZ_LFS_MESSAGE);
 }
 
+static void layered_end_clean(IzLayeredSession *l);
+
 static void layered_launch_error(IzLayeredSession *l) {
-    iz_layered_show(l, l->nsz && !l->settings_only && iz_layered_has_donor(l) ?
-                    IZ_LFS_DONOR_ERROR : IZ_LFS_MESSAGE);
+    const bool donor = l->support.usable && l->nsz && !l->settings_only && iz_layered_has_donor(l);
+    const bool game = !l->settings_only;
+    layered_end_clean(l);
+    l->fallback_donor = 0;
+    l->bits_ok = l->services_ok = false;
+    IzLayeredScreen destination = IZ_LFS_MESSAGE;
+    if (game) destination = donor ? IZ_LFS_DONOR_ERROR : IZ_LFS_GAME_ERROR;
+    if (l->screen == IZ_LFS_MESSAGE) l->screen = destination;
+    else iz_layered_show(l, destination);
+}
+
+static void layered_failure_note(IzLayeredSession *l, const char *reason) {
+    snprintf(l->message, sizeof l->message, "%s", reason);
+    layered_launch_error(l);
 }
 
 static void layered_pick_donor(Browser *b, const char *self);
@@ -35,10 +49,15 @@ static void choose_another_donor(Browser *b, const char *self, const char *reaso
     layered_pick_donor(b, self);
 }
 
-static void open_layered_game_options(Browser *b) {
+static Entry layered_game(const Browser *b) {
     Entry game = b->layered_entry;
     if (b->layered.id) game.title_id = b->layered.id;
     snprintf(game.title, sizeof game.title, "%s", b->layered.name);
+    return game;
+}
+
+static void open_layered_game_options(Browser *b) {
+    const Entry game = layered_game(b);
     open_game_options(b, &game, true);
 }
 
@@ -340,6 +359,7 @@ static void layered_prepare(IzLayeredSession *l, const char *self) {
         if (!l->replace_previous) l->keep_previous = true;
     }
     iz_layered_begin_unpack(l, self);
+    if (l->screen == IZ_LFS_MESSAGE) layered_launch_error(l);
     if (l->screen == IZ_LFS_EXTRACTING) appletSetAutoSleepDisabled(true);
 }
 
@@ -367,17 +387,17 @@ static void layered_request_start(Browser *b, const char *self) {
     if (l->settings.method == IZ_LAYERED_DIRECT ||
         (!l->support.usable && l->settings.method == IZ_LAYERED_AUTO)) {
         if (l->direct) queue_direct(b, self, l->path, l->id);
-        else layered_note(l, l->support.usable ? "This game needs LayeredFS." : l->support.why);
+        else layered_failure_note(l, l->support.usable ? "This game needs LayeredFS." : l->support.why);
         return;
     }
     if (!l->support.usable) {
-        layered_note(l, l->support.why);
+        layered_failure_note(l, l->support.why);
     } else if (l->nsz && !l->settings_only && !iz_layered_has_donor(l)) {
         layered_pick_donor(b, self);
     } else if (l->archive && !l->archive_title && !l->folder[0]) {
         l->archive_count = iz_layered_archive_games(l->path, l->keys, l->choices, IZ_LAYERED_ARCHIVE_TITLES,
                                                    l->message, sizeof(l->message));
-        if (l->archive_count < 1) iz_layered_show(l, IZ_LFS_MESSAGE);
+        if (l->archive_count < 1) layered_launch_error(l);
         else if (l->archive_count == 1) layered_choose_archive(b, self, 0);
         else {
             iz_layered_show(l, IZ_LFS_CHOOSE_ARCHIVE);
@@ -386,12 +406,13 @@ static void layered_request_start(Browser *b, const char *self) {
     } else if (l->nsz && !l->folder[0]) {
         if (!l->nsz_cache[0] && !l->import_bytes) {
             iz_layered_measure_import(l, self);
+            if (l->screen == IZ_LFS_MESSAGE) layered_launch_error(l);
             if (l->screen == IZ_LFS_EXTRACTING) appletSetAutoSleepDisabled(true);
             return;
         }
         l->copy_bytes = l->import_bytes;
         if (l->nsz_cache[0] && !iz_layered_switch_size(l->nsz_cache, l->unpack_bytes, &l->copy_bytes)) {
-            layered_note(l, "The imported ExeFS or a RomFS part is missing or unreadable.");
+            layered_failure_note(l, "The imported ExeFS or a RomFS part is missing or unreadable.");
             return;
         }
         l->free_known = iz_layered_free_space(&l->free_bytes);
@@ -409,7 +430,7 @@ static void layered_request_start(Browser *b, const char *self) {
         } else iz_layered_show(l, IZ_LFS_EXTRACT);
     } else if (!l->folder[0]) {
         if (l->direct && l->settings.method == IZ_LAYERED_AUTO) queue_direct(b, self, l->path, l->id);
-        else layered_note(l, "LayeredFS needs a romfs.bin image, a romfs.bin part folder or a romfs folder and the original ExeFS.");
+        else layered_failure_note(l, "LayeredFS needs a romfs.bin image, a romfs.bin part folder or a romfs folder and the original ExeFS.");
     } else if (!l->preview_ready) {
         start_layered_work(b, self, LAYERED_PREVIEW);
     } else if (!l->preview.donor && (l->preview.choose_again || (l->nsz && !l->settings_only))) {
@@ -417,7 +438,7 @@ static void layered_request_start(Browser *b, const char *self) {
         choose_another_donor(b, self, l->preview.why);
     } else if (!l->preview.donor) {
         iz_layered_log_step(l, self, "Launch preview", l->preview.why);
-        layered_note(l, l->preview.why[0] ? l->preview.why : "No compatible installed donor was found.");
+        layered_failure_note(l, l->preview.why[0] ? l->preview.why : "No compatible installed donor was found.");
     } else if (lfs_needs_save_choice(iz_layered_card_saves(l), &l->preview, l->fallback_donor)) {
         iz_layered_show(l, IZ_LFS_CONFIRM_ROUTE);
     } else if (l->preview.bits_unknown && !l->bits_ok) {
@@ -816,6 +837,43 @@ static void open_mod_inbox(IzLayeredSession *l) {
     } else iz_layered_show(l, IZ_LFS_MESSAGE);
 }
 
+static bool layered_recovery_action(Browser *b, const char *self, u64 keys) {
+    IzLayeredSession *l = &b->layered;
+    const bool route = l->screen == IZ_LFS_CONFIRM_ROUTE;
+    if (!route && l->screen != IZ_LFS_DONOR_ERROR && l->screen != IZ_LFS_GAME_ERROR) return false;
+    if (!b->layered_entry.name[0]) return false;
+    if ((keys & HidNpadButton_R) && (route || l->path[0])) {
+        l->fallback_donor = 0;
+        b->options_game = layered_game(b);
+        b->layered_recovery_tools = true;
+        open_diagnostics(b, true);
+        b->diagnostic = route ? DIAG_SUPPORT : DIAG_IMAGE;
+        update_diagnostics(b, self, HidNpadButton_A);
+    } else if ((keys & HidNpadButton_ZL) && l->id) {
+        l->fallback_donor = 0;
+        b->options_game = layered_game(b);
+        b->layered_recovery_tools = true;
+        open_save_history(b, self);
+        const unsigned slot = l->preview.self && !l->preview.sdsaves && l->settings.self_slot ?
+            l->settings.self_slot : iz_layered_effective_slot(l);
+        if (slot >= 1 && slot <= 9 && slot != b->history_slot) {
+            b->history_slot = slot;
+            history_refresh(b, self);
+        }
+    } else if ((keys & HidNpadButton_ZR) && !route && l->support.usable &&
+               l->settings.method != IZ_LAYERED_DIRECT && l->path[0]) {
+        layered_end_clean(l);
+        l->fallback_donor = 0;
+        l->bits_ok = l->services_ok = l->preview_ready = false;
+        iz_layered_show(l, IZ_LFS_CLEAN_CONFIRM);
+    } else if ((keys & HidNpadButton_L) && route && l->nsz && l->support.usable) {
+        l->fallback_donor = 0;
+        l->bits_ok = l->services_ok = l->preview_ready = false;
+        choose_another_donor(b, self, l->preview.save_reason);
+    } else return false;
+    return true;
+}
+
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
@@ -876,12 +934,13 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         }
         return true;
     }
-    if ((keys & HidNpadButton_B) || (l->screen == IZ_LFS_MESSAGE && (keys & HidNpadButton_A))) {
+    if ((keys & HidNpadButton_B) || ((l->screen == IZ_LFS_MESSAGE || l->screen == IZ_LFS_GAME_ERROR) && (keys & HidNpadButton_A))) {
         l->fallback_donor = 0;
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
         else layered_back(b);
         return true;
     }
+    if (layered_recovery_action(b, self, keys)) return true;
     if (l->screen == IZ_LFS_HOME_TITLES || l->screen == IZ_LFS_HOME_VERSIONS || l->screen == IZ_LFS_HOME_PACKS) {
         const bool games = l->screen == IZ_LFS_HOME_TITLES;
         const bool versions = l->screen == IZ_LFS_HOME_VERSIONS;
