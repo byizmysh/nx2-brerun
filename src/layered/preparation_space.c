@@ -2,6 +2,7 @@
 #include "modimport.h"
 #include "modsets.h"
 #include "../save_history.h"
+#include "save_slot.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -63,13 +64,10 @@ IzSpaceWarning iz_space_warning(const IzPreparationSpace *plan, uint64_t step, u
 }
 
 IzSpaceAmount iz_space_slot_files(const char *data, unsigned slot) {
-    struct stat st;
     char path[512];
-    if (!data || !*data || slot < 1 || slot > 9 ||
-        snprintf(path, sizeof path, "%s/save-lfs-%u", data, slot) >= (int)sizeof path)
-        return (IzSpaceAmount){0};
-    if (lstat(path, &st))
-        return (IzSpaceAmount){.kind = errno == ENOENT ? IZ_SPACE_ESTIMATE : IZ_SPACE_UNKNOWN};
+    IzLayeredSlotPath resolved = iz_layered_slot_path(data, slot, path, sizeof path);
+    if (resolved != IZ_SLOT_PRESENT)
+        return (IzSpaceAmount){.kind = resolved == IZ_SLOT_NEW ? IZ_SPACE_ESTIMATE : IZ_SPACE_UNKNOWN};
     IzSaveProfiles profiles = {0};
     if (!iz_save_history_profiles(path, &profiles)) return (IzSpaceAmount){0};
     IzSpaceAmount result = {.kind = IZ_SPACE_ESTIMATE};

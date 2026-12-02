@@ -330,6 +330,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"The previous donor needs recovery. Open BreRun with LayeredFS available.", "Требуется восстановить донора. Откройте BreRun с работающим LayeredFS."},
     {"The resource cache location is occupied.", "Папка для образа уже занята."},
     {"The resource tree exceeds the image builder's limits.", "Дерево ресурсов превышает ограничения сборщика."},
+    {"The selected LayeredFS save folder is unavailable. Check the slot on microSD, then try again.", "Недоступна папка сохранений LayeredFS. Проверьте слот на карте microSD и повторите попытку."},
     {"The selected game image will be deleted.", "Выбранный образ игры будет удалён."},
     {"The verified copy is in this slot's save history.", "Проверенная копия находится в истории сохранений этого слота."},
     {"The written image differs from the current resources.", "Записанный образ отличается от текущих ресурсов."},

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "save_backup.h"
+#include "layered/save_slot.h"
 #include "settings.h"
 
 #include <dirent.h>

@@ -73,8 +73,10 @@ static void open_layered_options_editor(Browser *b) {
     b->layered_options.saved = l->settings;
     b->layered_options.keep_prepared = l->keep_prepared;
     b->layered_options.preview = l->preview;
+    memcpy(b->layered_options.slot, l->slot, sizeof l->slot);
     memcpy(b->layered_options.donor_issue, l->donor_issue, sizeof l->donor_issue);
     b->layered_options.preview_ready = l->preview_ready;
+    b->layered_options.save_folder_unavailable = l->save_folder_unavailable;
     b->layered_options.bits_ok = l->bits_ok;
     b->layered_options.services_ok = l->services_ok;
     b->layered_options.saved_changes = false;
@@ -101,8 +103,10 @@ static void close_layered_options_editor(Browser *b) {
         l->preview_ready = l->bits_ok = l->services_ok = false;
     } else {
         l->preview = b->layered_options.preview;
+        memcpy(l->slot, b->layered_options.slot, sizeof l->slot);
         memcpy(l->donor_issue, b->layered_options.donor_issue, sizeof l->donor_issue);
         l->preview_ready = b->layered_options.preview_ready;
+        l->save_folder_unavailable = b->layered_options.save_folder_unavailable;
         l->bits_ok = b->layered_options.bits_ok;
         l->services_ok = b->layered_options.services_ok;
     }
@@ -331,6 +335,10 @@ static void run_layered_work(void *argument) {
             iz_layered_measure_space(l, work->self);
             break;
         case LAYERED_ENLARGE:
+            if (!iz_layered_check_save_folder(l)) {
+                work->result = -1;
+                break;
+            }
             iz_layered_log_step(l, work->self, "Resize donor save", "Started");
             work->result = lfs_enlarge(&l->preview, l->data, l->message, sizeof l->message);
             iz_layered_log_step(l, work->self, "Resize donor save", l->message);
@@ -504,6 +512,8 @@ static void layered_request_start(Browser *b, const char *self) {
         else layered_failure_note(l, "LayeredFS needs a romfs.bin image, a romfs.bin part folder or a romfs folder and the original ExeFS.");
     } else if (!l->preview_ready) {
         start_layered_work(b, self, LAYERED_PREVIEW);
+    } else if (l->save_folder_unavailable) {
+        layered_note(l, l->preview.why);
     } else if (!l->preview.donor && (l->preview.choose_again || (l->nsz && !l->settings_only))) {
         l->host_candidate = 0;
         choose_another_donor(b, self, l->preview.why);

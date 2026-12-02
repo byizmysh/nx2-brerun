@@ -68,6 +68,7 @@ typedef struct {
     bool free_known, keep_previous, pick_after_measure;
     bool archive, direct, nsz, nsz_importing, settings_only;
     bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;
+    bool save_folder_unavailable;
     int cursor, donor_count, archive_count, source_record;
     int profile_slot, edit_profile_slot;
     bool clean_once, clean_was_settings;
@@ -137,6 +138,7 @@ void iz_layered_log_support(const char *app, const LfsSupport *);
 bool iz_layered_environment(const char *app, const LfsSupport *, uint64_t program_id);
 void iz_layered_log_step(const IzLayeredSession *, const char *app, const char *step, const char *result);
 bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity);
+bool iz_layered_check_save_folder(IzLayeredSession *l);
 bool iz_layered_duplicate(uint64_t id, const char *version);
 bool iz_layered_extraction_ready(uint64_t title);
 bool iz_layered_switch_kit_location(const char *imported, uint64_t title, char target[256]);

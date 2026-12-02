@@ -14,6 +14,7 @@ def select(start,stop):
 adapter=r'''
 #define _DEFAULT_SOURCE
 #include "library_cache.h"
+#include "layered/save_slot.h"
 #include <assert.h>
 #include <dirent.h>
 #include <errno.h>

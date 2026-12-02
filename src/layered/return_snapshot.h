@@ -5,6 +5,7 @@ typedef struct {
     char report[512];
     uint64_t game, attempt, nonce;
     unsigned slot;
+    bool legacy_slot;
 } IzReturnSnapshot;
 
 bool iz_return_snapshot_offer(const char *report_path, uint64_t game, IzReturnSnapshot *out);

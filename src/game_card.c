@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "game_card.h"
+#include "layered/save_slot.h"
 #include "layered/session.h"
 #include "settings.h"
 #include <dirent.h>
@@ -21,11 +22,9 @@ static bool card_config(const char *dir, IzLayeredSettings *cfg, bool *saved) {
     return true;
 }
 
-static void card_accounts(const char *dir, unsigned slot, void (*names)(IzSaveProfiles *), char out[128]) {
+static void card_accounts(const char *path, unsigned slot, void (*names)(IzSaveProfiles *), char out[128]) {
     strcpy(out, "Saved profiles unavailable");
-    char path[704], child[768];
-    int n = snprintf(path, sizeof path, "%s/save-lfs-%u", dir, slot);
-    if (n < 0 || (size_t)n >= sizeof path) return;
+    char child[768];
     struct stat st;
     if (lstat(path, &st)) {
         if (errno == ENOENT) strcpy(out, "No SD profiles in this slot");
@@ -43,7 +42,7 @@ static void card_accounts(const char *dir, unsigned slot, void (*names)(IzSavePr
         if (!entry) { ok = errno == 0; break; }
         const char *id = entry->d_name;
         if (strlen(id) != 32 || strspn(id, "0123456789abcdefABCDEF") != 32) continue;
-        n = snprintf(child, sizeof child, "%s/%s", path, id);
+        const int n = snprintf(child, sizeof child, "%s/%s", path, id);
         if (n < 0 || (size_t)n >= sizeof child || lstat(child, &st) || !S_ISDIR(st.st_mode)) { ok = false; break; }
         if (count < 2) memcpy(sample[count].uid, id, 33);
         ++count;
@@ -110,10 +109,13 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     if (!game->switch1 && !direct_possible && cfg.method == IZ_LAYERED_DIRECT)
         snprintf(out->route, sizeof out->route, "LayeredFS required  /  check launch method");
     if (slot) {
-        card_accounts(data, slot, names, out->accounts);
         out->slot = slot;
-        int n = snprintf(out->slot_path, sizeof out->slot_path, "%s/save-lfs-%u", data, slot);
-        if (n < 0 || (size_t)n >= sizeof out->slot_path) out->slot_path[0] = 0;
+        if (iz_layered_slot_path(data, slot, out->slot_path, sizeof out->slot_path)) {
+            card_accounts(out->slot_path, slot, names, out->accounts);
+        } else {
+            out->slot_path[0] = 0;
+            strcpy(out->accounts, "Saved profiles unavailable");
+        }
         out->times.modified.state = out->times.snapshot.state = IZ_CARD_TIME_READING;
     }
 }

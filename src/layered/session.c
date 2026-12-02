@@ -2,6 +2,7 @@
 #include "session.h"
 #include "host_donor.h"
 #include "environment.h"
+#include "save_slot.h"
 #include "../boot.h"
 #include "../save_backup.h"
 #include "../settings.h"
@@ -347,11 +348,17 @@ bool iz_layered_duplicate(uint64_t id, const char *version) {
     return iz_layered_folder(path, &m) && m.title == (id & ~UINT64_C(0xfff)) && !strcmp(m.version, version);
 }
 
+static void find_launch_slots(IzLayeredSession *l) {
+    if (!iz_layered_slot_path(l->data, iz_layered_effective_slot(l), l->slot, sizeof l->slot))
+        l->slot[0] = 0;
+    if (!iz_layered_slot_path(l->data, l->settings.self_slot, l->self_slot, sizeof l->self_slot))
+        l->self_slot[0] = 0;
+}
+
 static LfsGame make_request(IzLayeredSession *l) {
     const LfsSupport live = iz_path_observe(&l->paths_grant);
     l->support.confirmed_paths = live.confirmed_paths;
-    snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, iz_layered_effective_slot(l));
-    snprintf(l->self_slot, sizeof(l->self_slot), "%.*s/save-lfs-%u", 198, l->data, l->settings.self_slot);
+    find_launch_slots(l);
     snprintf(l->mods, sizeof(l->mods), "%.*s/mods", 198, l->data);
     struct stat st;
     return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
@@ -365,15 +372,37 @@ static LfsGame make_request(IzLayeredSession *l) {
         .chosen = l->settings.donor, .self = l->settings.self, .whole = l->settings.whole,
         .self_saves = l->settings.self_slot ? l->self_slot : NULL,
         .native_resources = l->support.usable && l->support.protocol == 14,
-        .card_save = iz_layered_slot_size(l->slot), .ngc = l->settings.ngc,
+        .card_save = l->slot[0] ? iz_layered_slot_size(l->slot) : 0, .ngc = l->settings.ngc,
         .standin = iz_layered_standin_on(l), .sdsaves = iz_layered_card_saves(l),
         .require_known_bits = l->nsz && l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
+}
+
+static const char save_folder_error[] =
+    "The selected LayeredFS save folder is unavailable. Check the slot on microSD, then try again.";
+
+static bool launch_slot_readable(const IzLayeredSession *l) {
+    const bool own_slot_ok = !l->settings.self_slot || l->self_slot[0];
+    if (l->preview.donor && l->preview.self) return own_slot_ok;
+    return l->slot[0] && (l->preview.donor || !l->settings.self || own_slot_ok);
+}
+
+bool iz_layered_check_save_folder(IzLayeredSession *l) {
+    find_launch_slots(l);
+    if (launch_slot_readable(l)) return true;
+    strcpy(l->message, save_folder_error);
+    return false;
 }
 
 void iz_layered_preview(IzLayeredSession *l) {
     memset(&l->preview, 0, sizeof(l->preview));
     l->preview_ready = true;
-    if (!l->support.usable || !l->folder[0] || !l->data[0]) return;
+    l->save_folder_unavailable = false;
+    if (!l->support.usable || !l->folder[0]) return;
+    if (!l->data[0]) {
+        l->save_folder_unavailable = true;
+        strcpy(l->preview.why, save_folder_error);
+        return;
+    }
     LfsGame game = make_request(l);
     const bool try_host = iz_layered_uses_host(l);
     if (try_host) {
@@ -386,16 +415,18 @@ void iz_layered_preview(IzLayeredSession *l) {
             game.mode = IZ_DONOR_AUTO;
             game.chosen = 0;
             lfs_preview(&game, &l->preview);
-            if (l->preview.donor && l->preview.donor != l->host_candidate) {
+            if (l->preview.donor && l->preview.donor != l->host_candidate)
                 l->host_candidate = 0;
-                return;
-            }
         }
-        if (!l->preview.why[0])
-            snprintf(l->preview.why, sizeof l->preview.why, "The current Switch 1 host could not be verified as compatible. Choose a donor.");
-        l->preview.donor = 0;
-        l->preview.choose_again = 1;
+        if (l->host_candidate) {
+            if (!l->preview.why[0])
+                snprintf(l->preview.why, sizeof l->preview.why, "The current Switch 1 host could not be verified as compatible. Choose a donor.");
+            l->preview.donor = 0;
+            l->preview.choose_again = 1;
+        }
     }
+    l->save_folder_unavailable = !launch_slot_readable(l);
+    if (l->save_folder_unavailable) strcpy(l->preview.why, save_folder_error);
 }
 
 bool iz_layered_import_stage(const char *imported, char target[256]) {
@@ -699,6 +730,10 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
         snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
         return -1;
     }
+    if (!launch_slot_readable(l)) {
+        strcpy(l->message, save_folder_error);
+        return -1;
+    }
     game.handoff = handoff;
     game.handoff_context = context;
     game.recovery_nonce = randomGet64();
@@ -724,7 +759,7 @@ const char *iz_layered_kind(const IzLayeredSession *l) {
 }
 
 void iz_layered_import(IzLayeredSession *l, const char *app) {
-    char source[512];
+    char source[512], target[256];
     const bool found =
 #ifdef IZ_HAS_SWITCH1
         l->nsz ? iz_switch1_save_source(app, l->id, source, sizeof source) :
@@ -736,9 +771,12 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
     }
     const unsigned slot = !l->preview.sdsaves && l->preview.self && l->settings.self_slot ?
         l->settings.self_slot : iz_layered_effective_slot(l);
-    snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, slot);
-    struct stat st;
-    if (!lstat(l->slot, &st)) {
+    const IzLayeredSlotPath resolved = iz_layered_slot_path(l->data, slot, target, sizeof target);
+    if (resolved == IZ_SLOT_UNAVAILABLE) {
+        strcpy(l->message, save_folder_error);
+        return;
+    }
+    if (resolved == IZ_SLOT_PRESENT) {
         snprintf(l->message, sizeof(l->message), "Choose an unused slot. Slot %u already exists.", slot);
         return;
     }
@@ -757,7 +795,7 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
     for (s32 i = 0; i < count; ++i)
         snprintf(names[i], sizeof(names[i]), "%016llx%016llx",
                  (unsigned long long)users[i].uid[1], (unsigned long long)users[i].uid[0]);
-    const IzSaveBackupResult copied = iz_import_save_slot(source, l->slot, names, count);
+    const IzSaveBackupResult copied = iz_import_save_slot(source, target, names, count);
     const char *message = copied == IZ_SAVE_BACKUP_DONE ? "Direct-loader save copied to the selected LayeredFS slot." :
         copied == IZ_SAVE_BACKUP_EMPTY ? "There is no direct-loader save to copy." :
         "The save could not be copied. Check that the card is writable and the slot is unused.";

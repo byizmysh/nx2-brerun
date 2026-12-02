@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "layered/bridge.h"
 #include "layered/modsets.h"
+#include "layered/save_slot.h"
 #include <assert.h>
 #include <errno.h>
 #include <dirent.h>
@@ -473,7 +474,66 @@ static int blocked_lists(void) {
     return 0;
 }
 
+static int legacy_slot_ui(const char *app, const char *data, const char *earlier_data) {
+    Browser b = {.options_game={UINT64_C(0x0100000000001000),true}};
+    char alias[160], numbered[160], first[256], second[256], backup[256], alternate[256];
+    snprintf(alias, sizeof alias, "%s/save-lfs", data);
+    snprintf(numbered, sizeof numbered, "%s/save-lfs-1", data);
+    snprintf(first, sizeof first, "%s/" UID, alias);
+    snprintf(second, sizeof second, "%s/1234567890abcdef1234567890abcdef", alias);
+    snprintf(backup, sizeof backup, "%s.backups/manual-aabbccdd-000/" UID, alias);
+    snprintf(alternate, sizeof alternate, "%s/save-lfs/" UID, earlier_data);
+    fixture(first);
+    fixture(second);
+    fixture(backup);
+    fixture(alternate);
+    assert(iz_save_history_activate(app, data, true, 2));
+    open_save_history_at(&b, app, 1);
+    wait_list(&b, app);
+    assert(b.history_active == 2 && b.history.count == 3 && !strcmp(b.history.slots[0], alias));
+    assert(!b.history.items[0].name[0] && b.history.items[0].source == 0);
+    assert(b.history.items[1].source != 0 && !strcmp(b.history.items[2].name, "manual-aabbccdd-000"));
+    update_save_history(&b, app, HidNpadButton_A);
+    wait_details(&b, app);
+    assert(b.history_profiles.count == 2);
+    update_save_history(&b, app, HidNpadButton_B);
+    update_save_history(&b, app, HidNpadButton_Y);
+    update_save_history(&b, app, grid_down);
+    update_save_history(&b, app, HidNpadButton_A);
+    assert(b.history_job == HISTORY_ACTIVATE);
+    update_save_history(&b, app, 0);
+    wait_list(&b, app);
+    assert(b.history_active == 1 && configured_slot(&b, app) == 1 && access(numbered, F_OK) != 0 && errno == ENOENT);
+    update_save_history(&b, app, grid_down);
+    update_save_history(&b, app, grid_down);
+    update_save_history(&b, app, HidNpadButton_Y);
+    update_save_history(&b, app, HidNpadButton_A);
+    assert(b.history_target == 2 && !(b.history_available & (1u << 1)));
+    update_save_history(&b, app, HidNpadButton_B);
+    update_save_history(&b, app, HidNpadButton_B);
+    update_save_history(&b, app, HidNpadButton_B);
+    folders(numbered);
+    open_save_history_at(&b, app, 1);
+    wait_list(&b, app);
+    assert(b.history.count == 4 && !strcmp(b.history.slots[0], numbered));
+    assert(!strcmp(b.history.slots[b.history.items[1].source], alias));
+    HistoryAction actions[HISTORY_ACTION_COUNT];
+    const size_t count = history_actions(&b.history, 1, actions);
+    for (size_t i = 0; i < count; ++i) assert(actions[i] != HISTORY_ACTIVATE);
+    assert(!access(first, F_OK) && !access(second, F_OK) && !access(backup, F_OK) && !access(alternate, F_OK));
+    update_save_history(&b, app, HidNpadButton_B);
+    stop_history_reader(&b.history_reader);
+    puts("Earlier Slot 1 is active and occupied, both profiles open in History, and an empty numbered slot takes precedence.");
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--alias-kai")) return legacy_slot_ui(KAI "/launcher.nro", KAI GAME, IZ OLD);
+    if (argc==2 && !strcmp(argv[1],"--alias-iz")) {
+        folders("sdmc:/iz2s");
+        write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
+        return legacy_slot_ui(IZ "/launcher.nro", IZ GAME, KAI OLD);
+    }
     if (argc==2 && !strcmp(argv[1],"--lists")) return blocked_lists();
     if (argc==2 && !strcmp(argv[1],"--blocked")) return blocked_details(KAI "/launcher.nro",KAI GAME "/save-lfs-1/" UID,KAI GAME "/save-lfs-2/" UID);
     if (argc==2 && !strcmp(argv[1],"--blocked-iz")) {

@@ -1,5 +1,6 @@
 #include "save_history.h"
 #include "save_backup.h"
+#include "layered/save_slot.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -143,9 +144,18 @@ bool iz_save_history_list_checked(const char roots[][IZ_HISTORY_PATH], size_t co
     size_t capacity = 0;
     char leaf[20];
     snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
+    const char *primary = leaf, *alternate = "save-lfs";
+    if (slot == 1) {
+        char path[IZ_HISTORY_PATH];
+        if (!iz_layered_slot_path(roots[0], slot, path, sizeof path)) return false;
+        if (!strcmp(strrchr(path, '/') + 1, alternate)) {
+            primary = alternate;
+            alternate = leaf;
+        }
+    }
     for (size_t i = 0; i < count; ++i) {
-        if (!scan_slot(h, roots[i], leaf, &capacity, run, context) ||
-            (slot == 1 && !scan_slot(h, roots[i], "save-lfs", &capacity, run, context))) {
+        if (!scan_slot(h, roots[i], i ? leaf : primary, &capacity, run, context) ||
+            (slot == 1 && !scan_slot(h, roots[i], i ? "save-lfs" : alternate, &capacity, run, context))) {
             iz_save_history_free(h);
             return false;
         }

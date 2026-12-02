@@ -173,6 +173,11 @@ int main(void) {
     iz_layered_show(l,IZ_LFS_CHOOSE_DONOR); l->cursor=1;
     choose(&b,1); assert(saved_donor==65 && starts==2 && picks==1);
     layered_request_start(&b,"app"); assert(starts==3 && picks==1 && reviews==0);
+    l->preview_ready=true; l->save_folder_unavailable=true; l->preview.choose_again=1;
+    strcpy(l->preview.why,"Check the slot on microSD, then try again.");
+    layered_request_start(&b,"app");
+    assert(starts==3 && picks==1 && l->screen==IZ_LFS_MESSAGE && !strcmp(l->message,l->preview.why));
+    l->preview_ready=false;
     l->folder[0]=0; l->import_bytes=8;
     layered_request_start(&b,"app"); assert(starts==3 && reviews==1 && l->screen==IZ_LFS_EXTRACT);
     previous_copy=true;

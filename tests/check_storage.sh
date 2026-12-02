@@ -11,7 +11,7 @@ c++ -std=gnu++20 -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -
     -c "$project/src/layered/modsets.cpp" -o "$d/space-modsets.o"
 cc -std=gnu11 -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -I"$project/src" \
     "$project/tests/preparation_space.c" "$project/src/layered/preparation_space.c" "$project/src/layered/session_space.c" \
-    "$project/src/save_history.c" "$project/src/settings.c" "$d/space-modsets.o" -lstdc++ -Wl,--gc-sections -o "$d/space-check"
+    "$project/src/save_history.c" "$project/src/settings.c" "$project/src/layered/save_slot.c" "$d/space-modsets.o" -lstdc++ -Wl,--gc-sections -o "$d/space-check"
 mkdir "$d/space-fixture"
 (cd "$d/space-fixture" && "$d/space-check")
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" \

@@ -11,11 +11,12 @@ start = reader.index("static bool sd_layered_ready(")
 ready = reader[start:reader.index("\n}\n", start) + 2]
 checks = reader[reader.index("    if (s.sdsaves && !sd_layered_ready("):reader.index("    IzLaunchObservation before =")]
 session = (ROOT / "src/layered/session.c").read_text()
-request = session[session.index("static LfsGame make_request("):session.index("void iz_layered_preview(")]
+request = session[session.index("static void find_launch_slots("):session.index("static const char save_folder_error")]
 controls = browser[browser.index("static IzPathHost observe_paths_setting("):browser.index("static void update_global_settings(")]
 
 PREAMBLE = r'''
 #include "layered/session.h"
+#include "layered/save_slot.h"
 #include <sys/stat.h>
 #include <assert.h>
 #include <stdbool.h>
@@ -217,7 +218,8 @@ with tempfile.TemporaryDirectory() as work:
     code.write_text(PREAMBLE + status + ready + SETTINGS + controls + request + HANDOFF + checks + CASES)
     for folder in ("nx2-brerun", "nx2-brerun-test"):
         flags = ["-DIZ_BRERUN_TEST_INSTALL"] if folder.endswith("-test") else []
-        subprocess.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-Isrc", *flags, code, "-o", exe],
+        subprocess.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-Isrc", *flags, code,
+                        "src/layered/save_slot.c", "-o", exe],
                        cwd=ROOT, check=True)
         for install in ("kaiHEN", "IZ2S"):
             card = place / folder / install

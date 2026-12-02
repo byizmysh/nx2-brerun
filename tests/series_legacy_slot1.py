@@ -1,0 +1,181 @@
+"""Verify the live SD slot through the launch request, game card and space reader."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+repo = Path(__file__).resolve().parents[1]
+session = (repo / "src/layered/session.c").read_text()
+flow = (repo / "src/layered/upstream/lfs_run.c").read_text()
+
+
+def section(source, first, following):
+    start = source.index(first)
+    return source[start:source.index(following, start)]
+
+
+code = r'''
+#include "game_card.h"
+#include "layered/host_donor.h"
+#include "layered/save_slot.h"
+#include "layered/session.h"
+#include "settings.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+#define TITLE UINT64_C(0x0100000000001000)
+#define DONOR UINT64_C(0x0100000000002000)
+
+static const char *fault;
+static char launched[256];
+static unsigned launches, recoveries;
+static uint64_t randomGet64(void) { return 7; }
+int __real_lstat(const char *, struct stat *);
+int __wrap_lstat(const char *path, struct stat *st) {
+    if (fault && !strcmp(path, fault)) { errno = EIO; return -1; }
+    return __real_lstat(path, st);
+}
+void lfs_support(LfsSupport *out) { *out = (LfsSupport){.answered=1,.protocol=14,.usable=1}; }
+int lfs_put_back(char *msg, size_t room) { (void)msg; (void)room; ++recoveries; return 0; }
+bool iz_home_recover_game(const char *data, uint64_t title, char *error, size_t room) {
+    assert(*data && title == TITLE);
+    (void)error; (void)room; return true;
+}
+int lfs_preview(const LfsGame *game, LfsPreview *preview) {
+    if (!*game->saves && game->chosen != game->title) {
+        *preview = (LfsPreview){.choose_again=1,.why="The donor could not be selected."};
+        return -1;
+    }
+    const bool own = game->chosen == game->title;
+    *preview = (LfsPreview){.donor=game->chosen,.self=own,.sdsaves=game->sdsaves && !own};
+    return 0;
+}
+'''
+code += section(flow, "static bool sd_slot_valid(", "static int sd_free_slot(")
+code += section(session, "static bool ready_folder(", "static void log_step(")
+code += section(session, "bool iz_layered_game_data(", "static void read_folder(")
+code += section(session, "static void find_launch_slots(", "bool iz_layered_import_stage(")
+code += section(session, "int iz_layered_start(", "const char *iz_layered_kind(")
+code += r'''
+int lfs_launch(const LfsGame *game, LfsPreview *preview, char *message, size_t room) {
+    assert(game->chosen == preview->donor && game->recovery_nonce == 7);
+    if (preview->sdsaves) assert(sd_slot_valid(game));
+    const char *path = preview->self ? game->self_saves : game->saves;
+    snprintf(launched, sizeof launched, "%s", path ? path : "");
+    (void)message; (void)room; ++launches; return 0;
+}
+
+static void check(IzLayeredSession *l, const char *app, const char *path, uint64_t bytes, const char *profile) {
+    IzLibraryEntry game = {.title_id=TITLE,.switch1=true};
+    IzGameCardDetails card;
+    assert(iz_layered_settings_write(l->data, &l->settings));
+    iz_layered_preview(l);
+    assert(l->preview_ready);
+    iz_game_card_read(app, &game, true, 0, NULL, &card);
+    const unsigned slot = l->preview.self ? l->settings.self_slot : iz_layered_effective_slot(l);
+    IzSpaceAmount estimate = iz_space_slot_files(l->data, slot);
+    unsigned before = launches;
+    if (path) {
+        assert(!l->save_folder_unavailable && !*l->preview.why);
+        assert(!strcmp(card.slot_path, path) && strstr(card.accounts, profile));
+        assert(estimate.kind == IZ_SPACE_ESTIMATE && estimate.bytes == bytes);
+        assert(!iz_layered_start(l, app, NULL, NULL));
+        assert(launches == before + 1 && !strcmp(launched, path));
+    } else {
+        assert(l->save_folder_unavailable && strstr(l->preview.why, "Check the slot on microSD"));
+        assert(!*card.slot_path && (strstr(card.accounts,"unavailable") || strstr(card.route,"unavailable")));
+        assert(estimate.kind == IZ_SPACE_UNKNOWN && !iz_layered_check_save_folder(l));
+        assert(iz_layered_start(l, app, NULL, NULL) == -1 && launches == before);
+        assert(strstr(l->message, "Check the slot on microSD"));
+    }
+    assert(recoveries > before);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 3);
+    const char *app = argv[1], *data = argv[2];
+    IzLayeredSession l = {.settings={.slot=7,.mode=IZ_DONOR_TITLE,.donor=DONOR,.method=IZ_LAYERED_ENABLED,
+                                    .standin=IZ_STANDIN_ON,.sdsaves=true},
+                          .support={.usable=1,.protocol=14},.nsz=true,.id=TITLE,.folder="prepared"};
+    data_path(&l, app);
+    assert(!strcmp(l.data, data) && l.profile_slot == 1);
+    char alias[512], numbered[512], other[512];
+    snprintf(alias, sizeof alias, "%s/save-lfs", l.data);
+    snprintf(numbered, sizeof numbered, "%s/save-lfs-1", l.data);
+    snprintf(other, sizeof other, "%s/save-lfs-9", l.data);
+    check(&l, app, alias, 11, "aaaaaaaa");
+    check(&l, app, alias, 11, "bbbbbbbb");
+    assert(access(numbered, F_OK) && errno == ENOENT);
+
+    fault = numbered;
+    check(&l, app, NULL, 0, NULL);
+    fault = alias;
+    check(&l, app, NULL, 0, NULL);
+    fault = NULL;
+
+    FILE *invalid = fopen(numbered, "wb");
+    assert(invalid && !fclose(invalid));
+    check(&l, app, NULL, 0, NULL);
+    assert(!unlink(numbered) && !symlink("save-lfs", numbered));
+    check(&l, app, NULL, 0, NULL);
+    assert(!unlink(numbered) && !mkdir(numbered, 0700));
+    check(&l, app, numbered, 0, "No SD profiles");
+    assert(!rmdir(numbered));
+
+    l.settings.donor = TITLE;
+    l.settings.self = true;
+    l.settings.self_slot = 1;
+    check(&l, app, alias, 11, "aaaaaaaa");
+    l.settings.donor = DONOR;
+    l.settings.self = false;
+    l.profile_slot = 9;
+    char mod_config[512];
+    snprintf(mod_config, sizeof mod_config, "%s/modsets.enabled", l.data);
+    FILE *config = fopen(mod_config, "wb");
+    assert(config && fputs("/slot=9\n",config) >= 0 && !fclose(config));
+    check(&l, app, other, 0, "No SD profiles");
+    assert(access(other, F_OK) && errno == ENOENT);
+    return 0;
+}
+'''
+
+with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
+    temp = Path(directory)
+    src, exe = temp / "route.c", temp / "route"
+    src.write_text(code)
+    flags = ["-Isrc", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections"]
+    objects = []
+    for path in ("src/layered/bridge.cpp", "src/layered/modsets.cpp"):
+        obj = temp / (Path(path).stem + ".o")
+        subprocess.run(["c++", "-std=c++20", *flags, "-Wno-missing-field-initializers", "-c", path, "-o", obj], cwd=repo, check=True)
+        objects.append(obj)
+    subprocess.run(["cc", "-std=gnu17", "-DIZ_HAS_SWITCH1", *flags, src, "src/settings.c",
+                    "src/game_card.c", "src/save_history.c", "src/save_backup.c",
+                    "src/layered/save_slot.c", "src/layered/preparation_space.c",
+                    *objects, "-lstdc++", "-Wl,--gc-sections,--wrap=lstat", "-o", exe], cwd=repo, check=True)
+    roots = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
+    for layout, root in enumerate(roots):
+        card = temp / str(layout)
+        data = Path("sdmc:") / root / "nsz-0100000000001000-layeredfs"
+        fallback = Path("sdmc:") / roots[1-layout] / "nsz-0100000000001000"
+        def put(path, content):
+            path = card / path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        saves = {data / "save-lfs" / ("a"*32) / "file": b"first",
+                 data / "save-lfs" / ("b"*32) / "file": b"second",
+                 fallback / "save-lfs" / ("c"*32) / "file": b"earlier root"}
+        for path, contents in saves.items():
+            put(path, contents)
+        before = {path: ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) for path in saves}
+        put(data / "modsets.enabled", b"/slot=1\n")
+        if layout:
+            put(Path("sdmc:/iz2s/iz2sciv-sd-manifest.json"), b'{"format":"iz2sciv.sd.v1"}')
+        subprocess.run([exe, data.parent / "launcher.nro", data], cwd=card, check=True)
+        for path, contents in saves.items():
+            assert (card/path).read_bytes() == contents
+            assert ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) == before[path]
+        assert not (card/data/"save-lfs-1").exists()
+print("Both SD layouts share the legacy-slot choice across real launch, game card and preparation, with both profiles and unchanged save files.")

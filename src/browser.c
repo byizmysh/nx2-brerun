@@ -4,6 +4,7 @@
 #include "diagnostic_log.h"
 #include "layered/launch_observation.h"
 #include "layered/launch_recovery.h"
+#include "layered/save_slot.h"
 #include "library_cache.h"
 #include "nup_parts.h"
 #include "save_backup.h"
@@ -318,10 +319,11 @@ typedef struct {
         IzLayeredPage page, history[IZ_LAYERED_HISTORY];
         IzLayeredSettings saved;
         LfsPreview preview;
+        char slot[sizeof(((IzLayeredSession *)0)->slot)];
         char donor_issue[sizeof(((IzLayeredSession *)0)->donor_issue)];
         unsigned history_count;
         bool active, settings_only, keep_prepared, saved_changes, refresh_donors;
-        bool preview_ready, bits_ok, services_ok;
+        bool preview_ready, bits_ok, services_ok, save_folder_unavailable;
     } layered_options;
     LayeredWork layered_work;
     Dialog layered_parent;
@@ -2924,11 +2926,11 @@ static bool add_switch_save_folder(SaveSlotReader *reader, const char *root, con
 static void add_layered_slots(SaveSlotReader *reader, const char *root, bool older) {
     if (!root[0]) return;
     for (unsigned slot = 1; slot <= 9; ++slot) {
-        char leaf[24], label[64];
-        snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
-        snprintf(label, sizeof label, "LayeredFS slot %u%s", slot, older ? " (earlier folder)" : "");
-        if (!add_switch_save_folder(reader, root, leaf, label) && slot == 1)
-            add_switch_save_folder(reader, root, "save-lfs", label);
+        if (atomic_load(&reader->cancel) || reader->count >= SWITCH_SAVE_FOLDERS) break;
+        SwitchSaveFolder *entry = &reader->folders[reader->count];
+        if (iz_layered_slot_path(root, slot, entry->path, sizeof entry->path) != IZ_SLOT_PRESENT) continue;
+        snprintf(entry->label, sizeof entry->label, "LayeredFS slot %u%s", slot, older ? " (earlier folder)" : "");
+        ++reader->count;
     }
 }
 

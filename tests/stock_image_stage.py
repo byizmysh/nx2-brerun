@@ -51,7 +51,8 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
         return 0;
     }
     char slot[256];
-    snprintf(slot,sizeof slot,"%s/save-lfs-%s",data,getenv("SLOT") ? getenv("SLOT") : "1");
+    if (getenv("BARE_SLOT")) snprintf(slot,sizeof slot,"%s/save-lfs",data);
+    else snprintf(slot,sizeof slot,"%s/save-lfs-%s",data,getenv("SLOT") ? getenv("SLOT") : "1");
     game.home=home; game.data=data; game.saves=slot; game.romfs_source=getenv("BORROW");
     game.title=UINT64_C(0x0100000000010000); game.attempt=17;
     game.recovery_nonce=getenv("NONCE") ? strtoull(getenv("NONCE"),NULL,16) : 0;
@@ -113,17 +114,18 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         data=sd/install/'nsz-0100000000010000-layeredfs'; home=sd/'guest'
         donor=sd/'kaihen/contents/0000000000001000'; state=card/sd/'nx2-flow/test-state'
         cache=data/'.brerun-resource-cache-v1/active/romfs.bin'
+        save='save-lfs-1' if split else 'save-lfs'
         def put(path,contents):
             out=card/path;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(contents)
         def run(action,rc=0,**env):
             result=subprocess.run([exe,action,str(home),str(data)],cwd=card,capture_output=True,text=True,
-                                  env={**os.environ,**env})
+                                  env={**os.environ,**({} if split else {'BARE_SLOT':'1'}),**env})
             assert result.returncode==rc,(action,env,rc,result.returncode,result.stdout,result.stderr)
         base=synthetic({'orig':b'x'*(25000 if split else 20),'shared':b'base'})
         update=synthetic({'shared':b'update','updated':b'present'})
         put(home/'romfs.bin',base);put(home/'romfs.layer.bin',update);put(home/'exefs/main',b'guest code')
         put(home/'romfs/shared',b'loose');put(home/'romfs.whole',b'original marker')
-        put(data/'mods/shared',b'chosen mod');put(data/'save-lfs-1/user/save',b'progress')
+        put(data/'mods/shared',b'chosen mod');put(data/save/'user/save',b'progress')
         put(donor/'romfs/donor.txt',b'donor resource')
         run('build')
         assert (card/cache).is_dir()==split
@@ -158,7 +160,7 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
             assert not state.exists() and read_image(card/cache)['updated']==b'present'
             assert (card/donor/'romfs/donor.txt').read_bytes()==b'donor resource'
             assert (card/home/'exefs/main').read_bytes()==b'guest code'
-            assert (card/data/'save-lfs-1/user/save').read_bytes()==b'progress'
+            assert (card/data/save/'user/save').read_bytes()==b'progress'
         # An unconfirmed older host retains its ordinary base/loose overlay route.
         run('stage',OLD='1')
         assert b'romfs_loan' not in state.read_bytes() and (card/cache).exists()

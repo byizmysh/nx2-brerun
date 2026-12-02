@@ -619,7 +619,7 @@ static void draw_layered(const Browser *b) {
     }
 
     const char *warning = !l->support.usable ? l->support.why :
-        !active ? NULL : l->preview.why[0] ? l->preview.why :
+        !active ? NULL : l->preview.why[0] ? ui_label(l->preview.why) :
         l->preview.card_out ? "The donor's game card is not inserted." :
         l->preview.bits_unknown ? "The donor's 32-bit compatibility could not be verified." :
         l->preview.native_memory_small ? "The donor has a smaller native stack or system memory reserve than this game requests." :
@@ -631,9 +631,9 @@ static void draw_layered(const Browser *b) {
         l->preview.small ? "BreRun will check the donor's save allocation before launch." :
         l->folder[0] && (!iz_layered_card_saves(l) || l->preview_ready) ? ui_label("Donor saves are backed up. Close the game and reopen BreRun to restore them.") : NULL;
     if (warning && *warning) layered_text(y + 9, warning, GOLD);
-    if (active && iz_layered_card_saves(l) && l->data[0] && (!l->preview_ready || l->preview.sdsaves)) {
+    if (active && l->preview_ready && l->preview.sdsaves && l->slot[0]) {
         char location[320];
-        snprintf(location, sizeof location, "%s/save-lfs-%u/<profile UID>", l->data, iz_layered_effective_slot(l));
+        snprintf(location, sizeof location, "%s/<profile UID>", l->slot);
         layered_text(y + 42, location, MUTED);
     }
 }

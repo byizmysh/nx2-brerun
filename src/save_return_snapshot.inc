@@ -40,7 +40,7 @@ static bool return_parent(const char *slot, char parent[PATH_SIZE]) {
 static bool return_paths(ReturnPaths *p, const char *slot, uint64_t attempt, uint64_t nonce) {
     if (!slot || !*slot || !attempt || !nonce || strlen(slot) >= PATH_SIZE || strpbrk(slot, "\r\n\t")) return false;
     const char *name = strrchr(slot, '/');
-    if (!name || strncmp(name, "/save-lfs-", 10) || name[10] < '1' || name[10] > '9' || name[11]) return false;
+    if (!name || !iz_layered_slot_number(name + 1)) return false;
     char leaf[64], pending[80], parent[PATH_SIZE];
     if (!return_parent(slot, parent)) return false;
     snprintf(leaf, sizeof leaf, "return-%016" PRIx64 "-%016" PRIx64 "-000", attempt, nonce);

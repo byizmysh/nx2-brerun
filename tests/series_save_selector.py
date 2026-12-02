@@ -17,6 +17,7 @@ def section(first, following, after=0):
 host = r'''
 #define _DEFAULT_SOURCE
 #include "library_cache.h"
+#include "layered/save_slot.h"
 #include "settings.h"
 #include "save_backup.h"
 #include "install_layout.h"
@@ -211,7 +212,8 @@ with tempfile.TemporaryDirectory() as temp:
         subprocess.run([os.environ.get("CC", "cc"), "-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror",
                         "-ffunction-sections", "-fdata-sections", "-DIZ_HAS_SWITCH1", *flags,
                         *shlex.split(os.environ.get("CFLAGS", "")), "-pthread", "-Isrc", tmp / "selector.c",
-                        "src/settings.c", "src/save_backup.c", "-Wl,--gc-sections,--wrap=lstat", "-o", tmp / "picker"],
+                        "src/settings.c", "src/save_backup.c", "src/layered/save_slot.c",
+                        "-Wl,--gc-sections,--wrap=lstat", "-o", tmp / "picker"],
                        cwd=root, check=True)
         subprocess.run([tmp / "picker"], cwd=card, check=True, timeout=20)
 print("Slot picker passed both installation roots, slot order, cancellation, stale games, history, errors and empty results.")

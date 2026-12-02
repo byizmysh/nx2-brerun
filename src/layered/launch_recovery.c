@@ -1,6 +1,7 @@
 #include "launch_recovery.h"
 #include "launch_observation.h"
 #include "return_snapshot.h"
+#include "save_slot.h"
 #include "../settings.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -18,6 +19,7 @@ typedef struct {
     uint64_t attempt, game, donor, program, nonce;
     char data[DIR_CAP];
     unsigned requested_slot;
+    bool legacy_slot;
 } Identity;
 
 static const struct {
@@ -62,14 +64,21 @@ static bool identity(const char *at, Identity *id) {
     memcpy(id->data, at, n);
     id->data[n] = 0;
     id->requested_slot = 0;
+    id->legacy_slot = false;
     // These are fixed header fields before mod names, paths and other free text.
-    static const char direct[] = "Account saves: direct microSD\nRequested slot: save-lfs-";
+    static const char direct[] = "Account saves: direct microSD\nRequested slot: ";
     static const char offered[] = "\nPost-session copy: confirm play and closure\n";
     at += n + 1;
     if (!strncmp(at, direct, sizeof direct - 1)) {
-        const char *number = at + sizeof direct - 1;
-        if (*number >= '1' && *number <= '9' && !strncmp(number + 1, offered, sizeof offered - 1))
-            id->requested_slot = (unsigned)(*number - '0');
+        const char *name = at + sizeof direct - 1;
+        const size_t length = strcspn(name, "\n");
+        char leaf[11];
+        if (length < sizeof leaf && !strncmp(name + length, offered, sizeof offered - 1)) {
+            memcpy(leaf, name, length);
+            leaf[length] = 0;
+            id->requested_slot = iz_layered_slot_number(leaf);
+            id->legacy_slot = !strcmp(leaf, "save-lfs");
+        }
     }
     return true;
 }
@@ -80,9 +89,7 @@ static bool data_dir(const char *path, uint64_t game, const char *leaf, char out
     if (!path) return false;
     const char *last = strrchr(path, '/');
     if (!last || !game || strncmp(path, "sdmc:/", 6) || (size_t)(last - path) >= DIR_CAP) return false;
-    if (leaf ? strcmp(last + 1, leaf) != 0
-             : (strncmp(last + 1, "save-lfs-", 9) || last[10] < '1' || last[10] > '9' || last[11]))
-        return false;
+    if (leaf ? strcmp(last + 1, leaf) != 0 : !iz_layered_slot_number(last + 1)) return false;
     memcpy(out, path, last - path);
     out[last - path] = 0;
     char *name = strrchr(out, '/');
@@ -145,8 +152,12 @@ static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room, un
     if (fclose(f)) ok = false;
     if (!ok) return IZ_RECOVERY_UNCONFIRMED;
     bytes[n] = 0;
-    const bool with_slot = !strncmp(bytes, "BreRun recovery 2\n", sizeof "BreRun recovery 2\n" - 1);
-    snprintf(expected, sizeof expected, "BreRun recovery %d\n" HEX " " HEX " " HEX "\n", with_slot ? 2 : 1,
+    // Numbered slots keep their existing receipt format. An earlier slot's
+    // receipt identifies its exact directory even after Slot 1 is reassigned.
+    const bool legacy_slot = !strncmp(bytes, "BreRun recovery 3\n", sizeof "BreRun recovery 3\n" - 1);
+    const bool numbered_slot = !strncmp(bytes, "BreRun recovery 2\n", sizeof "BreRun recovery 2\n" - 1);
+    snprintf(expected, sizeof expected, "BreRun recovery %d\n" HEX " " HEX " " HEX "\n",
+             legacy_slot ? 3 : numbered_slot ? 2 : 1,
              id->attempt, id->game, id->nonce);
     if (strncmp(bytes, expected, strlen(expected))) return IZ_RECOVERY_UNCONFIRMED;
     const char *at = bytes + strlen(expected);
@@ -161,13 +172,20 @@ static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room, un
     if (!end) return IZ_RECOVERY_UNCONFIRMED;
     *end++ = 0;
     unsigned direct_slot = 0;
-    if (with_slot) {
+    if (legacy_slot || numbered_slot) {
         static const char prefix[] = "Direct slot ";
         if (strncmp(end, prefix, sizeof prefix - 1)) return IZ_RECOVERY_UNCONFIRMED;
         end += sizeof prefix - 1;
-        if (*end < '0' || *end > '9' || end[1] != '\n') return IZ_RECOVERY_UNCONFIRMED;
-        direct_slot = (unsigned)(*end - '0');
-        end += 2;
+        if (legacy_slot) {
+            static const char name[] = "save-lfs\n";
+            if (strncmp(end, name, sizeof name - 1)) return IZ_RECOVERY_UNCONFIRMED;
+            end += sizeof name - 1;
+            direct_slot = 1;
+        } else {
+            if (*end < '0' || *end > '9' || end[1] != '\n') return IZ_RECOVERY_UNCONFIRMED;
+            direct_slot = (unsigned)(*end - '0');
+            end += 2;
+        }
     }
     n = strcspn(end, "\r\n");
     if (n >= DETAIL_CAP || strcmp(end + n, "\n")) return IZ_RECOVERY_UNCONFIRMED;
@@ -175,7 +193,7 @@ static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room, un
         if ((unsigned char)end[i] < 32 || (unsigned char)end[i] == 127) return IZ_RECOVERY_UNCONFIRMED;
     for (unsigned i = IZ_RECOVERY_STAGED; i < sizeof phases / sizeof *phases; ++i) {
         if (strcmp(at, phases[i].key)) continue;
-        if (verified_slot) *verified_slot = direct_slot;
+        if (verified_slot && id->legacy_slot == legacy_slot) *verified_slot = direct_slot;
         if (detail && room) snprintf(detail, room, "%.*s", (int)n, end);
         return (IzRecoveryPhase)i;
     }
@@ -203,6 +221,9 @@ void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint6
     if (!read_header(path, &id) || id.game != game || id.attempt != attempt || id.nonce != nonce ||
         strcmp(id.data, data) || (id.donor && id.donor != donor) || (id.program && id.program != program))
         return;
+    const char *slot_name = strrchr(slot, '/') + 1;
+    const unsigned slot_number = iz_layered_slot_number(slot_name);
+    const bool legacy_slot = direct && !strcmp(slot_name, "save-lfs");
     id.donor = donor;
     id.program = program;
     IzRecoveryPhase old = receipt(&id, NULL, 0, NULL);
@@ -232,9 +253,10 @@ void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint6
     for (unsigned char *p = (unsigned char *)text; *p; ++p)
         if (*p < 32 || *p == 127) *p = ' ';
     fprintf(
-        f, "BreRun recovery 2\n" HEX " " HEX " " HEX "\nDonor " HEX "\nProgram " HEX "\n%s\n%s\nDirect slot %u\n%s\n",
-        attempt, game, nonce, donor, program, data, phases[phase].key,
-        direct ? (unsigned)(slot[strlen(slot) - 1] - '0') : 0, text);
+        f, "BreRun recovery %d\n" HEX " " HEX " " HEX "\nDonor " HEX "\nProgram " HEX "\n%s\n%s\nDirect slot ",
+        legacy_slot ? 3 : 2, attempt, game, nonce, donor, program, data, phases[phase].key);
+    if (legacy_slot) fprintf(f, "save-lfs\n%s\n", text);
+    else fprintf(f, "%u\n%s\n", direct ? slot_number : 0, text);
     bool ok = !ferror(f) && !fflush(f) && !fsync(fileno(f));
     if (fclose(f)) ok = false;
     iz_finish_config(path, prev, tmp, active, ok);
@@ -263,7 +285,8 @@ bool iz_return_snapshot_offer(const char *path, uint64_t game, IzReturnSnapshot 
         return false;
     unsigned slot = 0;
     if (receipt(&id, NULL, 0, &slot) != IZ_RECOVERY_RESTORED || slot != id.requested_slot) return false;
-    *out = (IzReturnSnapshot){.game = game, .attempt = id.attempt, .nonce = id.nonce, .slot = slot};
+    *out = (IzReturnSnapshot){.game = game, .attempt = id.attempt, .nonce = id.nonce, .slot = slot,
+                              .legacy_slot = id.legacy_slot};
     // data_dir has already bounded the directory and checked the exact file name.
     strcpy(out->report, path);
     return true;
@@ -275,8 +298,10 @@ bool iz_return_snapshot_from_slot(const char *slot, uint64_t game, uint64_t atte
     if (!data_dir(slot, game, NULL, data)) return false;
     snprintf(path, sizeof path, "%s/" IZ_LAST_LAUNCH_LOG, data);
     IzReturnSnapshot candidate;
+    const char *slot_name = strrchr(slot, '/') + 1;
     if (!iz_return_snapshot_offer(path, game, &candidate) || candidate.attempt != attempt ||
-        candidate.nonce != nonce || candidate.slot != (unsigned)(slot[strlen(slot) - 1] - '0') ||
+        candidate.nonce != nonce || candidate.slot != iz_layered_slot_number(slot_name) ||
+        candidate.legacy_slot != !strcmp(slot_name, "save-lfs") ||
         iz_return_snapshot_published(slot, attempt, nonce))
         return false;
     *out = candidate;
@@ -299,10 +324,12 @@ IzSaveBackupResult iz_commit_return_snapshot(const IzReturnSnapshot *request, ch
     const char *why = "The completed session no longer matches this report. Reopen Last LayeredFS launch.";
     IzSaveBackupResult result = IZ_SAVE_BACKUP_ERROR;
     if (request && iz_return_snapshot_offer(request->report, request->game, &checked) &&
-        checked.attempt == request->attempt && checked.nonce == request->nonce && checked.slot == request->slot) {
+        checked.attempt == request->attempt && checked.nonce == request->nonce && checked.slot == request->slot &&
+        checked.legacy_slot == request->legacy_slot) {
         char data[DIR_CAP], slot[DIR_CAP + 16], published[512];
         if (data_dir(checked.report, checked.game, IZ_LAST_LAUNCH_LOG, data)) {
-            snprintf(slot, sizeof slot, "%s/save-lfs-%u", data, checked.slot);
+            if (checked.legacy_slot) snprintf(slot, sizeof slot, "%s/save-lfs", data);
+            else snprintf(slot, sizeof slot, "%s/save-lfs-%u", data, checked.slot);
             result = iz_snapshot_returned_slot(slot, checked.attempt, checked.nonce, published, sizeof published);
             if (result == IZ_SAVE_BACKUP_DONE)
                 why = "The verified copy is in this slot's save history.";

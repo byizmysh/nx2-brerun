@@ -70,6 +70,7 @@ static int allowed(u64 id, int prefer) { (void)prefer; return is_compat(id); }
 code += section(run, "static u64 pick_ready(", "static u64 pick(void) {")
 code += r'''
 static LfsGame make_request(IzLayeredSession *l) {
+    strcpy(l->slot,"prepared-save");
     return (LfsGame){.kind=1, .title=l->id, .mode=l->settings.mode, .chosen=l->settings.donor};
 }
 int lfs_preview(const LfsGame *game, LfsPreview *preview) {
@@ -79,6 +80,7 @@ int lfs_preview(const LfsGame *game, LfsPreview *preview) {
     return selected ? 0 : -1;
 }
 '''
+code += section(session, "static const char save_folder_error", "bool iz_layered_check_save_folder(")
 code += section(session, "void iz_layered_preview(", "void iz_layered_open(")
 code += r'''
 int main(void) {
@@ -97,7 +99,7 @@ int main(void) {
         IzLayeredSession l={.nsz=true,.support.usable=1,.id=g.title,.host_candidate=base};
         strcpy(l.folder,"prepared");strcpy(l.data,"slot");
         previews=0; iz_layered_preview(&l);
-        assert(previews==2 && l.preview.donor==ordinary && !l.host_candidate && !l.preview.choose_again);
+        assert(previews==2 && l.preview.donor==ordinary && !l.host_candidate && !l.preview.choose_again && !l.save_folder_unavailable);
         l.settings.mode=IZ_DONOR_CURRENT;l.host_candidate=base;previews=0;
         iz_layered_preview(&l); assert(previews==1 && !l.preview.donor && l.preview.choose_again);
         l.settings.mode=IZ_DONOR_TITLE;l.settings.donor=ordinary;previews=0;

@@ -22,8 +22,9 @@ with tempfile.TemporaryDirectory() as temp:
         (root/'data'/name).write_text(config)
     flags = ['-Isrc','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections']
     run('cc','-std=gnu17',*flags,'-c','src/game_card.c','-o',root/'card.o')
+    run('cc','-std=gnu17',*flags,'-c','src/layered/save_slot.c','-o',root/'slot.o')
     run('cc','-std=gnu17',*flags,'-c','tests/game_card.c','-o',root/'main.o')
-    run('c++','-std=c++17',*flags,'src/layered/modsets.cpp',root/'main.o',root/'card.o','-Wl,--gc-sections','-o',root/'card')
+    run('c++','-std=c++17',*flags,'src/layered/modsets.cpp',root/'main.o',root/'card.o',root/'slot.o','-Wl,--gc-sections','-o',root/'card')
     run(root/'card',cwd=root)
     run('cc','-std=gnu17',*flags,'-pthread','tests/game_card_worker.c','-o',root/'worker')
     run(root/'worker')

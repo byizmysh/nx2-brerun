@@ -4,6 +4,7 @@
 #include "modsets.h"
 #include "resource_io.hpp"
 #include "../romfs_layout.h"
+#include "save_slot.h"
 extern "C" {
 #include "../nup.h"
 #ifdef __SWITCH__
@@ -562,9 +563,8 @@ bool current_image(const char *home, const char *borrowed, const char *data, str
 bool game_data_for_slot(const char *value, string &data) {
     if (!value) return false;
     string slot(value);
-    const auto suffix = slot.rfind("/save-lfs-");
-    if (suffix == string::npos || slot.size() != suffix + 11 || slot.back() < '1' || slot.back() > '9')
-        return false;
+    const auto suffix = slot.rfind('/');
+    if (suffix == string::npos || !iz_layered_slot_number(slot.c_str() + suffix + 1)) return false;
     data = slot.substr(0, suffix);
     const auto slash = data.rfind('/');
     if (slash == string::npos) return false;

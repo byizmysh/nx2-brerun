@@ -106,7 +106,7 @@ static void history_run_job(Browser *b, const char *self) {
         size_t count;
         struct stat st;
         if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
-            snprintf(target, sizeof target, "%s/save-lfs-%u", roots[0], b->history_slot) >= (int)sizeof target ||
+            !iz_layered_slot_path(roots[0], b->history_slot, target, sizeof target) ||
             strcmp(target, path) || lstat(path, &st) || !S_ISDIR(st.st_mode) ||
             !iz_save_history_activate(self, roots[0], b->options_game.switch1, b->history_slot)) {
             strcpy(b->history_message, "Could not set the active save slot.");

@@ -1,3 +1,4 @@
+#include "layered/save_slot.h"
 #include "settings.h"
 #include "save_history.h"
 
@@ -189,8 +190,7 @@ static int game_directory_score(const char *path) {
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         if (!score) score = 1;
-        if (strcmp(name, "save") && strcmp(name, "save-lfs") &&
-            (strncmp(name, "save-lfs-", 9) || name[9] < '1' || name[9] > '9' || name[10])) continue;
+        if (strcmp(name, "save") && !iz_layered_slot_number(name)) continue;
         const int n = snprintf(slot, sizeof slot, "%s/%s", path, name);
         if (n < 0 || n >= (int)sizeof slot || lstat(slot, &st) || !S_ISDIR(st.st_mode)) { score = -1; break; }
         const int saved = slot_progress(slot);
@@ -314,8 +314,7 @@ bool iz_save_child_path(const char *root, const char *parent, const char *name, 
     const size_t root_size = strlen(root);
     const char *leaf = strrchr(root, '/');
     if (!leaf || strncmp(root, "sdmc:/", 6) ||
-        (strcmp(leaf, IZ_SAVE_SUFFIX) && !(layered && (!strcmp(leaf, "/save-lfs") ||
-          (!strncmp(leaf, "/save-lfs-", 10) && leaf[10] >= '1' && leaf[10] <= '9' && !leaf[11])))) ||
+        (strcmp(leaf, IZ_SAVE_SUFFIX) && !(layered && iz_layered_slot_number(leaf + 1))) ||
         strncmp(parent, root, root_size) || (parent[root_size] && parent[root_size] != '/') ||
         !save_component(name, strlen(name))) return false;
     for (const char *part = parent + 6;;) {
