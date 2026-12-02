@@ -237,7 +237,10 @@ static void draw_layered(const Browser *b) {
     }
     if (l->screen == IZ_LFS_MODFILES) {
         const int count = iz_modfiles_count(), first = l->cursor / 5 * 5;
-        text(x, 227, "RomFS files and conflicts", TEAL, PANEL, BODY_TEXT, width);
+        char heading[128];
+        if (*iz_modfiles_profile()) snprintf(heading, sizeof heading, "RomFS conflicts  ·  Matches profile %s", iz_modfiles_profile());
+        else snprintf(heading, sizeof heading, "RomFS files and conflicts");
+        text(x, 227, heading, TEAL, PANEL, BODY_TEXT, width);
         text(x, 283, iz_modfiles_note(), GOLD, PANEL, FOOTER_TEXT, width);
         text(x, 325, iz_modfiles_about(), MUTED, PANEL, FOOTER_TEXT, width);
         for (int i = first; i < count && i < first + 5; ++i)

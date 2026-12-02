@@ -36,7 +36,7 @@ bool valid_name(const std::string &name) {
 }
 
 bool read_selection(const std::string &dir, Names &out, std::vector<std::string> *order = nullptr,
-                    int *bound = nullptr, bool required = false) {
+                    int *bound = nullptr, bool required = false, bool *present = nullptr) {
     const std::string path = dir + "/modsets.enabled";
     std::string source = path;
     struct stat st{};
@@ -71,7 +71,8 @@ bool read_selection(const std::string &dir, Names &out, std::vector<std::string>
     }
     if (ok && !line.empty()) ok = accept();
     ok = ok && out.size() <= 1024 && !std::ferror(f);
-    std::fclose(f);
+    if (std::fclose(f)) ok = false;
+    if (present) *present = ok;
     return ok;
 }
 
@@ -218,6 +219,73 @@ static bool profile_name(const std::string &name) {
         !(base.size() == 4 && (base.substr(0, 3) == "COM" || base.substr(0, 3) == "LPT") &&
           base[3] >= '0' && base[3] <= '9');
 }
+// A legacy selection stores order and slot, not the name of the profile that produced them.
+static void matching_profile(const std::string &data, const std::vector<std::string> &order, int slot, char out[65]) {
+    out[0] = 0;
+    const auto parent = data + "/modsets.profiles";
+    struct stat st{};
+    if (lstat(parent.c_str(), &st) || !S_ISDIR(st.st_mode)) return;
+    DIR *d = opendir(parent.c_str());
+    if (!d) return;
+    bool certain = true;
+    unsigned count = 0;
+    for (;;) {
+        errno = 0;
+        const dirent *entry = readdir(d);
+        if (!entry) { certain = !errno; break; }
+        std::string name(entry->d_name);
+        if (!profile_name(name)) continue;
+        const auto path = parent + "/" + name;
+        if (lstat(path.c_str(), &st)) { certain = false; break; }
+        if (!S_ISDIR(st.st_mode)) continue;
+        Names names;
+        std::vector<std::string> candidate;
+        int other_slot = 0;
+        if (++count > 128 || !read_selection(path, names, &candidate, &other_slot, true)) { certain = false; break; }
+        if (other_slot == slot && order == candidate) {
+            if (out[0]) { certain = false; break; }
+            std::snprintf(out, 65, "%s", name.c_str());
+        }
+    }
+    if (closedir(d) || !certain) out[0] = 0;
+}
+
+void iz_modsets_editor_profile(char out[65]) {
+    std::vector<std::string> order;
+    for (const auto &name : editor.rows)
+        if (editor.enabled.count(name)) order.push_back(name);
+    matching_profile(editor.folder, order, editor.bound_slot, out);
+}
+
+bool iz_modsets_summary(const char *data, IzModSummary *out) {
+    if (!data || !*data || !out) return false;
+    *out = {};
+    Names names;
+    std::vector<std::string> order;
+    bool present = false;
+    if (!read_selection(data, names, &order, &out->slot, false, &present)) return false;
+    out->count = static_cast<unsigned>(order.size());
+    std::string first;
+    for (size_t i = 0; i < order.size(); ++i) {
+        struct stat st{};
+        if (lstat((std::string(data) + "/modsets/" + order[i]).c_str(), &st)) {
+            if (errno != ENOENT) return false;
+            out->missing = true;
+        } else if (!S_ISDIR(st.st_mode)) out->missing = true;
+        if (i < 2) { if (i) first += ", "; first += order[i]; }
+    }
+    std::snprintf(out->names, sizeof out->names, "%s", first.c_str());
+    if (order.empty()) {
+        struct stat st{};
+        if (!lstat((std::string(data) + "/mods").c_str(), &st)) {
+            if (!S_ISDIR(st.st_mode)) return false;
+            out->fallback = true;
+        } else if (errno != ENOENT) return false;
+    }
+    if (present) matching_profile(data, order, out->slot, out->profile);
+    return true;
+}
+
 bool iz_modprofiles_list() {
     profiles.clear(); profile_slots.clear();
     const auto parent = profile_root();

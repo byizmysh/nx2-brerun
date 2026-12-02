@@ -20,6 +20,7 @@ struct Scan {
 };
 std::vector<FileRow> rows;
 std::string note, about;
+char matched_profile[65];
 
 std::string folded(std::string path) {
     for (char &c : path) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -77,6 +78,7 @@ void read_about(const std::string &root) {
 }
 }
 bool iz_modfiles_read(const char *data, int row) {
+    iz_modsets_editor_profile(matched_profile);
     rows.clear(); about.clear(); note.clear();
     if (!data || row < 0 || row >= iz_modsets_count()) return false;
     Scan scan;
@@ -115,6 +117,7 @@ bool iz_modfiles_read(const char *data, int row) {
     note = std::to_string(rows.size()) + " entries  /  " + std::to_string(conflicts) + " overlapping";
     return true;
 }
+const char *iz_modfiles_profile() { return matched_profile; }
 const char *iz_modfiles_note() { return note.c_str(); }
 const char *iz_modfiles_about() { return about.c_str(); }
 int iz_modfiles_count() { return static_cast<int>(rows.size()); }

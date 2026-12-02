@@ -17,6 +17,17 @@ static inline bool iz_modset_flat_metadata(const char *name) {
     return !strcasecmp(name, "about.txt") || !strcasecmp(name, "Code") ||
            !strcasecmp(name, "exefs") || !strcasecmp(name, "exefs_patches");
 }
+typedef struct {
+    unsigned count;
+    int slot;
+    bool missing, fallback;
+    char names[192], profile[65];
+} IzModSummary;
+// Read saved preferences without starting an editor or recovering/writing any files.
+bool iz_modsets_summary(const char *data, IzModSummary *out);
+void iz_modsets_editor_profile(char out[65]);
+const char *iz_modfiles_profile(void);
+
 bool iz_modfiles_read(const char *data, int row);
 const char *iz_modfiles_note(void);
 const char *iz_modfiles_about(void);
