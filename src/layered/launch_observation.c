@@ -2,19 +2,29 @@
 #include "modsets.h"
 #include "../settings.h"
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#define HOST_BASELINE "\nHost baseline v1 "
+
+static bool matching_process(uint64_t program, const IzLaunchObservation *before,
+                             const IzLaunchObservation *after) {
+    const IzHostLaunchEvent *a = &before->event, *b = &after->event;
+    return program && before->hen_process && before->hen_process == after->hen_process &&
+           before->protocol == after->protocol && !after->event.hook_result && b->process_id &&
+           b->process_id != a->process_id && b->program_id == program &&
+           a->observed != UINT32_MAX && b->observed == a->observed + 1;
+}
 
 const char *iz_match_launch_observation(uint64_t program, const IzLaunchObservation *before,
                                         const IzLaunchObservation *after) {
     if (!before || !after || !before->valid || !after->valid)
         return "Game outcome unconfirmed. A matching host event is unavailable.";
     const IzHostLaunchEvent *a = &before->event, *b = &after->event;
-    if (!program || !before->hen_process || before->hen_process != after->hen_process ||
-        before->protocol != after->protocol || !b->process_id || b->process_id == a->process_id ||
-        b->program_id != program || a->observed == UINT32_MAX || b->observed != a->observed + 1)
+    if (!matching_process(program,before,after))
         return "Game outcome unconfirmed. The host record does not identify this request.";
     if (b->overlay_result)
         return "The host reported a RomFS error for this process. Check files or retry without user mods.";
@@ -25,9 +35,58 @@ const char *iz_match_launch_observation(uint64_t program, const IzLaunchObservat
     return "The host published RomFS and resumed this process. In-game progress requires a save/load check.";
 }
 
+static bool hex_field(const char **at, unsigned digits, uint64_t *value) {
+    uint64_t result = 0;
+    for (unsigned i = 0; i < digits; ++i) {
+        char ch = *(*at)++;
+        if (ch >= '0' && ch <= '9') result = result * 16 + (unsigned)(ch-'0');
+        else if (ch >= 'a' && ch <= 'f') result = result * 16 + (unsigned)(ch-'a') + 10;
+        else return false;
+    }
+    *value = result;
+    return true;
+}
+
+bool iz_observe_return(const char *report, uint64_t game, uint64_t viewer_pid,
+                       const IzLaunchObservation *now, char *note, size_t room) {
+    if (!report || !game || !note || !room) return false;
+    const char *line = strstr(report, HOST_BASELINE);
+    if (!line) return false; // Older reports, completed observations and declined requests.
+    const char *at = line + strlen(HOST_BASELINE);
+    uint64_t v[9];
+    for (unsigned i = 0; i < 9; ++i) {
+        if (i && *at++ != ' ') return false;
+        if (!hex_field(&at, i < 5 ? 16 : 8, &v[i])) return false;
+    }
+    if (strcmp(at,"\n") || !v[0] || game != v[1] || !v[2] || !v[3]) return false;
+    char start[64];
+    snprintf(start,sizeof start,"Attempt %016" PRIx64 "\nGame %016" PRIx64 "\n",v[0],game);
+    if (strncmp(report,start,strlen(start))) return false;
+    const char *donor_line = report + strlen(start);
+    uint64_t donor;
+    if (strncmp(donor_line,"Donor ",6)) return false;
+    donor_line += 6;
+    if (!hex_field(&donor_line,16,&donor) || !donor) return false;
+    char expected[48];
+    snprintf(expected,sizeof expected,"\nExpected program %016" PRIx64 "\n",v[2]);
+    if (strncmp(donor_line,expected,strlen(expected))) return false;
+    IzLaunchObservation before = {.valid=true,.hen_process=v[3],.protocol=(uint32_t)v[5],
+        .event={.process_id=v[4],.observed=(uint32_t)v[6],.resumed=(uint32_t)v[7],.published=(uint32_t)v[8]}};
+    int n;
+    if (!viewer_pid || !now || !now->valid || viewer_pid == now->event.process_id ||
+        !matching_process(v[2], &before, now)) {
+        n = snprintf(note, room, "On return: no single matching game process could be confirmed.\n");
+    } else {
+        n = snprintf(note, room, "On return: PID %" PRIu64 ", stage %u, RomFS result 0x%x.\n%s\n",
+                     now->event.process_id, now->event.stage, now->event.overlay_result,
+                     iz_match_launch_observation(v[2], &before, now));
+    }
+    return n >= 0 && (size_t)n < room;
+}
+
 bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, uint64_t program,
                                  const IzLaunchObservation *before, const IzLaunchObservation *after,
-                                 const char *request_state, const char *mod_request) {
+                                 const char *request_state, const char *mod_request, bool review_later) {
     char path[512], tmp[512], prev[512];
     const int n = snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,g->data);
     if (n < 0 || (size_t)n + sizeof ".previous" > sizeof path) return false;
@@ -59,6 +118,14 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
         fprintf(f, "Host sample: PID %llu, program %016llx, stage %u, RomFS result 0x%x, files %u, route %u.\n",
                 (unsigned long long)e->process_id,(unsigned long long)e->program_id,
                 e->stage,e->overlay_result,e->files,e->route);
+    }
+    if (review_later && before && before->valid && program && g->attempt &&
+        (!after || !after->valid || !matching_process(program,before,after) ||
+         (after->event.resumed == before->event.resumed && !after->event.overlay_result))) {
+        fprintf(f, "Host baseline v1 %016" PRIx64 " %016" PRIx64 " %016" PRIx64 " %016" PRIx64
+                " %016" PRIx64 " %08x %08x %08x %08x\n", g->attempt, g->title, program, before->hen_process,
+                before->event.process_id, before->protocol, before->event.observed, before->event.resumed,
+                before->event.published);
     }
     bool ok = !ferror(f) && !fflush(f) && !fsync(fileno(f));
     if (fclose(f)) ok = false;

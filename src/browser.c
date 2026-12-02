@@ -3106,6 +3106,15 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
         b->diagnostic_ok = false;
         return;
     }
+    if (b->diagnostic == DIAG_LAST_GAME && !b->log.cropped && !b->log.tail_unavailable) {
+        IzLaunchObservation now = {0};
+        u64 viewer_pid = 0;
+        char note[320];
+        if (R_SUCCEEDED(svcGetProcessId(&viewer_pid, CUR_PROCESS_HANDLE)))
+            iz_read_launch_observation(&now);
+        if (iz_observe_return(b->log.text, game->title_id, viewer_pid, &now, note, sizeof note))
+            iz_append_diagnostic_note(&b->log, note);
+    }
     b->diagnostic_status = NULL;
     b->log_export_name[0] = '\0';
     b->log_first = b->log.tail_unavailable ? 0 : last_log_page(&b->log);
@@ -3181,7 +3190,9 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
             b->log_export_name[0] = '\0';
             const bool saved = iz_app_data_path(self, IZ_LOG_EXPORT_DIRECTORY,
                                               b->log_export_folder, sizeof(b->log_export_folder)) &&
-                iz_export_diagnostic_log(b->log_path, b->log_export_folder, title, kind, b->log_export_name);
+                (b->diagnostic == DIAG_LAST_GAME ?
+                 iz_export_diagnostic_view(&b->log, b->log_export_folder, title, kind, b->log_export_name) :
+                 iz_export_diagnostic_log(b->log_path, b->log_export_folder, title, kind, b->log_export_name));
             b->diagnostic_status = saved ? NULL : "Could not export the log to the SD card.";
             return true;
         }

@@ -17,9 +17,12 @@ typedef struct {
 } IzLaunchObservation;
 
 void iz_read_launch_observation(IzLaunchObservation *out);
+// Adds a read-only follow-up when the viewer still has a usable launch baseline.
+bool iz_observe_return(const char *report, uint64_t game, uint64_t viewer_pid,
+                       const IzLaunchObservation *now, char *note, size_t room);
 const char *iz_match_launch_observation(uint64_t expected, const IzLaunchObservation *before,
                                         const IzLaunchObservation *after);
 bool iz_write_launch_observation(const LfsGame *game, const LfsPreview *preview, uint64_t program,
                                  const IzLaunchObservation *before, const IzLaunchObservation *after,
-                                 const char *request_state, const char *mod_request);
+                                 const char *request_state, const char *mod_request, bool review_later);
 #define IZ_LAST_LAUNCH_LOG "last-layered-launch.txt"

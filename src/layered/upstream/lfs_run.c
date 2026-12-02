@@ -1692,7 +1692,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     mkdir(g->data, 0777);
     const LfsPreview unresolved = {0};
     iz_write_launch_observation(g, &unresolved, 0, NULL, NULL,
-                                "Preparation started. No launch request has been recorded.", mod_request);
+                                "Preparation started. No launch request has been recorded.", mod_request, false);
     const int path_size = snprintf(path, sizeof path, "%s/layered-log.txt", g->data);
     log_file = path_size >= 0 && (size_t)path_size < sizeof path ? fopen(path, "a") : NULL;
     say("\nLaunch %016llx | %s (%016llx), %s, by kaiHEN's LayeredFS (BreRun)\nits files: %s\n",
@@ -1949,7 +1949,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     iz_read_launch_observation(&before);
     reached_launch = true;
     if (!iz_write_launch_observation(g, preview, run, &before, NULL,
-                                     card_out ? "Prepared for a manual HOME launch." : "Prepared to request launch.", mod_request))
+                                     card_out ? "Prepared for a manual HOME launch." : "Prepared to request launch.", mod_request, true))
         say("The per-game launch report could not be saved.\n");
     if (card_out) {
         snprintf(msg, size, "%s is set up in place of %s, which isn't here now. In this order:\n1. Close this title: HOME, then X. Don't take "
@@ -1969,7 +1969,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     iz_read_launch_observation(&after);
     iz_write_launch_observation(g, preview, run, &before, &after, R_FAILED(rc) ?
-                                "Horizon declined the launch request." : "Horizon accepted the launch request.", mod_request);
+                                "Horizon declined the launch request." : "Horizon accepted the launch request.", mod_request, R_SUCCEEDED(rc));
     if (R_FAILED(rc)) {
         say("not started: the game stays in the donor's place\n");
         snprintf(msg, size, "%s is set up in place of %s, which couldn't be started from here. Close this title (HOME, then X), then start "
@@ -1984,7 +1984,7 @@ end:
         char state[180];
         snprintf(state, sizeof state, "No launch request sent. Last step: %s. BreRun result %d.", report_step, result);
         if (!iz_write_launch_observation(g, donor_selected ? preview : &unresolved, expected_program,
-                                         NULL, NULL, state, mod_request))
+                                         NULL, NULL, state, mod_request, false))
             say("The per-game launch report could not be saved.\n");
     }
     if (msg[0]) say("Result %d: %s\n", result, msg);

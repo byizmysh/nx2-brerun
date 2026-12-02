@@ -93,16 +93,40 @@ fail:
     return false;
 }
 
-static bool copy_log(const char *source, int fd) {
+bool iz_append_diagnostic_note(IzDiagnosticLog *log, const char *note) {
+    if (!log || !log->text || !note || !*note || log->cropped || log->tail_unavailable) return false;
+    const size_t have = strlen(log->text), extra = strlen(note);
+    if (have >= DIAGNOSTIC_LOG_LIMIT || extra >= DIAGNOSTIC_LOG_LIMIT - have) return false;
+    size_t pos = have;
+    char *text = realloc(log->text, have + extra + 2);
+    if (!text) return false;
+    if (pos && text[pos-1] != '\n') text[pos++] = '\n';
+    memcpy(text + pos, note, extra + 1);
+    log->text = text;
+    size_t width = 0;
+    log->lines = 1;
+    log->longest_line = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p == '\n') { if (p[1]) ++log->lines; width = 0; }
+        else if (++width > log->longest_line) log->longest_line = width;
+    }
+    return true;
+}
+
+static bool copy_log(const char *source, const char *view, int fd) {
     FILE *out = fdopen(fd, "wb");
     if (!out) {
         close(fd);
         return false;
     }
-    FILE *in = fopen(source, "rb");
+    FILE *in = source ? fopen(source, "rb") : NULL;
     bool ok = in != NULL;
+    if (view) {
+        const size_t length = strlen(view);
+        ok = length && length <= DIAGNOSTIC_LOG_LIMIT && fwrite(view, 1, length, out) == length;
+    }
     unsigned char buffer[8192];
-    while (ok) {
+    while (in && ok) {
         const size_t count = fread(buffer, 1, sizeof(buffer), in);
         ok = !ferror(in) && fwrite(buffer, 1, count, out) == count;
         if (count < sizeof(buffer)) break;
@@ -113,8 +137,8 @@ static bool copy_log(const char *source, int fd) {
     return ok;
 }
 
-bool iz_export_diagnostic_log(const char *source, const char *directory, const char *title,
-                              const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]) {
+static bool export_log(const char *source, const char *view, const char *directory, const char *title,
+                       const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]) {
     struct stat status;
     if (mkdir(directory, 0777) &&
         (errno != EEXIST || lstat(directory, &status) || !S_ISDIR(status.st_mode))) return false;
@@ -156,7 +180,7 @@ bool iz_export_diagnostic_log(const char *source, const char *directory, const c
             if (exists) continue;
             return false;
         }
-        if (copy_log(source, fd) && !rename(temp, target)) {
+        if (copy_log(source, view, fd) && !rename(temp, target)) {
             strcpy(name, label);
             return true;
         }
@@ -164,4 +188,15 @@ bool iz_export_diagnostic_log(const char *source, const char *directory, const c
         return false;
     }
     return false;
+}
+
+bool iz_export_diagnostic_log(const char *source, const char *directory, const char *title,
+                              const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]) {
+    return export_log(source, NULL, directory, title, kind, name);
+}
+
+bool iz_export_diagnostic_view(const IzDiagnosticLog *log, const char *directory, const char *title,
+                               const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]) {
+    return log && log->text && !log->cropped && !log->tail_unavailable &&
+           export_log(NULL, log->text, directory, title, kind, name);
 }

@@ -14,6 +14,9 @@ typedef struct {
 } IzDiagnosticLog;
 
 bool iz_read_diagnostic_log(const char *path, IzDiagnosticLog *, const char **error);
+bool iz_append_diagnostic_note(IzDiagnosticLog *log, const char *note);
+bool iz_export_diagnostic_view(const IzDiagnosticLog *log, const char *directory, const char *title,
+                               const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]);
 bool iz_export_diagnostic_log(const char *source, const char *directory, const char *title,
                               const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]);
 

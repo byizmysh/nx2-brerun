@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory() as scratch:
     tmp = Path(scratch)
     flags = ['-Isrc','-Wall','-Wextra','-ffunction-sections','-fdata-sections','-O1']
     objects = []
-    for src in ['src/layered/launch_observation.c','src/settings.c','tests/attempt_report.c']:
+    for src in ['src/layered/launch_observation.c','src/settings.c','src/diagnostic_log.c','tests/attempt_report.c']:
         obj = tmp / (Path(src).stem + '.o')
         subprocess.run(['cc','-std=gnu11',*flags,'-c',src,'-o',obj],cwd=repo,check=True)
         objects.append(obj)
