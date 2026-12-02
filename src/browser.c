@@ -4,6 +4,7 @@
 #include "library_cache.h"
 #include "nup_parts.h"
 #include "save_backup.h"
+#include "save_history.h"
 #include "settings.h"
 #include "switch_archive_internal.h"
 #include "switch1/archive_preview.h"
@@ -49,7 +50,7 @@ typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANS
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_LAUNCH_ERROR,
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
-               DIALOG_SWITCH_SAVES, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
+               DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED } Dialog;
 enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_SAVES, GAME_OPTION_BACKUP, GAME_OPTION_DIAGNOSTICS,
        GAME_OPTION_COMPATIBILITY, GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
@@ -131,6 +132,12 @@ typedef struct {
     char save_root[512], save_path[512], return_game[512], save_title[128];
     SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
     size_t switch_save_count, switch_save_cursor;
+    IzSaveHistory history;
+    IzSaveProfiles history_profiles;
+    unsigned history_slot, history_active;
+    size_t history_cursor, history_profile;
+    bool history_details;
+    char history_message[180];
     bool switch_saves_active;
     View save_return_view;
     bool show_all, scanning, restore_game;
@@ -568,8 +575,18 @@ static void draw_footer(const Browser *b) {
         shortcut(64, "B", "Back");
         return;
     }
+    if (b->dialog == DIALOG_SAVE_HISTORY) {
+        int next = shortcut(64, "B", "Back");
+        if (!b->history_details) {
+            next = shortcut(next, "L/R", "Change slot");
+            if (b->history.count) next = shortcut(next, "A", "Details");
+        }
+        shortcut(next, "D-pad", "Choose");
+        return;
+    }
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         int next = shortcut(64, "B", "Back");
+        next = shortcut(next, "X", "Slot history");
         if (b->switch_save_count) {
             next = shortcut(next, "A", "Open folder");
             shortcut(next, "D-pad", "Choose");
@@ -888,6 +905,10 @@ static void draw_switch_saves(const Browser *b) {
     text(1396 - text_width(page, FOOTER_TEXT), 790, page, MUTED, PANEL, FOOTER_TEXT, 872);
 }
 
+#ifndef IZ_PREVIEW
+#include "save_history_draw.inc"
+#endif
+
 static void draw_launch_error(const IzLaunchError *error) {
     const int x = 410, width = 1100;
     rounded_panel(356, 174, 1208, 732, 24, PANEL, 0x111a2a);
@@ -1046,6 +1067,12 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         draw_global_settings(b);
         return;
     }
+#ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_SAVE_HISTORY) {
+        draw_save_history(b);
+        return;
+    }
+#endif
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         draw_switch_saves(b);
         return;
@@ -2383,6 +2410,7 @@ static void switch_save_locations(const char *self, uint64_t title, char roots[3
 
 static void open_saves(Browser *b, Scan *scan, const char *self) {
     const Entry *entry = &b->options_game;
+    (void)scan;
     b->save_return_view = b->view;
     b->dialog = DIALOG_NONE;
     snprintf(b->save_title, sizeof(b->save_title), "%.127s", display_name(entry));
@@ -2403,15 +2431,21 @@ static void open_saves(Browser *b, Scan *scan, const char *self) {
         return;
     }
 #endif
-    b->switch_saves_active = false;
-    if (!iz_game_save_path(self, entry->title_id, b->save_root, sizeof(b->save_root))) {
+    char root[512];
+    if (!iz_game_data_path(self, entry->title_id, root, sizeof root)) {
         b->dialog = DIALOG_OPTIONS;
         notice(b, "Could not locate this game's saved data.");
         return;
     }
-    strcpy(b->save_path, b->save_root);
-    switch_view(b, scan, VIEW_SAVES);
+    b->switch_save_count = b->switch_save_cursor = 0;
+    add_switch_save_folder(b, root, "save", "Direct-loader save");
+    add_layered_slots(b, root, false);
+    strcpy(b->return_game, entry->name);
+    b->switch_saves_active = true;
+    b->dialog = DIALOG_SWITCH_SAVES;
 }
+
+#include "save_history_input.inc"
 
 static void delete_save(Browser *b, Scan *scan) {
     b->dialog = DIALOG_NONE;
@@ -3044,11 +3078,14 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return false;
     }
 
+    if (b->dialog == DIALOG_SAVE_HISTORY) return update_save_history(b, self, keys);
     if (!keys) return false;
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         if (keys & HidNpadButton_B) {
             b->switch_saves_active = false;
             b->dialog = DIALOG_OPTIONS;
+        } else if (keys & HidNpadButton_X) {
+            open_save_history(b, self);
         } else if ((keys & grid_up) && b->switch_save_cursor) --b->switch_save_cursor;
         else if ((keys & grid_down) && b->switch_save_cursor + 1 < b->switch_save_count) ++b->switch_save_cursor;
         else if ((keys & HidNpadButton_A) && b->switch_save_count) {
@@ -3381,6 +3418,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     scan_stop(&scan);
     clear_covers(&b);
     cover_clear(&b.brand);
+    iz_save_history_free(&b.history);
+    iz_save_profiles_free(&b.history_profiles);
     free(b.log.text);
     free(b.duplicates);
     framebufferClose(&fb);

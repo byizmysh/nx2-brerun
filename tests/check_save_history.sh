@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+project=$(cd -- "$(dirname -- "$0")/.." && pwd)
+test_dir=$(mktemp -d "${TMPDIR:-/tmp}/brerun-history.XXXXXXXX")
+trap 'rm -rf -- "$test_dir"' EXIT
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$project/src" "$project/tests/save_history_ui.c" "$project/src/save_history.c" \
+    "$project/src/settings.c" "$project/src/save_backup.c" -Wl,--gc-sections -o "$test_dir/history"
+(cd "$test_dir" && ./history)

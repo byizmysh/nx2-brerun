@@ -1,0 +1,174 @@
+#include "save_history.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static bool path_join(char out[IZ_HISTORY_PATH], const char *dir, const char *leaf) {
+    if (!leaf[0] || !strcmp(leaf, ".") || !strcmp(leaf, "..") || strpbrk(leaf, "/\\:")) return false;
+    const int n = snprintf(out, IZ_HISTORY_PATH, "%s/%s", dir, leaf);
+    return n > 0 && n < IZ_HISTORY_PATH;
+}
+
+static bool backup_dir(char out[IZ_HISTORY_PATH], const char *slot) {
+    const int n = snprintf(out, IZ_HISTORY_PATH, "%s.backups", slot);
+    return n > 0 && n < IZ_HISTORY_PATH;
+}
+
+static bool is_generation(const char *name) {
+    size_t n = strlen(name);
+    if (n < 5 || n >= IZ_HISTORY_NAME || name[n - 4] != '-') return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = name[i];
+        if (c >= '0' && c <= '9') continue;
+        if (i >= n - 3 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'))
+            return false;
+    }
+    return true;
+}
+
+static bool is_uid(const char *name) {
+    return strlen(name) == 32 && strspn(name, "0123456789abcdefABCDEF") == 32;
+}
+
+static bool next_entry(DIR *dir, struct dirent **entry) {
+    errno = 0;
+    *entry = readdir(dir);
+    return *entry || errno == 0;
+}
+
+static bool add_generation(IzSaveHistory *h, const char *name, time_t created, size_t *capacity) {
+    if (h->count == *capacity) {
+        if (*capacity > SIZE_MAX / 2 / sizeof *h->items) return false;
+        size_t next = *capacity ? *capacity * 2 : 16;
+        void *items = realloc(h->items, next * sizeof *h->items);
+        if (!items) return false;
+        h->items = items;
+        *capacity = next;
+    }
+    IzSaveGeneration *item = &h->items[h->count++];
+    *item = (IzSaveGeneration){.source = (unsigned)h->sources - 1, .created = created};
+    strcpy(item->name, name);
+    return true;
+}
+
+static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size_t *capacity) {
+    char *slot = h->slots[h->sources++];
+    char folder[IZ_HISTORY_PATH];
+    if (!path_join(slot, root, leaf) || !backup_dir(folder, slot)) return false;
+    struct stat st;
+    if (!lstat(slot, &st)) {
+        if (!S_ISDIR(st.st_mode) || !add_generation(h, "", st.st_mtime, capacity)) return false;
+    } else if (errno != ENOENT) return false;
+    if (lstat(folder, &st)) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) return false;
+    DIR *dir = opendir(folder);
+    if (!dir) return false;
+    bool ok;
+    struct dirent *entry;
+    while ((ok = next_entry(dir, &entry)) && entry) {
+        if (!is_generation(entry->d_name)) continue;
+        char path[IZ_HISTORY_PATH];
+        if (!path_join(path, folder, entry->d_name) || lstat(path, &st)) { ok = false; break; }
+        if (S_ISDIR(st.st_mode) && !add_generation(h, entry->d_name, st.st_mtime, capacity)) { ok = false; break; }
+    }
+    return !closedir(dir) && ok;
+}
+
+static int generation_order(const void *a, const void *b) {
+    const IzSaveGeneration *x = a, *y = b;
+    if (!x->name[0] != !y->name[0]) return x->name[0] ? 1 : -1;
+    if (x->name[0] && x->created != y->created) return x->created > y->created ? -1 : 1;
+    if (x->source != y->source) return x->source < y->source ? -1 : 1;
+    return strcmp(y->name, x->name);
+}
+
+void iz_save_history_free(IzSaveHistory *h) {
+    free(h->items);
+    *h = (IzSaveHistory){0};
+}
+
+bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *h) {
+    iz_save_history_free(h);
+    if (!count || count > IZ_HISTORY_ROOTS || slot < 1 || slot > 9) return false;
+    size_t capacity = 0;
+    char leaf[20];
+    snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
+    for (size_t i = 0; i < count; ++i) {
+        if (!scan_slot(h, roots[i], leaf, &capacity) ||
+            (slot == 1 && !scan_slot(h, roots[i], "save-lfs", &capacity))) {
+            iz_save_history_free(h);
+            return false;
+        }
+    }
+    if (h->count > 1) qsort(h->items, h->count, sizeof *h->items, generation_order);
+    return true;
+}
+
+bool iz_save_history_path(const IzSaveHistory *h, size_t index, char out[IZ_HISTORY_PATH]) {
+    if (index >= h->count || h->items[index].source >= h->sources) return false;
+    const IzSaveGeneration *g = &h->items[index];
+    const char *slot = h->slots[g->source];
+    if (!g->name[0]) { strcpy(out, slot); return true; }
+    char folder[IZ_HISTORY_PATH];
+    return is_generation(g->name) && backup_dir(folder, slot) && path_join(out, folder, g->name);
+}
+
+static bool measure(const char *path, unsigned depth, IzSaveProfile *p) {
+    if (!depth) return false;
+    DIR *dir = opendir(path);
+    if (!dir) return false;
+    struct dirent *entry;
+    bool ok;
+    while ((ok = next_entry(dir, &entry)) && entry) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        struct stat st;
+        char child[IZ_HISTORY_PATH];
+        if (!path_join(child, path, entry->d_name) || lstat(child, &st)) { ok = false; break; }
+        if (S_ISDIR(st.st_mode)) { if (!measure(child, depth - 1, p)) { ok = false; break; } }
+        else if (S_ISREG(st.st_mode) && st.st_size >= 0 && UINT64_MAX - p->bytes >= (uint64_t)st.st_size) {
+            p->bytes += st.st_size;
+            ++p->files;
+            if (st.st_mtime > p->modified) p->modified = st.st_mtime;
+        } else { ok = false; break; }
+    }
+    return !closedir(dir) && ok;
+}
+
+static int profile_order(const void *a, const void *b) {
+    return strcmp(((const IzSaveProfile *)a)->uid, ((const IzSaveProfile *)b)->uid);
+}
+
+void iz_save_profiles_free(IzSaveProfiles *p) {
+    free(p->items);
+    *p = (IzSaveProfiles){0};
+}
+
+bool iz_save_history_profiles(const char *path, IzSaveProfiles *profiles) {
+    iz_save_profiles_free(profiles);
+    struct stat st;
+    if (lstat(path, &st) || !S_ISDIR(st.st_mode)) return false;
+    DIR *dir = opendir(path);
+    if (!dir) return false;
+    struct dirent *entry;
+    bool ok;
+    while ((ok = next_entry(dir, &entry)) && entry) {
+        if (!is_uid(entry->d_name)) continue;
+        char user[IZ_HISTORY_PATH];
+        IzSaveProfile p = {0};
+        if (!path_join(user, path, entry->d_name) || lstat(user, &st) || !S_ISDIR(st.st_mode) ||
+            !measure(user, 64, &p) || profiles->count >= SIZE_MAX / sizeof p) { ok = false; break; }
+        void *items = realloc(profiles->items, (profiles->count + 1) * sizeof p);
+        if (!items) { ok = false; break; }
+        profiles->items = items;
+        strcpy(p.uid, entry->d_name);
+        profiles->items[profiles->count++] = p;
+    }
+    if (closedir(dir)) ok = false;
+    if (!ok) iz_save_profiles_free(profiles);
+    else if (profiles->count > 1) qsort(profiles->items, profiles->count, sizeof *profiles->items, profile_order);
+    return ok;
+}

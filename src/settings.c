@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "save_history.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -250,6 +251,39 @@ bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, co
     const size_t length = strlen(selected);
     if (length >= capacity) return false;
     memcpy(out, selected, length + 1);
+    return true;
+}
+
+/* Keep the launcher's chosen folder first. Preserve access to snapshots in an
+ * earlier installation even when its writable slot has since been removed. */
+bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
+                           char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count) {
+    char local[IZ_HISTORY_PATH];
+    bool standard;
+    *count = 0;
+    const char *prefix = switch1 ? "nsz-" : "nup-";
+    const char *suffix = switch1 ? "-layeredfs" : "";
+    if (!app_root(self, local, sizeof local, &standard) ||
+        !iz_title_data_path(self, title, prefix, suffix, switch1, roots[0], IZ_HISTORY_PATH)) return false;
+    *count = 1;
+    const char *installs[] = {local, !strcmp(local, KAIHEN_APP_ROOT) ? IZ2S_APP_ROOT : KAIHEN_APP_ROOT,
+                              "sdmc:/iz2s/modules/nx-brerun"};
+    for (size_t i = 0; i < (standard ? 3u : 1u); ++i) {
+        for (size_t layout = 0; layout < (switch1 ? 2u : 1u); ++layout) {
+            char path[IZ_HISTORY_PATH];
+            const int n = snprintf(path, sizeof path, "%s%s%s%016llx%s", installs[i],
+                                   installs[i][strlen(installs[i])-1] == '/' ? "" : "/", prefix,
+                                   (unsigned long long)(title & ~UINT64_C(0xfff)), layout ? "" : suffix);
+            if (n < 0 || (size_t)n >= sizeof path) return false;
+            size_t j = 0;
+            while (j < *count && strcmp(roots[j], path)) ++j;
+            if (j != *count) continue;
+            struct stat st;
+            if (lstat(path, &st)) { if (errno == ENOENT) continue; return false; }
+            if (!S_ISDIR(st.st_mode) || *count >= IZ_HISTORY_ROOTS) return false;
+            strcpy(roots[(*count)++], path);
+        }
+    }
     return true;
 }
 

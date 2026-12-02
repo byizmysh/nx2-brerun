@@ -1,0 +1,38 @@
+#ifndef IZ_SAVE_HISTORY_H
+#define IZ_SAVE_HISTORY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+enum { IZ_HISTORY_ROOTS = 6, IZ_HISTORY_PATH = 512, IZ_HISTORY_NAME = 53 };
+typedef struct {
+    char name[IZ_HISTORY_NAME]; /* Empty for the writable slot. */
+    unsigned source;
+    time_t created;
+} IzSaveGeneration;
+typedef struct {
+    char slots[2 * IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+    size_t sources, count;
+    IzSaveGeneration *items;
+} IzSaveHistory;
+typedef struct {
+    char uid[33];
+    uint64_t bytes, files;
+    time_t modified;
+} IzSaveProfile;
+typedef struct {
+    IzSaveProfile *items;
+    size_t count;
+} IzSaveProfiles;
+
+bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
+                           char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count);
+bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, IzSaveHistory *out);
+bool iz_save_history_path(const IzSaveHistory *history, size_t index, char out[IZ_HISTORY_PATH]);
+bool iz_save_history_profiles(const char *path, IzSaveProfiles *out);
+void iz_save_history_free(IzSaveHistory *);
+void iz_save_profiles_free(IzSaveProfiles *);
+
+#endif

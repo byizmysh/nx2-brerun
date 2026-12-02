@@ -1,0 +1,42 @@
+static void history_date(time_t when, char out[32]) {
+    struct tm utc;
+    if (!when || !gmtime_r(&when, &utc) || !strftime(out, 32, "%Y-%m-%d %H:%M UTC", &utc))
+        strcpy(out, "Date unavailable");
+}
+
+static void draw_save_history(const Browser *b) {
+    rounded_panel(464, 73, 992, 878, 24, PANEL, 0x111a2a);
+    char heading[96], line[160];
+    snprintf(heading, sizeof heading, "Save slot %u%s", b->history_slot,
+             b->history_slot == b->history_active ? "  (active)" : "");
+    text(524, 100, heading, TEXT, PANEL, TITLE_TEXT, 872);
+    text(524, 168, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    size_t cursor = b->history_details ? b->history_profile : b->history_cursor;
+    size_t count = b->history_details ? b->history_profiles.count : b->history.count;
+    size_t first = cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;
+    if (!count) text(524, 278, b->history_details ? "No saved profiles in this slot." :
+                     "No saved data or snapshots in this slot.", MUTED, PANEL, BODY_TEXT, 872);
+    for (size_t i = first; i < count && i < first + SWITCH_SAVE_PAGE; ++i) {
+        char label[96], date[32];
+        if (b->history_details) {
+            const IzSaveProfile *p = &b->history_profiles.items[i];
+            snprintf(label, sizeof label, "Profile %s", p->uid);
+            history_date(p->modified, date);
+            snprintf(line, sizeof line, "%llu files / %llu bytes / %s", (unsigned long long)p->files,
+                     (unsigned long long)p->bytes, date);
+        } else {
+            const IzSaveGeneration *g = &b->history.items[i];
+            history_date(g->created, date);
+            snprintf(label, sizeof label, "%s%s", g->name[0] ? "Snapshot  " : "Current files",
+                     g->name[0] ? date : "");
+            snprintf(line, sizeof line, "%s%s", g->source ? "Earlier folder / " : "",
+                     g->name[0] ? g->name : b->history.slots[g->source]);
+        }
+        game_menu_row(232 + 63 * (i - first), label, line, cursor == i, false);
+    }
+    if (count) {
+        snprintf(line, sizeof line, "%zu / %zu", cursor + 1, count);
+        text(1396 - text_width(line, FOOTER_TEXT), 753, line, MUTED, PANEL, FOOTER_TEXT, 872);
+    }
+    if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
+}
