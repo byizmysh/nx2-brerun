@@ -254,6 +254,12 @@ static void read_nsz(IzLayeredSession *l, const char *app) {
     }
 }
 
+static bool continue_import_cleanup(void *context, uint64_t checked) {
+    (void)checked;
+    IzNszImport *job = context;
+    return !atomic_load_explicit(&job->cancelled, memory_order_relaxed);
+}
+
 static void run_switch_import(void *argument) {
     const IzLayeredSession *l = argument;
     if (atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed)) {
@@ -266,9 +272,9 @@ static void run_switch_import(void *argument) {
     if (!nsz_job.measure && (lfs_in_place() || (must_replace &&
         (l->import_bytes - space > l->previous_copy.bytes ||
          atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed) ||
-         !iz_layered_replace_switch(l->previous_copy.folder))))) {
+         !iz_layered_replace_switch(l->previous_copy.folder, continue_import_cleanup, &nsz_job))))) {
         snprintf(nsz_job.error, sizeof nsz_job.error,
-                 "Could not replace the selected copy. Restore the previous donor or check the copy's protection.");
+                 "Could not safely remove the previous copy. Review its original import, protection and recovery in SD card storage.");
         atomic_store_explicit(&nsz_job.finished, true, memory_order_release);
         return;
     }

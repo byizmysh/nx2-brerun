@@ -316,13 +316,14 @@ static int compare_choices(const void *l, const void *r) {
     const Choice *a = l, *b = r;
     return a->score != b->score ? b->score - a->score : strcasecmp(a->path, b->path);
 }
-static bool scan(const char *root, int mask, uint64_t id, const char *suggest, int depth) {
+static bool scan(const char *root, int mask, uint64_t id, const char *suggest, int depth,
+                 const char *wanted, char *matched) {
     if (depth > 24) return true;
     if (depth == 0 && kind(root) != 1) return kind(root) == 0;
     DIR *d = opendir(root);
     if (!d) return errno == ENOENT;
     bool ok = true;
-    for (;;) {
+    while (!matched || !*matched) {
         errno = 0;
         struct dirent *e = readdir(d);
         if (!e) {
@@ -334,6 +335,10 @@ static bool scan(const char *root, int mask, uint64_t id, const char *suggest, i
         if (iz_library_switch1_import_dir(e->d_name)) {
             char stage[256];
             if (library_path(p, false, true) && iz_layered_import_stage(p, stage)) {
+                if (matched) {
+                    if (!strcmp(stage, wanted)) strcpy(matched, p);
+                    continue;
+                }
                 Import *next = realloc(imports, (import_count + 1) * sizeof *next);
                 if (!next) {
                     ok = false;
@@ -352,19 +357,31 @@ static bool scan(const char *root, int mask, uint64_t id, const char *suggest, i
             break;
         }
         if (m & 3) continue; // already holds game code; never descend into its per-game data
-        if (destination(p, mask)) {
+        if (!matched && destination(p, mask)) {
             int score = !strcasecmp(p, suggest) ? 2 : (id && folder_title(p) == id);
             if (!add(p, score)) {
                 ok = false;
                 break;
             }
-        } else if (!m && !scan(p, mask, id, suggest, depth + 1)) {
+        } else if (!m && !scan(p, mask, id, suggest, depth + 1, wanted, matched)) {
             ok = false;
             break;
         }
     }
     return closedir(d) == 0 && ok;
 }
+// Locate an older prepared copy's source by its full import identity. The
+// search shares the library roots and directory exclusions used by recovery.
+bool iz_find_prepared_import(const char *prepared, char imported[256]) {
+    char root[144];
+    imported[0] = 0;
+    for (size_t i = 0; iz_library_roots[i] && !*imported; ++i) {
+        if (join(root, sizeof root, "sdmc:", iz_library_roots[i]))
+            scan(root, 0, 0, NULL, 0, prepared, imported);
+    }
+    return *imported != 0;
+}
+
 bool iz_return_choices(uint64_t donor) {
     iz_return_clear();
     char at[96], suggest[256], root[144];
@@ -376,9 +393,9 @@ bool iz_return_choices(uint64_t donor) {
     int m = members(at);
     if (m < 0) return false;
     for (size_t i = 0; iz_library_roots[i]; ++i) {
-        if (!join(root, sizeof root, "sdmc:", iz_library_roots[i]) || !scan(root, m, id, suggest, 0)) return false;
+        if (!join(root, sizeof root, "sdmc:", iz_library_roots[i]) || !scan(root, m, id, suggest, 0, NULL, NULL)) return false;
     }
-    if (!scan(NATIVE, m, id, suggest, 0)) return false;
+    if (!scan(NATIVE, m, id, suggest, 0, NULL, NULL)) return false;
     for (size_t j = 0; j < import_count; ++j) {
         if (strcasecmp(suggest, imports[j].folder)) continue;
         for (size_t i = 0; i < count; ++i)

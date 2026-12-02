@@ -8,6 +8,7 @@ extern "C" {
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -51,6 +52,11 @@ struct Work {
         return !progress || progress(context, result->checked) || fail("Cleanup paused. You can resume it here.");
     }
 };
+
+bool verify_progress(void *context, uint64_t checked) {
+    auto *w = static_cast<Work *>(context);
+    return !w->progress || w->progress(w->context, w->result->checked + checked);
+}
 
 bool leaf(const std::string &name) {
     return !name.empty() && name != "." && name != ".." && name.find_first_of("/\\:\t\r\n") == name.npos;
@@ -377,7 +383,7 @@ bool cleanup(const std::string &imported, const std::string &target, Work &w, bo
         if (names.count("copy") || !safe_directory(target) || !snapshot(target, false, w, plan))
             return w.fail("The prepared folder contains unrecognized or unreadable files.");
         IzKitCheck check;
-        iz_storage_verify_kit(imported.c_str(), target.c_str(), w.title, w.progress, w.context, &check);
+        iz_storage_verify_kit(imported.c_str(), target.c_str(), w.title, verify_progress, &w, &check);
         w.result->checked += check.checked;
         if (!check.verified)
             return w.fail(check.message);
@@ -426,6 +432,20 @@ bool cleanup(const std::string &imported, const std::string &target, Work &w, bo
     return true;
 }
 } // namespace
+
+extern "C" bool iz_storage_cleanup_previous(const char *root, const char *folder, IzStorageProgress progress,
+                                            void *context) {
+    if (std::strcmp(root, IZ_SWITCH_STAGE_ROOT) || !leaf(folder))
+        return false;
+    const auto target = std::string(root) + "/" + folder;
+    const uint64_t title = std::strtoull(folder, nullptr, 16);
+    char imported[256];
+    if (!target_name(target, title) || !iz_find_prepared_import(target.c_str(), imported))
+        return false;
+    IzKitCheck outcome;
+    iz_storage_cleanup(imported, target.c_str(), title, false, progress, context, &outcome);
+    return outcome.verified;
+}
 
 extern "C" bool iz_storage_cleanup_pending(const char *prepared, uint64_t title) {
     return target_name(prepared, title) && safe_directory(IZ_SWITCH_STAGE_ROOT) &&

@@ -237,8 +237,8 @@ extern "C" bool iz_layered_previous_switch(const char* keep, uint64_t keep_title
     return true;
 }
 
-extern "C" bool iz_layered_replace_switch(const char* folder) {
-    return !lfs_in_place() && Extract::RemoveSwitchCopy(IZ_SWITCH_STAGE_ROOT, folder);
+extern "C" bool iz_layered_replace_switch(const char* folder, IzStorageProgress progress, void* context) {
+    return !lfs_in_place() && Extract::RemoveSwitchCopy(IZ_SWITCH_STAGE_ROOT, folder, progress, context);
 }
 
 extern "C" bool iz_layered_switch_pinned(uint64_t title) {

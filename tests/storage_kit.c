@@ -87,6 +87,13 @@ int main(void) {
     file(COPY "/control.nacp", "different");
     check(false);
     file(COPY "/control.nacp", "metadata");
+    FILE *large=fopen(SRC "/control.nacp","wb"), *first=fopen(COPY "/control.nacp","wb");
+    assert(large && first);
+    for (unsigned i=0;i<0x4000;i++) { assert(fputc(i&255,large)!=EOF && fputc(i&255,first)!=EOF); }
+    assert(fputs("additional control data",large)>=0 && !fclose(large) && !fclose(first));
+    check(true);
+    file(COPY "/info.txt", INFO "borrow_romfs=0\ntitle=Example\n");
+    file(COPY "/romfs.bin","0123456"); check(true);
     IzKitCheck other;
     iz_storage_verify_kit(SRC, COPY, TID + 0x1000, NULL, NULL, &other);
     assert(!other.verified);

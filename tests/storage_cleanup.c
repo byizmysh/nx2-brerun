@@ -49,6 +49,13 @@ bool iz_layered_switch_pinned(uint64_t id) {
 int lfs_in_place(void) { return session; }
 int lfs_language_pending(void) { return 0; }
 bool iz_return_pending(void) { return recovery; }
+static bool known_source = true;
+bool iz_find_prepared_import(const char *target, char imported[256]) {
+    if (!known_source || strcmp(target, COPY))
+        return false;
+    strcpy(imported, SRC);
+    return true;
+}
 bool iz_layered_switch_kit_location(const char *s, uint64_t id, char target[256]) {
     if (strcmp(s, SRC) || id != ID)
         return false;
@@ -107,9 +114,16 @@ static void fixture(bool borrowed) {
         put(COPY "/romfs.bin/01", "56");
     }
 }
+static bool monotonic_progress(void *context, uint64_t checked) {
+    uint64_t *previous = context;
+    assert(checked >= *previous);
+    *previous = checked;
+    return true;
+}
 static IzKitCheck run(bool undo, bool success) {
     IzKitCheck r;
-    iz_storage_cleanup(SRC, COPY, ID, undo, NULL, NULL, &r);
+    uint64_t checked = 0;
+    iz_storage_cleanup(SRC, COPY, ID, undo, monotonic_progress, &checked, &r);
     if (r.verified != success)
         fprintf(stderr, "unexpected cleanup result: %d / %s\n", (int)r.verified, r.message);
     assert(r.verified == success && r.message[0]);
@@ -211,6 +225,28 @@ int main(int argc, char **argv) {
             content(PARK "/exefs/manual.txt", "mine");
             assert(!unlink(PARK "/exefs/manual.txt"));
         }
+    }
+    if (!strcmp(scenario, "automatic")) {
+        const char *root = "sdmc:/nx2-brerun/native-switch";
+        const char *folder = strrchr(COPY, '/') + 1;
+        known_source = false;
+        assert(!iz_storage_cleanup_previous(root, folder, NULL, NULL));
+        known_source = true;
+        assert(!iz_storage_cleanup_previous(SAVE_KAI, folder, NULL, NULL));
+        assert(!iz_storage_cleanup_previous(root, "../save-lfs-1", NULL, NULL));
+        pinned = true;
+        assert(!iz_storage_cleanup_previous(root, folder, NULL, NULL));
+        pinned = false;
+        put(COPY "/mine.txt", "keep");
+        assert(!iz_storage_cleanup_previous(root, folder, NULL, NULL));
+        content(COPY "/mine.txt", "keep");
+        assert(!unlink(COPY "/mine.txt"));
+        assert(iz_storage_cleanup_previous(root, folder, NULL, NULL));
+        assert(access(COPY, F_OK));
+        content(SRC "/exefs/main", "program");
+        content(SAVE_KAI, "my progress");
+        content(SAVE_IZ, "my backup");
+        return 0;
     }
     complete(borrowed);
     return 0;

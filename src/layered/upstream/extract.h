@@ -13,6 +13,7 @@
 // caller deletes the container then, if it is to be). On a thread of its own: Look() says how far it is.
 #pragma once
 
+#include "../../storage_verify.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -44,7 +45,7 @@ struct SwitchCopy {
     std::uint64_t title{};
 };
 bool PreviousSwitchCopy(const std::string& root, const char* keep, std::uint64_t keep_title, SwitchCopy& copy);
-bool RemoveSwitchCopy(const std::string& root, const std::string& folder);
+bool RemoveSwitchCopy(const std::string& root, const std::string& folder, IzStorageProgress progress, void* context);
 bool SwitchPinned(const std::string& root, std::uint64_t title);
 bool SetSwitchPinned(const std::string& root, std::uint64_t title, bool pinned);
 

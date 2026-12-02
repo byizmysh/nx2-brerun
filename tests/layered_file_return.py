@@ -154,6 +154,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert begin(HOME); verify(HOME)
         assert (HOME/"romfs-left-in-place/extra").read_bytes()==b"overlay"
         assert next(HOME.glob(".brerun-return-*/unknown.mod")).read_bytes()==b"keep"
+        # Automatic replacement uses the full derived target, including the import generation.
+        import_root = C.create_string_buffer(256)
+        assert lib.iz_find_prepared_import(b"sdmc:/nx2-brerun/native-switch/0100000000008000-e5d7d09215fb1235", import_root) == 0
+        for library in ("Games","nx2-relink","iz2s/modules/nx2-brerun","nx2-flow/games","nx2-brerun/games",
+                        "nx2","switch/nx2-brerun","switch/nx2-relink"):
+            with tempfile.TemporaryDirectory(dir=temp) as tree:
+                os.chdir(tree)
+                try:
+                    candidate = Path("sdmc:")/library/"Nested"/"One.nxbrerun"
+                    candidate.mkdir(parents=True)
+                    assert lib.iz_find_prepared_import(os.fsencode(str(PREP)), import_root)
+                    assert os.fsdecode(import_root.value)==str(candidate)
+                    candidate.rename(candidate.with_name(".hidden.nxbrerun"))
+                    assert not lib.iz_find_prepared_import(os.fsencode(str(PREP)), import_root)
+                finally:
+                    os.chdir(temp)
         print("PASS file return: eight roots, inferred/selected/new folders, cancel, save isolation, mods, no overwrite, unsafe paths, four restart points, shared image and preserved extras")
     finally:
         os.chdir(previous)

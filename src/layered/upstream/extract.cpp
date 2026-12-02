@@ -6,6 +6,7 @@
 
 #include "extract.h"
 #include "../bridge.h"
+#include "../../storage_cleanup.h"
 #include "lfs_run.h"
 #include "nup_lz4b.h"
 #include "switch_archive.h"
@@ -836,6 +837,10 @@ bool SwitchCopyFiles(const std::string& imported, u64 romfs_size, std::vector<Nu
     return true;
 }
 
+static bool ContinueSwitchCleanup(void*, std::uint64_t) {
+    return !g_cancel.load(std::memory_order_relaxed);
+}
+
 void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size,
                std::string name, std::string replace, u64 reclaim) {
     std::vector<Nup::Part> parts, modules;
@@ -858,7 +863,7 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     bool removed_early = false;
     if (ok && QueryFreeSpace("sdmc:/", space) && space < total) {
         if (!replace.empty() && !g_cancel && total - space <= reclaim &&
-            RemoveSwitchCopy(Parent(into), replace)) {
+            RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr)) {
             removed_early = true;
             Stage("Previous copy removed to free space");
         }
@@ -927,7 +932,7 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     }
     if (!ok && !work.empty()) RemoveTree(work);
     const bool kept = ok && !replace.empty() && !removed_early &&
-        (g_cancel || lfs_in_place() || !RemoveSwitchCopy(Parent(into), replace));
+        (g_cancel || lfs_in_place() || !RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr));
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
@@ -2095,10 +2100,8 @@ bool PreviousSwitchCopy(const std::string& root, const char* keep, u64 keep_titl
     return !copy.folder.empty();
 }
 
-bool RemoveSwitchCopy(const std::string& root, const std::string& folder) {
-    SwitchCopy copy;
-    time_t updated;
-    return SwitchCopyInfo(root, folder, copy, updated) && RemoveTree(root + '/' + copy.folder);
+bool RemoveSwitchCopy(const std::string& root, const std::string& folder, IzStorageProgress progress, void* context) {
+    return iz_storage_cleanup_previous(root.c_str(), folder.c_str(), progress, context);
 }
 
 bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std::string& error) {

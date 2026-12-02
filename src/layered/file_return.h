@@ -5,6 +5,7 @@
 
 // Filesystem-only recovery of a game left in a donor without a launch record.
 bool iz_layered_import_stage(const char *imported, char target[256]);
+bool iz_find_prepared_import(const char *prepared, char imported[256]);
 bool iz_return_pending(void);
 int iz_return_detect(uint64_t donor); // 1 staged game, 0 ordinary donor, -1 unreadable
 uint64_t iz_return_find(void);

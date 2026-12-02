@@ -82,6 +82,20 @@ static bool same_file(Check *c, const char *a, const char *b) {
     return ok;
 }
 
+// Preparation copies the first control record. Legacy copies may contain the full file.
+static bool same_control(Check *c, const char *source, const char *target) {
+    struct stat s;
+    if (lstat(target,&s) || !S_ISREG(s.st_mode)) return false;
+    if (s.st_size != 0x4000) return same_file(c,source,target);
+    FILE *a=regular(source), *b=regular(target);
+    bool ok=a && b && fread(c->buffers,1,0x4000,a)==0x4000 && !ferror(a) &&
+            fread(c->buffers+CHUNK,1,0x4000,b)==0x4000 && fgetc(b)==EOF && !ferror(b) &&
+            !memcmp(c->buffers,c->buffers+CHUNK,0x4000) && advance(c,0x4000);
+    if (a && fclose(a)) ok=false;
+    if (b && fclose(b)) ok=false;
+    return ok;
+}
+
 static bool dot(const char *name) { return !strcmp(name, ".") || !strcmp(name, ".."); }
 
 static const char *const modules[] = {"rtld",    "main",    "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4",
@@ -295,7 +309,7 @@ static bool check_images(Check *c, const char *imported, const char *prepared, b
         struct stat st;
         if (!child(p, prepared, "romfs.bin") || !lstat(p, &st) || errno != ENOENT)
             return false;
-    } else if (from.kind != SIBLINGS || !image_open(&to, prepared, false))
+    } else if (!image_open(&to, prepared, false))
         return false;
     bool ok = true;
     for (;;) {
@@ -345,7 +359,7 @@ void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t 
             continue;
         char a[PATH_CAP], b[PATH_CAP];
         ok = !strcmp(name, "control.nacp") && child(a, imported, name) && child(b, prepared, name) &&
-             same_file(&c, a, b);
+             same_control(&c, a, b);
     }
     if (d && closedir(d))
         ok = false;
