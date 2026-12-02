@@ -85,6 +85,23 @@ bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *o
     return iz_game_data_path(app, title, out, capacity);
 }
 
+bool iz_layered_recover_home(const char *app, uint64_t program, uint64_t application, bool switch1,
+                             char *error, size_t room) {
+#ifndef IZ_HAS_SWITCH1
+    switch1 = false;
+#endif
+    IzTitleDataCandidates candidates;
+    if (!iz_title_data_candidates(app, program, switch1 ? "nsz-" : "nup-", switch1 ? "-layeredfs" : "",
+                                  switch1, &candidates)) {
+        snprintf(error, room, "Could not open this game's data folder.");
+        return false;
+    }
+    // The active save folder may have changed since the HOME operation began.
+    for (size_t i = 0; i < candidates.count; ++i)
+        if (!iz_home_recover_game(candidates.paths[i], application, error, room)) return false;
+    return true;
+}
+
 static void data_path(IzLayeredSession *l, const char *app) {
     if (!iz_layered_game_data(app, l->id, l->nsz, l->data, 199)) l->data[0] = 0;
     l->profile_slot = l->data[0] ? iz_modsets_binding(l->data) : 0;
@@ -713,19 +730,21 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
         snprintf(l->message, sizeof l->message, "Could not read the mod selection and its save slot.");
         return -1;
     }
-    if (!l->data[0] || !l->folder[0] || !ready_folder(l->data)) {
+    if (!l->data[0] || !l->folder[0]) {
         snprintf(l->message, sizeof(l->message), "Could not open the game's data or content folder.");
         return -1;
     }
-    if (l->nsz) {
-        if (!l->settings_only && !iz_layered_uses_host(l) && !iz_layered_settings_write(l->data, &l->settings)) {
-            snprintf(l->message, sizeof l->message, "Could not save the selected donor.");
-            return -1;
-        }
-        if (lfs_put_back(l->message, sizeof l->message) < 0) return -1;
-    }
+    if (l->nsz && lfs_put_back(l->message, sizeof l->message) < 0) return -1;
     l->message[0] = 0;
-    if (!iz_home_recover_game(l->data, l->id, l->message, sizeof l->message)) return -1;
+    if (!iz_layered_recover_home(app, l->id, l->id, l->nsz, l->message, sizeof l->message)) return -1;
+    if (!ready_folder(l->data)) {
+        snprintf(l->message, sizeof(l->message), "Could not open the game's data or content folder.");
+        return -1;
+    }
+    if (l->nsz && !l->settings_only && !iz_layered_uses_host(l) && !iz_layered_settings_write(l->data, &l->settings)) {
+        snprintf(l->message, sizeof l->message, "Could not save the selected donor.");
+        return -1;
+    }
     LfsGame game = make_request(l);
     if (requested_paths && !game.confirmed_paths) {
         snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);

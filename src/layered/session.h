@@ -138,6 +138,9 @@ void iz_layered_log_support(const char *app, const LfsSupport *);
 bool iz_layered_environment(const char *app, const LfsSupport *, uint64_t program_id);
 void iz_layered_log_step(const IzLayeredSession *, const char *app, const char *step, const char *result);
 bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity);
+/* The selected Program ID locates the records. The Application ID also identifies its installed edition. */
+bool iz_layered_recover_home(const char *app, uint64_t program, uint64_t application, bool switch1,
+                             char *error, size_t room);
 bool iz_layered_check_save_folder(IzLayeredSession *l);
 bool iz_layered_duplicate(uint64_t id, const char *version);
 bool iz_layered_extraction_ready(uint64_t title);

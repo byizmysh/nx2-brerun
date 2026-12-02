@@ -217,29 +217,45 @@ static int game_directory_score(const char *path, bool alternate_install) {
     return score;
 }
 
-bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, const char *suffix,
-                        bool layered_compat, char *out, size_t capacity) {
+bool iz_title_data_candidates(const char *self, uint64_t title, const char *prefix, const char *suffix,
+                              bool layered_compat, IzTitleDataCandidates *out) {
     title &= ~UINT64_C(0xfff);
     if (!title) return false;
-    char root[704], candidate[704], selected[704];
+    char root[704];
     bool standard;
     if (!app_root(self, root, sizeof root, &standard)) return false;
     const char *roots[2] = {root, !strcmp(root, IZ2S_APP_ROOT) ? KAIHEN_APP_ROOT : IZ2S_APP_ROOT};
+    out->count = 0;
+    out->primary_count = layered_compat ? 2 : 1;
+    for (unsigned r = 0; r < (standard ? 2u : 1u); ++r) {
+        for (unsigned layout = 0; layout < out->primary_count; ++layout) {
+            char *candidate = out->paths[out->count];
+            const size_t room = sizeof out->paths[0];
+            const int n = snprintf(candidate, room, "%s%s%s%016llx%s", roots[r],
+                                   roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/", prefix,
+                                   (unsigned long long)title, layout ? "" : suffix);
+            if (n < 0 || (size_t)n >= room) return false;
+            ++out->count;
+        }
+    }
+    return true;
+}
+
+bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, const char *suffix,
+                        bool layered_compat, char *out, size_t capacity) {
+    IzTitleDataCandidates candidates;
+    if (!iz_title_data_candidates(self, title, prefix, suffix, layered_compat, &candidates)) return false;
+    size_t chosen = 0;
     int best = -1;
     /* A real slot outranks a newly created diagnostics/settings directory.
        Ties prefer the selected installation, then the current folder layout.
        Reuse the whole old directory; never copy or merge account/save trees. */
-    for (unsigned r = 0; r < (standard ? 2u : 1u); ++r) {
-        for (unsigned layout = 0; layout < (layered_compat ? 2u : 1u); ++layout) {
-            const int n = snprintf(candidate, sizeof candidate, "%s%s%s%016llx%s", roots[r],
-                                   roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/", prefix,
-                                   (unsigned long long)title, layout ? "" : suffix);
-            if (n < 0 || n >= (int)sizeof candidate) return false;
-            const int score = game_directory_score(candidate, r != 0);
-            if (score < 0) return false;
-            if (score > best) { best = score; strcpy(selected, candidate); }
-        }
+    for (size_t i = 0; i < candidates.count; ++i) {
+        const int score = game_directory_score(candidates.paths[i], i >= candidates.primary_count);
+        if (score < 0) return false;
+        if (score > best) { best = score; chosen = i; }
     }
+    const char *selected = candidates.paths[chosen];
     const size_t length = strlen(selected);
     if (length >= capacity) return false;
     memcpy(out, selected, length + 1);

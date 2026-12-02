@@ -391,7 +391,18 @@ bool iz_home_resource_change(const char *data,uint64_t title,const IzHomePack *r
 bool iz_home_recover_game(const char *data,uint64_t title,char *error,size_t room) {
     Context c{}; c.msg=error; c.room=room;
     if (!data || !*data || !title) return true;
-    const auto home=string(data)+"/home-resources";
+    const string root(data);
+    // An alternate installation may have been replaced since the record was written.
+    size_t offset=root.compare(0,6,"sdmc:/")==0?6:root.front()=='/'?1:0;
+    for (;;) {
+        const auto slash=root.find('/',offset);
+        const Kind directory=kind(root.substr(0,slash));
+        if (directory==Kind::missing) return true;
+        if (directory!=Kind::dir) return c.fail("Could not verify the HOME resource record directory.");
+        if (slash==string::npos) break;
+        offset=slash+1;
+    }
+    const auto home=root+"/home-resources";
     if (kind(home)==Kind::missing) return true;
     if (kind(home)!=Kind::dir) return c.fail("Could not verify the HOME resource record directory.");
     for(uint64_t family:{UINT64_C(0x0100000000000000),UINT64_C(0x0400000000000000)}) {

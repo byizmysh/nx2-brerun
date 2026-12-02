@@ -199,14 +199,17 @@ static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHo
     const bool switch1 = (row->program >> 56) == 1;
     struct stat status;
     if (!iz_app_data_prepare(self) ||
-        !iz_layered_game_data(self, row->program, switch1, l->data, sizeof l->data) ||
-        (mkdir(l->data, 0777) && errno != EEXIST) ||
-        lstat(l->data, &status) || !S_ISDIR(status.st_mode)) {
+        !iz_layered_game_data(self, row->program, switch1, l->data, sizeof l->data)) {
         snprintf(l->message, sizeof l->message, "Could not open this game's data folder.");
         return false;
     }
-    if (!iz_home_recover_game(l->data, l->home_application, l->message, sizeof l->message) ||
-        !iz_modarchive_recover(l->data, l->message, sizeof l->message)) return false;
+    if (!iz_layered_recover_home(self, row->program, l->home_application, switch1,
+                                 l->message, sizeof l->message)) return false;
+    if ((mkdir(l->data, 0777) && errno != EEXIST) || lstat(l->data, &status) || !S_ISDIR(status.st_mode)) {
+        snprintf(l->message, sizeof l->message, "Could not open this game's data folder.");
+        return false;
+    }
+    if (!iz_modarchive_recover(l->data, l->message, sizeof l->message)) return false;
     l->id = l->home_application;
     if (refresh_home_packs(l)) return true;
     snprintf(l->message, sizeof l->message, "Could not read the resource packs.");
