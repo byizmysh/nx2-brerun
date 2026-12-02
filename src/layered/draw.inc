@@ -108,6 +108,32 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_MODPROFILES || l->screen == IZ_LFS_MODPROFILE_REPLACE || l->screen == IZ_LFS_MODPROFILE_DELETE) {
+        text(x, 227, "RomFS profiles", TEAL, PANEL, BODY_TEXT, width);
+        if (l->screen != IZ_LFS_MODPROFILES) {
+            layered_text(300, l->screen == IZ_LFS_MODPROFILE_DELETE ? "Delete this saved profile?" : "Replace this profile with the current mod order and selected slot binding?", GOLD);
+            layered_text(410, iz_modprofile_name(l->cursor - 1), TEXT);
+            return;
+        }
+        const int first = l->cursor / 6 * 6;
+        for (int i = first; i <= iz_modprofiles_count() && i < first + 6; ++i) {
+            char slot[32] = "";
+            if (i) {
+                const int bound = iz_modprofile_slot(i - 1);
+                if (bound < 0) snprintf(slot, sizeof slot, "Unreadable");
+                else if (bound) snprintf(slot, sizeof slot, "Slot %d", bound);
+                else snprintf(slot, sizeof slot, "Game setting");
+            }
+            game_menu_row(295 + (i-first)*63, i ? iz_modprofile_name(i-1) : "Save as new profile", slot, i == l->cursor, false);
+        }
+        char bind[128];
+        if (l->edit_profile_slot) snprintf(bind, sizeof bind, "L/R  ·  Save new or updated profiles with slot %d", l->edit_profile_slot);
+        else snprintf(bind, sizeof bind, "L/R  ·  Save new or updated profiles using the game's slot setting");
+        layered_text(720, bind, TEAL);
+        if (l->profile_slot > 0) layered_text(770, "ZR  ·  Save current selection using the game slot setting", TEAL);
+        layered_text(822, l->message, GOLD);
+        return;
+    }
     if (l->screen == IZ_LFS_MODFILES) {
         const int count = iz_modfiles_count(), first = l->cursor / 5 * 5;
         text(x, 227, "RomFS files and conflicts", TEAL, PANEL, BODY_TEXT, width);
@@ -130,7 +156,7 @@ static void draw_layered(const Browser *b) {
                 const char *status = iz_modset_missing(i) ? "Folder missing" : iz_modset_selected(i) ? "On" : "Off";
                 game_menu_row(294 + 63 * (i - first), iz_modset_name(i), status, l->cursor == i, false);
             }
-            layered_text(768, "L/R moves a set up/down. The lowest enabled set wins overlapping files. With all sets off, the game's mods/ folder is used.", MUTED);
+            layered_text(768, "L/R moves a set. The lowest enabled set wins. ZL opens profiles. With all sets off, the game's mods/ folder is used.", MUTED);
         } else {
             layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
             layered_text(457, l->data, TEAL);
@@ -298,7 +324,7 @@ static void draw_layered(const Browser *b) {
     const char *donor_modes[] = {"Automatic", "Current title", "Random compatible title", "Choose an installed title"};
     const char *start_modes[] = {"Automatic", "Direct loader", "LayeredFS"};
     char slot[96], system_save[96], donor[256];
-    snprintf(slot, sizeof(slot), "Slot %u", l->settings.slot);
+    snprintf(slot, sizeof(slot), l->profile_slot > 0 ? "Profile: slot %u" : "Slot %u", iz_layered_effective_slot(l));
     const bool standin = iz_layered_standin_on(l);
     if (l->settings.self_slot) snprintf(system_save, sizeof(system_save), "Use slot %u", l->settings.self_slot);
     else snprintf(system_save, sizeof(system_save), "Use the installed copy's system save");
@@ -361,7 +387,7 @@ static void draw_layered(const Browser *b) {
     if (warning && *warning) layered_text(y + 9, warning, GOLD);
     if (active && iz_layered_card_saves(l) && l->data[0] && (!l->preview_ready || l->preview.sdsaves)) {
         char location[320];
-        snprintf(location, sizeof location, "%s/save-lfs-%u/<profile UID>", l->data, l->settings.slot);
+        snprintf(location, sizeof location, "%s/save-lfs-%u/<profile UID>", l->data, iz_layered_effective_slot(l));
         layered_text(y + 42, location, MUTED);
     }
 }

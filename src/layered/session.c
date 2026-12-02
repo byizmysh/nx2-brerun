@@ -74,6 +74,7 @@ bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *o
 
 static void data_path(IzLayeredSession *l, const char *app) {
     if (!iz_layered_game_data(app, l->id, l->nsz, l->data, 199)) l->data[0] = 0;
+    l->profile_slot = l->data[0] ? iz_modsets_binding(l->data) : 0;
 }
 
 static void read_folder(IzLayeredSession *l, const char *app, const char *path) {
@@ -326,7 +327,7 @@ bool iz_layered_duplicate(uint64_t id, const char *version) {
 }
 
 static LfsGame make_request(IzLayeredSession *l) {
-    snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, l->settings.slot);
+    snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, iz_layered_effective_slot(l));
     snprintf(l->self_slot, sizeof(l->self_slot), "%.*s/save-lfs-%u", 198, l->data, l->settings.self_slot);
     snprintf(l->mods, sizeof(l->mods), "%.*s/mods", 198, l->data);
     struct stat st;
@@ -646,6 +647,10 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
 }
 
 int iz_layered_start(IzLayeredSession *l, const char *app) {
+    if (l->profile_slot < 0) {
+        snprintf(l->message, sizeof l->message, "Could not read the mod selection and its save slot.");
+        return -1;
+    }
     if (!l->data[0] || !l->folder[0] || !ready_folder(l->data)) {
         snprintf(l->message, sizeof(l->message), "Could not open the game's data or content folder.");
         return -1;
@@ -689,7 +694,7 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
         return;
     }
     const unsigned slot = !l->preview.sdsaves && l->preview.self && l->settings.self_slot ?
-        l->settings.self_slot : l->settings.slot;
+        l->settings.self_slot : iz_layered_effective_slot(l);
     snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, slot);
     struct stat st;
     if (!lstat(l->slot, &st)) {

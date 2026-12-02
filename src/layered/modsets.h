@@ -33,6 +33,16 @@ bool iz_modset_missing(int row);
 void iz_modset_toggle(int row);
 int iz_modset_move(int row, int direction);
 bool iz_modsets_save(void);
+int iz_modsets_binding(const char *data);
+int iz_modsets_edit_binding(void);
+bool iz_modsets_unbind(void);
+bool iz_modprofiles_list(void);
+int iz_modprofiles_count(void);
+const char *iz_modprofile_name(int row);
+int iz_modprofile_slot(int row);
+bool iz_modprofile_save(const char *name, int slot, bool replace);
+bool iz_modprofile_apply(int row);
+bool iz_modprofile_delete(int row);
 #ifdef __cplusplus
 }
 #endif

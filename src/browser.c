@@ -609,6 +609,15 @@ static void draw_footer(const Browser *b) {
         const IzLayeredScreen screen = b->layered.screen;
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" : "Back");
+        if (screen == IZ_LFS_MODPROFILES) {
+            next = shortcut(next, "A", b->layered.cursor ? "Apply" : "Save new");
+            next = shortcut(next, "L/R", "Slot binding");
+            if (b->layered.cursor) {
+                next = shortcut(next, "X", "Replace"); shortcut(next, "Y", "Delete");
+            }
+            return;
+        }
+        if (screen == IZ_LFS_MODPROFILE_DELETE || screen == IZ_LFS_MODPROFILE_REPLACE) { shortcut(next, "A", "Confirm"); return; }
         if (screen == IZ_LFS_MODFILES) {
             next = shortcut(next, "D-pad", "Browse files");
             if (*iz_modfiles_about()) shortcut(next, "A", "Read about.txt");

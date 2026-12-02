@@ -632,7 +632,9 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         case IZ_LAYERED_DONOR_ROW:
             if (keys & HidNpadButton_A) layered_pick_donor(b, self);
             return;
-        case IZ_LAYERED_SLOT_ROW: s->slot = (s->slot + step + 8) % 9 + 1; break;
+        case IZ_LAYERED_SLOT_ROW:
+            if (l->profile_slot > 0) { layered_note(l, "This slot is bound to the active mod selection. Apply a profile set to Game setting to use the usual slot."); return; }
+            s->slot = (s->slot + step + 8) % 9 + 1; break;
         case IZ_LAYERED_SELF_ROW: s->self = !s->self; break;
         case IZ_LAYERED_SELF_SLOT_ROW: s->self_slot = (s->self_slot + step + 10) % 10; break;
         case IZ_LAYERED_ROMFS_ROW: s->whole = !s->whole; break;
@@ -734,6 +736,60 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
         else layered_back(b);
         return true;
+    }
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL)) {
+        if (!iz_modprofiles_list()) layered_note(l, "Could not read the mod profiles.");
+        else {
+            iz_layered_show(l, IZ_LFS_MODPROFILES);
+            l->cursor = 0; l->edit_profile_slot = l->profile_slot > 0 ? l->profile_slot : 0; l->message[0] = 0;
+        }
+        return true;
+    }
+    if (l->screen == IZ_LFS_MODPROFILES) {
+        if ((keys & grid_up) && l->cursor) --l->cursor;
+        else if ((keys & grid_down) && l->cursor < iz_modprofiles_count()) ++l->cursor;
+        else if (keys & (HidNpadButton_L | HidNpadButton_R))
+            l->edit_profile_slot = (l->edit_profile_slot + ((keys & HidNpadButton_R) ? 1 : 9)) % 10;
+        else if ((keys & HidNpadButton_ZR) && l->profile_slot > 0) {
+            if (iz_modsets_unbind()) {
+                l->profile_slot = 0; layered_settings_changed(l);
+                snprintf(l->message, sizeof l->message, "Current selection saved with the game slot setting.");
+            } else snprintf(l->message, sizeof l->message, "Could not save this selection.");
+        }
+        else if (l->cursor && (keys & HidNpadButton_X)) iz_layered_show(l, IZ_LFS_MODPROFILE_REPLACE);
+        else if (l->cursor && (keys & HidNpadButton_Y)) iz_layered_show(l, IZ_LFS_MODPROFILE_DELETE);
+        else if (keys & HidNpadButton_A) {
+            if (l->cursor) {
+                if (iz_modprofile_apply(l->cursor - 1)) {
+                    l->profile_slot = iz_modsets_edit_binding();
+                    layered_settings_changed(l);
+                    iz_layered_back(l); l->cursor = 0;
+                } else snprintf(l->message, sizeof l->message, "Could not apply this profile. Check every named mod folder and card access.");
+            } else {
+                char name[65] = {0};
+                SwkbdConfig keyboard;
+                if (R_FAILED(swkbdCreate(&keyboard, 0))) { snprintf(l->message, sizeof l->message, "Could not open the name keyboard."); return true; }
+                swkbdConfigMakePresetDefault(&keyboard);
+                swkbdConfigSetHeaderText(&keyboard, "Name this RomFS profile");
+                Result rc = swkbdShow(&keyboard, name, sizeof name);
+                swkbdClose(&keyboard);
+                if (R_SUCCEEDED(rc) && name[0]) {
+                    const bool ok = iz_modprofile_save(name, l->edit_profile_slot, false);
+                    snprintf(l->message, sizeof l->message, "%s", ok ? "Profile saved." : "Choose an unused card-safe name and check free space.");
+                }
+            }
+        }
+        return keys != 0;
+    }
+    if (l->screen == IZ_LFS_MODPROFILE_DELETE || l->screen == IZ_LFS_MODPROFILE_REPLACE) {
+        if (keys & HidNpadButton_A) {
+            bool ok = l->screen == IZ_LFS_MODPROFILE_DELETE ? iz_modprofile_delete(l->cursor-1) :
+                iz_modprofile_save(iz_modprofile_name(l->cursor-1), l->edit_profile_slot, true);
+            iz_layered_back(l);
+            l->cursor = 0;
+            snprintf(l->message, sizeof l->message, "%s", ok ? "Profiles updated." : "Could not update this profile.");
+        }
+        return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y) && iz_modsets_count()) {
         iz_modfiles_read(l->data, l->cursor);

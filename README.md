@@ -183,6 +183,8 @@ Press **B** to return to the previous screen. Press **Y** on a LayeredFS launch 
 
 Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → LayeredFS settings → RomFS mod sets**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. Use **L/R** to move a set up or down. When several active sets contain the same path, the last enabled set in the list supplies the file. **Y** shows the selected set’s files, description and overlapping paths. With all sets off, BreRun uses the ordinary `mods/` folder.
 
+Press **ZL** in the mod set list to manage named profiles. A profile stores the checked sets in priority order. While saving or replacing a profile, use **L/R** to choose **Game setting** or bind it to a numbered save slot. **A** applies a profile immediately. The selected sets and slot binding are saved together. The installed game's separate self-save rule still applies when that route is in use. **ZR** in the profiles screen releases an active binding and saves the current selection. Replacing and deleting a named profile both require confirmation.
+
 ### Prepared files and recovery reports
 
 With a single imported `romfs.bin`, BreRun prepares a small ExeFS copy and temporarily moves RomFS to the donor. When you reopen BreRun after closing the game, it returns RomFS to the import and restores the staged donor files. Use the same BreRun build to restore the donor before switching to an older build.

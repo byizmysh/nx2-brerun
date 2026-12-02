@@ -20,9 +20,12 @@ using Names = std::set<std::string>;
 struct Editor {
     std::string folder;
     Names installed, enabled;
+    int bound_slot = 0;
     std::vector<std::string> rows;
 };
 Editor editor;
+std::vector<std::string> profiles;
+std::vector<int> profile_slots;
 
 bool valid_name(const std::string &name) {
     if (name.empty() || name == "." || name == ".." || name.size() > 0x300) return false;
@@ -31,29 +34,41 @@ bool valid_name(const std::string &name) {
     });
 }
 
-bool read_selection(const std::string &dir, Names &out, std::vector<std::string> *order = nullptr) {
+bool read_selection(const std::string &dir, Names &out, std::vector<std::string> *order = nullptr,
+                    int *bound = nullptr, bool required = false) {
     const std::string path = dir + "/modsets.enabled";
-    FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f && errno == ENOENT) f = std::fopen((path + ".previous").c_str(), "rb");
-    if (!f) return errno == ENOENT;
+    std::string source = path;
+    struct stat st{};
+    if (lstat(source.c_str(), &st)) {
+        if (errno != ENOENT) return false;
+        source += ".previous";
+        if (lstat(source.c_str(), &st)) return !required && errno == ENOENT;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size > 256 * 1024) return false;
+    FILE *f = std::fopen(source.c_str(), "rb");
+    if (!f) return false;
     std::string line;
-    bool ok = true;
+    bool ok = true, first = true;
+    auto accept = [&]() {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        bool header = first && line.size() == 7 && line.compare(0, 6, "/slot=") == 0 &&
+                      line[6] >= '1' && line[6] <= '9';
+        first = false;
+        if (header) { if (bound) *bound = line[6] - '0'; return true; }
+        if (!valid_name(line)) return false;
+        if (out.insert(line).second && order) order->push_back(line);
+        return out.size() <= 1024;
+    };
     for (int ch; (ch = std::fgetc(f)) != EOF;) {
         if (ch != '\n') {
             if (line.size() > 0x300) { ok = false; break; }
             line += static_cast<char>(ch);
             continue;
         }
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!valid_name(line)) { ok = false; break; }
-        if (out.insert(line).second && order) order->push_back(line);
-        if (out.size() > 1024) { ok = false; break; }
+        if (!accept()) { ok = false; break; }
         line.clear();
     }
-    if (!line.empty()) {
-        ok = ok && valid_name(line);
-        if (ok && out.insert(line).second && order) order->push_back(line);
-    }
+    if (ok && !line.empty()) ok = accept();
     ok = ok && out.size() <= 1024 && !std::ferror(f);
     std::fclose(f);
     return ok;
@@ -105,7 +120,7 @@ int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit
 
 bool iz_modsets_edit(const char *data) {
     editor = {};
-    if (!data || !*data || !read_selection(data, editor.enabled, &editor.rows)) return false;
+    if (!data || !*data || !read_selection(data, editor.enabled, &editor.rows, &editor.bound_slot)) return false;
     editor.folder = data;
     const auto parent = editor.folder + "/modsets";
     if (DIR *d = opendir(parent.c_str())) {
@@ -143,9 +158,9 @@ int iz_modset_move(int row, int direction) {
     }
     return row;
 }
-bool iz_modsets_save() {
-    if (editor.folder.empty() || (mkdir(editor.folder.c_str(), 0777) && errno != EEXIST)) return false;
-    const auto path = editor.folder + "/modsets.enabled", tmp = path + ".tmp", previous = path + ".previous";
+static bool write_selection(const std::string &folder, const std::vector<std::string> &rows, const Names &enabled, int slot) {
+    if (folder.empty() || (mkdir(folder.c_str(), 0777) && (errno != EEXIST || !directory(folder)))) return false;
+    const auto path = folder + "/modsets.enabled", tmp = path + ".tmp", previous = path + ".previous";
     struct stat st{};
     const bool active = !lstat(path.c_str(), &st);
     if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
@@ -156,10 +171,105 @@ bool iz_modsets_save() {
     if (fd < 0) return false;
     FILE *file = fdopen(fd, "wb");
     if (!file) { close(fd); unlink(tmp.c_str()); return false; }
-    bool ok = true;
-    for (const auto &name : editor.rows)
-        if (editor.enabled.count(name) && std::fprintf(file, "%s\n", name.c_str()) < 0) { ok = false; break; }
+    bool ok = !slot || std::fprintf(file, "/slot=%d\n", slot) >= 0;
+    for (const auto &name : rows)
+        if (enabled.count(name) && std::fprintf(file, "%s\n", name.c_str()) < 0) { ok = false; break; }
     ok = ok && !std::fflush(file) && !fsync(fileno(file));
     if (std::fclose(file)) ok = false;
     return iz_finish_config(path.c_str(), previous.c_str(), tmp.c_str(), active, ok);
+}
+
+bool iz_modsets_save() {
+    return write_selection(editor.folder, editor.rows, editor.enabled, editor.bound_slot);
+}
+int iz_modsets_edit_binding() { return editor.bound_slot; }
+bool iz_modsets_unbind() {
+    if (!write_selection(editor.folder, editor.rows, editor.enabled, 0)) return false;
+    editor.bound_slot = 0;
+    return true;
+}
+int iz_modsets_binding(const char *data) {
+    int bound = 0;
+    Names names;
+    return data && *data && read_selection(data, names, nullptr, &bound) ? bound : -1;
+}
+
+static std::string profile_root() { return editor.folder + "/modsets.profiles"; }
+static bool profile_name(const std::string &name) {
+    if (name.empty() || name.size() > 64 || name.front() == '.' || name.back() == '.' || name.back() == ' ') return false;
+    if (!valid_name(name) || name.find_first_of("\"*?<>|") != std::string::npos) return false;
+    std::string base = name.substr(0, name.find('.'));
+    for (char &c : base) if (c >= 'a' && c <= 'z') c -= 32;
+    return base != "AUX" && base != "CON" && base != "PRN" && base != "NUL" &&
+        !(base.size() == 4 && (base.substr(0, 3) == "COM" || base.substr(0, 3) == "LPT") &&
+          base[3] >= '0' && base[3] <= '9');
+}
+bool iz_modprofiles_list() {
+    profiles.clear(); profile_slots.clear();
+    const auto parent = profile_root();
+    struct stat st{};
+    if (lstat(parent.c_str(), &st)) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) return false;
+    DIR *d = opendir(parent.c_str());
+    if (!d) return false;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        const dirent *entry = readdir(d);
+        if (!entry) { ok = !errno; break; }
+        const std::string name(entry->d_name);
+        if (!profile_name(name) || !directory(parent + "/" + name)) continue;
+        profiles.push_back(name);
+        if (profiles.size() > 128) { ok = false; break; }
+    }
+    std::sort(profiles.begin(), profiles.end());
+    if (closedir(d) || !ok) return false;
+    for (const auto &name : profiles) {
+        Names names;
+        int slot = 0;
+        bool valid = read_selection(parent + "/" + name, names, nullptr, &slot, true);
+        profile_slots.push_back(valid ? slot : -1);
+    }
+    return true;
+}
+int iz_modprofiles_count() { return static_cast<int>(profiles.size()); }
+const char *iz_modprofile_name(int row) { return profiles[row].c_str(); }
+int iz_modprofile_slot(int row) {
+    return row >= 0 && row < iz_modprofiles_count() ? profile_slots[row] : -1;
+}
+bool iz_modprofile_save(const char *label, int slot, bool replace) {
+    if (!label || !profile_name(label) || slot < 0 || slot > 9 || editor.folder.empty()) return false;
+    if (mkdir(editor.folder.c_str(), 0777) && (errno != EEXIST || !directory(editor.folder))) return false;
+    const auto parent = profile_root();
+    if (mkdir(parent.c_str(), 0777) && (errno != EEXIST || !directory(parent))) return false;
+    const std::string name(label), dest = parent + "/" + name;
+    if (!iz_modprofiles_list()) return false;
+    const auto match = std::find_if(profiles.begin(), profiles.end(),
+        [&](const std::string &other) { return !strcasecmp(other.c_str(), name.c_str()); });
+    if (replace ? match == profiles.end() || *match != name : match != profiles.end()) return false;
+    if (!replace && (profiles.size() >= 128 || mkdir(dest.c_str(), 0777))) return false;
+    const bool ok = write_selection(dest, editor.rows, editor.enabled, slot);
+    if (!ok && !replace) rmdir(dest.c_str());
+    return ok && iz_modprofiles_list();
+}
+bool iz_modprofile_apply(int row) {
+    if (row < 0 || row >= iz_modprofiles_count()) return false;
+    Names names;
+    std::vector<std::string> order;
+    int slot = 0;
+    if (!read_selection(profile_root() + "/" + profiles[row], names, &order, &slot, true)) return false;
+    for (const auto &name : names) if (!editor.installed.count(name)) return false;
+    if (!write_selection(editor.folder, order, names, slot)) return false;
+    for (const auto &name : editor.installed) if (!names.count(name)) order.push_back(name);
+    editor.rows.swap(order); editor.enabled.swap(names); editor.bound_slot = slot;
+    return true;
+}
+bool iz_modprofile_delete(int row) {
+    if (row < 0 || row >= iz_modprofiles_count()) return false;
+    const auto dir = profile_root() + "/" + profiles[row];
+    for (const char *file : {"modsets.enabled.previous", "modsets.enabled.tmp", "modsets.enabled"}) {
+        const auto path = dir + "/" + file;
+        if (unlink(path.c_str()) && errno != ENOENT) return false;
+    }
+    return !rmdir(dir.c_str()) && iz_modprofiles_list();
 }

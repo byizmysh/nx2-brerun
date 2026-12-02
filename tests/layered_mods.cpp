@@ -50,4 +50,20 @@ int main(int argc, char **argv) {
     fs::create_symlink(a/"about.txt", data/"modsets.enabled.tmp");
     assert(!iz_modsets_save() && fs::file_size(a/"about.txt") == 16);
     fs::remove(data/"modsets.enabled.tmp");
+    assert(iz_modprofiles_list() && iz_modprofiles_count() == 0);
+    assert(!iz_modprofile_save("../escape", 2, false) && !iz_modprofile_save("AUX.txt", 2, false));
+    assert(iz_modprofile_save("Story", 3, false) && !iz_modprofile_save("story", 4, false));
+    assert(iz_modsets_binding(argv[1]) == 0 && iz_modprofile_slot(0) == 3);
+    iz_modset_toggle(0);
+    assert(iz_modprofile_save("Plain", 0, false));
+    assert(iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 3 && iz_modsets_enabled(argv[1]) == 2);
+    fs::rename(data/"modsets.enabled", data/"modsets.enabled.previous");
+    assert(iz_modsets_binding(argv[1]) == 3 && iz_modsets_enabled(argv[1]) == 2);
+    assert(iz_modprofile_apply(0) && iz_modsets_binding(argv[1]) == 0 && iz_modsets_enabled(argv[1]) == 1);
+    file(data/"modsets.profiles/Story/modsets.enabled", "/slot=7\nMissing\n");
+    assert(!iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 0 && iz_modsets_enabled(argv[1]) == 1);
+    assert(iz_modprofile_save(iz_modprofile_name(1), 9, true));
+    assert(iz_modprofile_apply(1) && iz_modsets_binding(argv[1]) == 9);
+    assert(iz_modsets_unbind() && iz_modsets_binding(argv[1]) == 0);
+    assert(iz_modprofile_delete(1) && iz_modprofiles_count() == 1);
 }

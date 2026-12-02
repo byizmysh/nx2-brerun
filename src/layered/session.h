@@ -20,7 +20,8 @@ typedef enum {
     IZ_LFS_SETTINGS, IZ_LFS_DEFAULTS, IZ_LFS_DUPLICATES, IZ_LFS_CHOOSE_ARCHIVE, IZ_LFS_CHOOSE_DONOR, IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING,
     IZ_LFS_CONFIRM_SAVE, IZ_LFS_CONFIRM_BITS, IZ_LFS_CONFIRM_SERVICES, IZ_LFS_CONFIRM_ROUTE,
     IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
-    IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM, IZ_LFS_MODFILES
+    IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM, IZ_LFS_MODFILES,
+    IZ_LFS_MODPROFILES, IZ_LFS_MODPROFILE_REPLACE, IZ_LFS_MODPROFILE_DELETE
 } IzLayeredScreen;
 
 typedef struct {
@@ -58,10 +59,15 @@ typedef struct {
     bool archive, direct, nsz, nsz_importing, settings_only;
     bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;
     int cursor, donor_count, archive_count;
+    int profile_slot, edit_profile_slot;
     uint64_t donors[IZ_LAYERED_CHOICES];
     char donor_names[IZ_LAYERED_CHOICES][80];
     IzLayeredArchiveEntry choices[IZ_LAYERED_ARCHIVE_TITLES];
 } IzLayeredSession;
+
+static inline unsigned iz_layered_effective_slot(const IzLayeredSession *l) {
+    return l->profile_slot > 0 ? (unsigned)l->profile_slot : l->settings.slot;
+}
 
 static inline bool iz_layered_standin_default(int kind) {
     return kind != 2 && kind != 3 && kind != 4;
