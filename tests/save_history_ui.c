@@ -21,6 +21,7 @@ typedef struct {
     bool history_details, history_menu;
     HistoryAction history_job;
     size_t history_action;
+    unsigned history_target, history_available;
     char history_message[180];
     struct { uint64_t title_id; bool switch1; } options_game;
     int dialog;
@@ -30,7 +31,18 @@ bool iz_layered_settings_read(const char *dir, IzLayeredSettings *s) {
     *s = (IzLayeredSettings){.slot=1};
     return true;
 }
-static bool pending;
+static bool pending, fail_sync;
+static const char *race_destination;
+int __real_fsync(int fd);
+int __wrap_fsync(int fd) {
+    if (fail_sync) { fail_sync=false; errno=ENOSPC; return -1; }
+    if (race_destination) {
+        assert(!mkdir(race_destination,0700));
+        race_destination=NULL;
+    }
+    return __real_fsync(fd);
+}
+
 int lfs_in_place(void) { return pending; }
 int lfs_language_pending(void) { return false; }
 #include "../src/save_history_input.inc"
@@ -100,7 +112,31 @@ int main(void) {
     update_save_history(&b, apps[0], 0);
     assert(b.history.count == 3 && !b.history_job && !b.history_menu);
     assert(!strncmp(b.history.items[b.history_cursor].name, "manual-", 7));
+    update_save_history(&b, apps[0], HidNpadButton_Y);
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    assert(b.history_target==2);
+    update_save_history(&b, apps[0], grid_down);
+    assert(b.history_target==3);
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    assert(b.history_job==HISTORY_RESTORE);
+    folders(KAI GAME "/save-lfs-3");
+    update_save_history(&b, apps[0], 0);
+    assert(b.history_slot==1 && !b.history_target && b.history_menu);
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    update_save_history(&b, apps[0], 0);
+    assert(b.history_slot==2 && b.history_active==1 && b.history.count==1);
+    FILE *restored=fopen(KAI GAME "/save-lfs-2/" UID "/save.bin","rb");
+    char bytes[8]={0};
+    assert(restored && fread(bytes,1,sizeof bytes,restored)==5 && !fclose(restored) && !strcmp(bytes,"coins"));
     update_save_history(&b, apps[0], HidNpadButton_B);
+    fail_sync=true;
+    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4")==IZ_SAVE_BACKUP_ERROR);
+    assert(access(KAI GAME "/save-lfs-4", F_OK) && errno==ENOENT);
+    assert(access(KAI GAME "/.pending-save-lfs-4", F_OK) && errno==ENOENT);
+    race_destination=KAI GAME "/save-lfs-4";
+    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4")==IZ_SAVE_BACKUP_ERROR);
+    assert(!race_destination && !rmdir(KAI GAME "/save-lfs-4"));
     assert(!symlink("/missing", KAI GAME "/save-lfs-1/" UID "/broken"));
     open_save_history(&b,apps[0]);
     update_save_history(&b,apps[0],HidNpadButton_A);

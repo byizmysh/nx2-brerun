@@ -3,18 +3,19 @@
 
 #include "save_history.h"
 
-typedef enum { HISTORY_NO_ACTION, HISTORY_SNAPSHOT, HISTORY_ACTION_COUNT } HistoryAction;
+typedef enum { HISTORY_NO_ACTION, HISTORY_SNAPSHOT, HISTORY_RESTORE, HISTORY_ACTION_COUNT } HistoryAction;
 
 static const char *const history_action_name[HISTORY_ACTION_COUNT] = {
-    "", "Create snapshot"
+    "", "Create snapshot", "Restore to a free slot"
 };
 static const char *const history_action_detail[HISTORY_ACTION_COUNT] = {
-    "", "Copy all profiles in the current slot and verify the copy"
+    "", "Copy all profiles in the current slot and verify the copy", "Choose an unused slot for a verified copy"
 };
 
 static inline size_t history_actions(const IzSaveHistory *h, size_t index, HistoryAction rows[HISTORY_ACTION_COUNT]) {
     size_t n = 0;
     if (index < h->count && !h->items[index].name[0]) rows[n++] = HISTORY_SNAPSHOT;
+    if (index < h->count && h->items[index].name[0]) rows[n++] = HISTORY_RESTORE;
     return n;
 }
 #endif

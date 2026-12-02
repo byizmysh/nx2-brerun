@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "save_backup.h"
 #include "settings.h"
 
@@ -10,6 +13,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 enum { PATH_SIZE = 512, BUFFER_SIZE = 64 * 1024, MAX_DEPTH = 64 };
 
@@ -300,6 +306,46 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     return ok;
 }
 
+/* The Switch FS rename service fails if the destination exists. The Linux
+ * host checks use the equivalent no-replace operation, including empty dirs. */
+static bool publish_new_directory(const char *stage, const char *target) {
+#ifdef __SWITCH__
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    return sd && !strncmp(stage, "sdmc:/", 6) && !strncmp(target, "sdmc:/", 6) &&
+           R_SUCCEEDED(fsFsRenameDirectory(sd, stage + 5, target + 5));
+#elif defined(__linux__)
+    return !renameat2(AT_FDCWD, stage, AT_FDCWD, target, RENAME_NOREPLACE);
+#elif defined(__APPLE__)
+    return !renamex_np(stage, target, RENAME_EXCL);
+#else
+    (void)stage; (void)target;
+    return false;
+#endif
+}
+
+static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target) {
+    unsigned char *buffers = malloc(2 * BUFFER_SIZE);
+    bool has_files = false, verified_files = false;
+    const bool copied = buffers && snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, true, &has_files);
+    const bool verified = copied && has_files &&
+        snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, false, &verified_files) && verified_files;
+    free(buffers);
+    if (verified && publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_DONE;
+    struct stat st;
+    if (!lstat(stage, &st) && S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL)) rmdir(stage);
+    return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+}
+
+IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf) {
+    char target[PATH_SIZE], stage[PATH_SIZE], pending[96];
+    const int n = snprintf(pending, sizeof pending, ".pending-%s", leaf);
+    struct stat st;
+    if (n <= 0 || (size_t)n >= sizeof pending || !join(target, root, leaf) || !join(stage, root, pending) ||
+        lstat(source, &st) || !S_ISDIR(st.st_mode) || lstat(root, &st) || !S_ISDIR(st.st_mode) ||
+        !lstat(target, &st) || errno != ENOENT || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
+    return verified_copy(source, stage, target);
+}
+
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity) {
     if (out_path && capacity) out_path[0] = 0;
@@ -326,21 +372,9 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
             if (errno == EEXIST) continue;
             return IZ_SAVE_BACKUP_ERROR;
         }
-        unsigned char *buffers = malloc(2 * BUFFER_SIZE);
-        bool has_files = false;
-        const bool copied = buffers && snapshot_accounts(slot, stage, buffers, buffers + BUFFER_SIZE, true, &has_files);
-        bool verified_files = false;
-        const bool verified = copied && has_files &&
-            snapshot_accounts(slot, stage, buffers, buffers + BUFFER_SIZE, false, &verified_files) && verified_files;
-        free(buffers);
-        if (verified && lstat(target, &st) && errno == ENOENT && !rename(stage, target)) {
-            strcpy(out_path, target);
-            return IZ_SAVE_BACKUP_DONE;
-        }
-        // Only this call's exclusive stage can be removed; prior snapshots
-        // and any stage already present when we started remain untouched.
-        if (!lstat(stage, &st) && S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL)) rmdir(stage);
-        return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+        const IzSaveBackupResult result = verified_copy(slot, stage, target);
+        if (result == IZ_SAVE_BACKUP_DONE) strcpy(out_path, target);
+        return result;
     }
     return IZ_SAVE_BACKUP_ERROR;
 }

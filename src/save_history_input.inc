@@ -1,7 +1,7 @@
 static void history_refresh(Browser *b, const char *self) {
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t count;
-    b->history_cursor = b->history_profile = 0;
+    b->history_cursor = b->history_profile = b->history_target = 0;
     b->history_details = b->history_menu = false;
     b->history_message[0] = 0;
     iz_save_profiles_free(&b->history_profiles);
@@ -35,7 +35,7 @@ static bool history_writable(Browser *b) {
 static void history_run_job(Browser *b, const char *self) {
     HistoryAction job = b->history_job;
     b->history_job = HISTORY_NO_ACTION;
-    if (!history_writable(b) || job != HISTORY_SNAPSHOT) return;
+    if (!history_writable(b)) return;
     char path[IZ_HISTORY_PATH], result[IZ_HISTORY_PATH], attempt[32];
     if (!iz_save_history_path(&b->history, b->history_cursor, path)) {
         strcpy(b->history_message, "The selected save is unavailable.");
@@ -46,6 +46,31 @@ static void history_run_job(Browser *b, const char *self) {
         strcpy(b->history_message, "Check the SD card's available space and that the save is readable.");
         return;
     }
+    if (job == HISTORY_RESTORE) {
+        char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], leaf[20];
+        unsigned free_slots;
+        size_t count;
+        unsigned target = b->history_target;
+        if (target < 1 || target > 9 ||
+            !iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
+            !iz_save_free_slots(roots, count, &free_slots) || !(free_slots & (1u << target))) {
+            b->history_target = 0;
+            strcpy(b->history_message, "The destination is no longer free. Choose another slot.");
+            return;
+        }
+        snprintf(leaf, sizeof leaf, "save-lfs-%u", target);
+        if ((mkdir(roots[0], 0777) && errno != EEXIST) ||
+            iz_copy_save_accounts_new(path, roots[0], leaf) != IZ_SAVE_BACKUP_DONE) {
+            b->history_target = 0;
+            strcpy(b->history_message, "Restore failed. Check free space and the SD card.");
+            return;
+        }
+        b->history_slot = target;
+        history_refresh(b, self);
+        snprintf(b->history_message, sizeof b->history_message, "Verified copy restored to slot %u.", target);
+        return;
+    }
+    if (job != HISTORY_SNAPSHOT) return;
     snprintf(attempt, sizeof attempt, "manual-%016llx", (unsigned long long)time(NULL));
     IzSaveBackupResult status = iz_snapshot_layered_saves(path, attempt, result, sizeof result);
     history_refresh(b, self);
@@ -61,6 +86,18 @@ static void history_run_job(Browser *b, const char *self) {
 static bool update_save_history(Browser *b, const char *self, u64 keys) {
     if (b->history_job != HISTORY_NO_ACTION) { history_run_job(b, self); return true; }
     if (!keys) return false;
+    if (b->history_target) {
+        if (keys & HidNpadButton_B) b->history_target = 0;
+        else if (keys & (grid_up | grid_down)) {
+            do {
+                b->history_target = keys & grid_down ? b->history_target % 9 + 1 : (b->history_target + 7) % 9 + 1;
+            } while (!(b->history_available & (1u << b->history_target)));
+        } else if ((keys & HidNpadButton_A) && history_writable(b)) {
+            b->history_job = HISTORY_RESTORE;
+            strcpy(b->history_message, "Restoring and verifying all profiles...");
+        }
+        return true;
+    }
     if (b->history_menu) {
         HistoryAction rows[HISTORY_ACTION_COUNT];
         size_t n = history_actions(&b->history, b->history_cursor, rows);
@@ -68,7 +105,22 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
         else if ((keys & grid_up) && b->history_action) --b->history_action;
         else if ((keys & grid_down) && b->history_action + 1 < n) ++b->history_action;
         else if ((keys & HidNpadButton_A) && b->history_action < n && history_writable(b)) {
-            b->history_job = rows[b->history_action];
+            HistoryAction action = rows[b->history_action];
+            if (action == HISTORY_RESTORE) {
+                char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+                size_t count;
+                if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
+                    !iz_save_free_slots(roots, count, &b->history_available)) {
+                    strcpy(b->history_message, "Could not check the destination slots.");
+                } else if (!b->history_available) strcpy(b->history_message, "All nine slots are already in use.");
+                else {
+                    b->history_target = 1;
+                    while (!(b->history_available & (1u << b->history_target))) ++b->history_target;
+                    b->history_message[0] = 0;
+                }
+                return true;
+            }
+            b->history_job = action;
             strcpy(b->history_message, "Copying and verifying saved data...");
         }
         return true;

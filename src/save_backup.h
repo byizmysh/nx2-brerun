@@ -10,6 +10,9 @@ typedef enum { IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR }
 IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]);
 IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count);
 
+/* Verify profile trees before publishing into a previously nonexistent directory. */
+IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf);
+
 /* Immutable, verified copy of populated account UID folders before a direct-SD
  * launch. ERROR blocks launch; EMPTY means there were no account save files.
  * attempt must be a short filename-safe identifier. Existing backups are kept. */

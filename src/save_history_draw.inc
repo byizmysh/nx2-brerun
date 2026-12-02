@@ -11,6 +11,13 @@ static void draw_save_history(const Browser *b) {
              b->history_slot == b->history_active ? "  (active)" : "");
     text(524, 100, heading, TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 168, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    if (b->history_target) {
+        text(524, 236, "Restore a copy to an unused slot", TEXT, PANEL, BODY_TEXT, 872);
+        snprintf(line, sizeof line, "Slot %u", b->history_target);
+        game_menu_row(312, line, "D-pad to choose a destination. The current active slot is kept.", true, false);
+        if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
+        return;
+    }
     if (b->history_menu) {
         HistoryAction rows[HISTORY_ACTION_COUNT];
         size_t n = history_actions(&b->history, b->history_cursor, rows);

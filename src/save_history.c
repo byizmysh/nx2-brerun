@@ -109,6 +109,33 @@ bool iz_save_history_list(const char roots[][IZ_HISTORY_PATH], size_t count, uns
     return true;
 }
 
+static bool absent(const char *path, bool *free_slot) {
+    struct stat st;
+    if (lstat(path, &st)) return errno == ENOENT;
+    *free_slot = false;
+    return true;
+}
+
+bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned *available) {
+    *available = 0;
+    if (!count || count > IZ_HISTORY_ROOTS) return false;
+    for (unsigned number = 1; number <= 9; ++number) {
+        bool unused = true;
+        char leaf[32], path[IZ_HISTORY_PATH], backups[IZ_HISTORY_PATH];
+        for (size_t i = 0; i < count && unused; ++i) {
+            snprintf(leaf, sizeof leaf, "save-lfs-%u", number);
+            if (!path_join(path, roots[i], leaf) || !backup_dir(backups, path) ||
+                !absent(path, &unused) || !absent(backups, &unused)) return false;
+            snprintf(leaf, sizeof leaf, ".pending-save-lfs-%u", number);
+            if (!path_join(path, roots[i], leaf) || !absent(path, &unused)) return false;
+            if (number == 1 && (!path_join(path, roots[i], "save-lfs") || !backup_dir(backups, path) ||
+                                !absent(path, &unused) || !absent(backups, &unused))) return false;
+        }
+        if (unused) *available |= 1u << number;
+    }
+    return true;
+}
+
 bool iz_save_history_path(const IzSaveHistory *h, size_t index, char out[IZ_HISTORY_PATH]) {
     if (index >= h->count || h->items[index].source >= h->sources) return false;
     const IzSaveGeneration *g = &h->items[index];
