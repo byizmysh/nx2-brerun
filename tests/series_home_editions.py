@@ -52,7 +52,7 @@ Result nsListApplicationContentMetaStatus(uint64_t id,s32 offset,NsApplicationCo
 }
 void iz_home_checkpoint(const char *step){const char *v=getenv("BRERUN_CUT");if(v && !strcmp(step,v))_exit(77);}
 static void layered_note(IzLayeredSession *l,const char *s){snprintf(l->message,sizeof l->message,"%s",s);iz_layered_show(l,IZ_LFS_MESSAGE);}
-static void open_mod_inbox(IzLayeredSession *l){(void)l;abort();}
+static void open_mod_inbox(Browser *b,const char *self){(void)b;(void)self;abort();}
 '''
 runner=r'''
 static void start_layered_work(Browser *b,const char *self,int action){

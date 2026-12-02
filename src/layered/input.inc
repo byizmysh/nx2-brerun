@@ -249,6 +249,16 @@ static void run_layered_work(void *argument) {
             l->message[0] = 0;
             iz_patch_catalog_scan(l->data,l->folder);
             break;
+        case LAYERED_MOD_SETS:
+            work->result = iz_modsets_edit(l->data);
+            break;
+        case LAYERED_MOD_PROFILES:
+            work->result = iz_modprofiles_list();
+            break;
+        case LAYERED_MOD_INBOX:
+            l->message[0] = 0;
+            work->result = iz_modarchives_list(l->data, l->message, sizeof l->message);
+            break;
         case LAYERED_HOME_PACKS:
             work->result = prepare_home_packs(l, work->self, &l->home_revision);
             break;
@@ -290,7 +300,7 @@ static void run_layered_work(void *argument) {
         case LAYERED_MOD_INSTALL:
             l->message[0] = 0;
             work->result = iz_modarchive_install(l->data, l->mod_zip, &l->mod_archive, layered_progress_file, work, l->message, sizeof l->message);
-            if (work->result && l->home_catalog && !refresh_home_packs(l))
+            if (work->result && !(l->home_catalog ? refresh_home_packs(l) : iz_modsets_edit(l->data)))
                 snprintf(l->message, sizeof l->message, "Pack installed. Reopen the mod list to refresh it.");
             break;
         case LAYERED_RESTORE:
@@ -335,6 +345,19 @@ static void run_layered_work(void *argument) {
     }
     lfs_hooks(NULL, NULL, NULL);
     work->ended = armGetSystemTick();
+    char path[512];
+    if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
+        work->action != LAYERED_RETURN_SNAPSHOT && !layered_work_opens_mod_list(work->action) &&
+        iz_app_data_path(work->self, IZ_LAYERED_TIMING_LOG, path, sizeof path)) {
+        FILE *log = fopen(path, "a");
+        if (log) {
+            fprintf(log, "%016llx | %016llx | %s | %llu ms | %d\n", (unsigned long long)l->attempt,
+                    (unsigned long long)l->id,
+                    layered_actions[work->action],
+                    (unsigned long long)(armTicksToNs(work->ended - work->started) / UINT64_C(1000000)), work->result);
+            fclose(log);
+        }
+    }
     atomic_store_explicit(&work->finished, true, memory_order_release);
 }
 
@@ -346,7 +369,8 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     }
     work->self = self;
     work->action = action;
-    work->compact_progress = layered_donor_progress(action) && !b->original_global_settings.progress_screens;
+    work->compact_progress = layered_work_opens_mod_list(action) ||
+        (layered_donor_progress(action) && !b->original_global_settings.progress_screens);
     work->previous = b->dialog;
     work->back_requested = false;
     work->seconds = 0;
@@ -640,22 +664,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return changed;
     }
     join_layered_work(work);
-    char path[512];
-    if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
-        work->action != LAYERED_RETURN_SNAPSHOT &&
-        iz_app_data_path(self, IZ_LAYERED_TIMING_LOG, path, sizeof path)) {
-        FILE *log = fopen(path, "a");
-        if (log) {
-            fprintf(log, "%016llx | %016llx | %s | %llu ms | %d\n", (unsigned long long)l->attempt,
-                    (unsigned long long)l->id,
-                    layered_actions[work->action],
-                    (unsigned long long)(armTicksToNs(work->ended - work->started) / UINT64_C(1000000)), work->result);
-            fclose(log);
-        }
-    }
     b->dialog = DIALOG_LAYERED;
     if (work->action == LAYERED_ENLARGE && work->result == 0) l->preview.small = 0;
     if (work->back_requested) {
+        if (layered_work_opens_mod_list(work->action)) return true;
         if (work->action == LAYERED_OPEN || (l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS))
             b->dialog = b->layered_parent;
         else if (work->action == LAYERED_DONORS && l->screen == IZ_LFS_CHOOSE_DONOR) layered_back(b);
@@ -689,6 +701,26 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             iz_layered_show(l,IZ_LFS_PATCHES);
             l->cursor = 0;
             break;
+        case LAYERED_MOD_SETS:
+            if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
+            else {
+                iz_layered_show(l, IZ_LFS_MODSETS);
+                l->cursor = 0;
+            }
+            break;
+        case LAYERED_MOD_PROFILES:
+            if (!work->result) layered_note(l, "Could not read the mod profiles.");
+            else {
+                iz_layered_show(l, IZ_LFS_MODPROFILES);
+                l->cursor = 0;
+                l->edit_profile_slot = l->profile_slot > 0 ? l->profile_slot : 0;
+                l->message[0] = 0;
+            }
+            break;
+        case LAYERED_MOD_INBOX:
+            iz_layered_show(l, work->result ? IZ_LFS_MODZIP : IZ_LFS_MESSAGE);
+            l->cursor = 0;
+            break;
         case LAYERED_HOME_PACKS:
             if (!work->result) iz_layered_show(l, IZ_LFS_MESSAGE);
             else {
@@ -720,9 +752,9 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             iz_layered_back(l);
             if (work->result) {
                 iz_layered_back(l);
-                const bool loaded = l->home_catalog ? !l->message[0] : iz_modsets_edit(l->data);
                 l->cursor = 0;
-                layered_note(l, loaded ? "The resource pack was installed." : "Pack installed. Reopen the mod list to refresh it.");
+                if (l->message[0]) iz_layered_show(l, IZ_LFS_MESSAGE);
+                else layered_note(l, "The resource pack was installed.");
             }
             break;
         case LAYERED_RESTORE:
@@ -869,8 +901,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         case IZ_LAYERED_MODS_ROW:
             if (!(keys & HidNpadButton_A)) return;
             if (!l->data[0] || !l->id) layered_note(l, "Import the game first to configure its mod sets.");
-            else if (!iz_modsets_edit(l->data)) layered_note(l, "Could not read the mod folders or selection.");
-            else { iz_layered_show(l, IZ_LFS_MODSETS); l->cursor = 0; }
+            else start_layered_work(b, self, LAYERED_MOD_SETS);
             return;
         case IZ_LAYERED_IMPORT_ROW:
             if (keys & HidNpadButton_A) iz_layered_show(l, IZ_LFS_CONFIRM_IMPORT);
@@ -919,11 +950,8 @@ static void open_home_catalog(Browser *b, const char *self) {
     start_layered_work(b, self, LAYERED_HOME_TITLES);
 }
 
-static void open_mod_inbox(IzLayeredSession *l) {
-    l->message[0] = 0;
-    if (iz_modarchives_list(l->data, l->message, sizeof l->message)) {
-        iz_layered_show(l, IZ_LFS_MODZIP); l->cursor = 0;
-    } else iz_layered_show(l, IZ_LFS_MESSAGE);
+static void open_mod_inbox(Browser *b, const char *self) {
+    start_layered_work(b, self, LAYERED_MOD_INBOX);
 }
 
 static bool layered_recovery_action(Browser *b, const char *self, u64 keys) {
@@ -1052,7 +1080,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
                 }
             } else start_layered_work(b, self, LAYERED_HOME_REVIEW);
         } else if (!games && !versions && (keys & HidNpadButton_Minus)) {
-            open_mod_inbox(l);
+            open_mod_inbox(b, self);
         }
         return keys != 0;
     }
@@ -1101,7 +1129,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Minus)) {
-        open_mod_inbox(l);
+        open_mod_inbox(b, self);
         return true;
     }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
@@ -1133,11 +1161,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL)) {
-        if (!iz_modprofiles_list()) layered_note(l, "Could not read the mod profiles.");
-        else {
-            iz_layered_show(l, IZ_LFS_MODPROFILES);
-            l->cursor = 0; l->edit_profile_slot = l->profile_slot > 0 ? l->profile_slot : 0; l->message[0] = 0;
-        }
+        start_layered_work(b, self, LAYERED_MOD_PROFILES);
         return true;
     }
     if (l->screen == IZ_LFS_MODPROFILES) {

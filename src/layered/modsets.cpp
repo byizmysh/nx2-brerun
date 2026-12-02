@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <sys/stat.h>
+#include <utility>
 #include <unistd.h>
 #include <vector>
 extern "C" {
@@ -138,12 +139,11 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
 }
 
 bool iz_modsets_edit(const char *data) {
-    if (!data || editor.folder != data) profiles.clear();
-    editor = {};
+    Editor next;
     if (!data || !*data || !iz_modarchive_recover(data, nullptr, 0) ||
-        !read_selection(data, editor.enabled, &editor.rows, &editor.bound_slot)) return false;
-    editor.folder = data;
-    const auto parent = editor.folder + "/modsets";
+        !read_selection(data, next.enabled, &next.rows, &next.bound_slot)) return false;
+    next.folder = data;
+    const auto parent = next.folder + "/modsets";
     if (DIR *d = opendir(parent.c_str())) {
         bool ok = true;
         for (;;) {
@@ -151,14 +151,22 @@ bool iz_modsets_edit(const char *data) {
             const dirent *entry = readdir(d);
             if (!entry) { ok = errno == 0; break; }
             const std::string name(entry->d_name);
-            if (valid_name(name) && directory(parent + "/" + name)) editor.installed.insert(name);
-            if (editor.installed.size() > 1024) { ok = false; break; }
+            if (!valid_name(name)) continue;
+            struct stat status{};
+            if (lstat((parent + "/" + name).c_str(), &status)) {
+                if (errno == ENOENT) continue;
+                ok = false;
+                break;
+            }
+            if (S_ISDIR(status.st_mode)) next.installed.insert(name);
+            if (next.installed.size() > 1024) { ok = false; break; }
         }
-        closedir(d);
-        if (!ok) return false;
+        if (closedir(d) || !ok) return false;
     } else if (errno != ENOENT) return false;
-    for (const auto &name : editor.installed)
-        if (!editor.enabled.count(name)) editor.rows.push_back(name);
+    for (const auto &name : next.installed)
+        if (!next.enabled.count(name)) next.rows.push_back(name);
+    if (editor.folder != next.folder) profiles.clear();
+    editor = std::move(next);
     return true;
 }
 
