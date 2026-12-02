@@ -3,9 +3,21 @@
 #include "diagnostic_log.h"
 #include <stdlib.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+static bool fail_report_sync;
+int __real_fsync(int fd);
+int __wrap_fsync(int fd) {
+    if (fail_report_sync) {
+        fail_report_sync = false;
+        errno = ENOSPC;
+        return -1;
+    }
+    return __real_fsync(fd);
+}
 
 static void read_report(const char *path, char report[3072]) {
     FILE *f = fopen(path, "rb");
@@ -61,14 +73,45 @@ int main(int argc, char **argv) {
     read_report(path, report);
     assert(strstr(report,"No launch request sent.") && strstr(report,"Account saves: undetermined"));
     assert(!strstr(report,"Prepared.") && !strstr(report,"Switched"));
+    preview = (LfsPreview){.donor=0x23,.sdsaves=true};
     IzLaunchObservation base={.hen_process=99, .protocol=14, .valid=true,
         .event={.process_id=3,.observed=7,.resumed=6,.published=2}};
     IzLaunchObservation now=base;
     now.event.process_id=11; now.event.program_id=0x23; ++now.event.observed;
     ++now.event.resumed; ++now.event.published;
-    assert(iz_write_launch_observation(&game,&preview,0x23,&base,NULL,"Prepared.",mods,true));
-    read_report(path, report);
+    assert(iz_write_launch_observation(&game,&preview,0x23,&base,NULL,"Prepared to request launch.",mods,true));
+    fail_report_sync = true;
+    assert(!iz_write_launch_observation(&game,&preview,0x23,&base,NULL,"Horizon declined the launch request.",mods,false));
+    assert(!fail_report_sync);
+    IzDiagnosticLog leftover = {0};
+    const char *failure = NULL;
+    char reopened[320];
+    assert(iz_read_last_launch_log(path,&leftover,&failure));
+    assert(strstr(leftover.text,"Prepared to request launch.") && !strstr(leftover.text,"Horizon declined"));
+    bool attached = iz_observe_return(leftover.text,game.title,23,&now,reopened,sizeof reopened);
+    if (attached && strstr(reopened,"published RomFS")) fprintf(stderr,"Unrelated launch attached after refused report write failed:\n%s",reopened);
+    assert(!attached && strstr(leftover.text,"Game outcome unconfirmed"));
+    assert(strstr(leftover.text,"Post-session copy: confirm play and closure"));
+    free(leftover.text);
+
     char note[320], name[IZ_LOG_EXPORT_NAME_CAP];
+    read_report(path, report);
+    // A v1 report could contain a valid pre-request baseline without a new PID.
+    static const char legacy[] = "Host baseline v1 0000000000000022 0000000000000021 0000000000000023 "
+        "0000000000000063 0000000000000003 0000000e 00000007 00000006 00000002\n";
+    assert(strlen(report) + sizeof legacy <= sizeof report);
+    strcat(report, legacy);
+    assert(!iz_observe_return(report,game.title,23,&now,note,sizeof note));
+    assert(iz_write_launch_observation(&game,&preview,0x23,&base,&base,"Horizon accepted the launch request.",mods,true));
+    read_report(path, report);
+    assert(!iz_observe_return(report,game.title,23,&now,note,sizeof note));
+
+    IzLaunchObservation pending = now;
+    pending.event.resumed = base.event.resumed;
+    pending.event.published = base.event.published;
+    assert(iz_write_launch_observation(&game,&preview,0x23,&base,&pending,"Horizon accepted the launch request.",mods,true));
+    read_report(path, report);
+    assert(strstr(report,"Host baseline v2") && strstr(report,"Completion of startup is unconfirmed"));
     assert(!iz_observe_return(report,0x55,23,&now,note,sizeof note));
     assert(iz_observe_return(report,game.title,23,&now,note,sizeof note) && strstr(note,"published RomFS"));
     IzDiagnosticLog view={0};
@@ -80,11 +123,16 @@ int main(int argc, char **argv) {
     assert(!strcmp(shown,view.text) && strstr(shown,"On return: PID 11") && !strstr(report,"On return:"));
     free(view.text);
     assert(iz_observe_return(report,game.title,11,&now,note,sizeof note) && strstr(note,"no single"));
+    now.event.process_id++;
+    assert(iz_observe_return(report,game.title,23,&now,note,sizeof note) && strstr(note,"no single"));
+    now.event.process_id--;
     now.event.observed++;
     assert(iz_observe_return(report,game.title,23,&now,note,sizeof note) && strstr(note,"no single"));
     now.event.observed--; now.hen_process++;
     assert(iz_observe_return(report,game.title,23,&now,note,sizeof note) && strstr(note,"no single"));
-    now.hen_process--; now.event.overlay_result=8;
+    now.hen_process--; now.protocol++;
+    assert(iz_observe_return(report,game.title,23,&now,note,sizeof note) && strstr(note,"no single"));
+    now.protocol--; now.event.overlay_result=8;
     assert(iz_observe_return(report,game.title,23,&now,note,sizeof note) && strstr(note,"RomFS error"));
     assert(iz_write_launch_observation(&game,&preview,0x23,&base,&now,"Final.",mods,true));
     read_report(path,report);
@@ -96,7 +144,7 @@ int main(int argc, char **argv) {
         "Horizon declined the launch request.",mods,false));
     read_report(path,report);
     assert(strstr(report,"Horizon declined") && !strstr(report,"published RomFS") &&
-           !strstr(report,"Host sample: PID") && !strstr(report,"Host baseline v1"));
+           !strstr(report,"Host sample: PID") && !strstr(report,"Host baseline"));
     assert(!iz_observe_return(report,game.title,23,&now,note,sizeof note));
     // Recreate the bytes written by the old reporter when a neighbouring process resumed.
     const char *release_mod = "Selected sets in priority order (last wins): 1\n  1. Horizon declined the launch request.";
@@ -134,7 +182,7 @@ int main(int argc, char **argv) {
     read_report(path,report);
     assert(!iz_observe_return(report,game.title,23,&now,note,sizeof note));
     assert(!iz_observe_return("Legacy report",game.title,23,&now,note,sizeof note));
-    assert(!iz_observe_return("\nHost baseline v1 0",game.title,23,&now,note,sizeof note));
+    assert(!iz_observe_return("\nHost baseline v2 0",game.title,23,&now,note,sizeof note));
     now.event.program_id=0x25; now.event.overlay_result=0;
     assert(iz_write_launch_observation(&game,&unresolved,0,NULL,NULL,"No launch request sent.",mods,false));
 }

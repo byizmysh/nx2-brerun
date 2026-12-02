@@ -9,7 +9,7 @@ browser = (ROOT / "src/browser.c").read_text()
 status = reader[reader.index("enum { RO_GET_HOMEBREW_SESSION"):reader.index("// ---------------------------------------------------------------- nx2-flow")]
 start = reader.index("static bool sd_layered_ready(")
 ready = reader[start:reader.index("\n}\n", start) + 2]
-checks = reader[reader.index("    if (s.sdsaves && !sd_layered_ready("):reader.index("    IzLaunchObservation before =")]
+checks = reader[reader.index("    if (s.sdsaves && !sd_layered_ready("):reader.index("    reached_launch = true;")]
 session = (ROOT / "src/layered/session.c").read_text()
 request = session[session.index("static void find_launch_slots("):session.index("static const char save_folder_error")]
 controls = browser[browser.index("static IzPathHost observe_paths_setting("):browser.index("static void update_global_settings(")]

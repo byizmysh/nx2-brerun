@@ -1,5 +1,5 @@
 #include "library_cache.h"
-#include "layered/upstream/lfs_run.h"
+#include "layered/launch_observation.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -12,11 +12,12 @@
 static const IzLibraryFocus previous = {"Games/Previous.nsz", 90};
 static const IzLibraryFocus next = {"Games/Next.nsz", 170};
 static const IzLibraryFocus alternate = {"Games/Alternate.nsz", 170};
-enum Request { ACCEPTED, REFUSED, MANUAL_HOME, RESTART_FALLBACK, EARLY_RESTART };
+enum Request { ACCEPTED, REFUSED, MANUAL_HOME, RESTART_ACCEPTED, RESTART_FALLBACK, EARLY_RESTART };
 enum Fault { OK, FULL, SYNC_FAIL, RENAME_FAIL, EXIT_DURING_WRITE, EXIT_AFTER_RENAME };
 static enum Request request;
 static enum Fault fault, on_refusal;
 static unsigned sends, restarts, faults;
+static unsigned observation_reads;
 
 size_t __real_fwrite(const void *, size_t, size_t, FILE *);
 int __real_fsync(int);
@@ -52,21 +53,37 @@ typedef struct { char message[512]; } Session;
 typedef unsigned Result;
 static Result appletRequestLaunchApplication(uint64_t id, const void *arg) {
     assert(id && !arg);
+    assert(observation_reads == (request == RESTART_FALLBACK ? 2 : 1));
     ++sends;
     if (request == REFUSED) fault = on_refusal;
     return request == REFUSED;
 }
 static Result appletRestartProgram(const void *ptr, size_t size) {
     assert(!ptr && !size);
+    assert(observation_reads == 1);
     ++restarts;
     if (request == EARLY_RESTART) _exit(33);
     return request == RESTART_FALLBACK;
 }
+void iz_read_launch_observation(IzLaunchObservation *sample) {
+    *sample = (IzLaunchObservation){.valid=true, .event={.observed=++observation_reads}};
+}
+static bool record_launch_observation(const IzLaunchObservation *before, const IzLaunchObservation *after, bool accepted) {
+    if (!before) {
+        assert(!after && accepted && !observation_reads);
+    } else {
+        assert(before->valid && before->event.observed == (request == RESTART_FALLBACK ? 2 : 1));
+        if (accepted) assert(after->valid && after->event.observed == before->event.observed + 1);
+        else assert(!after->valid && observation_reads == 1);
+    }
+    return true;
+}
+#define R_SUCCEEDED(rc) ((rc) == 0)
 #define R_FAILED(rc) ((rc) != 0)
 #define folder_of(id) (id)
 #define say(...) ((void)0)
-#define iz_read_launch_observation(...) ((void)0)
-#define iz_write_launch_observation(...) ((void)0)
+#define iz_write_launch_observation(g, preview, run, before, after, state, mods, allow) \
+    record_launch_observation(before, after, allow)
 #define iz_layered_log_step(...) ((void)0)
 #include "observer.inc"
 
@@ -78,13 +95,17 @@ static int iz_layered_start(Session *l, const char *self, LfsHandoffObserver han
 #include "route.inc"
     const LfsGame *g = &game;
     const bool card_out = request == MANUAL_HOME;
-    const unsigned donor = 4, host = (request == EARLY_RESTART || request == RESTART_FALLBACK) ? 4 : 7;
+    const bool restart = request == RESTART_ACCEPTED || request == RESTART_FALLBACK || request == EARLY_RESTART;
+    const unsigned donor = 4, host = restart ? donor : 7;
     const char *dname = "Installed";
     char *msg = l->message;
     size_t size = sizeof l->message;
     int result = -1;
+    bool reached_launch = false;
+    observation_reads = 0;
 #include "request.inc"
 end:
+    assert(reached_launch);
     return result;
 }
 static int launch(const char *dir, enum Request mode) {
@@ -157,6 +178,7 @@ int main(void) {
     normal("accepted",ACCEPTED,0,1,0);
     normal("declined",REFUSED,1,1,0);
     normal("manual",MANUAL_HOME,1,0,0);
+    normal("restart-accepted",RESTART_ACCEPTED,0,0,1);
     normal("restart-fallback",RESTART_FALLBACK,0,1,1);
     interrupted("restart",OK,EARLY_RESTART,33,&next);
     interrupted("torn",EXIT_DURING_WRITE,ACCEPTED,31,&previous);

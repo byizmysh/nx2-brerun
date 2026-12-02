@@ -17,7 +17,7 @@ typedef struct {
 } IzLaunchObservation;
 
 void iz_read_launch_observation(IzLaunchObservation *out);
-// Adds a read-only follow-up when the viewer still has a usable launch baseline.
+// Adds a read-only follow-up for the game process sampled during this request.
 bool iz_observe_return(const char *report, uint64_t game, uint64_t viewer_pid,
                        const IzLaunchObservation *now, char *note, size_t room);
 const char *iz_match_launch_observation(uint64_t expected, const IzLaunchObservation *before,

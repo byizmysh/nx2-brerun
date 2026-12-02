@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as temp:
     (tmp / 'work.inc').write_text(section(worker, '        case LAYERED_LAUNCH:', '        case LAYERED_SAVE_SWITCH_SETTINGS:'))
     (tmp / 'route.inc').write_text(section(session, '    game.handoff = handoff;', '    game.recovery_nonce'))
     launch = runtime[runtime.index('int lfs_launch('):]
-    (tmp / 'request.inc').write_text(section(launch, '    if (g->handoff)', '\nend:'))
+    (tmp / 'request.inc').write_text(section(launch, '    reached_launch = true;', '\nend:'))
     sources = ['tests/focus_handoff.c', 'src/library_cache.c']
     hooks = ['fwrite', 'fsync', 'rename']
     subprocess.run([os.environ.get('CC', 'cc'), *shlex.split(os.environ.get('CFLAGS', '')),

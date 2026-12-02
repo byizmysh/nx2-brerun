@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as scratch:
         subprocess.run(['cc','-std=gnu11',*flags,'-c',src,'-o',obj],cwd=repo,check=True)
         objects.append(obj)
     exe = tmp / 'report'
-    subprocess.run(['c++','-std=c++17',*flags,'src/layered/modsets.cpp',*objects,'-Wl,--gc-sections','-o',exe],cwd=repo,check=True)
+    subprocess.run(['c++','-std=c++17',*flags,'src/layered/modsets.cpp',*objects,'-Wl,--gc-sections','-Wl,--wrap=fsync','-o',exe],cwd=repo,check=True)
     for install in ['iz2s/modules/nx2-brerun','switch/nx2-brerun']:
         data = tmp/install/'nsz-game'
         profile = data/'modsets.profiles'/'История'
@@ -38,4 +38,4 @@ with tempfile.TemporaryDirectory() as scratch:
         assert 'stale older launch' not in report and len(report.encode()) < 3072
         assert (data/'save-lfs-3'/'private.sav').read_text() == 'private save data'
         assert (data/'prod.keys').read_text() == 'private key contents'
-print('Launch report: both layouts, immutable mod order, bound profile, self and donor slots, clean launch, bounded output, prior report and user data passed.')
+print('Launch report: both layouts, interrupted report update, accepted request PID, rejected and legacy evidence, mod order, save routes, exact export and user data passed.')

@@ -2073,10 +2073,8 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         snprintf(msg, size, IZ_PATH_CONFIRMATION_LOST);
         goto end;
     }
-    IzLaunchObservation before = {0}, after = {0};
-    iz_read_launch_observation(&before);
     reached_launch = true;
-    if (!iz_write_launch_observation(g, preview, run, &before, NULL,
+    if (!iz_write_launch_observation(g, preview, run, NULL, NULL,
                                      card_out ? "Prepared for a manual HOME launch." : "Prepared to request launch.", mod_request, true))
         say("The per-game launch report could not be saved.\n");
     /* A successful restart can close this process before it regains control. */
@@ -2088,17 +2086,25 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         result = 1;
         goto end;
     }
+    IzLaunchObservation before = {0}, after = {0};
     Result rc;
+    iz_read_launch_observation(&before);
     if (folder_of(donor) == folder_of(host)) {
         rc = appletRestartProgram(NULL, 0);
+        if (R_SUCCEEDED(rc)) iz_read_launch_observation(&after);
         say("the program restarted (the same title): %x\n", rc);
-        if (R_FAILED(rc)) rc = appletRequestLaunchApplication(donor, NULL), say("  asked to start it instead: %x\n", rc);
+        if (R_FAILED(rc)) {
+            iz_read_launch_observation(&before);
+            rc = appletRequestLaunchApplication(donor, NULL);
+            if (R_SUCCEEDED(rc)) iz_read_launch_observation(&after);
+            say("  asked to start it instead: %x\n", rc);
+        }
     } else {
         rc = appletRequestLaunchApplication(donor, NULL);
+        if (R_SUCCEEDED(rc)) iz_read_launch_observation(&after);
         say("asked the system to start %016llx: %x\n", (unsigned long long)donor, rc);
     }
     if (R_FAILED(rc) && g->handoff) g->handoff(g->handoff_context, LFS_HANDOFF_DECLINED);
-    iz_read_launch_observation(&after);
     iz_write_launch_observation(g, preview, run, &before, &after, R_FAILED(rc) ?
                                 "Horizon declined the launch request." : "Horizon accepted the launch request.", mod_request, R_SUCCEEDED(rc));
     if (R_FAILED(rc)) {
