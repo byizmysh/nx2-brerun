@@ -34,6 +34,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <switch.h>
+#include "save_profile_reader.h"
 #include "layered/session.h"
 #include "layered/return_snapshot.h"
 #endif
@@ -212,7 +213,10 @@ typedef struct {
     IzSaveProfiles history_profiles;
     unsigned history_slot, history_active;
     size_t history_cursor, history_profile;
-    bool history_details, history_menu;
+    bool history_details, history_loading, history_menu;
+#ifndef IZ_PREVIEW
+    SaveProfileReader history_reader;
+#endif
     HistoryAction history_job;
     size_t history_action;
     unsigned history_target, history_available;
@@ -4027,6 +4031,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = true;
         }
     }
+    stop_profile_reader(&b.history_reader);
     stop_presenter(&frame);
 #ifdef IZ_BRERUN_TEST_INSTALL
     if (pending_navigation) ++timings.undrawn;

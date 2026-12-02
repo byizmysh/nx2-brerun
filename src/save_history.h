@@ -42,6 +42,7 @@ bool iz_save_history_activate(const char *self, const char *root, bool switch1, 
 bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned *available);
 bool iz_save_history_profiles(const char *path, IzSaveProfiles *out);
 typedef bool (*IzSaveContinue)(void *);
+bool iz_save_history_profiles_checked(const char *path, IzSaveProfiles *out, IzSaveContinue run, void *context);
 bool iz_save_slot_modified(const char *path, time_t *latest, IzSaveContinue run, void *context);
 bool iz_save_latest_snapshot(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned slot, time_t *latest,
                              bool *unconfirmed, IzSaveContinue run, void *context);

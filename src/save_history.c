@@ -247,11 +247,15 @@ static bool scan_profiles(const char *path, IzSaveProfiles *profiles, time_t *la
     return ok;
 }
 
-bool iz_save_history_profiles(const char *path, IzSaveProfiles *profiles) {
+bool iz_save_history_profiles_checked(const char *path, IzSaveProfiles *profiles, IzSaveContinue run, void *context) {
     iz_save_profiles_free(profiles);
-    if (!scan_profiles(path, profiles, NULL, NULL, NULL)) { iz_save_profiles_free(profiles); return false; }
+    if (!scan_profiles(path, profiles, NULL, run, context)) { iz_save_profiles_free(profiles); return false; }
     if (profiles->count > 1) qsort(profiles->items, profiles->count, sizeof *profiles->items, profile_order);
     return true;
+}
+
+bool iz_save_history_profiles(const char *path, IzSaveProfiles *profiles) {
+    return iz_save_history_profiles_checked(path, profiles, NULL, NULL);
 }
 
 bool iz_save_slot_modified(const char *path, time_t *latest, IzSaveContinue run, void *context) {

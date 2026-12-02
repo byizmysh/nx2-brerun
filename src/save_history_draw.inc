@@ -36,6 +36,10 @@ static void draw_save_history(const Browser *b) {
         if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
         return;
     }
+    if (b->history_loading) {
+        text(524, 278, ui_label("Reading saved profiles…"), MUTED, PANEL, BODY_TEXT, 872);
+        return;
+    }
     size_t cursor = b->history_details ? b->history_profile : b->history_cursor;
     size_t count = b->history_details ? b->history_profiles.count : b->history.count;
     size_t first = cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;

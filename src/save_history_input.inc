@@ -2,7 +2,8 @@ static void history_refresh(Browser *b, const char *self) {
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t count;
     b->history_cursor = b->history_profile = b->history_target = 0;
-    b->history_details = b->history_menu = b->history_policy = false;
+    invalidate_profile_read(&b->history_reader);
+    b->history_details = b->history_loading = b->history_menu = b->history_policy = false;
     b->history_message[0] = 0;
     iz_save_profiles_free(&b->history_profiles);
     iz_save_history_free(&b->history);
@@ -133,9 +134,47 @@ static void history_run_job(Browser *b, const char *self) {
                   "This slot contains no saved profile files." : "Snapshot failed. Check free space and the SD card.");
 }
 
+static bool poll_history_profiles(Browser *b) {
+    SaveProfileReader *r = &b->history_reader;
+    if (r->busy) {
+        if (!atomic_load_explicit(&r->done, memory_order_acquire)) return false;
+        r->busy = false;
+        if (b->history_loading && profile_read_current(r)) {
+            b->history_loading = false;
+            if (r->ok) {
+                b->history_profiles = r->profiles;
+                r->profiles = (IzSaveProfiles){0};
+            } else {
+                b->history_details = false;
+                strcpy(b->history_message, ui_label("Could not read the profiles in this save."));
+            }
+            return true;
+        }
+    }
+    if (!b->history_loading) return false;
+    if (!start_profile_reader(r) || !iz_save_history_path(&b->history, b->history_cursor, r->path)) {
+        b->history_details = b->history_loading = false;
+        strcpy(b->history_message, ui_label("Could not read the profiles in this save."));
+        return true;
+    }
+    r->reading = atomic_load_explicit(&r->generation, memory_order_acquire);
+    r->busy = true;
+    atomic_store_explicit(&r->done, false, memory_order_relaxed);
+    ueventSignal(&r->wake);
+    return false;
+}
+
 static bool update_save_history(Browser *b, const char *self, u64 keys) {
     if (b->history_job != HISTORY_NO_ACTION) { history_run_job(b, self); return true; }
-    if (!keys) return false;
+    if (b->history_details && (keys & HidNpadButton_B)) {
+        invalidate_profile_read(&b->history_reader);
+        iz_save_profiles_free(&b->history_profiles);
+        b->history_loading = b->history_details = false;
+        b->history_message[0] = 0;
+        return true;
+    }
+    const bool profiles_changed = poll_history_profiles(b);
+    if (!keys) return profiles_changed;
     if (b->history_policy) {
         if (keys & HidNpadButton_B) b->history_policy = false;
         else if ((keys & grid_up) && b->history_keep) --b->history_keep;
@@ -209,26 +248,18 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
     size_t *cursor = b->history_details ? &b->history_profile : &b->history_cursor;
     if (keys & HidNpadButton_B) {
         b->history_message[0] = 0;
-        if (b->history_details) {
-            iz_save_profiles_free(&b->history_profiles);
-            b->history_details = false;
-        } else {
-            iz_save_history_free(&b->history);
-            b->dialog = DIALOG_SWITCH_SAVES;
-        }
+        iz_save_history_free(&b->history);
+        b->dialog = DIALOG_SWITCH_SAVES;
     } else if ((keys & grid_up) && *cursor) --*cursor;
     else if ((keys & grid_down) && *cursor + 1 < count) ++*cursor;
     else if (!b->history_details && (keys & (HidNpadButton_L | HidNpadButton_R))) {
         b->history_slot = keys & HidNpadButton_R ? b->history_slot % 9 + 1 : (b->history_slot + 7) % 9 + 1;
         history_refresh(b, self);
     } else if (!b->history_details && count && (keys & HidNpadButton_A)) {
-        char path[IZ_HISTORY_PATH];
         b->history_profile = 0;
         b->history_message[0] = 0;
-        if (iz_save_history_path(&b->history, *cursor, path) && iz_save_history_profiles(path, &b->history_profiles)) {
-            history_profile_names(&b->history_profiles);
-            b->history_details = true;
-        } else strcpy(b->history_message, "Could not read the profiles in this save.");
+        b->history_details = b->history_loading = true;
+        poll_history_profiles(b);
     }
     return true;
 }

@@ -14,6 +14,40 @@
 #include <utime.h>
 #include <unistd.h>
 
+#include <pthread.h>
+#include <semaphore.h>
+#include <stdatomic.h>
+
+typedef struct { pthread_t id; void (*run)(void *); void *context; } Thread;
+typedef sem_t UEvent;
+typedef int Result;
+#define waiterForUEvent(e) (e)
+#define R_SUCCEEDED(c) ((c)==0)
+#define R_FAILED(c) ((c)!=0)
+static bool fail_create;
+static atomic_bool block_read, block_names;
+static atomic_int blocked_reads, blocked_names;
+static unsigned starts, joins;
+static _Thread_local bool reader_thread;
+static void ueventCreate(UEvent *e,bool reset) { assert(reset && !sem_init(e,0,0)); }
+static void ueventSignal(UEvent *e) { assert(!sem_post(e)); }
+static void waitSingle(UEvent *e,uint64_t timeout) {
+    assert(timeout==UINT64_MAX);
+    int rc; do {rc=sem_wait(e);} while(rc && errno==EINTR);
+    assert(!rc);
+}
+static int threadCreate(Thread *t,void (*run)(void *),void *context,void *stack,size_t bytes,int prio,int core) {
+    (void)stack; (void)bytes; (void)prio; (void)core;
+    t->run=run; t->context=context; return fail_create;
+}
+static void *entrypoint(void *context) {
+    Thread *t=context; reader_thread=true; t->run(t->context); return NULL;
+}
+static int threadStart(Thread *t) { ++starts; return pthread_create(&t->id,NULL,entrypoint,t); }
+static void threadWaitForExit(Thread *t) { ++joins; assert(!pthread_join(t->id,NULL)); }
+static void threadClose(Thread *t) { (void)t; }
+#include "../src/save_profile_reader.h"
+
 typedef uint64_t u64;
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_L=4, HidNpadButton_R=8,
        grid_up=16, grid_down=32, HidNpadButton_Y=64, DIALOG_SAVE_HISTORY=1, DIALOG_SWITCH_SAVES=2 };
@@ -22,7 +56,8 @@ typedef struct {
     IzSaveProfiles history_profiles;
     unsigned history_slot, history_active;
     size_t history_cursor, history_profile;
-    bool history_details, history_menu;
+    bool history_details, history_loading, history_menu;
+    SaveProfileReader history_reader;
     HistoryAction history_job;
     size_t history_action;
     unsigned history_target, history_available;
@@ -37,6 +72,10 @@ static const char *skip_save_entry;
 
 struct dirent *__real_readdir(DIR *);
 struct dirent *__wrap_readdir(DIR *dir) {
+    if (reader_thread && atomic_load(&block_read)) {
+        ++blocked_reads;
+        while (atomic_load(&block_read)) usleep(100);
+    }
     struct dirent *entry;
     do entry = __real_readdir(dir);
     while (entry && skip_save_entry && !strcmp(entry->d_name,skip_save_entry));
@@ -66,10 +105,26 @@ static bool history_keyboard(const char *current, char out[64]) {
     strcpy(out, "Odyssey 72 coins");
     return true;
 }
-static void history_profile_names(IzSaveProfiles *p) {
+static void history_profile_names_checked(IzSaveProfiles *p, IzSaveContinue run, void *context) {
+    assert(reader_thread);
+    if (!run(context)) return;
+    if (atomic_load(&block_names)) {
+        ++blocked_names;
+        while (atomic_load(&block_names)) usleep(100);
+    }
     if (p->count) strcpy(p->items[0].nickname, "Player");
 }
+static const char *ui_label(const char *text) { return text; }
 #include "../src/save_history_input.inc"
+
+static void wait_details(Browser *b,const char *app) {
+    for (unsigned i=0;i<5000 && b->history_loading;++i) {
+        update_save_history(b,app,0);
+        usleep(100);
+    }
+    assert(!b->history_loading);
+}
+
 
 static void folders(const char *path) {
     char dir[512];
@@ -210,7 +265,81 @@ static int run_profile_action(char **argv) {
     return 0;
 }
 
+static void wait_blocked(atomic_int *n) {
+    for (unsigned i=0;i<5000 && !atomic_load(n);++i) usleep(100);
+    assert(atomic_load(n));
+}
+
+static uint64_t nanos(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;
+}
+
+static int blocked_details(const char *app, const char *one, const char *two) {
+    Browser b={.options_game={UINT64_C(0x0100000000001000),true}};
+    fixture(one); fixture(two);
+    char file[512];
+    snprintf(file,sizeof file,"%s/save.bin",two);
+    write_text(file,"second slot");
+    open_save_history(&b,app);
+    fail_create=true;
+    update_save_history(&b,app,HidNpadButton_A);
+    assert(!b.history_loading && !b.history_details && b.history_message[0]);
+    fail_create=false; atomic_store(&block_read,true);
+    update_save_history(&b,app,HidNpadButton_A); wait_blocked(&blocked_reads);
+    uint64_t start=nanos();
+    for (unsigned i=0;i<1000;++i) {
+        assert(b.history_details && b.history_loading);
+        update_save_history(&b,app,HidNpadButton_B);
+        assert(!b.history_details && !b.history_loading);
+        update_save_history(&b,app,HidNpadButton_A);
+    }
+    uint64_t elapsed=nanos()-start;
+    assert(!joins && starts==1 && atomic_load(&block_read));
+    update_save_history(&b,app,HidNpadButton_B);
+    update_save_history(&b,app,HidNpadButton_R);
+    assert(b.history_slot==2);
+    update_save_history(&b,app,HidNpadButton_A);
+    atomic_store(&block_read,false); wait_details(&b,app);
+    assert(b.history_details && b.history_profiles.count==1 && b.history_profiles.items[0].bytes==11);
+    update_save_history(&b,app,HidNpadButton_B);
+    // Let the first attempt finish all SD reads but pause nickname resolution.
+    // Reopen the very same path after its bytes change. Its prior result
+    // must not be adopted even if the requested path still matches.
+    atomic_store(&block_names,true);
+    update_save_history(&b,app,HidNpadButton_A); wait_blocked(&blocked_names);
+    update_save_history(&b,app,HidNpadButton_B);
+    update_save_history(&b,app,HidNpadButton_B);
+    assert(b.dialog==DIALOG_SWITCH_SAVES);
+    open_save_history(&b,app); update_save_history(&b,app,HidNpadButton_R);
+    update_save_history(&b,app,HidNpadButton_A);
+    write_text(file,"new version");
+    FILE *f=fopen(file,"ab"); assert(f && fputs("!",f)>=0 && !fclose(f));
+    atomic_store(&block_names,false); wait_details(&b,app);
+    assert(b.history_details && b.history_profiles.items[0].bytes==12);
+    update_save_history(&b,app,HidNpadButton_B);
+    snprintf(file,sizeof file,"%s/broken",two);
+    assert(!symlink("/missing",file));
+    update_save_history(&b,app,HidNpadButton_A); wait_details(&b,app);
+    assert(!b.history_details && b.history_message[0]);
+    assert(!unlink(file));
+    update_save_history(&b,app,HidNpadButton_A); wait_details(&b,app);
+    assert(b.history_details && b.history_profiles.items[0].bytes==12);
+    update_save_history(&b,app,HidNpadButton_B);
+    update_save_history(&b,app,HidNpadButton_B);
+    stop_profile_reader(&b.history_reader);
+    assert(joins==1 && starts==1);
+    printf("1,000 cancel/reopens during blocked SD took %.3f ms on host. Slot change, stale same-path result, busy account lookup and creation retry passed.\n",elapsed/1e6);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--blocked")) return blocked_details(KAI "/launcher.nro",KAI GAME "/save-lfs-1/" UID,KAI GAME "/save-lfs-2/" UID);
+    if (argc==2 && !strcmp(argv[1],"--blocked-iz")) {
+        folders("sdmc:/iz2s");
+        write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
+        return blocked_details(IZ "/launcher.nro",IZ GAME "/save-lfs-1/" UID,IZ GAME "/save-lfs-2/" UID);
+    }
     if (argc==5) return run_profile_action(argv);
     assert(argc==1);
     Browser b = {.options_game={UINT64_C(0x010000000000100a),true}};
@@ -251,6 +380,7 @@ int main(int argc, char **argv) {
         assert(!b.history.items[0].name[0]);
         update_save_history(&b,app,grid_down);
         update_save_history(&b,app,HidNpadButton_A);
+        wait_details(&b,app);
         assert(b.history_details && b.history_profiles.count==1);
         assert(!strcmp(b.history_profiles.items[0].uid, UID));
         assert(b.history_profiles.items[0].bytes==5 && b.history_profiles.items[0].files==1);
@@ -311,6 +441,7 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], 0);
     assert(!b.history_menu && !strcmp(b.history.items[0].label,"Odyssey 72 coins"));
     update_save_history(&b, apps[0], HidNpadButton_A);
+    wait_details(&b,apps[0]);
     assert(!strcmp(b.history_profiles.items[0].nickname, "Player"));
     update_save_history(&b, apps[0], HidNpadButton_B);
     update_save_history(&b, apps[0], HidNpadButton_B);
@@ -415,7 +546,9 @@ int main(int argc, char **argv) {
     assert(!symlink("/missing", KAI GAME "/save-lfs-1/" UID "/broken"));
     open_save_history(&b,apps[0]);
     update_save_history(&b,apps[0],HidNpadButton_A);
+    wait_details(&b,apps[0]);
     assert(!b.history_details && b.history_message[0]);
     update_save_history(&b,apps[0],HidNpadButton_B);
+    stop_profile_reader(&b.history_reader);
     puts("Save history: both installations, old alias, profiles, bounded navigation and invalid entries passed.");
 }
