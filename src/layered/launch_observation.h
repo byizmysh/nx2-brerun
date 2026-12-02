@@ -21,5 +21,5 @@ const char *iz_match_launch_observation(uint64_t expected, const IzLaunchObserva
                                         const IzLaunchObservation *after);
 bool iz_write_launch_observation(const LfsGame *game, const LfsPreview *preview, uint64_t program,
                                  const IzLaunchObservation *before, const IzLaunchObservation *after,
-                                 const char *request_state);
+                                 const char *request_state, const char *mod_request);
 #define IZ_LAST_LAUNCH_LOG "last-layered-launch.txt"

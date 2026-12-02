@@ -264,6 +264,36 @@ void iz_modsets_editor_profile(char out[65]) {
     matching_profile(editor.folder, order, editor.bound_slot, out);
 }
 
+void iz_modsets_request_report(const char *data, bool skip, bool fallback, char out[IZ_MOD_REPORT_CAP]) {
+    std::string report;
+    Names names;
+    std::vector<std::string> order;
+    int slot = 0;
+    bool present = false;
+    if (skip) {
+        report = "User mods skipped for this launch";
+    } else if (!data || !*data || !read_selection(data, names, &order, &slot, false, &present)) {
+        report = "Selection unavailable";
+    } else {
+        char profile[65] = {};
+        if (present) matching_profile(data, order, slot, profile);
+        if (profile[0]) report = std::string("Matching profile: ") + profile + "\n";
+        if (order.empty()) {
+            report += fallback ? "Fallback mods/ folder" : "No selected RomFS sets";
+        } else {
+            report += "Selected sets in priority order (last wins): " + std::to_string(order.size());
+            size_t shown = 0;
+            for (const auto &name : order) {
+                if (report.size() + name.size() + 40 >= IZ_MOD_REPORT_CAP) break;
+                report += "\n  " + std::to_string(++shown) + ". " + name;
+            }
+            if (shown != order.size())
+                report += "\n  Additional sets: " + std::to_string(order.size() - shown);
+        }
+    }
+    std::snprintf(out, IZ_MOD_REPORT_CAP, "%s", report.c_str());
+}
+
 bool iz_modsets_summary(const char *data, IzModSummary *out) {
     if (!data || !*data || !out) return false;
     *out = {};

@@ -1674,6 +1674,11 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
 
 int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     G = g;
+    char mod_request[IZ_MOD_REPORT_CAP];
+    iz_modsets_request_report(g->data, g->skip_user_mods, g->mods && *g->mods, mod_request);
+    uint64_t expected_program = 0;
+    bool donor_selected = false, reached_launch = false;
+    const char *report_step = "Checking previous recovery";
     msg[0] = 0;
     recovery_save_warning[0] = 0;
     preview->choose_again = 0;
@@ -1681,6 +1686,9 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     preview->standin = preview->sdsaves = 0;
     char path[FS_MAX_PATH];
     mkdir(g->data, 0777);
+    const LfsPreview unresolved = {0};
+    iz_write_launch_observation(g, &unresolved, 0, NULL, NULL,
+                                "Preparation started. No launch request has been recorded.", mod_request);
     const int path_size = snprintf(path, sizeof path, "%s/layered-log.txt", g->data);
     log_file = path_size >= 0 && (size_t)path_size < sizeof path ? fopen(path, "a") : NULL;
     say("\nLaunch %016llx | %s (%016llx), %s, by kaiHEN's LayeredFS (BreRun)\nits files: %s\n",
@@ -1707,10 +1715,12 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         }
     }
     if (!iz_layered_language_restore(msg, size)) goto end;
+    report_step = "Checking the SD save module";
     if (!sd_preflight(g, preview->save_reason, sizeof preview->save_reason)) {
         snprintf(msg, size, "%s", preview->save_reason);
         goto end;
     }
+    report_step = "Selecting a compatible installed donor";
     if (R_FAILED(nsInitialize())) {
         snprintf(msg, size, "The console's list of games can't be read: nothing was done.");
         goto end;
@@ -1749,6 +1759,9 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
     preview->donor = donor;
     preview->self = is_self(donor);
+    donor_selected = true;
+    expected_program = run_id(donor);
+    report_step = "Checking the donor and selected save route";
     if (lfs_needs_save_choice(g->sdsaves, preview, g->fallback_donor)) {
         snprintf(preview->name, sizeof preview->name, "%s", dname);
         if (!preview->save_reason[0])
@@ -1821,6 +1834,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         is_self(donor) ? " (the game itself)" : "", card_out ? "; its game card isn't in" : "");
     // the slot the game plays with, swapped into the title's saves. In its own place the console's saves are its own, used as they
     // are unless its options chose a slot for that (nx2-layered's selfsave): then swapped as any title's, its own copied aside first
+    report_step = "Verifying the selected save slot and donor backup";
     const char *slot = card_saves_for(donor) ? NULL : is_self(donor) ? self_slot() : g->saves;
     if (slot) back_up_saves(donor);
     if (card_saves_for(donor)) {
@@ -1840,6 +1854,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     FlowState s;
     why[0] = 0;
+    report_step = "Preparing game files and selected resources";
     if (move_in(run, donor, &s) < 0) {
         snprintf(msg, size, "%s", why);
         goto end;
@@ -1896,6 +1911,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
             goto end;
         }
     }
+    report_step = "Committing the selected save route";
     if (s.sdsaves) {
         // Recovery restores executable files and audits donor saves; it never swaps them.
         if (state_write(&s)) {
@@ -1927,8 +1943,9 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     IzLaunchObservation before = {0}, after = {0};
     iz_read_launch_observation(&before);
+    reached_launch = true;
     if (!iz_write_launch_observation(g, preview, run, &before, NULL,
-                                     card_out ? "Prepared for a manual HOME launch." : "Prepared to request launch."))
+                                     card_out ? "Prepared for a manual HOME launch." : "Prepared to request launch.", mod_request))
         say("The per-game launch report could not be saved.\n");
     if (card_out) {
         snprintf(msg, size, "%s is set up in place of %s, which isn't here now. In this order:\n1. Close this title: HOME, then X. Don't take "
@@ -1948,7 +1965,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     iz_read_launch_observation(&after);
     iz_write_launch_observation(g, preview, run, &before, &after, R_FAILED(rc) ?
-                                "Horizon declined the launch request." : "Horizon accepted the launch request.");
+                                "Horizon declined the launch request." : "Horizon accepted the launch request.", mod_request);
     if (R_FAILED(rc)) {
         say("not started: the game stays in the donor's place\n");
         snprintf(msg, size, "%s is set up in place of %s, which couldn't be started from here. Close this title (HOME, then X), then start "
@@ -1959,6 +1976,13 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     say("Horizon accepted the launch request. Game startup and crashes are reported by Horizon.\n");
     result = 0;
 end:
+    if (!reached_launch) {
+        char state[180];
+        snprintf(state, sizeof state, "No launch request sent. Last step: %s. BreRun result %d.", report_step, result);
+        if (!iz_write_launch_observation(g, donor_selected ? preview : &unresolved, expected_program,
+                                         NULL, NULL, state, mod_request))
+            say("The per-game launch report could not be saved.\n");
+    }
     if (msg[0]) say("Result %d: %s\n", result, msg);
     if (log_file) {
         fclose(log_file);

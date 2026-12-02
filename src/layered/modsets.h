@@ -28,6 +28,9 @@ typedef struct {
 } IzModSummary;
 // Read saved preferences without starting an editor or recovering/writing any files.
 bool iz_modsets_summary(const char *data, IzModSummary *out);
+// Capture the requested order once. The caller retains it across preparation and launch.
+enum { IZ_MOD_REPORT_CAP = 1536 };
+void iz_modsets_request_report(const char *data, bool skip, bool fallback, char out[IZ_MOD_REPORT_CAP]);
 void iz_modsets_editor_profile(char out[65]);
 const char *iz_modfiles_profile(void);
 

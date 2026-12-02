@@ -1,4 +1,5 @@
 #include "launch_observation.h"
+#include "modsets.h"
 #include "../settings.h"
 #include <errno.h>
 #include <stdio.h>
@@ -26,7 +27,7 @@ const char *iz_match_launch_observation(uint64_t program, const IzLaunchObservat
 
 bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, uint64_t program,
                                  const IzLaunchObservation *before, const IzLaunchObservation *after,
-                                 const char *request_state) {
+                                 const char *request_state, const char *mod_request) {
     char path[512], tmp[512], prev[512];
     const int n = snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,g->data);
     if (n < 0 || (size_t)n + sizeof ".previous" > sizeof path) return false;
@@ -38,13 +39,21 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
     if (!lstat(tmp,&st) && (!S_ISREG(st.st_mode) || unlink(tmp))) return false;
     FILE *f = fopen(tmp,"wx");
     if (!f) return false;
-    const char *slot = g->saves ? strrchr(g->saves,'/') : NULL;
+    const bool own = preview->donor && preview->self && !preview->sdsaves;
+    const char *save_path = own ? g->self_saves : g->saves;
+    const char *slot = save_path ? strrchr(save_path,'/') : NULL;
+    const char *route = !preview->donor ? "undetermined" : preview->sdsaves ? "direct microSD" :
+                        own ? (save_path ? "own-game slot exchange" : "installed game") : "donor exchange";
+    char kit[512];
+    snprintf(kit, sizeof kit, "%s", g->home && *g->home ? g->home : "unavailable");
+    for (char *p = kit; *p; ++p)
+        if ((unsigned char)*p < 32 || (unsigned char)*p == 127) *p = '?';
     fprintf(f, "Attempt %016llx\nGame %016llx\nDonor %016llx\nExpected program %016llx\n"
-            "Account saves: %s\nRequested slot: %s\n%s\n%s\n",
+            "Account saves: %s\nRequested slot: %s\nPrepared folder: %s\nRequested RomFS mods:\n%.*s\n%s\n%s\n",
             (unsigned long long)g->attempt, (unsigned long long)g->title,
             (unsigned long long)preview->donor,(unsigned long long)program,
-            preview->sdsaves ? "direct microSD" : preview->self && !g->self_saves ? "installed game" : "donor exchange",
-            slot ? slot+1 : "unavailable", request_state, iz_match_launch_observation(program,before,after));
+            route, slot ? slot+1 : own ? "none" : "unavailable", kit, IZ_MOD_REPORT_CAP-1,
+            mod_request, request_state, iz_match_launch_observation(program,before,after));
     if (after && after->valid) {
         const IzHostLaunchEvent *e = &after->event;
         fprintf(f, "Host sample: PID %llu, program %016llx, stage %u, RomFS result 0x%x, files %u, route %u.\n",
