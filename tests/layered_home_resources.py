@@ -4,7 +4,7 @@ import tempfile, os, subprocess
 repo=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
     card=Path(tmp); exe=card/'test'
-    subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-DIZ_HOME_TEST',str(repo/'src/layered/home_resources.cpp'),str(repo/'tests/layered_home_resources.cpp'),'-lcrypto','-o',exe],check=True)
+    subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-DIZ_HOME_TEST',str(repo/'src/layered/home_resources.cpp'),str(repo/'tests/layered_home_resources.cpp'),str(repo/'tests/resource_faults.cpp'),'-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lcrypto','-o',exe],check=True)
     data=card/'data/modsets/Tex/romfs'
     data.mkdir(parents=True)
     def write(path, value):
@@ -17,9 +17,10 @@ with tempfile.TemporaryDirectory() as tmp:
     write(target/'shared/manual','manual')
     write(data/'shared/text','translation')
     write(data/'tex/image','texture')
-    def run(action='review',code=0,cut=None,installed=True):
+    def run(action='review',code=0,cut=None,installed=True, fault=None):
         env=os.environ.copy()
         if cut: env['BRERUN_HOME_CUT']=cut
+        if fault: env.update(fault)
         if not installed: env['BRERUN_NOT_INSTALLED']='1'
         r=subprocess.run([exe,action],cwd=card,capture_output=True,text=True,env=env)
         assert r.returncode==code,(action,cut,r.stdout,r.stderr)
@@ -32,6 +33,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (target/'shared/text').read_text()=='foreign'
     (target/'shared/text').unlink()
     state=card/'sdmc:/nx2-flow/.layered'; write(state,'pending');run(code=1);state.unlink()
+    for name in ('.layered.previous','.brerun-file-return'):
+        blocked=state.parent/name; write(blocked,'pending'); run(code=1); blocked.unlink()
+    assert 'space' in run(code=1, fault={'BRERUN_CARD_FULL':'1'})
+    run('apply',1, fault={'BRERUN_WRITE_FULL':'/stage/shared/text'})
+    assert not (target/'shared/text').exists() and (target/'shared/manual').read_text()=='manual'
+    run('recover'); run()
     for cut in ['pending','file','committed']:
         run('apply',77,cut)
         run('recover'); active=run().startswith('1 ')

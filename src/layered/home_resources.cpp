@@ -3,6 +3,7 @@
 #include "resource_io.hpp"
 #include <algorithm>
 #include <map>
+#include <sys/statvfs.h>
 #include <vector>
 #ifdef __SWITCH__
 extern "C" {
@@ -135,7 +136,8 @@ bool parents(const string &root,const string &rel,bool create,std::set<string> *
     return true;
 }
 bool journals_clear() {
-    for (const char *p:{"sdmc:/nx2-flow/.layered","sdmc:/nx2/.layered","sdmc:/nx2-relink/.layered"})
+    for (const char *p:{"sdmc:/nx2-flow/.layered","sdmc:/nx2-flow/.layered.previous","sdmc:/nx2-flow/.brerun-file-return",
+                        "sdmc:/nx2/.layered","sdmc:/nx2-relink/.layered"})
         if (kind(p)!=Kind::missing) return false;
     return true;
 }
@@ -262,6 +264,25 @@ bool make_live_parents(const Context &c,const string &relative,int journal) {
     }
     return true;
 }
+bool staging_space(const Context &c, const Plan &plan, bool active) {
+    struct statvfs space{};
+    if (statvfs(c.state.c_str(), &space) || !space.f_frsize || !space.f_bsize)
+        return c.fail("Could not check the free space for this HOME change.");
+    const uint64_t unit = std::max<uint64_t>(space.f_bsize, space.f_frsize);
+    const auto clusters = [unit](uint64_t size) { return size / unit + (size % unit != 0); };
+    std::set<string> directories;
+    uint64_t required = 3, manifest_bytes = 0;
+    for (const Resource &resource : plan.files) {
+        for (size_t i = resource.path.find('/'); i != string::npos; i = resource.path.find('/', i+1))
+            directories.insert(resource.path.substr(0, i));
+        manifest_bytes += resource.path.size() + 84;
+        if (!active) required += clusters(resource.size);
+    }
+    // Both the staged tree and the installed tree can gain directory entries.
+    required += directories.size() * 2 + clusters(manifest_bytes);
+    const uint64_t available = space.f_bavail / (unit / space.f_frsize);
+    return available >= required || c.fail("The microSD lacks space for the staged HOME change and its recovery record.");
+}
 bool apply(const Context &c,const Plan &p,bool active) {
     const auto stage=c.state+"/stage", record=c.state+(active?"/disabling":"/enabling"), installed=c.state+"/active";
     if(mkdir(stage.c_str(),0777)) return c.fail("Could not reserve the resource staging folder.");
@@ -305,7 +326,7 @@ bool iz_home_resource_review(const char *data,uint64_t title,const char *pack,Iz
     Context c{}; c.msg=error; c.room=room;
     if(!out || !context(data,title,pack,c)) return false;
     Plan p; bool active=false;
-    if(!list(c,p,active)) return false;
+    if(!list(c,p,active) || !staging_space(c,p,active)) return false;
     *out={}; out->program=c.id; out->bytes=p.total; out->files=static_cast<unsigned>(p.files.size());
     out->catalog=signature(p); out->enabled=active;
     std::snprintf(out->pack,sizeof out->pack,"%s",pack); return true;
@@ -314,7 +335,7 @@ bool iz_home_resource_change(const char *data,uint64_t title,const IzHomePack *r
     Context c{}; c.msg=error; c.room=room;
     if(!review || !context(data,title,review->pack,c)) return false;
     Plan p; bool active=false;
-    if(!list(c,p,active)) return false;
+    if(!list(c,p,active) || !staging_space(c,p,active)) return false;
     if(active!=review->enabled || review->program!=c.id || review->bytes!=p.total ||
        review->files!=p.files.size() || review->catalog!=signature(p)) return c.fail("The HOME target or resource pack changed. Review it again.");
     const bool ok=apply(c,p,active);

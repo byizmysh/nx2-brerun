@@ -11,16 +11,17 @@ with tempfile.TemporaryDirectory() as tmp:
     exe = root / "test"
     subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DIZ_MODIMPORT_TEST",
                     str(repo/"src/layered/modimport.cpp"), str(repo/"tests/layered_mod_import.cpp"),
-                    "-lminizip", "-lz", "-o", str(exe)], check=True)
+                    str(repo/"tests/resource_faults.cpp"), "-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write", "-lminizip", "-lz", "-o", str(exe)], check=True)
     data = root/"card"
     inbox = data/"modsets.inbox"
     inbox.mkdir(parents=True)
     zipname = inbox/"Tex.zip"
     final = data/"modsets/Tex"
     file = final/"romfs/UI/text"
-    def execute(action, expected=0, cut=None):
+    def execute(action, expected=0, cut=None, fault=None):
         env = os.environ.copy()
         if cut: env["BRERUN_IMPORT_CUT"] = cut
+        if fault: env.update(fault)
         result = subprocess.run([exe, data, action], capture_output=True, text=True, env=env)
         assert result.returncode == expected, (action, cut, result.returncode, result.stdout, result.stderr)
         return result.stdout.strip()
@@ -37,6 +38,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert file.read_text() == "v1" and (final/"romfs/Язык.dat").is_file()
     assert not (data/"modsets.enabled").exists()
     game("v2")
+    assert "space" in execute("install",1,fault={"BRERUN_CARD_FULL":"1"})
+    execute("install",1,fault={"BRERUN_WRITE_FULL":"/new/romfs/UI/text"})
+    execute("recover")
+    assert file.read_text()=="v1" and not (data/".brerun-mod-import").exists()
+
     for step in ("stage", "file", "before-publish", "published"):
         execute("install",77,step)
         execute("recover")
