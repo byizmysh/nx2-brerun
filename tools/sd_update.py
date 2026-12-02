@@ -1,6 +1,7 @@
 """Install or roll back a verified BreRun package on a locally mounted microSD."""
 import argparse
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -240,9 +241,75 @@ def collect(base, keep):
     sync_dir(base)
 
 
+def legacy_preparation(root, base, active):
+    # Older updaters created the directory before recording its transaction ID.
+    for txn in base.iterdir():
+        if not re.fullmatch(r'txn-[a-f0-9]{32}', txn.name) or txn.name == active:
+            continue
+        checked(txn, directory=True)
+        if not checked(txn/'new-0') and any(txn.iterdir()):
+            continue
+        if checked(txn/'record.json'):
+            before = read_record(txn)['before']
+            if not all(checked(txn/f'new-{i}') for i in range(len(before))):
+                continue
+            if not all(digest(card_path(root, name)) == old for name, old in before.items()):
+                continue
+        return txn.name
+    return None
+
+
+def recover_staging(root, base, state, rollback_requested):
+    """Keep the live release when a process stopped before its first promotion."""
+    pointer = base/'preparing.json'
+    active = state['id'] if state else None
+    changing_files = state and state['phase'] in ('installing', 'rolling-back')
+    if checked(pointer):
+        record = read_json(pointer)
+        if not isinstance(record, dict) or set(record) != {'id', 'before'}:
+            raise ValueError('Invalid staging pointer')
+        preparing, before = record['id'], record['before']
+        if not isinstance(preparing, str) or not re.fullmatch(r'txn-[a-f0-9]{32}', preparing):
+            raise ValueError('Invalid staging transaction')
+        if before is not None and (not isinstance(before, str) or not re.fullmatch(r'txn-[a-f0-9]{32}', before)):
+            raise ValueError('Invalid preceding transaction')
+    else:
+        if changing_files:
+            return False
+        preparing = legacy_preparation(root, base, active)
+        if preparing is None:
+            return False
+        before = active
+        receipt = json.dumps({'id': preparing, 'before': before}).encode()
+        try:
+            atomic_bytes(pointer, receipt)
+        except OSError as exc:
+            if exc.errno != errno.ENOSPC:
+                raise
+            # Keep the stage names identifiable across another power cut. Only
+            # the unpublished copies are expendable, even on a full volume.
+            for entry in (base/preparing).iterdir():
+                if re.fullmatch(r'(?:new|old)-[0-9]+', entry.name) and checked(entry):
+                    with entry.open('r+b') as staged:
+                        staged.truncate(0)
+            atomic_bytes(pointer, receipt)
+    if active == before and not changing_files:
+        collect(base, active)
+        if (base/preparing).exists():
+            raise ValueError('Unexpected files in the unfinished staging directory.')
+        if rollback_requested:
+            # Keep the receipt until the next install so that a second rollback is harmless.
+            return True
+    pointer.unlink()
+    sync_dir(base)
+    return False
+
+
 def rollback(root):
     with locked(root) as (root, base):
         state = current(base)
+        if recover_staging(root, base, state, rollback_requested=True):
+            return 'Unfinished update discarded. Previous installation retained.'
         if not state:
             return 'No recorded update.'
         txn = base / state['id']
@@ -260,6 +327,7 @@ def install(archive, root):
         verify_payload(bundle, manifest)
         with locked(root) as (root, base):
             state = current(base)
+            recover_staging(root, base, state, rollback_requested=False)
             if state:
                 previous = base/state['id']
                 record = read_record(previous)
@@ -274,15 +342,19 @@ def install(archive, root):
                     raise ValueError('Installed files have changed since this update. The rollback copy was retained.')
             collect(base, state['id'] if state else None)
             txn = base / ('txn-' + uuid.uuid4().hex)
+            pointer = base/'preparing.json'
             txn.mkdir()
             sync_dir(base)
             try:
+                atomic_bytes(pointer, json.dumps({'id': txn.name, 'before': state['id'] if state else None}).encode())
                 record = stage(root, txn, bundle, manifest)
                 apply(root, base, txn, record, False)
             finally:
                 active = current(base)
                 if not active or active['id'] != txn.name:
                     shutil.rmtree(txn)
+                pointer.unlink(missing_ok=True)
+                sync_dir(base)
             discard_staged(txn)
             collect(base, txn.name)
             return f"Installed and verified {manifest['version']} for IZ2S and kaiHEN."

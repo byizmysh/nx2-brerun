@@ -1,11 +1,12 @@
 """Exercise the actual PC updater against disposable SD trees."""
 from contextlib import contextmanager
 import errno
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 from series_release_manifest import release_files, seal, IZ, KAI
 import sd_update as updater
@@ -123,6 +124,63 @@ class UpdateTest(unittest.TestCase):
         self.assert_payload(self.files)
         updater.rollback(self.card)
         self.assert_payload(self.original)
+
+    def leave_staged(self, marked, complete):
+        with updater.locked(self.card) as (root, base):
+            active = updater.current(base)
+            txn = base / ('txn-' + 'e' * 32)
+            txn.mkdir()
+            if marked:
+                marker = {'id': txn.name, 'before': active['id'] if active else None}
+                updater.atomic_bytes(base/'preparing.json', json.dumps(marker).encode())
+            if complete:
+                with ZipFile(self.archive) as bundle:
+                    updater.stage(root, txn, bundle, updater.read_manifest(bundle))
+            else:
+                (txn/'new-0').write_bytes(b'unfinished file')
+            return txn
+
+    def test_first_interrupted_staging_can_be_discarded(self):
+        for marked in (False, True):
+            with self.subTest(marked=marked):
+                txn = self.leave_staged(marked, complete=False)
+                for _ in range(2):
+                    self.assertIn('retained', updater.rollback(self.card))
+                    self.assertFalse(txn.exists())
+                    self.assert_payload(self.original)
+                updater.install(self.archive, self.card)
+                updater.rollback(self.card)
+
+    def test_rollback_of_unpublished_upgrade_keeps_the_running_release(self):
+        updater.install(self.archive, self.card)
+        newer = {name: data + b' next' if name.endswith('.nro') else data
+                 for name, data in self.files.items()}
+        self.archive.write_bytes(seal(newer)[0])
+        for marked in (False, True):
+            for complete in (False, True):
+                with self.subTest(marked=marked, complete=complete):
+                    txn = self.leave_staged(marked, complete)
+                    for _ in range(2):
+                        self.assertIn('retained', updater.rollback(self.card))
+                        self.assertFalse(txn.exists())
+                        self.assert_payload(self.files)
+                    updater.install(self.archive, self.card)
+                    self.assert_payload(newer)
+                    updater.rollback(self.card)
+                    self.assert_payload(self.files)
+
+    def test_legacy_recovery_releases_staging_space_for_the_receipt(self):
+        updater.install(self.archive, self.card)
+        txn = self.leave_staged(marked=False, complete=False)
+        write = updater.atomic_bytes
+        def write_on_full_card(path, data):
+            if path.name == 'preparing.json' and (txn/'new-0').stat().st_size:
+                raise OSError(errno.ENOSPC, 'full')
+            write(path, data)
+        with patch.object(updater, 'atomic_bytes', write_on_full_card):
+            self.assertIn('retained', updater.rollback(self.card))
+        self.assertFalse(txn.exists())
+        self.assert_payload(self.files)
 
     def test_interrupt_at_every_install_promotion(self):
         def promotion(src, dst):
