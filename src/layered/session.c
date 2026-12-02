@@ -311,6 +311,16 @@ static void finish_nsz_worker(IzLayeredSession *l) {
 }
 #endif
 
+bool iz_layered_switch_kit_location(const char *imported, uint64_t title, char target[256]) {
+    target[0] = 0;
+#ifdef IZ_HAS_SWITCH1
+    return imported && *imported && title && switch_stage_identity(imported, title, target);
+#else
+    (void)imported; (void)title;
+    return false;
+#endif
+}
+
 bool iz_layered_switch_ready(const char *imported, uint64_t title) {
 #ifdef IZ_HAS_SWITCH1
     char target[256], image[544];

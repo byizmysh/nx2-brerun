@@ -1,0 +1,16 @@
+#ifndef IZ_STORAGE_VERIFY_H
+#define IZ_STORAGE_VERIFY_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef bool (*IzStorageProgress)(void *context, uint64_t bytes);
+typedef struct {
+    bool verified, borrowed;
+    uint64_t checked;
+    char message[160];
+} IzKitCheck;
+
+void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t title,
+                           IzStorageProgress progress, void *context, IzKitCheck *result);
+#endif

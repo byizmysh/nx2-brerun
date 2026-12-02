@@ -7,6 +7,13 @@ static void draw_storage(const Browser *b) {
     text(524, 100, "SD card storage", TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 172, display_name(&b->options_game), MUTED, PANEL, BODY_TEXT, 872);
     if (b->storage_scan) { text(524, 278, "Measuring files on the SD card...", GOLD, PANEL, BODY_TEXT, 872); return; }
+    if (b->storage_verifying) {
+        char size[48], line[96];
+        bytes_label(size, sizeof size, b->storage_shown);
+        snprintf(line, sizeof line, "Checking prepared files / %s read", size);
+        text(524, 280, line, GOLD, PANEL, BODY_TEXT, 872);
+        return;
+    }
     for (size_t i = 0; i < IZ_STORAGE_GROUPS; ++i) {
         const IzStorageUsage *u = &b->storage.groups[i];
         char size[48], line[144];
@@ -19,4 +26,6 @@ static void draw_storage(const Browser *b) {
     bytes_label(size, sizeof size, b->storage.available);
     snprintf(line, sizeof line, "Free space on the card: %s", b->storage.free_known ? size : "unavailable");
     text(524, 697, line, TEAL, PANEL, BODY_TEXT, 872);
+    if (b->storage_check.message[0]) text(524, 760, b->storage_check.message,
+                                          b->storage_check.verified ? TEAL : GOLD, PANEL, FOOTER_TEXT, 872);
 }

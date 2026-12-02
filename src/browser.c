@@ -7,6 +7,7 @@
 #include "save_backup.h"
 #include "save_history.h"
 #include "storage.h"
+#include "storage_verify.h"
 #include "save_history_menu.h"
 #include "settings.h"
 #include "switch_archive_internal.h"
@@ -148,7 +149,15 @@ typedef struct {
     char history_message[180];
     IzStorageReport storage;
     bool storage_scan;
-    char storage_source[512], storage_import[512];
+    char storage_source[512], storage_import[512], storage_target[256];
+    bool storage_verifying;
+    uint64_t storage_shown;
+    IzKitCheck storage_check;
+#ifndef IZ_PREVIEW
+    Thread storage_thread;
+    atomic_bool storage_cancel, storage_done;
+    atomic_uint_fast64_t storage_progress;
+#endif
     bool switch_saves_active;
     View save_return_view;
     bool show_all, scanning, restore_game;
@@ -588,7 +597,11 @@ static void draw_footer(const Browser *b) {
         return;
     }
     if (b->dialog == DIALOG_STORAGE) {
-        if (!b->storage_scan) shortcut(shortcut(64, "B", "Back"), "X", "Refresh");
+        if (b->storage_verifying) shortcut(64, "B", "Cancel check");
+        else if (!b->storage_scan) {
+            int next = shortcut(shortcut(64, "B", "Back"), "X", "Refresh");
+            if (b->storage_target[0]) shortcut(next, "Y", "Verify prepared copy");
+        }
         return;
     }
     if (b->dialog == DIALOG_SAVE_HISTORY) {
@@ -2504,6 +2517,7 @@ static void open_saves(Browser *b, Scan *scan, const char *self) {
 
 #include "save_history_switch.inc"
 #include "save_history_input.inc"
+#include "storage_worker.inc"
 #include "storage_input.inc"
 
 static void delete_save(Browser *b, Scan *scan) {
@@ -3485,6 +3499,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     scan_stop(&scan);
     clear_covers(&b);
     cover_clear(&b.brand);
+    if (b.storage_verifying) storage_join_worker(&b, true);
     iz_save_history_free(&b.history);
     iz_save_profiles_free(&b.history_profiles);
     free(b.log.text);

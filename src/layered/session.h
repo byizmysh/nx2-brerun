@@ -126,6 +126,7 @@ void iz_layered_log_step(const IzLayeredSession *, const char *app, const char *
 bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity);
 bool iz_layered_duplicate(uint64_t id, const char *version);
 bool iz_layered_extraction_ready(uint64_t title);
+bool iz_layered_switch_kit_location(const char *imported, uint64_t title, char target[256]);
 bool iz_layered_switch_ready(const char *imported, uint64_t title);
 void iz_layered_import(IzLayeredSession *, const char *app);
 
