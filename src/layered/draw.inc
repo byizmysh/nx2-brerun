@@ -108,6 +108,19 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_MODFILES) {
+        const int count = iz_modfiles_count(), first = l->cursor / 5 * 5;
+        text(x, 227, "RomFS files and conflicts", TEAL, PANEL, BODY_TEXT, width);
+        text(x, 283, iz_modfiles_note(), GOLD, PANEL, FOOTER_TEXT, width);
+        text(x, 325, iz_modfiles_about(), MUTED, PANEL, FOOTER_TEXT, width);
+        for (int i = first; i < count && i < first + 5; ++i)
+            game_menu_row(386 + 62 * (i-first), iz_modfiles_path(i), "", i == l->cursor, false);
+        if (count) {
+            layered_text(706, iz_modfiles_path(l->cursor), TEXT);
+            layered_text(820, iz_modfiles_status(l->cursor), GOLD);
+        }
+        return;
+    }
     if (l->screen == IZ_LFS_MODSETS) {
         text(x, 227, "RomFS mod sets", TEAL, PANEL, BODY_TEXT, width);
         const int count = iz_modsets_count();

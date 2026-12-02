@@ -735,6 +735,12 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         else layered_back(b);
         return true;
     }
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y) && iz_modsets_count()) {
+        iz_modfiles_read(l->data, l->cursor);
+        iz_layered_show(l, IZ_LFS_MODFILES);
+        l->cursor = 0;
+        return true;
+    }
     if ((keys & HidNpadButton_Y) && b->layered_entry.name[0]) {
         if (b->layered_options.active) close_layered_options_editor(b);
         else open_layered_game_options(b);
@@ -760,6 +766,11 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             break;
         case IZ_LFS_SETTINGS:
             layered_settings_input(b, self, keys);
+            break;
+        case IZ_LFS_MODFILES:
+            if (accept && *iz_modfiles_about()) { layered_note(l, iz_modfiles_about()); break; }
+            if ((keys & grid_up) && l->cursor > 0) --l->cursor;
+            if ((keys & grid_down) && l->cursor + 1 < iz_modfiles_count()) ++l->cursor;
             break;
         case IZ_LFS_MODSETS:
             if ((keys & grid_up) && l->cursor > 0) --l->cursor;

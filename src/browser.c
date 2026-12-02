@@ -609,6 +609,11 @@ static void draw_footer(const Browser *b) {
         const IzLayeredScreen screen = b->layered.screen;
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" : "Back");
+        if (screen == IZ_LFS_MODFILES) {
+            next = shortcut(next, "D-pad", "Browse files");
+            if (*iz_modfiles_about()) shortcut(next, "A", "Read about.txt");
+            return;
+        }
         if (screen != IZ_LFS_EXTRACTING && screen != IZ_LFS_DELETE_DUPLICATES) {
             const char *action = screen == IZ_LFS_DUPLICATES ? "Mark" : "Select";
             if (launch && screen == IZ_LFS_CHOOSE_DONOR) action = "Use donor";
@@ -628,6 +633,10 @@ static void draw_footer(const Browser *b) {
             screen == IZ_LFS_CHOOSE_DONOR || screen == IZ_LFS_RETURN_SELECT || screen == IZ_LFS_CONFIRM_COPY) next = shortcut(next, "D-pad", "Choose");
         if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_MODSETS) next = shortcut(next, "X", "Save settings");
         if (screen == IZ_LFS_CONFIRM_ROUTE && b->layered.preview_ready) next = shortcut(next, "X", "Use donor once");
+        if (screen == IZ_LFS_MODSETS) {
+            shortcut(next, "Y", "Files and conflicts");
+            return;
+        }
         if (screen == IZ_LFS_SETTINGS && !b->layered.nsz) next = shortcut(next, "L", "Library defaults");
         if (screen == IZ_LFS_DEFAULTS) next = shortcut(next, "ZR", "Check duplicates");
         if (screen == IZ_LFS_DUPLICATES) {

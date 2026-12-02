@@ -264,8 +264,7 @@ static void copy_tree(const char *from, const char *to, bool flat_mods, int dept
         struct dirent *e = readdir(d);
         if (!e) { if (errno) mods_errors++; break; }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (flat_mods && (!strcasecmp(e->d_name, "Code") || !strcasecmp(e->d_name, "exefs") ||
-                          !strcasecmp(e->d_name, "exefs_patches"))) continue;
+        if (flat_mods && iz_modset_flat_metadata(e->d_name)) continue;
         char src[FS_MAX_PATH], dst[FS_MAX_PATH];
         if (snprintf(src, sizeof src, "%s/%s", from, e->d_name) >= (int)sizeof src ||
             snprintf(dst, sizeof dst, "%s/%s", to, e->d_name) >= (int)sizeof dst) { mods_errors++; break; }

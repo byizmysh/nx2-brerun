@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdbool.h>
+#include <strings.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -11,6 +12,17 @@ int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit
                      char *error, size_t capacity);
 // Returns the number of explicitly enabled sets, or -1 on a settings read error.
 int iz_modsets_enabled(const char *data);
+
+static inline bool iz_modset_flat_metadata(const char *name) {
+    return !strcasecmp(name, "about.txt") || !strcasecmp(name, "Code") ||
+           !strcasecmp(name, "exefs") || !strcasecmp(name, "exefs_patches");
+}
+bool iz_modfiles_read(const char *data, int row);
+const char *iz_modfiles_note(void);
+const char *iz_modfiles_about(void);
+int iz_modfiles_count(void);
+const char *iz_modfiles_path(int row);
+const char *iz_modfiles_status(int row);
 
 // The menu thread owns the editor. Opening it always reloads the selection from disk.
 bool iz_modsets_edit(const char *data);

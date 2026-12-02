@@ -1,4 +1,5 @@
 #include "romfs_paths.h"
+#include "modsets.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -64,8 +65,7 @@ bool iz_paths_directory(void *context, const char *path, bool flat_mods) {
             errno = 0;
             struct dirent *entry = readdir(d);
             if (!entry) { error = errno; break; }
-            if (!strcasecmp(entry->d_name, "Code") || !strcasecmp(entry->d_name, "exefs") ||
-                !strcasecmp(entry->d_name, "exefs_patches")) {
+            if (iz_modset_flat_metadata(entry->d_name)) {
                 p->fallback = "the flat mod directory contains files excluded from RomFS";
                 break;
             }
