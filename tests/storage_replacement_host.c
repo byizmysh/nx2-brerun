@@ -135,8 +135,22 @@ int __wrap_rename(const char *a, const char *b) {
     }
     if (!rc && !strcmp(b, TX "/committed") && mode("cut-commit"))
         _exit(86);
-    if (!rc && strstr(b, "0100000000002000-") && mode("cut-new"))
-        _exit(86);
+    return rc;
+}
+int __real_renameat2(int, const char *, int, const char *, unsigned);
+int __wrap_renameat2(int from_dir, const char *from, int to_dir, const char *to, unsigned flags) {
+    if (strstr(to, "0100000000002000-") &&
+        (mode("race-new-empty") || mode("race-new-nonempty"))) {
+        assert(!mkdir(to, 0777));
+        if (mode("race-new-nonempty")) {
+            char foreign[512];
+            assert(snprintf(foreign, sizeof foreign, "%s/foreign", to) < (int)sizeof foreign);
+            FILE *file = fopen(foreign, "wb");
+            assert(file && fwrite("FOREIGN", 1, 7, file) == 7 && !fclose(file));
+        }
+    }
+    int rc = __real_renameat2(from_dir, from, to_dir, to, flags);
+    if (!rc && strstr(to, "0100000000002000-") && mode("cut-new")) _exit(86);
     return rc;
 }
 int __wrap_unlink(const char *p) {

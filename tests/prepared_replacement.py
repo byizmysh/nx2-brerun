@@ -38,7 +38,7 @@ def build(tmp):
         objects.append(obj)
     subprocess.run(['c++', '-std=gnu++20', *includes, 'tests/storage_replacement_host.cpp',
                     'src/layered/storage_cleanup.cpp', *objects,
-                    '-Wl,--gc-sections,--wrap=open,--wrap=fsync,--wrap=unlink,--wrap=rename',
+                    '-Wl,--gc-sections,--wrap=open,--wrap=fsync,--wrap=unlink,--wrap=rename,--wrap=renameat2',
                     '-lcrypto', '-pthread', '-o', tmp / 'scenario'], cwd=ROOT, check=True)
 
 
@@ -153,12 +153,19 @@ def auto(tmp, path, scenario, capacity, fault=''):
     output = invoke(tmp, path, 'import' if scenario.startswith('import') else 'stage',
                     86 if fault == 'cut-new' else 0, **arguments)
     old_expected = scenario != 'exact'
-    new_expected = scenario in ('exact', 'commit-fail', 'cut-new')
+    new_expected = scenario in ('exact', 'commit-fail', 'cut-new', 'race-empty', 'race-nonempty')
     assert (path/old).exists() == old_expected and (path/new).exists() == new_expected, (scenario, output)
     if old_expected:
         assert contents(path/old) == original
     if new_expected:
-        assert (path/new/'exefs/main').read_bytes() == (path/source/'exefs/main').read_bytes()
+        if scenario.startswith('race-'):
+            assert (path/new).is_dir() and not (path/new/'exefs/main').exists()
+            if scenario == 'race-nonempty': assert (path/new/'foreign').read_bytes() == b'FOREIGN'
+            else: assert not list((path/new).iterdir())
+            assert 'Could not publish the completed LayeredFS copy' in output
+            assert not list((path/new.parent).glob('.nsz-preparing-*'))
+        else:
+            assert (path/new/'exefs/main').read_bytes() == (path/source/'exefs/main').read_bytes()
     if scenario in ('import-low', 'stage-low'):
         delta = (4096 if scenario == 'import-low' else 4352) - capacity
         assert f'{delta} more bytes' in output
@@ -179,7 +186,8 @@ def run():
         for scenario, capacity, fault in [('import-low',100,''), ('stage-low',100,''),
                 ('import-fail',4096,''), ('bad',4352,''), ('exact',4352,''),
                 ('commit-fail',4352,''), ('bad-readback',4352,'bad-readback'),
-                ('cancel',4352,'cancel-write'), ('cut-new',4352,'cut-new')]:
+                ('cancel',4352,'cancel-write'), ('cut-new',4352,'cut-new'),
+                ('race-empty',4352,'race-new-empty'), ('race-nonempty',4352,'race-new-nonempty')]:
             auto(tmp, tmp/scenario, scenario, capacity, fault)
         print('Previous verified kit survived failed/cancelled preparation and process interruption; exact-fit replacement passed.')
 

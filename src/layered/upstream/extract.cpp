@@ -29,6 +29,9 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+#if defined(__linux__) && !defined(__SWITCH__)
+#include <linux/fs.h>
+#endif
 
 #include <switch.h>
 
@@ -77,6 +80,30 @@ const char* const kModules[] = {"rtld", "main", "subsdk0", "subsdk1", "subsdk2",
 
 std::string Parent(const std::string& path) {
     return path.substr(0, path.rfind('/'));
+}
+
+// Checking a target with lstat before rename does not protect it from a
+// concurrent FTP upload. The SD service refuses occupied destinations on
+// Switch; use the corresponding no-replace operation in host fault tests.
+bool PublishNew(const std::string& from, const std::string& to, bool directory) {
+#ifdef __SWITCH__
+    if (from.compare(0, 6, "sdmc:/") || to.compare(0, 6, "sdmc:/")) {
+        errno = EINVAL;
+        return false;
+    }
+    FsFileSystem* sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!sd) return false;
+    const Result rc = directory ? fsFsRenameDirectory(sd, from.c_str() + 5, to.c_str() + 5) :
+                                  fsFsRenameFile(sd, from.c_str() + 5, to.c_str() + 5);
+    return R_SUCCEEDED(rc);
+#elif defined(__linux__)
+    (void)directory;
+    return ::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0;
+#else
+    (void)from; (void)to; (void)directory;
+    errno = ENOTSUP;
+    return false;
+#endif
 }
 
 bool RemoveTree(const std::string& path) {
@@ -935,7 +962,7 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
                 if (!ok) error = check.message;
             }
             ok = ok && !g_cancel && lstat(into.c_str(), &before) && errno == ENOENT &&
-                 rename(work.c_str(), into.c_str()) == 0;
+                 PublishNew(work, into, true);
             if (!ok && error.empty()) error = "Could not publish the completed LayeredFS copy.";
         }
     }
@@ -1111,7 +1138,7 @@ bool PublishExtract(std::string& work, const std::string& into, std::string& err
         error = "The finished files could not be confirmed on the SD card. The source was kept.";
         return false;
     }
-    if (g_cancel || !lstat(into.c_str(), &st) || errno != ENOENT || rename(work.c_str(), into.c_str())) {
+    if (g_cancel || !lstat(into.c_str(), &st) || errno != ENOENT || !PublishNew(work, into, true)) {
         error = "The finished game folder could not be published. Existing files were kept.";
         return false;
     }
@@ -1138,7 +1165,7 @@ bool PublishExtract(std::string& work, const std::string& into, std::string& err
     }
     const bool synced = !left && !fsync(fd);
     const bool closed = !close(fd);
-    if (!synced || !closed || rename(pending.c_str(), ready.c_str())) {
+    if (!synced || !closed || !PublishNew(pending, ready, false)) {
         error = "The game folder was published, but its ready record could not be confirmed. Inspect it before retrying.";
         return false;
     }

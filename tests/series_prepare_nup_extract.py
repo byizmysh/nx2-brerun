@@ -104,8 +104,11 @@ runner = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 #include "layered/bridge.h"
 #include "layered/upstream/extract.h"
 extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
@@ -116,6 +119,24 @@ extern "C" int __wrap_fsync(int fd) {
     const char* fail = std::getenv("BRERUN_TEST_FSYNC_FAIL_AT");
     if (fail && std::atoi(fail) == ++calls) { errno = EIO; return -1; }
     return __real_fsync(fd);
+}
+extern "C" int __real_renameat2(int, const char*, int, const char*, unsigned);
+extern "C" int __wrap_renameat2(int from_dir, const char* from, int to_dir, const char* to, unsigned flags) {
+    static bool injected = false;
+    const char* collide = std::getenv("BRERUN_TEST_COLLIDE");
+    if (!injected && collide && !std::strcmp(to, collide)) {
+        injected = true;
+        if (std::strstr(to, "/.brerun-ready-v2")) {
+            int fd = ::open(to, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            assert(fd >= 0 && ::write(fd, "FOREIGN", 7) == 7 && !::close(fd));
+        } else {
+            assert(!::mkdir(to, 0700));
+            const std::string marker = std::string(to) + "/foreign";
+            int fd = ::open(marker.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+            assert(fd >= 0 && ::write(fd, "FOREIGN", 7) == 7 && !::close(fd));
+        }
+    }
+    return __real_renameat2(from_dir, from, to_dir, to, flags);
 }
 int main(int argc, char** argv) {
     assert(argc == 4);
@@ -175,10 +196,12 @@ int main(int argc, char** argv) {
         }
         if (progress.finished) {
             if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail") ||
-                !std::strcmp(argv[3], "commit-fail") || !std::strcmp(argv[3], "sync-fail")) {
+                !std::strcmp(argv[3], "commit-fail") || !std::strcmp(argv[3], "sync-fail") ||
+                !std::strcmp(argv[3], "collision")) {
                 assert(*progress.error);
                 if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail")) assert(action_done);
-                if (!std::strcmp(argv[3], "sync-fail") || !std::strcmp(argv[3], "commit-fail"))
+                if (!std::strcmp(argv[3], "sync-fail") || !std::strcmp(argv[3], "commit-fail") ||
+                    !std::strcmp(argv[3], "collision"))
                     std::puts(progress.error);
             } else {
                 assert(!*progress.error && progress.done <= progress.total);
@@ -212,7 +235,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         "-fdata-sections", "-I" + str(root), "-Isrc", "-I" + str(stb),
         str(root / "runner.cpp"), "src/layered/bridge.cpp", "src/layered/upstream/extract.cpp",
         "src/layered/upstream/nup.cpp", *c_objects, "-Wl,--gc-sections", "-lzstd", "-lcrypto", "-pthread",
-        "-Wl,--wrap=fsync", "-o", str(executable),
+        "-Wl,--wrap=fsync", "-Wl,--wrap=renameat2", "-o", str(executable),
     ], check=True, cwd=repo)
     work = root / "card"
     (work / "Games").mkdir(parents=True)
@@ -314,6 +337,21 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     blocked = subprocess.run([str(executable), "Games/game.nup", "prepared/existing", "normal"],
                              cwd=work, capture_output=True, text=True)
     assert blocked.returncode == 2 and (existing / "marker").read_text() == "keep"
+    collided = subprocess.run([str(executable), "Games/game.nup", "prepared/raced-folder", "collision"],
+                            cwd=work, capture_output=True, text=True,
+                            env=dict(os.environ, BRERUN_TEST_COLLIDE="prepared/raced-folder"), check=True)
+    assert "could not be published" in collided.stdout, collided.stdout
+    assert (work / "prepared/raced-folder/foreign").read_text() == "FOREIGN"
+    assert not list((work / "prepared").glob(".unpacking-*"))
+    collided = subprocess.run([str(executable), "Games/game.nup", "prepared/raced-ready", "collision"],
+                            cwd=work, capture_output=True, text=True,
+                            env=dict(os.environ, BRERUN_TEST_COLLIDE="prepared/raced-ready/.brerun-ready-v2"), check=True)
+    assert "ready record could not be confirmed" in collided.stdout
+    assert (work / "prepared/raced-ready/.brerun-ready-v2").read_bytes() == b"FOREIGN"
+    assert (work / "prepared/raced-ready/.brerun-ready-v2.pending").exists()
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/raced-ready", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
+    assert original.read_bytes() == payload
     corrupt = bytearray(payload)
     corrupt[-1] ^= 1
     (work / "Games/corrupt.nup").write_bytes(corrupt)
