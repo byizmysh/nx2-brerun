@@ -247,6 +247,12 @@ static void run_layered_work(void *argument) {
         case LAYERED_IMPORT_SAVE:
             iz_layered_import(l, work->self);
             break;
+        case LAYERED_HISTORY_SAVE:
+            if (history_job_in_background(b->history_job)) history_run_job(b, work->self);
+            break;
+        case LAYERED_HISTORY_TARGETS:
+            history_restore_targets(b, work->self);
+            break;
         case LAYERED_BUILD_IMAGE:
             work->result = iz_prepare_romfs(l->folder,l->romfs_source,l->data,stop_image_work,
                                              layered_progress_line,work,l->message,sizeof l->message);
@@ -357,6 +363,7 @@ static void run_layered_work(void *argument) {
     char path[512];
     if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
         work->action != LAYERED_RETURN_SNAPSHOT && work->action != LAYERED_IMPORT_SAVE &&
+        work->action != LAYERED_HISTORY_SAVE && work->action != LAYERED_HISTORY_TARGETS &&
         !layered_work_opens_mod_list(work->action) &&
         iz_app_data_path(work->self, IZ_LAYERED_TIMING_LOG, path, sizeof path)) {
         FILE *log = fopen(path, "a");
@@ -380,7 +387,8 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     }
     work->self = self;
     work->action = action;
-    work->compact_progress = action == LAYERED_IMPORT_SAVE || layered_work_opens_mod_list(action) ||
+    work->compact_progress = action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
+        action == LAYERED_HISTORY_TARGETS || layered_work_opens_mod_list(action) ||
         (layered_donor_progress(action) && !b->original_global_settings.progress_screens);
     work->previous = b->dialog;
     work->back_requested = false;
@@ -399,7 +407,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     Result rc = threadCreate(&work->thread, run_layered_work, b, NULL, 0x80000, 0x30, -2);
     if (R_SUCCEEDED(rc)) {
         const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_HOME_CHANGE ||
-                                action == LAYERED_IMPORT_SAVE;
+                                action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE;
         bool sleep_disabled;
         work->restore_sleep = keep_awake && R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) &&
                               !sleep_disabled && R_SUCCEEDED(appletSetAutoSleepDisabled(true));
@@ -418,6 +426,9 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         } else if (action == LAYERED_RETURN_SNAPSHOT) {
             snprintf(b->return_snapshot_message, sizeof b->return_snapshot_message, "%s",
                      "Could not start the copy. Press A to retry.");
+        } else if (action == LAYERED_HISTORY_SAVE || action == LAYERED_HISTORY_TARGETS) {
+            b->history_job = HISTORY_NO_ACTION;
+            strcpy(b->history_message, ui_label("Could not start the save task. Press A to retry."));
         } else if (action == LAYERED_OPEN) {
             notice(b, message);
             b->dialog = b->layered_parent;
@@ -711,6 +722,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_IMPORT_SAVE:
             iz_layered_back(l);
             iz_layered_show(l, IZ_LFS_MESSAGE);
+            break;
+        case LAYERED_HISTORY_SAVE:
+        case LAYERED_HISTORY_TARGETS:
+            b->dialog = work->previous;
             break;
         case LAYERED_BUILD_IMAGE:
             iz_layered_back(l);

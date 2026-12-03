@@ -54,6 +54,7 @@ static void threadClose(Thread *t) { (void)t; }
 typedef uint64_t u64;
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_L=4, HidNpadButton_R=8,
        grid_up=16, grid_down=32, HidNpadButton_Y=64, DIALOG_SAVE_HISTORY=1, DIALOG_SWITCH_SAVES=2 };
+typedef enum { LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS } LayeredAction;
 typedef struct {
     IzSaveHistory history;
     IzSaveProfiles history_profiles;
@@ -76,6 +77,8 @@ typedef struct {
     bool layered_recovery_tools;
     int dialog;
 } Browser;
+static void start_layered_work(Browser *b, const char *self, LayeredAction action);
+static unsigned save_dispatches[HISTORY_ACTION_COUNT], target_dispatches;
 static bool pending, fail_sync;
 static const char *skip_save_entry;
 
@@ -190,6 +193,23 @@ static void history_profile_names_checked(IzSaveProfiles *p, IzSaveContinue run,
 }
 static const char *ui_label(const char *text) { return text; }
 #include "../src/save_history_input.inc"
+
+// Keep this fixture focused on real save files and operation routing. The
+// LayeredFS worker fixture covers the same dispatch asynchronously.
+static void start_layered_work(Browser *b, const char *self, LayeredAction action) {
+    switch (action) {
+        case LAYERED_HISTORY_SAVE:
+            assert(b->history_job == HISTORY_SNAPSHOT || b->history_job == HISTORY_RESTORE ||
+                   b->history_job == HISTORY_EXPORT);
+            ++save_dispatches[b->history_job];
+            history_run_job(b, self);
+            break;
+        case LAYERED_HISTORY_TARGETS:
+            ++target_dispatches;
+            history_restore_targets(b, self);
+            break;
+    }
+}
 
 static void wait_list(Browser *b,const char *app) {
     for (unsigned i=0;i<10000 && b->history_list_loading;++i) {
@@ -861,16 +881,21 @@ int main(int argc, char **argv) {
     assert(b.history_menu);
     pending = true;
     update_save_history(&b, apps[0], HidNpadButton_A);
-    assert(!b.history_job && b.history_message[0] && b.history.count == 2);
+    assert(b.history_job == HISTORY_SNAPSHOT && !save_dispatches[HISTORY_SNAPSHOT]);
+    update_save_history(&b, apps[0], 0);
+    assert(!b.history_job && strstr(b.history_message, "Finish recovering") && b.history.count == 2);
+    assert(save_dispatches[HISTORY_SNAPSHOT] == 1);
+    assert(access(KAI GAME "/save-lfs-1.backups", F_OK) && errno == ENOENT);
     pending = false;
     update_save_history(&b, apps[0], HidNpadButton_A);
     assert(b.history_job == HISTORY_SNAPSHOT);
     update_save_history(&b, apps[0], 0);
     assert(b.history.count == 3 && !b.history_job && !b.history_menu);
+    assert(save_dispatches[HISTORY_SNAPSHOT] == 2);
     assert(!strncmp(b.history.items[b.history_cursor].name, "manual-", 7));
     update_save_history(&b, apps[0], HidNpadButton_Y);
     update_save_history(&b, apps[0], HidNpadButton_A);
-    assert(b.history_target==2);
+    assert(b.history_target == 2 && target_dispatches == 1);
     update_save_history(&b, apps[0], grid_down);
     assert(b.history_target==3);
     update_save_history(&b, apps[0], HidNpadButton_A);
@@ -882,6 +907,7 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], HidNpadButton_A);
     update_save_history(&b, apps[0], 0);
     assert(b.history_slot==2 && b.history_active==1 && b.history.count==1);
+    assert(target_dispatches == 2 && save_dispatches[HISTORY_RESTORE] == 2);
     FILE *restored=fopen(KAI GAME "/save-lfs-2/" UID "/save.bin","rb");
     char bytes[8]={0};
     assert(restored && fread(bytes,1,sizeof bytes,restored)==5 && !fclose(restored) && !strcmp(bytes,"coins"));
@@ -892,7 +918,7 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], grid_down);
     update_save_history(&b, apps[0], HidNpadButton_A);
     update_save_history(&b, apps[0], 0);
-    assert(b.history_active==2 && !b.history_menu);
+    assert(b.history_active == 2 && !b.history_menu && !save_dispatches[HISTORY_ACTIVATE]);
     update_save_history(&b, apps[0], HidNpadButton_B);
     open_and_wait(&b, apps[1]);
     assert(b.history_slot==2 && b.history_active==2);
@@ -904,6 +930,7 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], HidNpadButton_A);
     update_save_history(&b, apps[0], 0);
     assert(!b.history_menu && !strcmp(b.history.items[0].label,"Odyssey 72 coins"));
+    assert(!save_dispatches[HISTORY_RENAME]);
     update_save_history(&b, apps[0], HidNpadButton_A);
     wait_details(&b,apps[0]);
     assert(!strcmp(b.history_profiles.items[0].nickname, "Player"));
@@ -921,6 +948,7 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], HidNpadButton_A);
     update_save_history(&b, apps[0], 0);
     assert(!b.history_menu && strstr(b.history_message, "/BreRun/exports/0100000000001000/slot-2-"));
+    assert(save_dispatches[HISTORY_EXPORT] == 1);
     char exported[512], second[512], file[600];
     assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, exported));
     assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, second));

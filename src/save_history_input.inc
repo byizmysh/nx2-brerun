@@ -94,6 +94,32 @@ static bool history_writable(Browser *b) {
     return false;
 }
 
+static bool history_job_in_background(HistoryAction job) {
+    return job == HISTORY_SNAPSHOT || job == HISTORY_RESTORE || job == HISTORY_EXPORT;
+}
+
+static void history_restore_targets(Browser *b, const char *self) {
+    if (!history_writable(b)) return;
+    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], source[IZ_HISTORY_PATH];
+    size_t count;
+    if (!iz_save_history_path(&b->history, b->history_cursor, source) ||
+        !iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
+        !iz_save_free_slots(roots, count, &b->history_available)) {
+        strcpy(b->history_message, "Could not check the destination slots.");
+        return;
+    }
+    b->history_confirmable = iz_save_restore_confirmable(source, roots[0]);
+    b->history_available |= b->history_confirmable;
+    if (!b->history_available) {
+        strcpy(b->history_message, "All nine slots are already in use.");
+        return;
+    }
+    const unsigned first = b->history_confirmable ? b->history_confirmable : b->history_available;
+    b->history_target = 1;
+    while (!(first & (1u << b->history_target))) ++b->history_target;
+    b->history_message[0] = 0;
+}
+
 static void history_run_job(Browser *b, const char *self) {
     HistoryAction job = b->history_job;
     b->history_job = HISTORY_NO_ACTION;
@@ -303,7 +329,13 @@ static bool poll_history_reader(Browser *b, const char *self) {
 }
 
 static bool update_save_history(Browser *b, const char *self, u64 keys) {
-    if (b->history_job != HISTORY_NO_ACTION) { history_run_job(b, self); return true; }
+    if (b->history_job != HISTORY_NO_ACTION) {
+        if (history_job_in_background(b->history_job)) {
+            invalidate_history_read(&b->history_reader);
+            start_layered_work(b, self, LAYERED_HISTORY_SAVE);
+        } else history_run_job(b, self);
+        return true;
+    }
     if (b->history_details && (keys & HidNpadButton_B)) {
         invalidate_history_read(&b->history_reader);
         iz_save_profiles_free(&b->history_profiles);
@@ -349,7 +381,7 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
             do {
                 b->history_target = keys & grid_down ? b->history_target % 9 + 1 : (b->history_target + 7) % 9 + 1;
             } while (!(b->history_available & (1u << b->history_target)));
-        } else if ((keys & HidNpadButton_A) && history_writable(b)) {
+        } else if (keys & HidNpadButton_A) {
             b->history_job = HISTORY_RESTORE;
             strcpy(b->history_message, ui_label(b->history_confirmable & (1u << b->history_target) ?
                    "Verifying the restored copy..." : "Restoring and verifying all profiles..."));
@@ -362,8 +394,9 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
         if (keys & HidNpadButton_B) b->history_menu = false;
         else if ((keys & grid_up) && b->history_action) --b->history_action;
         else if ((keys & grid_down) && b->history_action + 1 < n) ++b->history_action;
-        else if ((keys & HidNpadButton_A) && b->history_action < n && history_writable(b)) {
+        else if ((keys & HidNpadButton_A) && b->history_action < n) {
             HistoryAction action = rows[b->history_action];
+            if (!history_job_in_background(action) && !history_writable(b)) return true;
             if (action == HISTORY_RETENTION) {
                 const char *slot = b->history.slots[b->history.items[b->history_cursor].source];
                 b->history_policy = true;
@@ -372,24 +405,8 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
                 return true;
             }
             if (action == HISTORY_RESTORE) {
-                char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], source[IZ_HISTORY_PATH];
-                size_t count;
-                if (!iz_save_history_path(&b->history, b->history_cursor, source) ||
-                    !iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
-                    !iz_save_free_slots(roots, count, &b->history_available)) {
-                    strcpy(b->history_message, "Could not check the destination slots.");
-                } else {
-                    b->history_confirmable = iz_save_restore_confirmable(source, roots[0]);
-                    b->history_available |= b->history_confirmable;
-                    if (!b->history_available) {
-                        strcpy(b->history_message, "All nine slots are already in use.");
-                        return true;
-                    }
-                    const unsigned first = b->history_confirmable ? b->history_confirmable : b->history_available;
-                    b->history_target = 1;
-                    while (!(first & (1u << b->history_target))) ++b->history_target;
-                    b->history_message[0] = 0;
-                }
+                invalidate_history_read(&b->history_reader);
+                start_layered_work(b, self, LAYERED_HISTORY_TARGETS);
                 return true;
             }
             b->history_job = action;

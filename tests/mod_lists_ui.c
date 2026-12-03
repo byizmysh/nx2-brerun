@@ -1,6 +1,7 @@
 #include "layered/return_snapshot.h"
 #include "layered/session.h"
 #include "library_cache.h"
+#include "save_history_menu.h"
 #include "settings.h"
 
 #include <assert.h>
@@ -33,6 +34,9 @@ typedef struct {
     char return_snapshot_message[128];
     int mod_files;
     bool settings_error, layered_exit, backup_queued;
+    HistoryAction history_job;
+    unsigned history_target, history_slot;
+    char history_message[180], history_source[512];
     struct { bool progress_screens; } original_global_settings;
     Dialog dialog, layered_parent;
 } Browser;
@@ -43,7 +47,7 @@ enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadBu
 
 static pthread_t controller;
 static atomic_bool blocked, hold, joining;
-static atomic_uint imports;
+static atomic_uint imports, history_saves, history_targets;
 static atomic_uint_fast64_t extra_ticks;
 static const char *blocked_leaf, *unreadable_item;
 static bool sleep_disabled, fail_create, fail_start;
@@ -153,6 +157,7 @@ static void layered_back(Browser *b) { assert(iz_layered_back(&b->layered)); }
 static bool refresh_home_packs(IzLayeredSession *l, const char *self) { (void)l; (void)self; assert(false); return false; }
 static void layered_progress_file(void *work, const char *path) { (void)work; (void)path; }
 static void cancel_modfiles_read(int *reader) { (void)reader; assert(false); }
+static const char *ui_label(const char *text) { return text; }
 
 void iz_layered_import(IzLayeredSession *l, const char *self) {
     assert(!pthread_equal(pthread_self(), controller));
@@ -166,6 +171,38 @@ void iz_layered_import(IzLayeredSession *l, const char *self) {
     snprintf(l->message, sizeof l->message, "Import completed for slot %u.", l->settings.slot);
 }
 
+static bool history_job_in_background(HistoryAction job) {
+    return job == HISTORY_SNAPSHOT || job == HISTORY_RESTORE || job == HISTORY_EXPORT;
+}
+static void history_run_job(Browser *b, const char *self) {
+    assert(!pthread_equal(pthread_self(), controller));
+    assert(b->dialog == DIALOG_LAYERED_WAIT && b->history_job == HISTORY_RESTORE);
+    assert(!strcmp(self, "sdmc:/switch/nx2-brerun/nx2-brerun.nro"));
+    assert(!strcmp(b->history_source, "sdmc:/switch/nx2-brerun/history-source"));
+    assert(b->history_target == 4 && b->history_slot == 2);
+    atomic_fetch_add(&history_saves, 1);
+    char path[512];
+    assert(snprintf(path, sizeof path, "%s/history-save", b->layered.data) < (int)sizeof path);
+    DIR *dir = opendir(path);
+    assert(dir && !closedir(dir));
+    b->history_job = HISTORY_NO_ACTION;
+    strcpy(b->history_message, "History save completed.");
+}
+static void history_restore_targets(Browser *b, const char *self) {
+    assert(!pthread_equal(pthread_self(), controller));
+    assert(b->dialog == DIALOG_LAYERED_WAIT && b->history_job == HISTORY_NO_ACTION);
+    assert(!strcmp(self, "sdmc:/switch/nx2-brerun/nx2-brerun.nro"));
+    assert(!strcmp(b->history_source, "sdmc:/switch/nx2-brerun/history-source"));
+    assert(b->history_slot == 2);
+    atomic_fetch_add(&history_targets, 1);
+    char path[512];
+    assert(snprintf(path, sizeof path, "%s/history-targets", b->layered.data) < (int)sizeof path);
+    DIR *dir = opendir(path);
+    assert(dir && !closedir(dir));
+    b->history_target = 4;
+    strcpy(b->history_message, "History targets ready.");
+}
+
 #include "pages.inc"
 #include "actions.inc"
 
@@ -177,6 +214,8 @@ static void run_layered_work(void *argument) {
 #include "reads.inc"
 #include "install.inc"
 #include "import_save.inc"
+#include "history_save.inc"
+#include "history_targets.inc"
         default: assert(false);
     }
 #include "complete_worker.inc"
@@ -193,6 +232,8 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
 #include "show_lists.inc"
 #include "show_install.inc"
 #include "show_import.inc"
+#include "show_history_save.inc"
+#include "show_history_targets.inc"
         default: assert(false);
     }
     return true;
@@ -377,6 +418,94 @@ static void check_import_work(Browser *b, const char *self) {
     assert(!strcmp(l->message, "Import completed for slot 3."));
 }
 
+static void check_history_work(Browser *b, const char *self) {
+    b->dialog = DIALOG_SAVE_HISTORY;
+    b->history_job = HISTORY_RESTORE;
+    b->history_slot = 2;
+    b->history_target = 4;
+    strcpy(b->history_source, "sdmc:/switch/nx2-brerun/history-source");
+    strcpy(b->history_message, "Restoring and verifying all profiles...");
+
+    stall("/history-save");
+    const unsigned before_creates = creates, before_starts = starts, before_joins = joins;
+    const unsigned before_disables = disables, before_enables = enables;
+    start_layered_work(b, self, LAYERED_HISTORY_SAVE);
+    assert(b->dialog == DIALOG_LAYERED_WAIT && b->layered_work.active && b->layered_work.compact_progress);
+    assert(b->layered_work.previous == DIALOG_SAVE_HISTORY && b->layered_work.restore_sleep && sleep_disabled);
+    wait_for_read();
+    start_layered_work(b, self, LAYERED_HISTORY_SAVE);
+    static const u64 held[] = {HidNpadButton_A, HidNpadButton_B, HidNpadButton_Plus, 0};
+    for (unsigned i = 0; i < 1000; ++i) {
+        assert(!launcher_requests_exit(b, held[i % (sizeof held / sizeof *held)]));
+        update_layered_work(b, self, held[i % (sizeof held / sizeof *held)]);
+    }
+    assert(creates == before_creates + 1 && starts == before_starts + 1 && joins == before_joins);
+    assert(atomic_load(&history_saves) == 1 && b->history_target == 4 && b->history_slot == 2);
+    assert(b->history_job == HISTORY_RESTORE && !b->layered_work.back_requested);
+    assert(!strcmp(b->history_source, "sdmc:/switch/nx2-brerun/history-source"));
+    atomic_store(&hold, false);
+    wait_for_completion(b);
+    assert(b->dialog == DIALOG_SAVE_HISTORY && b->history_job == HISTORY_NO_ACTION);
+    assert(!strcmp(b->history_message, "History save completed."));
+    assert(!sleep_disabled && disables == before_disables + 1 && enables == before_enables + 1);
+
+    b->history_job = HISTORY_NO_ACTION;
+    b->history_target = 0;
+    stall("/history-targets");
+    const unsigned target_creates = creates, target_starts = starts;
+    const unsigned target_disables = disables, target_enables = enables;
+    start_layered_work(b, self, LAYERED_HISTORY_TARGETS);
+    assert(b->dialog == DIALOG_LAYERED_WAIT && b->layered_work.active && b->layered_work.compact_progress);
+    assert(b->layered_work.previous == DIALOG_SAVE_HISTORY && !b->layered_work.restore_sleep && !sleep_disabled);
+    wait_for_read();
+    start_layered_work(b, self, LAYERED_HISTORY_TARGETS);
+    update_layered_work(b, self, HidNpadButton_B);
+    assert(!b->layered_work.back_requested && creates == target_creates + 1 && starts == target_starts + 1);
+    assert(atomic_load(&history_targets) == 1 && !sleep_disabled);
+    atomic_store(&hold, false);
+    wait_for_completion(b);
+    assert(b->dialog == DIALOG_SAVE_HISTORY && b->history_target == 4);
+    assert(!strcmp(b->history_message, "History targets ready."));
+    assert(disables == target_disables && enables == target_enables);
+
+    for (unsigned action = 0; action < 2; ++action) {
+        for (unsigned fail = 0; fail < 2; ++fail) {
+            b->dialog = DIALOG_SAVE_HISTORY;
+            b->history_job = action ? HISTORY_NO_ACTION : HISTORY_RESTORE;
+            const unsigned old_creates = creates, old_starts = starts, old_closes = closes;
+            const unsigned old_disables = disables, old_enables = enables, old_joins = joins;
+            fail_create = fail == 0;
+            fail_start = fail == 1;
+            start_layered_work(b, self, action ? LAYERED_HISTORY_TARGETS : LAYERED_HISTORY_SAVE);
+            fail_create = fail_start = false;
+            assert(!b->layered_work.active && b->dialog == DIALOG_SAVE_HISTORY);
+            assert(b->history_job == HISTORY_NO_ACTION);
+            assert(!strcmp(b->history_message, "Could not start the save task. Press A to retry."));
+            assert(creates == old_creates + 1 && starts == old_starts + fail &&
+                   closes == old_closes + fail && joins == old_joins);
+            assert(disables == old_disables + (action ? 0u : fail) &&
+                   enables == old_enables + (action ? 0u : fail) && !sleep_disabled);
+        }
+    }
+
+    b->dialog = DIALOG_SAVE_HISTORY;
+    b->history_job = HISTORY_RESTORE;
+    stall("/history-save");
+    const unsigned shutdown_joins = joins, shutdown_closes = closes;
+    const unsigned shutdown_disables = disables, shutdown_enables = enables;
+    start_layered_work(b, self, LAYERED_HISTORY_SAVE);
+    wait_for_read();
+    atomic_store(&joining, false);
+    pthread_t release;
+    assert(!pthread_create(&release, NULL, release_during_join, NULL));
+    stop_fixture_work(b);
+    assert(!pthread_join(release, NULL));
+    assert(!b->layered_work.active && !b->layered_work.thread.created);
+    assert(joins == shutdown_joins + 1 && closes == shutdown_closes + 1);
+    assert(!sleep_disabled && disables == shutdown_disables + 1 && enables == shutdown_enables + 1);
+    assert(b->dialog == DIALOG_LAYERED_WAIT && !strcmp(b->history_message, "History save completed."));
+}
+
 int main(void) {
     Browser b = {0};
     IzLayeredSession *l = &b.layered;
@@ -451,4 +580,5 @@ int main(void) {
     assert(iz_modsets_count() == 3 && !strcmp(iz_modset_name(1), "NewPack") && !iz_modset_selected(1));
     assert(iz_layered_back(l) && l->screen == IZ_LFS_MODSETS);
     check_import_work(&b, self);
+    check_history_work(&b, self);
 }

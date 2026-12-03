@@ -13,6 +13,8 @@ browser = (src / 'browser.c').read_text()
 ui = (src / 'layered/input.inc').read_text()
 draw = (src / 'layered/draw.inc').read_text()
 session = (src / 'layered/session.c').read_text()
+assert browser.rfind('    if (b.layered_work.active) {') < browser.rfind('    stop_history_reader(&b.history_reader);'), (
+    'History reader shutdown must follow the active LayeredWork join')
 
 
 def section(source, start, end):
@@ -43,6 +45,8 @@ with tempfile.TemporaryDirectory() as work:
         'reads': section(ui, lists_start, lists_end),
         'install': section(ui, install_start, install_end),
         'import_save': case(ui, 'LAYERED_IMPORT_SAVE'),
+        'history_save': case(ui, 'LAYERED_HISTORY_SAVE'),
+        'history_targets': case(ui, 'LAYERED_HISTORY_TARGETS'),
         'complete_worker': section(ui, '    lfs_hooks(NULL, NULL, NULL);', '\n}\n\nstatic void start_layered_work('),
         'schedule': section(ui, 'static void start_layered_work(', 'static void layered_prepare(') +
                     section(ui, 'static void open_mod_inbox(', 'static bool layered_recovery_action('),
@@ -50,6 +54,8 @@ with tempfile.TemporaryDirectory() as work:
         'show_lists': section(update, lists_start, lists_end),
         'show_install': section(update, install_start, install_end),
         'show_import': case(update, 'LAYERED_IMPORT_SAVE'),
+        'show_history_save': case(update, 'LAYERED_HISTORY_SAVE'),
+        'show_history_targets': case(update, 'LAYERED_HISTORY_TARGETS'),
         'mods_row': section(ui, '        case IZ_LAYERED_MODS_ROW:', '        case IZ_LAYERED_IMPORT_ROW:'),
         'import_row': case(ui, 'IZ_LAYERED_IMPORT_ROW'),
         'import_confirm': case(ui, 'IZ_LFS_CONFIRM_IMPORT'),
@@ -86,7 +92,7 @@ with tempfile.TemporaryDirectory() as work:
             (card / 'iz2s/iz2sciv-sd-manifest.json').write_text('{"format":"iz2sciv.sd.v1"}')
         game = card / install / 'nx2-brerun/nsz-0100000000001000-layeredfs'
         for path in ('modsets/Translation/romfs', 'modsets/Textures/romfs', 'modsets.inbox',
-                     'modsets.profiles/Default', 'save-import'):
+                     'modsets.profiles/Default', 'save-import', 'history-save', 'history-targets'):
             (game / path).mkdir(parents=True)
         selection = '/slot=3\nTranslation\n'
         (game / 'modsets.enabled').write_text(selection)
@@ -98,3 +104,4 @@ with tempfile.TemporaryDirectory() as work:
         assert (game / 'modsets.enabled').read_text() == selection
 print('RomFS mod sets, profiles, ZIP inbox and import refresh use the worker. Back, failed reads, retry and unchanged selections passed in both SD layouts.')
 print('Direct save import uses the real confirmation and worker; blocked I/O, start failures, input suppression, sleep ownership and joined shutdown passed.')
+print('History save and restore-target jobs use the same scheduler; blocked I/O, no double start, wait input suppression, sleep ownership, failed starts and joined shutdown passed.')

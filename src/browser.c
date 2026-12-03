@@ -117,7 +117,7 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_MOD_SETS, LAYERED_MOD_PROFILES, LAYERED_MOD_INBOX, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL,
                LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE,
                LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE,
-               LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE } LayeredAction;
+               LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE, LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS } LayeredAction;
 typedef struct {
     Thread thread;
     UEvent wake;
@@ -3275,6 +3275,7 @@ static void open_saves(Browser *b) {
 
 #include "save_history_switch.inc"
 #include "game_card_worker.inc"
+static void start_layered_work(Browser *b, const char *self, LayeredAction action);
 #include "save_history_input.inc"
 #include "storage_worker.inc"
 #include "storage_input.inc"
@@ -3625,7 +3626,6 @@ static void edit_memory(Browser *b, u64 keys) {
     }
 }
 
-static void start_layered_work(Browser *b, const char *self, LayeredAction action);
 
 static void open_switch_content(Browser *b, const Entry *game) {
     b->content_return = b->dialog;
@@ -4579,7 +4579,6 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             dirty = true;
         }
     }
-    stop_history_reader(&b.history_reader);
     stop_modfiles_reader(&b.mod_files);
     stop_presenter(&frame);
 #ifdef IZ_BRERUN_TEST_INSTALL
@@ -4602,6 +4601,8 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         iz_layered_stop_unpack(&b.layered);
         appletSetAutoSleepDisabled(false);
     }
+    // A save task can invalidate the History reader while refreshing its list.
+    stop_history_reader(&b.history_reader);
     if (b.nup_checking || b.nup_starting || b.nup_retiring) {
         b.nup_cancel_requested = true;
         threadWaitForExit(&b.nup_thread);
