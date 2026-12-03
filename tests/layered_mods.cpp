@@ -30,6 +30,11 @@ int main(int argc, char **argv) {
     file(b/"romfs/UI/FONT.BIN"); file(b/"romfs/tree"); file(b/"romfs/about.txt");
     file(data/"modsets.enabled", "A\nB\n");
     assert(iz_modsets_edit(argv[1]) && iz_modsets_count() == 2);
+    assert(!iz_modsets_dirty());
+    assert(iz_modset_move(0, -1) == 0 && !iz_modsets_dirty());
+    iz_modset_toggle(0); assert(iz_modsets_dirty());
+    iz_modset_toggle(0);
+    assert(iz_modsets_save() && !iz_modsets_dirty());
     assert(read_modfiles(argv[1], 0));
     assert(std::string(iz_modfiles_about(inspection.get())) == "Author version 2");
     assert(status("ui/font.bin") == "Active winner: B");
@@ -54,7 +59,9 @@ int main(int argc, char **argv) {
     file(data/"modsets.enabled.tmp", "incomplete");
     assert(iz_modsets_save() && iz_modsets_enabled(argv[1]) == 2);
     fs::create_symlink(a/"about.txt", data/"modsets.enabled.tmp");
-    assert(!iz_modsets_save() && fs::file_size(a/"about.txt") == 16);
+    iz_modset_toggle(0);
+    assert(!iz_modsets_save() && iz_modsets_dirty() && fs::file_size(a/"about.txt") == 16);
+    iz_modset_toggle(0);
     fs::remove(data/"modsets.enabled.tmp");
     assert(iz_modprofiles_list() && iz_modprofiles_count() == 0);
     assert(!iz_modprofile_save("../escape", 2, false) && !iz_modprofile_save("AUX.txt", 2, false));

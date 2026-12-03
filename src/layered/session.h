@@ -31,8 +31,8 @@ typedef enum {
     IZ_LFS_ATMOSPHERE, IZ_LFS_MODS_MENU
 } IzLayeredScreen;
 
-enum { IZ_MODS_SETS, IZ_MODS_ATMOSPHERE, IZ_MODS_IMPORT, IZ_MODS_PROFILES,
-       IZ_MODS_PATCHES, IZ_MODS_CLEAN, IZ_MODS_PREPARE, IZ_MODS_MENU_COUNT };
+enum { IZ_MODS_IMPORT, IZ_MODS_PROFILES, IZ_MODS_CLEAN, IZ_MODS_PATCHES,
+       IZ_MODS_PREPARE, IZ_MODS_HOME, IZ_MODS_ATMOSPHERE, IZ_MODS_SETS, IZ_MODS_MENU_COUNT };
 static inline bool iz_layered_mod_screen(IzLayeredScreen screen) {
     switch (screen) {
         case IZ_LFS_MODS_MENU: case IZ_LFS_MODSETS: case IZ_LFS_ATMOSPHERE:
@@ -84,7 +84,8 @@ typedef struct {
     bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;
     bool save_folder_unavailable;
     int cursor, donor_count, archive_count, source_record;
-    int profile_slot, edit_profile_slot;
+    int profile_slot, edit_profile_slot, mod_focus;
+    bool mods_loaded;
     bool clean_once, clean_was_settings;
     IzModArchive mod_archive;
     IzAtmosphereMods atmosphere;

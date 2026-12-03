@@ -42,6 +42,13 @@ static void layered_note(IzLayeredSession *l, const char *message) {
     iz_layered_show(l, IZ_LFS_MESSAGE);
 }
 
+static bool save_mod_edits(IzLayeredSession *l) {
+    if (!l->mods_loaded || !iz_modsets_dirty()) return true;
+    if (iz_modsets_save()) return true;
+    layered_note(l, "Could not save your mod set selection.");
+    return false;
+}
+
 static void layered_end_clean(IzLayeredSession *l);
 
 static void layered_launch_error(IzLayeredSession *l) {
@@ -156,6 +163,8 @@ static void layered_end_clean(IzLayeredSession *l) {
 static void layered_back(Browser *b) {
     IzLayeredSession *l = &b->layered;
     const bool back = iz_layered_back(l);
+    if (back && l->screen == IZ_LFS_MODSETS && l->mods_loaded && l->cursor >= iz_modsets_count() + 2)
+        l->cursor = 0;
     if (!back || l->screen == IZ_LFS_CLEAN_CONFIRM) layered_end_clean(l);
     if (back && !(l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
     if (l->home_catalog) {
@@ -309,6 +318,10 @@ static void run_layered_work(void *argument) {
             break;
         }
         case LAYERED_MOD_SETS:
+            work->result = iz_modsets_edit(l->data);
+            l->mods_loaded = work->result != 0;
+            if (work->result) iz_atmosphere_inspect(l->data, &l->atmosphere);
+            break;
         case LAYERED_MOD_PREPARE:
             work->result = iz_modsets_edit(l->data);
             break;
@@ -332,7 +345,7 @@ static void run_layered_work(void *argument) {
         case LAYERED_HOME_REVIEW: {
             l->message[0] = 0;
             const IzHomePackRow row = l->home_catalog ? iz_home_pack_at(l->cursor) :
-                (IzHomePackRow){.data = l->data, .name = iz_modset_name(l->cursor)};
+                (IzHomePackRow){.data = l->data, .name = iz_modset_name(l->screen == IZ_LFS_MODS_MENU ? l->mod_focus : l->cursor)};
             const IzHomeRevision *revision = l->home_catalog ? &l->home_revision : NULL;
             work->result = iz_home_resource_review(&row, l->id, revision, &l->home_pack, l->message, sizeof l->message);
             break;
@@ -802,8 +815,9 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             l->cursor = 0;
             break;
         case LAYERED_ATMOSPHERE_READ:
-        case LAYERED_ATMOSPHERE_CHANGE:
             if (l->screen != IZ_LFS_ATMOSPHERE) iz_layered_show(l, IZ_LFS_ATMOSPHERE);
+            break;
+        case LAYERED_ATMOSPHERE_CHANGE:
             break;
         case LAYERED_MOD_PREPARE:
             if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
@@ -812,8 +826,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_MOD_SETS:
             if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
             else {
+                if (l->screen == IZ_LFS_MODS_MENU) iz_layered_back(l);
+                const bool keep_focus = l->screen == IZ_LFS_MODSETS;
                 iz_layered_show(l, IZ_LFS_MODSETS);
-                l->cursor = 0;
+                if (!keep_focus || l->cursor >= iz_modsets_count() + 2) l->cursor = 0;
             }
             break;
         case LAYERED_MOD_PROFILES:
@@ -1017,7 +1033,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         case IZ_LAYERED_MODS_ROW:
             if (!(keys & HidNpadButton_A)) return;
             if (!l->data[0] || !l->id) layered_note(l, "Import the game first to configure its mod sets.");
-            else { iz_layered_show(l, IZ_LFS_MODS_MENU); l->cursor = 0; }
+            else start_layered_work(b, self, LAYERED_MOD_SETS);
             return;
         case IZ_LAYERED_IMPORT_ROW:
             if (keys & HidNpadButton_A) iz_layered_show(l, IZ_LFS_CONFIRM_IMPORT);
@@ -1049,10 +1065,11 @@ static void open_selected_layered_section(Browser *b, const char *self) {
         return;
     }
     if (b->game_option != GAME_OPTION_MODS) return;
-    (void)self;
     l->history_count = 0;
-    l->screen = IZ_LFS_MODS_MENU;
+    l->screen = IZ_LFS_MODSETS;
     l->cursor = 0;
+    l->mods_loaded = false;
+    start_layered_work(b, self, LAYERED_MOD_SETS);
 }
 
 static void open_home_catalog(Browser *b, const char *self) {
@@ -1170,6 +1187,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return true;
     }
     if ((keys & HidNpadButton_B) || ((l->screen == IZ_LFS_MESSAGE || l->screen == IZ_LFS_GAME_ERROR) && (keys & HidNpadButton_A))) {
+        if (l->screen == IZ_LFS_MODSETS && !save_mod_edits(l)) return true;
         if (l->screen == IZ_LFS_MODFILES) cancel_modfiles_read(&b->mod_files);
         l->fallback_donor = 0;
         if (l->screen == IZ_LFS_DONOR_ERROR) b->dialog = b->layered_parent;
@@ -1231,12 +1249,14 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODS_MENU) {
-        if (keys & (HidNpadButton_Left | HidNpadButton_Right | grid_up | grid_down))
-            l->cursor = iz_content_move(l->cursor, IZ_MODS_MENU_COUNT,
-                (keys & HidNpadButton_Right) ? 1 : (keys & HidNpadButton_Left) ? -1 : 0,
-                (keys & grid_down) ? 1 : (keys & grid_up) ? -1 : 0);
+        if ((keys & grid_up) && l->cursor > 0) --l->cursor;
+        else if ((keys & grid_down) && l->cursor + 1 < IZ_MODS_MENU_COUNT) ++l->cursor;
         else if (keys & HidNpadButton_A) {
             switch (l->cursor) {
+                case IZ_MODS_HOME:
+                    if (l->mods_loaded && l->mod_focus >= 0 && l->mod_focus < iz_modsets_count())
+                        start_layered_work(b, self, LAYERED_HOME_REVIEW);
+                    break;
                 case IZ_MODS_SETS: start_layered_work(b, self, LAYERED_MOD_SETS); break;
                 case IZ_MODS_ATMOSPHERE: start_layered_work(b, self, LAYERED_ATMOSPHERE_READ); break;
                 case IZ_MODS_IMPORT: open_mod_inbox(b, self); break;
@@ -1250,6 +1270,10 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
                     break;
             }
         }
+        return keys != 0;
+    }
+    if (l->screen == IZ_LFS_MODSETS && !l->mods_loaded) {
+        if (keys & HidNpadButton_X) start_layered_work(b, self, LAYERED_MOD_SETS);
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Plus)) {
@@ -1275,14 +1299,16 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         }
         return keys != 0;
     }
-    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL) && iz_modsets_count()) {
-        start_layered_work(b, self, LAYERED_HOME_REVIEW); return true;
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL) && l->cursor < iz_modsets_count()) {
+        if (save_mod_edits(l)) start_layered_work(b, self, LAYERED_HOME_REVIEW);
+        return true;
     }
     if (l->screen == IZ_LFS_HOME_CONFIRM) {
         if (keys & HidNpadButton_A) start_layered_work(b, self, LAYERED_HOME_CHANGE);
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Minus)) {
+        if (!save_mod_edits(l)) return true;
         open_mod_inbox(b, self);
         return true;
     }
@@ -1299,6 +1325,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
     }
     if ((l->screen == IZ_LFS_MODSETS || (l->screen == IZ_LFS_SETTINGS && l->cursor == IZ_LAYERED_MODS_ROW))
         && (keys & HidNpadButton_ZR)) {
+        if (l->screen == IZ_LFS_MODSETS && !save_mod_edits(l)) return true;
         iz_layered_show(l, IZ_LFS_CLEAN_CONFIRM);
         return true;
     }
@@ -1315,6 +1342,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL)) {
+        if (!save_mod_edits(l)) return true;
         start_layered_work(b, self, LAYERED_MOD_PROFILES);
         return true;
     }
@@ -1364,13 +1392,23 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         }
         return keys != 0;
     }
-    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y) && iz_modsets_count()) {
-        request_modfiles(&b->mod_files, l->data, l->cursor);
-        iz_layered_show(l, IZ_LFS_MODFILES);
-        l->cursor = 0;
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y)) {
+        if (!save_mod_edits(l)) return true;
+        l->mod_focus = l->cursor;
+        iz_layered_show(l, IZ_LFS_MODS_MENU);
+        l->cursor = IZ_MODS_IMPORT;
+        return true;
+    }
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_X)) {
+        if (l->cursor < iz_modsets_count()) {
+            request_modfiles(&b->mod_files, l->data, l->cursor);
+            iz_layered_show(l, IZ_LFS_MODFILES);
+            l->cursor = 0;
+        } else if (l->cursor == iz_modsets_count()) start_layered_work(b, self, LAYERED_ATMOSPHERE_READ);
         return true;
     }
     if ((keys & HidNpadButton_Y) && b->layered_entry.name[0]) {
+        if (iz_layered_mod_screen(l->screen) && !save_mod_edits(l)) return true;
         cancel_modfiles_read(&b->mod_files);
         if (b->layered_options.active) close_layered_options_editor(b);
         else open_layered_game_options(b);
@@ -1412,18 +1450,20 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             break;
         }
         case IZ_LFS_MODSETS:
-            if (keys & (HidNpadButton_L | HidNpadButton_R)) {
+            if ((keys & (HidNpadButton_L | HidNpadButton_R)) && l->cursor < iz_modsets_count()) {
                 l->cursor = iz_modset_move(l->cursor, (keys & HidNpadButton_R) ? 1 : -1);
                 break;
             }
             if (keys & (HidNpadButton_Left | HidNpadButton_Right | grid_up | grid_down))
-                l->cursor = iz_content_move(l->cursor, iz_modsets_count(),
+                l->cursor = iz_content_move(l->cursor, iz_modsets_count() + 2,
                 (keys & HidNpadButton_Right) ? 1 : (keys & HidNpadButton_Left) ? -1 : 0,
                 (keys & grid_down) ? 1 : (keys & grid_up) ? -1 : 0);
             else if (accept && l->cursor >= 0 && l->cursor < iz_modsets_count()) iz_modset_toggle(l->cursor);
-            else if (keys & HidNpadButton_X) {
-                if (iz_modsets_save()) layered_back(b);
-                else layered_note(l, "Could not save your mod set selection.");
+            else if (accept && l->cursor == iz_modsets_count()) {
+                if (l->atmosphere.program)
+                    start_layered_work(b, self, LAYERED_ATMOSPHERE_CHANGE);
+            } else if (accept && l->cursor == iz_modsets_count() + 1 && save_mod_edits(l)) {
+                open_mod_inbox(b, self);
             }
             break;
         case IZ_LFS_DUPLICATES:

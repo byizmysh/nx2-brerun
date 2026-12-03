@@ -82,7 +82,7 @@ typedef struct {
     int cursor;
     IzLayeredPage history[8];
     unsigned history_count;
-    bool nsz, settings_only, home_catalog;
+    bool nsz, settings_only, home_catalog, mods_loaded;
     uint64_t fallback_donor;
     char name[64], data[512];
 } IzLayeredSession;
@@ -100,6 +100,7 @@ static void layered_note(IzLayeredSession *l, const char *text) {
     assert(!strcmp(text, "Verified translation"));
     iz_layered_show(l, IZ_LFS_MESSAGE);
 }
+#include "save.inc"
 #include "back.inc"
 
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
@@ -107,7 +108,9 @@ enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=
 static bool input(Browser *b, u64 keys) {
     IzLayeredSession *l = &b->layered;
 #include "close.inc"
+#define start_layered_work(...) assert(false)
 #include "open.inc"
+#undef start_layered_work
     const bool accept = keys & HidNpadButton_A;
     switch (l->screen) {
 #include "files.inc"
@@ -122,6 +125,7 @@ static void select_game(Browser *b, uint64_t id) {
                              true, l->data, sizeof l->data));
     assert(iz_modsets_edit(l->data));
     l->screen = IZ_LFS_MODSETS;
+    l->mods_loaded = true;
     l->history_count = 0;
     l->cursor = 0;
 }
@@ -139,7 +143,7 @@ int main(void) {
     ModFilesReader *r = &b.mod_files;
     select_game(&b, 0x0100000000001000);
     atomic_store(&hold, true);
-    input(&b, HidNpadButton_Y);
+    input(&b, HidNpadButton_X);
     assert(l->screen == IZ_LFS_MODFILES && r->pending && !r->result && !started);
     poll_modfiles_reader(r);
     for (unsigned i = 0; i < 2000 && !atomic_load(&blocked); ++i) sleep_short();
@@ -148,7 +152,7 @@ int main(void) {
     assert(l->screen == IZ_LFS_MODSETS && l->cursor == 0 && !r->result && atomic_load(&r->cancel) && !joined);
 
     select_game(&b, 0x0100000000002000);
-    input(&b, HidNpadButton_Y);
+    input(&b, HidNpadButton_X);
     assert(l->screen == IZ_LFS_MODFILES && r->pending && !r->result);
     assert(!poll_modfiles_reader(r) && started == 1 && !joined);
     assert(iz_modset_move(0, 1) == 1);
@@ -193,10 +197,11 @@ with tempfile.TemporaryDirectory() as work:
     directory = Path(work)
     (directory/'test.c').write_text(test)
     (directory/'pages.inc').write_text(section(session, 'void iz_layered_show(', 'void iz_layered_choose_archive('))
+    (directory/'save.inc').write_text(section(ui, 'static bool save_mod_edits(', 'static void layered_end_clean('))
     (directory/'back.inc').write_text(section(ui, 'static void layered_back(', 'static void read_layered_donors('))
     (directory/'close.inc').write_text(section(ui, '    if ((keys & HidNpadButton_B) || ((l->screen == IZ_LFS_MESSAGE',
                                                 '    if (layered_recovery_action('))
-    (directory/'open.inc').write_text(section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y)',
+    (directory/'open.inc').write_text(section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_X))',
                                                '    if ((keys & HidNpadButton_Y) && b->layered_entry'))
     (directory/'files.inc').write_text(section(ui, '        case IZ_LFS_MODFILES: {', '        case IZ_LFS_MODSETS:'))
     flags = ['-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections', '-Isrc', '-I'+work]

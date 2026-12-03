@@ -7,6 +7,7 @@
 #include "content_grid.h"
 
 #include <assert.h>
+#include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
@@ -50,7 +51,7 @@ typedef struct {
     Dialog dialog, layered_parent;
 } Browser;
 
-enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16, grid_up = 32, grid_down = 64, HidNpadButton_Left = 128, HidNpadButton_Right = 256 };
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16, grid_up = 32, grid_down = 64, HidNpadButton_Left = 128, HidNpadButton_Right = 256, HidNpadButton_L = 512, HidNpadButton_R = 1024, HidNpadButton_Y = 2048 };
 #define R_SUCCEEDED(rc) ((rc) == 0)
 #define R_FAILED(rc) ((rc) != 0)
 
@@ -304,12 +305,16 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
 #include "import_back.inc"
 #include "mods_menu.inc"
 #include "atmosphere_button.inc"
+#define request_modfiles(...) ((void)0)
+#include "mod_tools.inc"
+#undef request_modfiles
     const bool accept = keys & HidNpadButton_A;
     switch (l->screen) {
         case IZ_LFS_SETTINGS:
             request_import_row(b, keys);
             break;
 #include "import_confirm.inc"
+#include "mod_cards.inc"
         default: return false;
     }
     return keys != 0;
@@ -579,15 +584,14 @@ int main(void) {
     l->profile_slot = 3;
     l->screen = IZ_LFS_SETTINGS; l->cursor = IZ_LAYERED_MODS_ROW;
     request_list(&b, self, HidNpadButton_A);
-    assert(l->screen == IZ_LFS_MODS_MENU && !l->cursor && l->history_count == 1);
-    assert(iz_layered_back(l) && l->screen == IZ_LFS_SETTINGS);
+    assert(b.layered_work.active);
+    wait_for_completion(&b);
+    assert(l->screen == IZ_LFS_MODSETS && !l->cursor && l->mods_loaded && l->history_count == 1);
+    assert(iz_layered_back(l) && l->screen == IZ_LFS_SETTINGS && l->cursor == IZ_LAYERED_MODS_ROW);
     l->screen = IZ_LFS_MODS_MENU; l->cursor = 0;
-    assert(update_layered(&b, self, HidNpadButton_Right) && l->cursor == 1);
-    assert(update_layered(&b, self, HidNpadButton_Right) && l->cursor == 2);
-    assert(update_layered(&b, self, HidNpadButton_Right) && l->cursor == 2);
-    assert(update_layered(&b, self, grid_down) && l->cursor == 5);
-    assert(update_layered(&b, self, grid_down) && l->cursor == 6);
-    assert(update_layered(&b, self, grid_up) && l->cursor == 3);
+    assert(update_layered(&b, self, HidNpadButton_Right) && l->cursor == 0);
+    assert(update_layered(&b, self, grid_down) && l->cursor == 1);
+    assert(update_layered(&b, self, grid_up) && l->cursor == 0);
     l->cursor = IZ_MODS_PROFILES;
     char other_game[512];
     assert(iz_title_data_path(self, l->id + 0x2000, "nsz-", "-layeredfs", true, other_game, sizeof other_game));
@@ -626,6 +630,32 @@ int main(void) {
     assert(update_layered(&b, self, HidNpadButton_A));
     wait_for_completion(&b);
     assert(l->screen == IZ_LFS_MODSETS);
+
+    // A stages local changes; More and Back persist them before leaving the cards.
+    l->cursor = 0;
+    assert(update_layered(&b, self, HidNpadButton_A) && iz_modsets_dirty() && !iz_modset_selected(0));
+    assert(update_layered(&b, self, HidNpadButton_Y) && l->screen == IZ_LFS_MODS_MENU && !iz_modsets_dirty());
+    assert(update_layered(&b, self, HidNpadButton_B) && l->screen == IZ_LFS_MODSETS && l->cursor == 0);
+    assert(update_layered(&b, self, HidNpadButton_A) && iz_modsets_dirty() && iz_modset_selected(0));
+    char invalid_tmp[512];
+    assert(snprintf(invalid_tmp, sizeof invalid_tmp, "%s/modsets.enabled.tmp", l->data) < (int)sizeof invalid_tmp);
+    assert(!mkdir(invalid_tmp, 0777));
+    assert(update_layered(&b, self, HidNpadButton_B) && l->screen == IZ_LFS_MESSAGE && iz_modsets_dirty());
+    assert(update_layered(&b, self, HidNpadButton_B) && l->screen == IZ_LFS_MODSETS && l->cursor == 0);
+    assert(!rmdir(invalid_tmp));
+    assert(update_layered(&b, self, HidNpadButton_B) && l->screen == IZ_LFS_MODS_MENU && !iz_modsets_dirty());
+    assert(update_layered(&b, self, HidNpadButton_A));
+    wait_for_completion(&b);
+    assert(l->screen == IZ_LFS_MODSETS && iz_modset_selected(0));
+    // The automatic source toggles in place and cannot be reordered as a local pack.
+    l->cursor = iz_modsets_count();
+    assert(update_layered(&b, self, HidNpadButton_L) && l->cursor == iz_modsets_count());
+    const unsigned source_history = l->history_count;
+    assert(update_layered(&b, self, HidNpadButton_A)); wait_for_completion(&b);
+    assert(l->screen == IZ_LFS_MODSETS && !l->atmosphere.enabled && l->history_count == source_history);
+    assert(update_layered(&b, self, HidNpadButton_A)); wait_for_completion(&b);
+    assert(l->screen == IZ_LFS_MODSETS && l->atmosphere.enabled);
+    l->cursor = 0;
 
     // Atmosphere discovery runs off the input thread. Back cancels opening the page.
     blocked_stat = "/atmosphere.cfg";

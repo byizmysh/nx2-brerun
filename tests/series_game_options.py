@@ -67,7 +67,7 @@ code += portion(browser, '    struct {\n        IzLayeredPage page,', '    Layer
 code += r'''
 } Browser;
 typedef struct { int unused; } Scan;
-enum { HISTORY_NO_ACTION, LAYERED_OPEN, LAYERED_DONORS };
+enum { HISTORY_NO_ACTION, LAYERED_OPEN, LAYERED_DONORS, LAYERED_MOD_SETS };
 static const char sd_root[] = "sdmc:/";
 static const char app[] = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
 #define IZ_NUP_TITLE "NX2 BreRun"
@@ -161,11 +161,16 @@ IzArchiveKind iz_archive_kind(const char *path, size_t *length) {
     return kind;
 }
 
+int iz_modsets_count(void) { return 0; }
+
 static void start_layered_work(Browser *b, const char *self, int action) {
     assert(!strcmp(self, app));
     if (action == LAYERED_DONORS) {
         ++donor_refreshes;
         assert(b->layered.screen == IZ_LFS_CHOOSE_DONOR);
+    } else if (action == LAYERED_MOD_SETS) {
+        b->dialog = DIALOG_LAYERED;
+        b->layered.mods_loaded = true;
     } else {
         assert(action == LAYERED_OPEN);
         ++open_calls;
@@ -489,11 +494,11 @@ static void actions(void) {
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_DIAGNOSTICS);
     open_game_options(&b, &archive, false);
     b.game_option = GAME_OPTION_MODS;
-    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODS_MENU);
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODSETS);
     assert(b.layered.settings_only && !b.layered.history_count);
-    iz_layered_show(&b.layered, IZ_LFS_MODSETS);
+    iz_layered_show(&b.layered, IZ_LFS_MODS_MENU);
     layered_back(&b);
-    assert(b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODS_MENU);
+    assert(b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODSETS);
     layered_back(&b);
     assert(b.dialog == DIALOG_OPTIONS && b.game_option == GAME_OPTION_MODS);
     // Content entry uses this same game and exposes only its content actions.
@@ -825,11 +830,11 @@ static void mods_return_from_launch(void) {
     open_layered_game_options(&b);
     b.game_option = GAME_OPTION_MODS;
     const unsigned before = preview_calls;
-    assert(input(&b, HidNpadButton_A) && b.layered.screen == IZ_LFS_MODS_MENU);
+    assert(input(&b, HidNpadButton_A) && b.layered.screen == IZ_LFS_MODSETS);
     assert(!b.layered.history_count && preview_calls == before);
     iz_layered_show(&b.layered, IZ_LFS_ATMOSPHERE);
     layered_back(&b);
-    assert(b.layered.screen == IZ_LFS_MODS_MENU && b.dialog == DIALOG_LAYERED);
+    assert(b.layered.screen == IZ_LFS_MODSETS && b.dialog == DIALOG_LAYERED);
     layered_back(&b);
     assert(b.dialog == DIALOG_OPTIONS && b.options_from_layered);
     assert(b.layered.screen == IZ_LFS_CHOOSE_DONOR && b.layered.cursor == 3 && b.layered.settings.slot == 4);

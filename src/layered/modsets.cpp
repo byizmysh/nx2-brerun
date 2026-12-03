@@ -26,6 +26,7 @@ struct Editor {
     std::string folder;
     Names installed, enabled;
     int bound_slot = 0;
+    bool modified = false;
     std::vector<std::string> rows;
 };
 Editor editor;
@@ -241,13 +242,15 @@ bool iz_modset_selected(int row) { return editor.enabled.count(editor.rows[row])
 bool iz_modset_missing(int row) { return editor.installed.count(editor.rows[row]) == 0; }
 void iz_modset_toggle(int row) {
     const auto &name = editor.rows[row];
-    if (!editor.enabled.erase(name) && !iz_modset_missing(row)) editor.enabled.insert(name);
+    if (editor.enabled.erase(name)) editor.modified = true;
+    else if (!iz_modset_missing(row)) { editor.enabled.insert(name); editor.modified = true; }
 }
 int iz_modset_move(int row, int direction) {
     if (row < 0 || row >= iz_modsets_count() || (direction != -1 && direction != 1)) return row;
     const int next = row + direction;
     if (next >= 0 && next < iz_modsets_count()) {
         std::swap(editor.rows[row], editor.rows[next]);
+        editor.modified = true;
         return next;
     }
     return row;
@@ -274,12 +277,16 @@ static bool write_selection(const std::string &folder, const std::vector<std::st
 }
 
 bool iz_modsets_save() {
-    return write_selection(editor.folder, editor.rows, editor.enabled, editor.bound_slot);
+    if (!write_selection(editor.folder, editor.rows, editor.enabled, editor.bound_slot)) return false;
+    editor.modified = false;
+    return true;
 }
+bool iz_modsets_dirty() { return editor.modified; }
 int iz_modsets_edit_binding() { return editor.bound_slot; }
 bool iz_modsets_unbind() {
     if (!write_selection(editor.folder, editor.rows, editor.enabled, 0)) return false;
     editor.bound_slot = 0;
+    editor.modified = false;
     return true;
 }
 int iz_modsets_binding(const char *data) {
@@ -491,6 +498,7 @@ bool iz_modprofile_apply(int row) {
     editor.installed.insert(names.begin(), names.end());
     for (const auto &name : editor.installed) if (!names.count(name)) order.push_back(name);
     editor.rows.swap(order); editor.enabled.swap(names); editor.bound_slot = slot;
+    editor.modified = false;
     return true;
 }
 bool iz_modprofile_delete(int row) {

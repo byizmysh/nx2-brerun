@@ -1,0 +1,81 @@
+from pathlib import Path
+import subprocess
+import argparse
+import os
+import shutil
+import sys
+parser=argparse.ArgumentParser(description="Render Mods with the real C drawing functions and sample data.")
+parser.add_argument('output', type=Path)
+parser.add_argument('--font-dir', type=Path, help='Reuse font.h and nx2-brerun-atlas.bin')
+args=parser.parse_args()
+repo=Path(__file__).resolve().parents[1]
+out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
+if args.font_dir:
+ for name in ['font.h','nx2-brerun-atlas.bin']:
+  source=(args.font_dir/name).resolve()
+  if source != out/name: shutil.copyfile(source,out/name)
+else:
+ subprocess.run([sys.executable,repo/'font.py','/usr/share/fonts/noto/NotoSans-Bold.ttf',
+                 '/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc','/usr/share/fonts/noto/NotoSans-Regular.ttf',
+                 out/'font.h',out/'nx2-brerun-atlas.bin'],check=True)
+subprocess.run([sys.executable,repo/'icon.py',repo/'assets/icon.png',out/'icon.jpg',
+                out/'nx2-brerun-icon-70.png',out/'nx2-brerun-icon-47.png'],check=True)
+browser=(repo/'src/browser.c').read_text();draw=(repo/'src/layered/draw.inc').read_text()
+def part(s,a,b):
+ i=s.index(a); return s[i:s.index(b,i)]
+helper=part(draw,'static void layered_text(', '/* Source notes may contain')
+header=part(draw,'static void draw_layered(const Browser *b) {','    if (l->screen == IZ_LFS_RETURN_SELECT')
+header=header.replace('draw_layered(const Browser *b)','draw_mods(const ModFixture *b)')
+body=part(draw,'    if (l->screen == IZ_LFS_MODS_MENU)', '    if (l->screen == IZ_LFS_DUPLICATES)')
+foot=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
+code='''#define main unused_preview_main
+#include "browser.c"
+#undef main
+#include "layered/session.h"
+#include <assert.h>
+typedef struct { IzLayeredSession layered; } ModFixture;
+static int packs; static bool dirty;
+int iz_modsets_count(void) { return packs; }
+const char *iz_modset_name(int row) { return (const char*[]){"Russian translation", "HD textures", "Interface", "Music pack", "Controller icons", "High contrast", "Weather"}[row % 7]; }
+bool iz_modset_selected(int row) { return row != 1; }
+bool iz_modsets_dirty(void) { return dirty; }
+bool iz_modset_missing(int row) { return row == 5; }
+'''+helper+header+body+''' }
+static void mods_footer(const ModFixture *b) {
+    const IzLayeredScreen screen=b->layered.screen;
+    shortcut_y=1004; rect(64,982,1792,1,OUTLINE);
+    int next=shortcut(64,"B",b->layered.screen==IZ_LFS_MODSETS && dirty?"Save & back":"Back");
+'''+foot+'''}
+static void save_image(const char *root,const char *name,int ru) {
+ char path[512];snprintf(path,sizeof path,"%s/%s-%s.ppm",root,name,ru?"ru":"en");FILE *f=fopen(path,"wb");assert(f);
+ fprintf(f,"P6\\n%d %d\\n255\\n",WIDTH,HEIGHT);
+ for(size_t i=0;i<WIDTH*HEIGHT;++i){unsigned char rgb[]={pixels[i],pixels[i]>>8,pixels[i]>>16};fwrite(rgb,1,3,f);}fclose(f);
+}
+int main(int argc,char **argv){
+ assert(argc==2);pixels=calloc(WIDTH*HEIGHT,sizeof *pixels);assert(pixels);
+ assert(font_u32(font_find(0xb7,FOOTER_TEXT))==0xb7);
+ assert(font_u32(font_find(0xe9,FOOTER_TEXT))==0xe9);
+ Entry rows[]={
+ {.name="Games/Switch1/Odyssey.nsz",.title="SUPER MARIO ODYSSEY",.title_id=0x0100000000010000ULL,.switch1=true,.archive=true,.layered_prepared=true,.bytes=3758096384ULL,.parts=1},
+ {.name="Games/Switch1/Balatro.nsp",.title="Balatro",.title_id=0x0100000000020000ULL,.switch1=true,.archive=true,.bytes=536870912ULL,.parts=1},
+ {.name="Games/Zelda.nup",.title="The Legend of Zelda",.title_id=0x0400000000030000ULL,.nup=true,.bytes=5368709120ULL,.parts=2}};
+ size_t indices[]={0,1,2};Browser b={.items=rows,.count=3,.view=VIEW_LIBRARY,.host_platform=IZ_HOST_SWITCH2,.archive_indices=indices,.archive_count=3};
+ for(int ru=0;ru<2;++ru){ui_set_console_language(ru?0x7572:0);b.dialog=DIALOG_OPTIONS;b.options_game=rows[0];b.game_option=GAME_OPTION_LAUNCH;draw(&b);save_image(argv[1],"game-options",ru);
+ b.content_options=true;b.game_option=GAME_OPTION_MODS;b.dialog=DIALOG_OPTIONS;draw(&b);save_image(argv[1],"game-content",ru);b.content_options=false;b.dialog=DIALOG_ARCHIVES;
+ b.content_catalog=false;draw(&b);save_image(argv[1],"source-archives",ru);
+ ModFixture m={0};m.layered.nsz=true;m.layered.settings_only=true;strcpy(m.layered.name,rows[0].title);strcpy(m.layered.data,"sdmc:/iz2s/modules/nx2-brerun-test/nsz-0100000000010000-layeredfs");
+ m.layered.mods_loaded=true;m.layered.atmosphere=(IzAtmosphereMods){.program=rows[0].title_id,.enabled=true,.romfs=true};
+ for(int n=0;n<7;++n){m.layered.screen=n==6?IZ_LFS_MODS_MENU:IZ_LFS_MODSETS;packs=n==0?0:n==4?7:3;dirty=n==3;m.layered.cursor=n==2?3:n==4?6:n==6?IZ_MODS_PATCHES:0;m.layered.mods_loaded=n!=5;
+ draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-atmosphere-only","mod-sets","mods-source","mods-unsaved","mods-page2","mods-unavailable","mods-more"}[n],ru);}
+
+ b.dialog=DIALOG_SWITCH_CONTENT;b.switch_update_toggle=true;b.switch_update_enabled=false;strcpy(b.switch_update_name,"Odyssey.nsz.update.nsz");b.switch_update_bytes=1048576;draw(&b);save_image(argv[1],"game-update",ru);
+ }free(pixels);return 0;}
+'''
+(out/'preview.c').write_text(code)
+stb=Path(os.environ.get('IZ2S_STB_INCLUDE',repo.parents[1]/'modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor'))
+subprocess.run(['cc','-std=gnu11','-O2','-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun Test"','-DIZ_NUP_VERSION="0.9.0-184"','-I'+str(repo/'src'),'-I'+str(out),'-isystem',str(stb),'-ffunction-sections','-fdata-sections',out/'preview.c',*[repo/'src'/n for n in ['archive_inventory.c','library_cache.c','cover.c','settings.c','launch_error.c','switch_archive.c','nup_parts.c','nup.c','nup_lz4b.c','font_atlas.s']],'-Wa,-I'+str(out),'-Wl,--gc-sections','-lzstd','-lm','-o',out/'preview'],check=True)
+subprocess.run([out/'preview',out],check=True)
+from PIL import Image
+for p in out.glob('*.ppm'):
+ with Image.open(p) as im: im.save(p.with_suffix('.png'))
+print(out)

@@ -19,19 +19,52 @@ static void layered_text(int y, const char *message, unsigned ink) {
     }
 }
 
+// These views use only the completed editor snapshot, never SD reads while drawing.
+static void mod_info_text(int y, const char *value, unsigned ink, int rows) {
+    const int x = 1328, width = 446;
+    for (int i = 0; *value && i < rows; ++i, y += 33) {
+        char line[256];
+        const char *end = value, *space = NULL;
+        int width_used = 0;
+        while (*end) {
+            const char *next = end;
+            const unsigned char *glyph = font_find(next_utf8(&next), FOOTER_TEXT);
+            if (glyph) width_used += glyph[12];
+            if (width_used > width || (size_t)(next - value) >= sizeof line) break;
+            end = next;
+            if (*end == ' ') space = end;
+        }
+        if (*end && space) end = space;
+        if (end == value) break;
+        size_t used = (size_t)(end - value);
+        memcpy(line, value, used); line[used] = 0;
+        text(x, y, line, ink, CARD, FOOTER_TEXT, width);
+        value = end;
+        while (*value == ' ') ++value;
+    }
+}
+
 static void mod_card(int position, const char *label, const char *detail, const char *badge,
-                     bool active, unsigned accent) {
-    const int x = 106 + (position % IZ_CONTENT_COLUMNS) * 576;
-    const int y = 266 + (position / IZ_CONTENT_COLUMNS) * 200;
-    const int width = 556, height = 180;
+                     bool active, unsigned accent, const char *kind) {
+    const int x = 106 + (position % IZ_CONTENT_COLUMNS) * 384;
+    const int y = 286 + (position / IZ_CONTENT_COLUMNS) * 264;
+    const int width = 362, height = 242;
     const unsigned background = active ? 0x294357 : CARD;
     rounded_panel(x, y, width, height, 18, active ? TEAL : OUTLINE, active ? TEAL : OUTLINE);
     rounded_panel(x + 3, y + 3, width - 6, height - 6, 15, background, background);
     const int badge_width = text_width(badge, FOOTER_TEXT) + 24;
-    rounded_panel(x + 22, y + 18, badge_width, 34, 10, PANEL, PANEL);
-    text(x + 34, y + 22, badge, accent, PANEL, FOOTER_TEXT, width - 68);
-    wrapped_title(x + 22, y + 66, label, BODY_TEXT, width - 44);
-    text(x + 22, y + 139, detail, MUTED, background, FOOTER_TEXT, width - 44);
+    rounded_panel(x + 22, y + 20, badge_width, 36, 10, PANEL, PANEL);
+    text(x + 34, y + 24, badge, accent, PANEL, FOOTER_TEXT, width - 68);
+    text(x + 22, y + 75, kind, MUTED, background, FOOTER_TEXT, width - 44);
+    wrapped_title(x + 22, y + 117, label, BODY_TEXT, width - 44);
+    text(x + 22, y + 200, detail, MUTED, background, FOOTER_TEXT, width - 44);
+}
+
+static const char *mod_atmosphere_status(const IzAtmosphereMods *a) {
+    if (!a->program || a->message[0]) return "Unavailable";
+    if (a->disabled_flag) return "Blocked by flag";
+    if (!a->romfs) return "No files";
+    return a->enabled ? "On" : "Off";
 }
 
 /* Source notes may contain long URLs or Cyrillic names without spaces. */
@@ -221,7 +254,7 @@ static void draw_layered_space(const IzLayeredSession *l, int y) {
 static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
-    const bool cards = l->screen == IZ_LFS_MODS_MENU || l->screen == IZ_LFS_MODSETS;
+    const bool cards = l->screen == IZ_LFS_MODSETS;
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
     rounded_panel(cards ? 64 : 464, 73, cards ? 1792 : 992, 878, 24, PANEL, 0x111a2a);
     text(x, 100, l->home_catalog ? ui_label("Installed game mods") : iz_layered_mod_screen(l->screen) ? ui_label("Mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
@@ -404,13 +437,30 @@ static void draw_layered(const Browser *b) {
         return;
     }
     if (l->screen == IZ_LFS_MODS_MENU) {
-        text(x, 227, ui_label("For LayeredFS launches"), MUTED, PANEL, FOOTER_TEXT, width);
-        static const char *const labels[] = {"Mod sets", "Atmosphere folder", "Import ZIP", "Profiles", "Code patches", "Launch without mods", "Prepare full image"};
-        static const char *const details[] = {"Enable translations and texture packs", "Automatic RomFS resources for this game", "Install a resource pack from the inbox", "Save or apply a mod selection", "Inspect and toggle compatible executable patches", "Skip user mods for one launch", "Combine resources into a separate cached image"};
-        static const char *const badges[] = {"RomFS", "SD", "ZIP", "SET", "IPS", "1x", "CACHE"};
-        for (int i = 0; i < IZ_MODS_MENU_COUNT; ++i)
-            mod_card(i, ui_label(labels[i]), "", badges[i], l->cursor == i, TEAL);
-        text(x, 897, ui_label(details[l->cursor]), MUTED, PANEL, FOOTER_TEXT, width);
+        text(x, 227, ui_label("More"), TEAL, PANEL, BODY_TEXT, width);
+        static const char *const labels[] = {
+            [IZ_MODS_SETS] = "Refresh mod library", [IZ_MODS_ATMOSPHERE] = "Atmosphere details",
+            [IZ_MODS_IMPORT] = "Import ZIP", [IZ_MODS_PROFILES] = "Profiles",
+            [IZ_MODS_PATCHES] = "Code patches", [IZ_MODS_CLEAN] = "Launch without mods",
+            [IZ_MODS_PREPARE] = "Prepare full image", [IZ_MODS_HOME] = "Use from HOME"};
+        static const char *const details[] = {
+            [IZ_MODS_SETS] = "Read this game's folders again after uploading files.",
+            [IZ_MODS_ATMOSPHERE] = "Inspect the source folder and its restrictions.",
+            [IZ_MODS_IMPORT] = "Install a resource pack from the inbox",
+            [IZ_MODS_PROFILES] = "Save or apply a mod selection",
+            [IZ_MODS_PATCHES] = "Advanced: executable patches must match the game version.",
+            [IZ_MODS_CLEAN] = "Skip user mods for one launch",
+            [IZ_MODS_PREPARE] = "Advanced: creates a separate image and uses extra SD space.",
+            [IZ_MODS_HOME] = "Advanced: review changes for the selected pack before using it from HOME."};
+        const bool pack = l->mods_loaded && l->mod_focus >= 0 && l->mod_focus < iz_modsets_count();
+        for (int i = 0; i < IZ_MODS_MENU_COUNT; ++i) {
+            const bool advanced = i == IZ_MODS_PATCHES || i == IZ_MODS_PREPARE || i == IZ_MODS_HOME;
+            const int y = 286 + i * 62;
+            game_menu_row(y, ui_label(labels[i]), "", l->cursor == i, false);
+            if (advanced) text(1352, y + 9, "!", GOLD, l->cursor == i ? 0x294357 : CARD, BODY_TEXT, 30);
+        }
+        layered_text(812, ui_label(l->cursor == IZ_MODS_HOME && !pack ? "Select a local pack first" : details[l->cursor]),
+                     l->cursor == IZ_MODS_PATCHES || l->cursor == IZ_MODS_HOME ? GOLD : MUTED);
         return;
     }
     if (l->screen == IZ_LFS_ATMOSPHERE) {
@@ -431,25 +481,63 @@ static void draw_layered(const Browser *b) {
         return;
     }
     if (l->screen == IZ_LFS_MODSETS) {
-        text(x, 227, ui_label("Mod sets"), TEAL, PANEL, BODY_TEXT, width);
-        const int count = iz_modsets_count();
-        if (count) {
-            const int first = l->cursor / IZ_CONTENT_PAGE * IZ_CONTENT_PAGE;
-            for (int i = first; i < count && i < first + IZ_CONTENT_PAGE; ++i) {
-                const bool missing = iz_modset_missing(i), enabled = iz_modset_selected(i);
-                const char *status = missing ? "Folder missing" : enabled ? "On" : "Off";
-                char order[32]; snprintf(order, sizeof order, "%d / %d", i + 1, count);
-                mod_card(i - first, iz_modset_name(i), order, ui_label(status), l->cursor == i,
-                         missing ? GOLD : enabled ? TEAL : MUTED);
-            }
-            text(x, 897, ui_label("The last enabled set wins when files overlap."), MUTED, PANEL, FOOTER_TEXT, width);
-            char page[40]; snprintf(page, sizeof page, "%d / %d", first / IZ_CONTENT_PAGE + 1,
-                                   (count + IZ_CONTENT_PAGE - 1) / IZ_CONTENT_PAGE);
-            text(x + width - text_width(page, FOOTER_TEXT), 227, page, MUTED, PANEL, FOOTER_TEXT, 180);
-        } else {
-            text(x, 306, ui_label("No mod sets yet. Add a pack to modsets/ or choose Import ZIP in Mods."), MUTED, PANEL, FOOTER_TEXT, width);
-            text(x, 457, l->data, TEAL, PANEL, FOOTER_TEXT, width);
+        if (!l->mods_loaded) {
+            text(x, 306, ui_label("Could not read the mod folders or selection."), GOLD, PANEL, FOOTER_TEXT, width);
+            text(x, 380, ui_label("Retry to load mods for this game."), MUTED, PANEL, FOOTER_TEXT, width);
+            return;
         }
+        const int count = iz_modsets_count(), total = count + 2;
+        const int first = l->cursor / IZ_CONTENT_PAGE * IZ_CONTENT_PAGE;
+        const IzAtmosphereMods *a = &l->atmosphere;
+        const bool atmosphere_active = a->program && !a->message[0] && a->enabled && a->romfs && !a->disabled_flag;
+        int enabled = atmosphere_active;
+        for (int i = 0; i < count; ++i) if (iz_modset_selected(i) && !iz_modset_missing(i)) ++enabled;
+        char summary[128];
+        snprintf(summary, sizeof summary, ui_label("Enabled here: %d"), enabled);
+        text(x, 227, summary, TEAL, PANEL, BODY_TEXT, 600);
+        const char *save_state = ui_label(iz_modsets_dirty() ? "Changes saved when you go back" : "For LayeredFS launches");
+        text(1328, 227, save_state, iz_modsets_dirty() ? GOLD : MUTED, PANEL, FOOTER_TEXT, 486);
+        for (int i = first; i < total && i < first + IZ_CONTENT_PAGE; ++i) {
+            if (i < count) {
+                const bool missing = iz_modset_missing(i), on = iz_modset_selected(i);
+                char order[64]; snprintf(order, sizeof order, ui_label("Priority %d"), i + 1);
+                mod_card(i - first, iz_modset_name(i), order, ui_label(missing ? "Folder missing" : on ? "On" : "Off"),
+                         l->cursor == i, missing ? GOLD : on ? TEAL : MUTED, "RomFS");
+            } else if (i == count) {
+                mod_card(i - first, "Atmosphère", ui_label("Automatic source"), ui_label(mod_atmosphere_status(a)),
+                         l->cursor == i, atmosphere_active ? TEAL : a->message[0] || a->disabled_flag ? GOLD : MUTED, "SD / atmosphere");
+            } else mod_card(i - first, ui_label("Add mods"), ui_label("Import ZIP"), "+", l->cursor == i, TEAL, "ZIP");
+        }
+        rounded_panel(1298, 286, 516, 548, 18, CARD, CARD);
+        const bool pack = l->cursor >= 0 && l->cursor < count;
+        const bool source = l->cursor == count;
+        const char *label = pack ? iz_modset_name(l->cursor) : source ? "Atmosphère" : ui_label("Add mods");
+        wrapped_title(1328, 311, label, BODY_TEXT, 446);
+        const char *status = pack ? iz_modset_missing(l->cursor) ? "Folder missing" : iz_modset_selected(l->cursor) ? "On" : "Off" :
+            source ? mod_atmosphere_status(a) : "Import ZIP";
+        text(1328, 402, ui_label(status), TEAL, CARD, BODY_TEXT, 446);
+        rect(1328, 457, 446, 1, OUTLINE);
+        if (pack) {
+            char priority[64]; snprintf(priority, sizeof priority, ui_label("Priority %d"), l->cursor + 1);
+            mod_info_text(486, priority, TEXT, 1);
+            mod_info_text(537, ui_label("Higher numbers take priority when files overlap."), MUTED, 3);
+            mod_info_text(666, ui_label(iz_modset_missing(l->cursor) ?
+                "Restore this folder or disable its saved selection." : "Enable or disable this pack. Open Files to inspect its contents and conflicts."), TEXT, 4);
+        } else if (source) {
+            const char *note = a->message[0] ? a->message : !a->program ? "The game's ID is not available yet." :
+                a->disabled_flag ? "Disabled by flags/fsmitm_disable.flag in Atmosphere." :
+                !a->romfs ? "No romfs/ resource folder for this game." :
+                !a->enabled ? "Disabled for this game in BreRun." : "RomFS resources will be read on the next LayeredFS launch.";
+            mod_info_text(486, ui_label(note), TEXT, 5);
+            mod_info_text(681, ui_label("Local packs take priority over this source."), MUTED, 3);
+        } else {
+            mod_info_text(486, ui_label("Put a resource ZIP in this game's modsets.inbox folder, then open Import ZIP."), TEXT, 5);
+            mod_info_text(681, ui_label("Translations and texture packs can be enabled separately."), MUTED, 3);
+        }
+        char page[64]; snprintf(page, sizeof page, ui_label("Page %d / %d"), first / IZ_CONTENT_PAGE + 1,
+                               (total + IZ_CONTENT_PAGE - 1) / IZ_CONTENT_PAGE);
+        text(x, 866, page, MUTED, PANEL, FOOTER_TEXT, 500);
+        text(x, 909, ui_label("Only this game's mods. Changes apply on the next launch."), MUTED, PANEL, FOOTER_TEXT, width);
         return;
     }
     if (l->screen == IZ_LFS_DUPLICATES) {

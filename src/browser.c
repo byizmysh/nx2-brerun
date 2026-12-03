@@ -944,7 +944,8 @@ static void draw_footer(const Browser *b) {
     if (b->dialog == DIALOG_LAYERED) {
         const IzLayeredScreen screen = b->layered.screen;
         const bool launch = b->layered.nsz && !b->layered.settings_only;
-        int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" : "Back");
+        int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
+                            screen == IZ_LFS_MODSETS && b->layered.mods_loaded && iz_modsets_dirty() ? "Save & back" : "Back");
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
             next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
             next = shortcut(next, "X", "Refresh");
@@ -993,13 +994,19 @@ static void draw_footer(const Browser *b) {
         }
         if (screen == IZ_LFS_MODS_MENU) { shortcut(next, "A", "Open"); return; }
         if (screen == IZ_LFS_MODSETS) {
-            if (iz_modsets_count()) {
-                next = shortcut(next, "A", "Toggle");
-                next = shortcut(next, "X", "Save");
-                next = shortcut(next, "Y", "Files");
-                next = shortcut(next, "L/R", "Priority");
-                shortcut(next, "L Stick", "Use from HOME");
-            }
+            if (!b->layered.mods_loaded) { shortcut(next, "X", "Retry"); return; }
+            const int row = b->layered.cursor, count = iz_modsets_count();
+            if (row < count) {
+                if (!iz_modset_missing(row) || iz_modset_selected(row))
+                    next = shortcut(next, "A", iz_modset_selected(row) ? "Disable" : "Enable");
+                next = shortcut(next, "X", "Files");
+            } else if (row == count) {
+                if (b->layered.atmosphere.program)
+                    next = shortcut(next, "A", b->layered.atmosphere.enabled ? "Disable" : "Enable");
+                next = shortcut(next, "X", "Details");
+            } else next = shortcut(next, "A", "Import ZIP");
+            next = shortcut(next, "Y", "More");
+            if (row < count && count > 1) shortcut(next, "L/R", "Priority");
             return;
         }
         if (screen == IZ_LFS_ATMOSPHERE) {
@@ -3033,11 +3040,11 @@ static NavigationPage navigation_page(const Browser *b) {
         case DIALOG_LAYERED:
             p.page = b->layered.screen;
             switch (b->layered.screen) {
-                case IZ_LFS_MODS_MENU: case IZ_LFS_MODSETS:
+                case IZ_LFS_MODSETS:
                     p.axes = all;
                     break;
                 case IZ_LFS_SETTINGS: case IZ_LFS_DUPLICATES: case IZ_LFS_CHOOSE_ARCHIVE:
-                case IZ_LFS_CHOOSE_DONOR: case IZ_LFS_MODFILES:
+                case IZ_LFS_MODS_MENU: case IZ_LFS_CHOOSE_DONOR: case IZ_LFS_MODFILES:
                 case IZ_LFS_MODPROFILES: case IZ_LFS_MODZIP: case IZ_LFS_RETURN_SELECT:
                 case IZ_LFS_HOME_TITLES: case IZ_LFS_HOME_VERSIONS: case IZ_LFS_HOME_PACKS:
                 case IZ_LFS_PATCHES: case IZ_LFS_PATCH_SOURCE:

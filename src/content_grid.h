@@ -1,6 +1,6 @@
 #pragma once
 
-enum { IZ_CONTENT_COLUMNS = 3, IZ_CONTENT_PAGE = 9 };
+enum { IZ_CONTENT_COLUMNS = 3, IZ_CONTENT_PAGE = 6 };
 
 // Stop at row edges; a short final row still has a reachable card.
 static inline int iz_content_move(int selected, int count, int horizontal, int vertical) {

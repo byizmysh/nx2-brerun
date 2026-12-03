@@ -63,6 +63,8 @@ bool iz_modset_missing(int row);
 void iz_modset_toggle(int row);
 int iz_modset_move(int row, int direction);
 bool iz_modsets_save(void);
+// In-memory only; successful saves and reloads clear this flag.
+bool iz_modsets_dirty(void);
 int iz_modsets_binding(const char *data);
 // Update only the current mod selection. Return 0 when it has no slot binding,
 // 1 when the requested slot is effective, or -1 on a read or write failure.

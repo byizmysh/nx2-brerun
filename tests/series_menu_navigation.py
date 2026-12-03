@@ -36,6 +36,7 @@ typedef struct { bool switch1; } Entry;
 typedef struct {
     IzLayeredScreen screen; int cursor,donor_count;
     char data[20],donor_issue[20]; u64 donors[12];
+    struct { u64 program; char message[200]; } atmosphere;
     struct { int mode; u64 donor; } settings;
 } IzLayeredSession;
 typedef struct {
@@ -71,6 +72,9 @@ static bool open_entry(Browser *b, Scan *scan,const char *self) {(void)b;(void)s
 #define layered_request_start(...) (++launches)
 #define layered_note(...) ((void)0)
 #define layered_back(...) (++actions)
+#define start_layered_work(...) (++actions)
+#define save_mod_edits(...) true
+#define open_mod_inbox(...) (++actions)
 #define iz_modsets_count() 12
 #define iz_modsets_save() (++saves)
 #define iz_modset_toggle(...) (++toggles)
@@ -141,6 +145,8 @@ static void donor_and_mods(void) {
     const IzLayeredScreen lists[]={IZ_LFS_SETTINGS,IZ_LFS_DUPLICATES,IZ_LFS_CHOOSE_ARCHIVE,IZ_LFS_CHOOSE_DONOR};
     for(unsigned i=0;i<sizeof lists/sizeof *lists;++i){scope.layered.screen=lists[i];assert(navigation_page(&scope).axes==(HidNpadButton_Up|HidNpadButton_Down));}
     scope.layered.screen=IZ_LFS_MODS_MENU;
+    assert(navigation_page(&scope).axes==(HidNpadButton_Up|HidNpadButton_Down));
+    scope.layered.screen=IZ_LFS_MODSETS;
     assert(navigation_page(&scope).axes==(HidNpadButton_Up|HidNpadButton_Down|HidNpadButton_Left|HidNpadButton_Right));
     Browser b={.dialog=DIALOG_LAYERED,.layered={.screen=IZ_LFS_CHOOSE_DONOR,.donor_count=9}};
     Pad p={0}; unsigned old_toggles=toggles;
@@ -155,7 +161,13 @@ static void donor_and_mods(void) {
     assert(!b.layered.cursor && toggles==old_toggles && launches==1);
     release(&b,&p);
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,0,0,neutral,down));
-    assert(b.layered.cursor==9 && toggles==old_toggles);
+    assert(b.layered.cursor==12 && toggles==old_toggles); // Atmosphere card
+    release(&b,&p);
+    donor_or_mods(&b,frame(&b,&p,HidNpadButton_R,HidNpadButton_R,neutral,neutral));
+    assert(b.layered.cursor==12); // source card cannot reorder local packs
+    release(&b,&p);
+    donor_or_mods(&b,frame(&b,&p,HidNpadButton_Up,HidNpadButton_Up,neutral,neutral));
+    assert(b.layered.cursor==9);
     release(&b,&p);
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,HidNpadButton_A,i?0:HidNpadButton_A,neutral,neutral));
     assert(toggles==old_toggles+1);
