@@ -10,6 +10,7 @@ import time
 from stock_image_stage import compile_stock_harness, check_stock_launch
 from launch_recovery_receipt import check_launch_receipts
 from return_snapshot_offer import check_return_snapshot_offer
+from flow_folder_recovery_audit import audit_folder_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
 NONE = 2 ** 32 - 1
@@ -72,11 +73,13 @@ def test(tmp):
                     '-DIZ_ROMFS_TEST','-ffunction-sections','-fdata-sections',
                     'tests/romfs_cache.cpp','tests/resource_faults.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
                     'src/layered/modimport.cpp',*objects,'-Wl,--gc-sections','-lminizip','-lz','-lzstd',
-                    '-Wl,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64','-lcrypto','-o',exe],cwd=ROOT,check=True)
+                    '-Wl,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64,--wrap=rename,--wrap=remove',
+                    '-lcrypto','-o',exe],cwd=ROOT,check=True)
 
     check_stock_launch(tmp,exe,synthetic,read_image)
     check_launch_receipts(tmp,exe,synthetic)
     check_return_snapshot_offer(tmp,exe,synthetic)
+    audit_folder_recovery(tmp,exe,synthetic)
     home, data = tmp/'home', tmp/'data'
     home.mkdir(); data.mkdir()
     def run(action='build',result=0,**env):

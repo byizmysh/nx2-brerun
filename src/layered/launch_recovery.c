@@ -34,8 +34,8 @@ static const struct {
     [IZ_RECOVERY_INCOMPLETE] = {"incomplete", "Donor recovery stopped. Reopen BreRun to retry."},
     [IZ_RECOVERY_ROLLBACK_INCOMPLETE] = {"rollback-incomplete",
                                          "Undoing launch preparation stopped. Reopen BreRun to retry."},
-    [IZ_RECOVERY_RESTORED] = {"restored", "BreRun restored the donor files and cleared this launch's journal."},
-    [IZ_RECOVERY_ROLLED_BACK] = {"rolled-back", "BreRun undid launch preparation and cleared its journal."},
+    [IZ_RECOVERY_RESTORED] = {"restored", "BreRun restored the donor files."},
+    [IZ_RECOVERY_ROLLED_BACK] = {"rolled-back", "BreRun undid launch preparation."},
     [IZ_RECOVERY_WARNING] = {"warning", "BreRun restored the donor files with a save warning."},
     [IZ_RECOVERY_ROLLBACK_WARNING] = {"rollback-warning", "BreRun undid launch preparation with a save warning."}};
 

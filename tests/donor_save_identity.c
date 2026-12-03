@@ -375,5 +375,5 @@ int main(int argc, char **argv) {
     const char *step = "";
     const int result = flow_restore_files(&s, &step);
     assert(!result || strstr(step, "donor saves") || strstr(step, "changed after export"));
-    return result != 0;
+    return result != 0 || flow_clear_state() != 0;
 }

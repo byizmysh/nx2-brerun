@@ -491,8 +491,7 @@ static int flow_restore_files(FlowState *s, const char **step) {
         }
         say("the donor folder is still in place and the game's files are home\n");
         flow_check_direct_saves(s);
-        *step = "Clearing the recovery journal.";
-        return flow_clear_state();
+        return 0;
     }
     if ((!staged || s->content_restored) && (s->native_edit.mode || !flow_home_ready(s))) {
         say("could not verify the game's files at home; recovery remains pending\n");
@@ -615,8 +614,7 @@ static int flow_restore_files(FlowState *s, const char **step) {
     }
     say("%s: files and saves restored\n", s->home);
     flow_check_direct_saves(s);
-    *step = "Clearing the recovery journal.";
-    return flow_clear_state();
+    return 0;
 }
 
 static void flow_record_recovery(const FlowState *s, IzRecoveryPhase phase, const char *detail) {
@@ -656,9 +654,19 @@ static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
     else if (recovery_save_warning[0]) phase = rollback ? IZ_RECOVERY_ROLLBACK_WARNING : IZ_RECOVERY_WARNING;
     else phase = rollback ? IZ_RECOVERY_ROLLED_BACK : IZ_RECOVERY_RESTORED;
     flow_record_recovery(&s, phase, result < 0 ? step : recovery_save_warning);
+    if (result < 0) return result;
+    // Flush the completed return before clearing the journal that can replay it.
+    if (R_FAILED(fsdevCommitDevice("sdmc"))) {
+        say("could not flush the completed donor recovery to microSD; retaining the recovery journal\n");
+        return -1;
+    }
+    if (flow_clear_state()) {
+        say("could not clear the recovery journal after restoring the donor\n");
+        return -1;
+    }
     if (offer && phase == IZ_RECOVERY_RESTORED && s.sdsaves)
         iz_return_snapshot_from_slot(s.slot, s.report_game, s.report_attempt, s.report_nonce, offer);
-    return result;
+    return 0;
 }
 
 static int flow_put_back(bool rollback) {

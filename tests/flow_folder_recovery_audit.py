@@ -1,0 +1,95 @@
+"""Use the public recovery entry point and stop after real filesystem mutations."""
+import os
+from pathlib import Path
+import subprocess
+
+
+def audit_folder_recovery(work, exe, synthetic):
+    sd = Path('sdmc:')
+    home = sd/'guest'
+    donor = sd/'kaihen/contents/0000000000001000'
+    parked = donor.with_name(donor.name+'.kept')
+    journal = sd/'nx2-flow/test-state'
+    previous = journal.with_name(journal.name+'.previous')
+    original = b'donor original mod'
+    guest = b'guest original code'
+    image = synthetic({'payload': b'guest game data'})
+
+    def put(card, path, data):
+        file = card/path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+
+    def run(card, action, app_data, expected=0, **env):
+        call = subprocess.run([exe, action, str(home), str(app_data)], cwd=card, capture_output=True, text=True,
+                              env={**os.environ, 'OLD':'1', 'SLOT':'1', 'NONCE':'cdef', 'DIRECT':'1',
+                                   'HANDOFF':'1', 'PUBLIC_RECOVERY':'1', **env})
+        assert call.returncode == expected, (action, card.name, env, call.returncode, call.stdout, call.stderr)
+        return call.stdout + call.stderr
+
+    def modern_finished(card):
+        assert (card/home/'exefs/main').read_bytes() == guest
+        assert (card/home/'romfs.bin').read_bytes() == image
+        assert (card/donor/'romfs/donor-mod').read_bytes() == original
+        assert not (card/parked).exists()
+        assert not (card/donor/'exefs').exists()
+
+    for layout in ('switch/nx2-brerun-test', 'iz2s/modules/nx2-brerun'):
+        app_data = sd/layout/'nsz-0100000000010000-layeredfs'
+        role = layout.split('/')[0]
+        for mode in ('donor-returned', 'receipt-completed', 'finish-commit', 'previous-cleared', 'journal-cleared'):
+            card = work/f'audit-{role}-{mode}'
+            put(card, donor/'romfs/donor-mod', original)
+            put(card, home/'exefs/main', guest)
+            put(card, home/'romfs.bin', image)
+            put(card, app_data/'save-lfs-1/12345678123456781234567812345678/save', b'guest progress')
+            run(card,'stage',app_data)
+            run(card,'report',app_data)
+            assert (card/parked/'romfs/donor-mod').read_bytes() == original
+            assert not (card/home/'exefs/main').exists()
+            receipt = card/app_data/'last-layered-recovery.txt'
+            if mode == 'donor-returned':
+                run(card,'restore',app_data,1,CUT='donor-return-denied')
+                assert (card/parked/'romfs/donor-mod').read_bytes() == original
+                assert not (card/donor).exists()
+                assert b'\nincomplete\n' in receipt.read_bytes()
+                assert 'offer 0' in run(card,'receipt',app_data,OFFER='1')
+            if mode == 'previous-cleared':
+                run(card,'restore',app_data,91,CUT='journal-replaced')
+                assert (card/previous).is_file()
+                assert b'content_restored\t1\n' in (card/journal).read_bytes()
+                assert b'content_restored\t1\n' not in (card/previous).read_bytes()
+                run(card,'restore',app_data,1,CUT='previous-remove-denied')
+                modern_finished(card)
+                assert (card/journal).exists() and (card/previous).is_file()
+            if mode == 'finish-commit':
+                run(card,'restore',app_data,1,CUT='finish-commit-denied')
+                modern_finished(card)
+                assert (card/journal).is_file() and b'\nrestored\n' in receipt.read_bytes()
+            cuts = {'donor-returned':90, 'receipt-completed':94, 'finish-commit':95,
+                    'previous-cleared':92, 'journal-cleared':93}
+            run(card,'restore',app_data,cuts[mode],CUT=mode)
+            modern_finished(card)
+            assert not (card/previous).exists()
+            complete = receipt.read_bytes()
+            if mode == 'donor-returned':
+                assert b'\nrestoring\n' in complete
+                assert 'offer 0' in run(card,'receipt',app_data,OFFER='1')
+            else:
+                assert b'\nrestored\n' in complete
+            if mode == 'journal-cleared':
+                assert not (card/journal).exists()
+                assert 'foreground offer 0' in run(card,'restore',app_data)
+            else:
+                assert (card/journal).exists()
+                assert 'foreground offer 1 slot 1' in run(card,'restore',app_data)
+                assert not (card/journal).exists()
+            if mode == 'donor-returned':
+                complete = receipt.read_bytes()
+                assert b'\nrestored\n' in complete
+            assert 'offer 1 slot 1' in run(card,'receipt',app_data,OFFER='1')
+            assert 'foreground offer 0' in run(card,'restore',app_data)
+            assert 'offer 1 slot 1' in run(card,'receipt',app_data,OFFER='1')
+            assert receipt.read_bytes() == complete
+            modern_finished(card)
+            print(f'{role}: interrupted recovery at {mode} preserved the files, receipt and snapshot offer.')

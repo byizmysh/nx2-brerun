@@ -18,9 +18,68 @@ def compile_stock_harness(tmp, cc):
 #define FLOW_STATE "sdmc:/nx2-flow/test-state"
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
 #define SAVES_ROOT "saves"
+#define ROOT "sdmc:/nx2"
+#define STATE ROOT "/.layered"
+#define OLD_ROOT "sdmc:/nx2-relink"
+#define OLD_STATE OLD_ROOT "/.layered"
 #define stand_in_out(...) true
+#define swap_out(...) (abort(),-1)
+#define iz_layered_language_restore(...) true
+#define iz_return_resume(...) (abort(),false)
 #define card_saves_for(...) (getenv("DIRECT") != NULL)
 static char recovery_save_warning[300];
+static FILE *log_file;
+static bool completed_return_committed;
+static bool cut_at(const char *point) {
+    const char *cut = getenv("CUT");
+    return cut && !strcmp(cut, point);
+}
+#define R_FAILED(rc) ((rc) != 0)
+static int fsdevCommitDevice(const char *device) {
+    if (strcmp(device, "sdmc")) abort();
+    if (cut_at("finish-commit-denied")) return 1;
+    completed_return_committed = true;
+    if (cut_at("finish-commit")) _Exit(95);
+    return 0;
+}
+int __real_rename(const char *from, const char *to);
+int __wrap_rename(const char *from, const char *to) {
+    const bool donor_return = !strcmp(from, CONTENTS "/0000000000001000.kept") &&
+                              !strcmp(to, CONTENTS "/0000000000001000");
+    if (donor_return && cut_at("donor-return-denied")) {
+        errno = EIO;
+        return -1;
+    }
+    const int result = __real_rename(from, to);
+    if (!result && donor_return && cut_at("donor-returned")) _Exit(90);
+    if (!result && cut_at("journal-replaced") &&
+        !strcmp(from, FLOW_STATE ".tmp") && !strcmp(to, FLOW_STATE))
+        _Exit(91);
+    if (!result && cut_at("receipt-completed") &&
+        strstr(from, "/last-layered-recovery.txt.tmp") && strstr(to, "/last-layered-recovery.txt")) {
+        FILE *receipt = fopen(to, "r");
+        if (!receipt) abort();
+        char line[256];
+        while (fgets(line, sizeof line, receipt))
+            if (!strcmp(line, "restored\n")) _Exit(94);
+        fclose(receipt);
+    }
+    return result;
+}
+int __real_remove(const char *path);
+int __wrap_remove(const char *path) {
+    if (cut_at("previous-remove-denied") && !strcmp(path, FLOW_STATE_PREVIOUS)) {
+        errno = EIO;
+        return -1;
+    }
+    const int result = __real_remove(path);
+    if (!result && cut_at("previous-cleared") && !strcmp(path, FLOW_STATE_PREVIOUS)) _Exit(92);
+    if (!result && cut_at("journal-cleared") && !strcmp(path, FLOW_STATE)) {
+        if (!completed_return_committed) abort();
+        _Exit(93);
+    }
+    return result;
+}
 #define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
 static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, SaveRecoveryMode mode, unsigned version) {
     if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !version) abort();
@@ -44,9 +103,16 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     for name in ('exists','is_dir','listed_in','listed_path'):
         src += function(CORE,'static int '+name+'(')
     src += function(CORE,'static bool clear_state(')
+    src += function(CORE,'static int legacy_state_donor(')
+    src += function(CORE,'static int put_back_at(')
+    src += function(CORE,'static int put_back(')
+    src += section(CORE,'static int state_left(void)', '\n// nx2-flow')
     for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(',
                         'static int move_back(','static int flow_clear_state(','static bool flow_home_ready(',
                         'static int flow_restore_files(','static void flow_record_recovery(','static int flow_recover(','static int flow_put_back(','static int stage_error('):
+        src += function(RUN,declaration)
+    src += section(RUN,'static int launch_recorded(void)', '\nstatic bool restore_returned_exefs(')
+    for declaration in ('static bool restore_returned_exefs(', 'static int check_recovery_journals(', 'int lfs_put_back('):
         src += function(RUN,declaration)
     src += section(RUN,'typedef struct {\n    FlowState *state;','static bool copy_modset')
     src += 'static bool copy_modset(void *ctx,const char *path,bool flat) {abort();}\n'
@@ -55,8 +121,16 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
 int iz_stock_harness(const char *action,const char *home,const char *data) {
     if (!strcmp(action,"restore")) {
         IzReturnSnapshot pending={0}, offer={0};
-        if (flow_recover(getenv("ROLLBACK")!=NULL,&pending)) return 1;
-        iz_queue_return_snapshot(pending.nonce ? &pending : NULL);
+        if (getenv("PUBLIC_RECOVERY")) {
+            char msg[512];
+            if (lfs_put_back(msg, sizeof msg)) {
+                fprintf(stderr, "%s\n", msg);
+                return 1;
+            }
+        } else {
+            if (flow_recover(getenv("ROLLBACK")!=NULL,&pending)) return 1;
+            iz_queue_return_snapshot(pending.nonce ? &pending : NULL);
+        }
         bool show=iz_take_return_snapshot_offer(&offer);
         printf("foreground offer %u slot %u\n",(unsigned)show,offer.slot);
         if (iz_take_return_snapshot_offer(&offer)) abort();
