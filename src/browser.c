@@ -2,6 +2,7 @@
 #include "cover.h"
 #include "game_card.h"
 #include "diagnostic_log.h"
+#include "layered/bridge.h"
 #include "layered/launch_observation.h"
 #include "layered/launch_recovery.h"
 #include "layered/save_slot.h"
