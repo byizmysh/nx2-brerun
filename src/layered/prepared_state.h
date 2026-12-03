@@ -9,3 +9,5 @@
 #define IZ_PREPARE_RECORD "NX2-BRERUN-PREPARED-V2\n"
 #define IZ_PREPARE_EXEFS_INVENTORY_NAME ".brerun-exefs-inventory-v1"
 #define IZ_PREPARE_EXEFS_INVENTORY_FIELD "exefs_inventory=1\n"
+#define IZ_PREPARE_EXEFS_CONTENT_NAME ".brerun-exefs-content-v1"
+#define IZ_PREPARE_EXEFS_CONTENT_FIELD "exefs_content=1\n"

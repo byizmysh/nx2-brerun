@@ -56,7 +56,12 @@ int main() {
     assert(!game_content_still_matches(&g, message, sizeof message));
     put("prepared/info.txt", "title_id=0100000000001000\nkind=1\nromfs_size=7\n");
     assert(game_content_still_matches(&g, message, sizeof message));
-    puts("launch recheck: changed RomFS size/title refused; enriched save metadata accepted");
+    assert(iz_layered_inventory_publish("prepared", message, sizeof message));
+    assert(game_content_still_matches(&g, message, sizeof message));
+    put("prepared/exefs/main", "changed");
+    assert(!game_content_still_matches(&g, message, sizeof message));
+    assert(std::strstr(message, "ExeFS"));
+    puts("launch recheck: changed RomFS size/title and same-size program change refused");
 }
 '''
 

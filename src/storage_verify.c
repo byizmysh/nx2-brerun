@@ -240,7 +240,8 @@ static bool read_info(const char *file, uint64_t title, bool *borrowed, uint64_t
     }
     if (strncmp(p, "title=", 6) || p[strcspn(p, "\r\n")] != '\n') return false;
     p += strcspn(p, "\r\n") + 1;
-    return !*p || !strcmp(p, IZ_PREPARE_EXEFS_INVENTORY_FIELD);
+    return !*p || !strcmp(p, IZ_PREPARE_EXEFS_INVENTORY_FIELD) ||
+        !strcmp(p, IZ_PREPARE_EXEFS_INVENTORY_FIELD IZ_PREPARE_EXEFS_CONTENT_FIELD);
 }
 
 static bool image_open(Image *s, const char *root, bool siblings) {
@@ -401,7 +402,7 @@ static void verify_contents(const char *imported, const char *prepared, uint64_t
         const char *name = e->d_name;
         if (dot(name) || !strcmp(name, "info.txt") || !strcmp(name, "exefs") || !strcmp(name, "romfs.bin") ||
             !strcmp(name, IZ_PREPARE_INTENT_NAME) || !strcmp(name, IZ_PREPARE_READY_NAME) ||
-            !strcmp(name, IZ_PREPARE_EXEFS_INVENTORY_NAME))
+            !strcmp(name, IZ_PREPARE_EXEFS_INVENTORY_NAME) || !strcmp(name, IZ_PREPARE_EXEFS_CONTENT_NAME))
             continue;
         char a[PATH_CAP], b[PATH_CAP];
         ok = !strcmp(name, "control.nacp") && child(a, imported, name) && child(b, prepared, name) &&

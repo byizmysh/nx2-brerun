@@ -115,9 +115,13 @@ extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { 
 extern "C" int lfs_in_place(void) { return 0; }
 extern "C" int __real_fsync(int);
 extern "C" int __wrap_fsync(int fd) {
-    static int calls = 0;
-    const char* fail = std::getenv("BRERUN_TEST_FSYNC_FAIL_AT");
-    if (fail && std::atoi(fail) == ++calls) { errno = EIO; return -1; }
+    if (const char* fail = std::getenv("BRERUN_TEST_FSYNC_FAIL_FILE")) {
+        char link[64], path[1024]{};
+        std::snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+        const ssize_t count = readlink(link, path, sizeof path - 1);
+        const char* leaf = count > 0 ? std::strrchr(path, '/') : nullptr;
+        if (leaf && !std::strcmp(leaf + 1, fail)) { errno = EIO; return -1; }
+    }
     return __real_fsync(fd);
 }
 extern "C" int __real_renameat2(int, const char*, int, const char*, unsigned);
@@ -341,12 +345,13 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     subprocess.run([str(executable), "Games/game.nup", managed, "normal"], check=True, cwd=work)
     assert (work / managed / ".brerun-ready-v2").exists()
     assert original.read_bytes() == payload
-    for fail_at, target, published, reason in (
-            (1, "sync-intent-fail", False, "preparation record"),
-            (3, "sync-main-fail", False, "exefs/main"),
-            (17, "sync-info-fail", False, "info.txt"),
-            (20, "sync-ready-fail", True, "ready record")):
-        env = dict(os.environ, BRERUN_TEST_FSYNC_FAIL_AT=str(fail_at))
+    for fail_file, target, published, reason in (
+            (".brerun-prepare-v2", "sync-intent-fail", False, "preparation record"),
+            ("main", "sync-main-fail", False, "exefs/main"),
+            ("info.txt", "sync-info-fail", False, "info.txt"),
+            (".brerun-exefs-content-v1", "sync-content-fail", False, "ExeFS inventory"),
+            (".brerun-ready-v2.pending", "sync-ready-fail", True, "ready record")):
+        env = dict(os.environ, BRERUN_TEST_FSYNC_FAIL_FILE=fail_file)
         result = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "sync-fail"],
                                 check=True, cwd=work, env=env, capture_output=True, text=True)
         assert reason in result.stdout, result.stdout

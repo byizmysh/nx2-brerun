@@ -17,7 +17,7 @@ mkdir "$d/space-fixture"
 c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -I"$project/src" \
     -c "$project/src/layered/prepared_exefs.cpp" -o "$d/prepared-exefs.o"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" \
-    "$project/tests/storage_kit.c" "$project/src/storage_verify.c" "$d/prepared-exefs.o" -lstdc++ -o "$d/kit"
+    "$project/tests/storage_kit.c" "$project/src/storage_verify.c" "$d/prepared-exefs.o" -lstdc++ -lcrypto -o "$d/kit"
 mkdir "$d/verify"
 (cd "$d/verify" && "$d/kit")
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" -c "$project/src/storage_verify.c" -o "$d/verify.o"
