@@ -186,6 +186,10 @@ static void history_run_job(Browser *b, const char *self) {
         const bool may_copy = space_checked && enough;
         if (!may_copy || !mkdir(roots[0], 0777) || errno == EEXIST)
             restored = iz_copy_save_accounts_new(path, roots[0], leaf, may_copy);
+        if (restored == IZ_SAVE_BACKUP_INVALID_SNAPSHOT) {
+            strcpy(b->history_message, ui_label("Session snapshot failed verification."));
+            return;
+        }
         if (restored != IZ_SAVE_BACKUP_DONE && restored != IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
             for (size_t i = 0; i < count; ++i) {
                 IzSaveRestoreWork work;

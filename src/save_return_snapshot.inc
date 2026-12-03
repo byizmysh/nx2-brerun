@@ -149,12 +149,10 @@ static bool returned_history_name(const char *name) {
            strtoull(name + 7, NULL, 16) && strtoull(name + 24, NULL, 16);
 }
 
-/* The seal is inside its published generation. History can date this
- * verification without loading save files on the card's summary screen. */
-static bool returned_history_time(const char *path, const char *name, time_t *when) {
+static bool read_returned_history_seal(const char *path, const char *name, char digest[65], time_t *when) {
     size_t n = strlen(path), tail = strlen(".backups/") + strlen(name);
     if (n <= tail || n - tail >= PATH_SIZE || strncmp(path + n - tail, ".backups/", 8)) return false;
-    char slot[PATH_SIZE], digest[65];
+    char slot[PATH_SIZE];
     memcpy(slot, path, n - tail);
     slot[n - tail] = 0;
     ReturnPaths p;
@@ -163,18 +161,50 @@ static bool returned_history_time(const char *path, const char *name, time_t *wh
            return_ready(path, when);
 }
 
-static bool return_exact_root(const char *root, const ExportInventory *list) {
-    uint64_t expected = return_ready(root, NULL) ? 2 : 1, actual = 0;
+/* The seal is inside its published generation. History can date this
+ * verification without loading save files on the card's summary screen. */
+static bool returned_history_time(const char *path, const char *name, time_t *when) {
+    char digest[65];
+    return read_returned_history_seal(path, name, digest, when);
+}
+
+static bool return_exact_root(const char *root, const ExportInventory *list, bool with_receipt) {
+    uint64_t expected = 0, actual = 0;
+    if (with_receipt) expected = return_ready(root, NULL) ? 2 : 1;
     for (size_t i = 0; i < list->count; ++i)
         if (!strchr(list->entries[i].relative, '/')) ++expected;
     return expected_entry_count(root, &actual) && actual == expected;
 }
 
-static bool return_check_tree(const char *root, const char *digest, unsigned char *buf) {
+static bool return_check_tree(const char *root, const char *digest, unsigned char *buf, bool with_receipt) {
     ExportInventory list = {0};
     char actual[65];
-    bool ok = return_digest(root, &list, buf, actual) && return_exact_root(root, &list) && !strcmp(actual, digest);
+    bool ok = return_digest(root, &list, buf, actual) && return_exact_root(root, &list, with_receipt) &&
+              !strcmp(actual, digest);
     free_export_inventory(&list);
+    return ok;
+}
+
+static bool read_restore_snapshot_seal(const char *path, char digest[65]) {
+    digest[0] = 0;
+    const char *leaf = strrchr(path, '/');
+    const char *name = leaf ? leaf + 1 : path;
+    if (returned_history_name(name)) return read_returned_history_seal(path, name, digest, NULL);
+    // Old snapshots have no seal. A renamed or misplaced returned snapshot still needs its proof.
+    const char *const markers[] = { RETURN_SEAL, RETURN_READY };
+    for (size_t i = 0; i < sizeof markers / sizeof markers[0]; ++i) {
+        char marker[PATH_SIZE];
+        struct stat st;
+        if (!join(marker, path, markers[i]) || !lstat(marker, &st) || errno != ENOENT) return false;
+    }
+    return true;
+}
+
+static bool restored_snapshot_matches_seal(const char *root, const char *digest) {
+    if (!*digest) return true;
+    unsigned char *buf = malloc(BUFFER_SIZE);
+    const bool ok = buf && return_check_tree(root, digest, buf, false);
+    free(buf);
     return ok;
 }
 
@@ -333,7 +363,7 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
     if (folder ? !S_ISDIR(st.st_mode) : errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
     if (folder && !lstat(p->target, &st)) {
         if (!return_read_seal(p->target, p->identity, saved) || !return_ready(p->target, NULL) ||
-            !return_check_tree(p->target, saved, buf))
+            !return_check_tree(p->target, saved, buf, true))
             return IZ_SAVE_BACKUP_ERROR;
         if (!sync_save_directory(p->folder)) {
             return_space(full);
@@ -346,7 +376,7 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
     if ((folder && !pending && errno != ENOENT) || (pending && !return_read_seal(p->stage, p->identity, saved)))
         return IZ_SAVE_BACKUP_ERROR;
     if (pending && return_ready(p->stage, NULL)) {
-        if (!return_check_tree(p->stage, saved, buf)) return IZ_SAVE_BACKUP_ERROR;
+        if (!return_check_tree(p->stage, saved, buf, true)) return IZ_SAVE_BACKUP_ERROR;
         if (!publish_new_directory(p->stage, p->target) || !sync_save_directory(p->folder)) {
             return_space(full);
             return IZ_SAVE_BACKUP_ERROR;
@@ -380,7 +410,7 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
         }
     }
     if (!pending && !return_claim(p, digest, full)) goto done;
-    if (!return_fill(p, slot, &list, buf, full) || !return_check_tree(p->stage, digest, buf)) goto done;
+    if (!return_fill(p, slot, &list, buf, full) || !return_check_tree(p->stage, digest, buf, true)) goto done;
     // Detect a live source changing between capture and the end of copying.
     free_export_inventory(&list);
     list = (ExportInventory){0};

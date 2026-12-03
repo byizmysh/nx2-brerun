@@ -226,10 +226,73 @@ def check_fat32(work,slot):
     assert inventory(slot)==inventory(target/slot.name)
     print('FAT32 image preserved restored file names, empty directories, sizes and hashes on a round trip.')
 
+def restore_returned_snapshot(card, iz):
+    active, old, occupied, app = card_fixture(card, iz)
+    root = active.parent
+    before = {path: inventory(path) for path in (active, old, occupied)}
+    relative = subprocess.check_output([exe, '--returned-slot', str(active.relative_to(card))],
+                                       cwd=card, timeout=5, text=True).strip()
+    snapshot = card/relative
+    invalid = 'Session snapshot failed verification.'
+    broken = snapshot/b/'chapter/save.bin'
+    original = broken.read_bytes()
+    modified = b'X' + original[1:]
+    seal = snapshot/'.brerun-return-v1'
+    receipt = seal.read_bytes()
+    ready = snapshot/'.brerun-return-verified'
+    complete = inventory(snapshot)
+    target = root/'save-lfs-3'
+
+    def reject(selected):
+        assert action(card, app, selected, 3) == invalid
+        assert not target.exists() and not list(root.glob('.restore-*'))
+
+    for data in (modified, None):
+        if data is None:
+            broken.unlink()
+        else:
+            broken.write_bytes(data)
+        changed = inventory(snapshot)
+        reject(snapshot)
+        assert inventory(snapshot) == changed
+        broken.write_bytes(original)
+
+    seal.unlink()
+    reject(snapshot)
+    seal.write_bytes(receipt[:-1])
+    reject(snapshot)
+    seal.write_bytes(receipt)
+    ready.rmdir()
+    reject(snapshot)
+    ready.mkdir()
+    renamed = snapshot.with_name('imported-manual-001')
+    snapshot.rename(renamed)
+    reject(renamed)
+    renamed.rename(snapshot)
+    assert inventory(snapshot) == complete
+
+    stopped = subprocess.run(restore_command(card, app, snapshot, 3, 'cut-ready'), cwd=card, timeout=5)
+    assert stopped.returncode == 86 and not target.exists()
+    staging, = root.glob('.restore-*')
+    prepared = staging/'ready'/broken.relative_to(snapshot)
+    assert prepared.read_bytes() == original
+    for path in (broken, prepared):
+        path.write_bytes(modified)
+    assert action(card, app, snapshot, 3, 'low-space') == invalid and not target.exists()
+    assert prepared.read_bytes() == broken.read_bytes() == modified
+
+    for path in (broken, prepared):
+        path.write_bytes(original)
+    assert action(card, app, snapshot, 3, 'low-space') == 'Verified copy restored to slot 3.'
+    assert not staging.exists() and inventory(target) == before[active]
+    assert inventory(snapshot) == complete
+    assert {path: inventory(path) for path in before} == before
+
 with tempfile.TemporaryDirectory() as work:
     work=Path(work)
     for iz in (False,True):
         name = 'iz' if iz else 'kai'
+        restore_returned_snapshot(work/f'returned-{name}', iz)
         restored=exercise(work/name,iz)
         prepared_restores(work/(name+'-ready'), iz)
     check_fat32(work,restored)
@@ -237,3 +300,4 @@ print('Both History UIs restored two complete profiles from active and legacy so
 print('Both History UIs recovered after real process cuts at the receipt and file flush, preserved old staging, and kept the winner of concurrent restores.')
 print('Both History UIs retried after a failed nested-directory flush and kept complete slot data after an unconfirmed publication.')
 print('Both History UIs resumed sealed copies with no free payload space, rejected changed and foreign data, and preserved a no-replace winner.')
+print('Both History UIs checked returned-slot digests on new and resumed restores, refused missing and altered files and receipts, and restored the complete snapshot on retry.')

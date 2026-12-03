@@ -440,6 +440,9 @@ static bool new_save_destination(const char *source, const char *root, const cha
            !lstat(root, &st) && S_ISDIR(st.st_mode) && lstat(target, &st) && errno == ENOENT;
 }
 
+#include "save_retention.inc"
+#include "save_return_snapshot.inc"
+
 #define RESTORE_STAGE_PREFIX ".restore-"
 #define RESTORE_STAGE_RECEIPT "BreRun-restore.txt"
 #define RESTORE_RECEIPT_V1 "BreRun save restore staging v1\nTarget: save-lfs-"
@@ -552,8 +555,10 @@ static IzSaveBackupResult publish_prepared_restore(const char *ready, const char
 
 static IzSaveBackupResult restore_accounts(const char *source, const char *stage, const char *ready,
                                            const char *target, const char *attempt, const char *root,
-                                           bool *prepared) {
+                                           const char *digest, bool *prepared) {
     const IzSaveBackupResult result = copy_and_verify_accounts(source, stage, false);
+    if ((result == IZ_SAVE_BACKUP_DONE || result == IZ_SAVE_BACKUP_EMPTY) &&
+        !restored_snapshot_matches_seal(stage, digest)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     if (result != IZ_SAVE_BACKUP_DONE) return result;
 #ifndef __SWITCH__
     if (!sync_save_tree(stage, MAX_DEPTH + 1)) return IZ_SAVE_BACKUP_ERROR;
@@ -577,7 +582,7 @@ static void finish_restore_stage(const char *attempt, const char *ready, const c
 }
 
 static bool resume_restore(const char *source, const char *root, const char *leaf, const char *target,
-                            IzSaveBackupResult *result) {
+                           const char *digest, IzSaveBackupResult *result) {
     if (strncmp(leaf, "save-lfs-", 9) || leaf[9] < '1' || leaf[9] > '9' || leaf[10]) return false;
     DIR *dir = opendir(root);
     if (!dir) return false;
@@ -596,20 +601,26 @@ static bool resume_restore(const char *source, const char *root, const char *lea
             snapshot_accounts(source, ready, buffers, buffers + BUFFER_SIZE, false, &has_files) && has_files;
         free(buffers);
         if (!matches) continue;
+        if (!restored_snapshot_matches_seal(ready, digest)) {
+            *result = IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
+            continue;
+        }
         found = true;
         *result = publish_prepared_restore(ready, target, attempt, root);
         if (*result != IZ_SAVE_BACKUP_ERROR) finish_restore_stage(attempt, ready, marker);
         break;
     }
     closedir(dir);
-    return found;
+    return found || *result == IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
 }
 
 IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy) {
     char target[PATH_SIZE], attempt[PATH_SIZE], stage[PATH_SIZE], ready[PATH_SIZE], marker[PATH_SIZE];
     if (!new_save_destination(source, root, leaf, target)) return IZ_SAVE_BACKUP_ERROR;
+    char digest[65];
+    if (!read_restore_snapshot_seal(source, digest)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     IzSaveBackupResult result = IZ_SAVE_BACKUP_ERROR;
-    if (resume_restore(source, root, leaf, target, &result) || !allow_copy) return result;
+    if (resume_restore(source, root, leaf, target, digest, &result) || !allow_copy) return result;
     if (!new_save_destination(source, root, leaf, target) ||
         !create_staging_directory(attempt, root, RESTORE_STAGE_PREFIX)) return IZ_SAVE_BACKUP_ERROR;
     // The receipt stays outside the account tree. A retry owns a fresh path,
@@ -618,7 +629,7 @@ IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *roo
     if (named && join(ready, attempt, RESTORE_READY)) {
         bool prepared = false;
         if (sync_restore_parents(attempt, root) && join(stage, attempt, "tmp") && !mkdir(stage, 0777)) {
-            result = restore_accounts(source, stage, ready, target, attempt, root, &prepared);
+            result = restore_accounts(source, stage, ready, target, attempt, root, digest, &prepared);
             if (!prepared && !clear_save_stage(stage)) return result;
         }
         // After the ready rename only the successful publisher removes the
@@ -638,9 +649,6 @@ IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *r
         !new_save_destination(source, root, leaf, target) || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
     return verified_copy(source, stage, target, true);
 }
-
-#include "save_retention.inc"
-#include "save_return_snapshot.inc"
 
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity) {

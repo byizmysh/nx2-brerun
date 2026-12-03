@@ -13,13 +13,15 @@ const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *com
 
 enum { IZ_SAVE_BACKUP_LABEL_SIZE = 32 };
 typedef enum {
-    IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR, IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED
+    IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR, IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED,
+    IZ_SAVE_BACKUP_INVALID_SNAPSHOT
 } IzSaveBackupResult;
 
 IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]);
 IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count);
 
 /* Reuse a verified, complete restore or prepare a new copy if allow_copy is set.
+ * Returned snapshots require a match to the digest recorded at publication.
  * PUBLISHED_UNCONFIRMED leaves the new slot in place when the final flush fails. */
 IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy);
 typedef struct {

@@ -326,6 +326,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"Selected game files", "Файлы выбранной игры"},
     {"Self slot selected. Close the game and reopen BreRun to restore the installed copy.", "Выбран слот установленной игры. Для восстановления закройте игру и откройте BreRun."},
     {"Service stand-in", "Модуль перенаправления"},
+    {"Session snapshot failed verification.", "Снимок после игры не прошёл проверку."},
     {"Session snapshot result", "Результат резервного копирования"},
     {"Set this game's LayeredFS SD slot", "Назначить слот LayeredFS для этой игры"},
     {"Settings", "Настройки"},

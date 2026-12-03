@@ -754,6 +754,12 @@ static int retained_slot_ui(const char *app, const char *data, uint64_t title) {
 }
 
 int main(int argc, char **argv) {
+    if (argc==3 && !strcmp(argv[1],"--returned-slot")) {
+        char path[IZ_HISTORY_PATH];
+        assert(iz_snapshot_returned_slot(argv[2], 0x111, 0x222, path, sizeof path) == IZ_SAVE_BACKUP_DONE);
+        puts(path);
+        return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"--retained-kai"))
         return retained_slot_ui(KAI "/launcher.nro", KAI "/nup-0400000000001000", UINT64_C(0x0400000000001000));
     if (argc==2 && !strcmp(argv[1],"--retained-iz")) {

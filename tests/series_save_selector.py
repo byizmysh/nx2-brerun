@@ -213,7 +213,7 @@ with tempfile.TemporaryDirectory() as temp:
                         "-ffunction-sections", "-fdata-sections", "-DIZ_HAS_SWITCH1", *flags,
                         *shlex.split(os.environ.get("CFLAGS", "")), "-pthread", "-Isrc", tmp / "selector.c",
                         "src/settings.c", "src/save_backup.c", "src/layered/save_slot.c",
-                        "-Wl,--gc-sections,--wrap=lstat", "-o", tmp / "picker"],
+                        "-Wl,--gc-sections,--wrap=lstat", "-lcrypto", "-o", tmp / "picker"],
                        cwd=root, check=True)
         subprocess.run([tmp / "picker"], cwd=card, check=True, timeout=20)
 print("Slot picker passed both installation roots, slot order, cancellation, stale games, history, errors and empty results.")
