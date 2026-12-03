@@ -1014,6 +1014,8 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         b->transfer_refresh = true;
         const bool pick_donor = l->pick_after_measure;
         l->pick_after_measure = false;
+        if (l->history_count && l->history[l->history_count - 1].screen == IZ_LFS_ARCHIVE_RECOVERY)
+            --l->history_count;
         if (l->cancel_unpack) {
             l->replace_confirmed = false;
             layered_back(b);

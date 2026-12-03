@@ -10,6 +10,8 @@ input_code = (root / "src/layered/input.inc").read_text()
 assert "if (result == IZ_LFS_ARCHIVE_RECOVERY) iz_layered_show(l, IZ_LFS_ARCHIVE_RECOVERY);" in input_code
 confirmation = input_code.split("case IZ_LFS_ARCHIVE_RECOVERY:", 1)[1].split("case ", 1)[0]
 assert "if (accept)" in confirmation and "iz_layered_begin_unpack(l, self);" in confirmation
+handler = input_code.split("static bool update_layered(", 1)[1]
+handler = "static bool update_layered(" + handler.split("    if (l->screen == IZ_LFS_RETURN_SELECT", 1)[0]
 
 source = r'''
 #include <assert.h>
@@ -20,21 +22,48 @@ source = r'''
 
 #define IZ_SHARED_DATA "sdmc:/nx2"
 #define GAME_ROOT IZ_SHARED_DATA "/games"
-enum { IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING, IZ_LFS_ARCHIVE_RECOVERY, IZ_LFS_MESSAGE, IZ_LFS_SETTINGS };
+enum { IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING, IZ_LFS_ARCHIVE_RECOVERY, IZ_LFS_MESSAGE, IZ_LFS_SETTINGS,
+       IZ_LFS_CONFIRM_COPY, IZ_LFS_GAME_ERROR, HidNpadButton_B = 16 };
+typedef unsigned IzLayeredScreen;
 typedef struct { int unused; } IzCopyEstimate;
 typedef struct { char error[384], recovery[512], stage[128]; } IzLayeredProgress;
+typedef struct { unsigned screen; } IzLayeredPage;
 typedef struct {
-    bool cancel_unpack, nsz, replace_confirmed, replace_previous;
-    unsigned screen;
-    uint64_t id, archive_title;
+    bool cancel_unpack, nsz, replace_confirmed, replace_previous, settings_only, pick_after_measure;
+    unsigned screen, history_count;
+    IzLayeredPage history[8];
+    uint64_t id, archive_title, import_bytes;
     char data[256], path[512], keys[512], folder[256], message[640], archive_unfinished[512];
     IzLayeredProgress extraction;
     IzCopyEstimate copy_estimate;
 } IzLayeredSession;
-static unsigned starts, continues;
+typedef struct { IzLayeredSession layered; bool transfer_refresh; } Browser;
+typedef uint64_t u64;
+static unsigned starts, continues, launches, outcome;
 static const char expected[] = GAME_ROOT "/.unpacking-archive-fixture";
 static bool ready_folder(const char *path) { return path[0] != 0; }
-static void iz_layered_show(IzLayeredSession *l, unsigned screen) { l->screen = screen; }
+static void iz_layered_show(IzLayeredSession *l, unsigned screen) {
+    l->history[l->history_count++].screen = l->screen;
+    l->screen = screen;
+}
+static void iz_layered_back(IzLayeredSession *l) {
+    assert(l->history_count);
+    l->screen = l->history[--l->history_count].screen;
+}
+static void layered_back(Browser *b) { iz_layered_back(&b->layered); }
+static void layered_launch_error(IzLayeredSession *l) { iz_layered_show(l, IZ_LFS_GAME_ERROR); }
+static void layered_pick_donor(Browser *b, const char *self) { (void)b; (void)self; assert(false); }
+static void layered_request_start(Browser *b, const char *self) {
+    (void)self;
+    assert(b->layered.screen == IZ_LFS_SETTINGS);
+    ++launches;
+}
+static void appletSetAutoSleepDisabled(bool off) { assert(!off); }
+static bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancelled) {
+    (void)app;
+    l->screen = cancelled ? IZ_LFS_MESSAGE : outcome;
+    return true;
+}
 static void iz_layered_log_step(const IzLayeredSession *l, const char *app, const char *step, const char *message) {
     (void)l; (void)app; (void)step; (void)message;
 }
@@ -53,7 +82,16 @@ static bool iz_layered_recover_archive(const char *source, const char *destinati
 }
 static void read_extraction(IzLayeredSession *l, const char *app) { (void)l; (void)app; }
 static void iz_layered_preview(IzLayeredSession *l) { (void)l; }
-''' + "void iz_layered_begin_unpack(" + unpack + r'''
+''' + "void iz_layered_begin_unpack(" + unpack + handler + r'''
+    (void)launch;
+    return false;
+}
+
+static void reopening(Browser *b, bool settings_only) {
+    *b = (Browser){.layered = {.screen = IZ_LFS_EXTRACTING, .settings_only = settings_only,
+        .history_count = 3, .history = {{IZ_LFS_SETTINGS}, {IZ_LFS_EXTRACT}, {IZ_LFS_ARCHIVE_RECOVERY}}}};
+}
+
 int main(void) {
     IzLayeredSession l = {.screen = IZ_LFS_EXTRACT, .id = 0x10000, .archive_title = 0x10000,
         .path = "sdmc:/Games/example.nsp", .keys = "sdmc:/switch/prod.keys", .data = "sdmc:/nx2/game"};
@@ -66,7 +104,28 @@ int main(void) {
     assert(!strcmp(l.archive_unfinished, expected));
     iz_layered_begin_unpack(&l, "self");
     assert(starts == 2 && continues == 1 && l.screen == IZ_LFS_EXTRACTING);
-    puts("Archive preparation requests explicit confirmation and retains the exact reported path.");
+
+    Browser b;
+    outcome = IZ_LFS_SETTINGS;
+    reopening(&b, true);
+    assert(update_layered(&b, "self", 0));
+    assert(b.layered.screen == IZ_LFS_SETTINGS && !b.layered.history_count && !launches && b.transfer_refresh);
+
+    reopening(&b, false);
+    assert(update_layered(&b, "self", 0));
+    assert(b.layered.screen == IZ_LFS_SETTINGS && !b.layered.history_count && launches == 1);
+
+    outcome = IZ_LFS_MESSAGE;
+    reopening(&b, false);
+    assert(update_layered(&b, "self", 0));
+    assert(b.layered.screen == IZ_LFS_GAME_ERROR);
+    iz_layered_back(&b.layered);
+    assert(b.layered.screen == IZ_LFS_EXTRACT && b.layered.history_count == 1 && launches == 1);
+
+    reopening(&b, false);
+    assert(update_layered(&b, "self", HidNpadButton_B));
+    assert(b.layered.screen == IZ_LFS_EXTRACT && b.layered.history_count == 1 && launches == 1);
+    puts("Archive confirmation and completion routes passed for settings, launch, failure and cancellation.");
 }
 '''
 
