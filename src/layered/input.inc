@@ -287,6 +287,16 @@ static void run_layered_work(void *argument) {
             l->message[0] = 0;
             iz_patch_catalog_scan(l->data,l->folder);
             break;
+        case LAYERED_ATMOSPHERE_READ:
+            work->result = iz_atmosphere_inspect(l->data, &l->atmosphere);
+            break;
+        case LAYERED_ATMOSPHERE_CHANGE: {
+            const bool saved = iz_atmosphere_set_enabled(l->data, !l->atmosphere.enabled);
+            work->result = iz_atmosphere_inspect(l->data, &l->atmosphere) && saved;
+            if (!saved) snprintf(l->atmosphere.message, sizeof l->atmosphere.message,
+                                 "Could not save the Atmosphere preference. Check card access.");
+            break;
+        }
         case LAYERED_MOD_SETS:
             work->result = iz_modsets_edit(l->data);
             break;
@@ -769,6 +779,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             iz_layered_show(l,IZ_LFS_PATCHES);
             l->cursor = 0;
             break;
+        case LAYERED_ATMOSPHERE_READ:
+        case LAYERED_ATMOSPHERE_CHANGE:
+            if (l->screen != IZ_LFS_ATMOSPHERE) iz_layered_show(l, IZ_LFS_ATMOSPHERE);
+            break;
         case LAYERED_MOD_SETS:
             if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
             else {
@@ -1186,6 +1200,16 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
     }
     if (l->screen == IZ_LFS_PATCH_CONFIRM) {
         if (keys & HidNpadButton_A) start_layered_work(b,self,LAYERED_PATCH_CHANGE);
+        return keys != 0;
+    }
+    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Plus)) {
+        start_layered_work(b, self, LAYERED_ATMOSPHERE_READ);
+        return true;
+    }
+    if (l->screen == IZ_LFS_ATMOSPHERE) {
+        if ((keys & HidNpadButton_A) && l->atmosphere.program)
+            start_layered_work(b, self, LAYERED_ATMOSPHERE_CHANGE);
+        else if (keys & HidNpadButton_X) start_layered_work(b, self, LAYERED_ATMOSPHERE_READ);
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickR)) {

@@ -42,7 +42,7 @@ typedef struct {
     Dialog dialog, layered_parent;
 } Browser;
 
-enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8 };
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16 };
 #define R_SUCCEEDED(rc) ((rc) == 0)
 #define R_FAILED(rc) ((rc) != 0)
 
@@ -50,7 +50,7 @@ static pthread_t controller;
 static atomic_bool blocked, hold, joining;
 static atomic_uint imports, history_saves, history_targets;
 static atomic_uint_fast64_t extra_ticks;
-static const char *blocked_leaf, *unreadable_item;
+static const char *blocked_leaf, *unreadable_item, *blocked_stat;
 static bool sleep_disabled, fail_create, fail_start;
 static bool return_pending;
 static unsigned creates, starts, joins, closes, disables, enables;
@@ -76,6 +76,11 @@ DIR *__wrap_opendir(const char *path) {
 
 int __real_lstat(const char *, struct stat *);
 int __wrap_lstat(const char *path, struct stat *info) {
+    if (blocked_stat && has_suffix(path, blocked_stat)) {
+        assert(!pthread_equal(pthread_self(), controller));
+        atomic_store(&blocked, true);
+        while (atomic_load(&hold)) poll_pause();
+    }
     if (unreadable_item && has_suffix(path, unreadable_item)) {
         assert(!pthread_equal(pthread_self(), controller));
         errno = EIO;
@@ -272,6 +277,7 @@ static void request_import_row(Browser *b, u64 keys) {
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
 #include "import_back.inc"
+#include "atmosphere_button.inc"
     const bool accept = keys & HidNpadButton_A;
     switch (l->screen) {
         case IZ_LFS_SETTINGS:
@@ -566,6 +572,43 @@ int main(void) {
     assert(iz_layered_back(l));
     request_list(&b, self, HidNpadButton_A);
     wait_for_completion(&b);
+    assert(l->screen == IZ_LFS_MODSETS);
+
+    // Atmosphere discovery runs off the input thread. Back cancels opening the page.
+    blocked_stat = "/atmosphere.cfg";
+    atomic_store(&blocked, false);
+    atomic_store(&hold, true);
+    assert(update_layered(&b, self, HidNpadButton_Plus));
+    assert(!launcher_requests_exit(&b, HidNpadButton_Plus));
+    wait_for_read();
+    assert(update_layered_work(&b, self, HidNpadButton_B));
+    atomic_store(&hold, false);
+    wait_for_completion(&b);
+    blocked_stat = NULL;
+    assert(l->screen == IZ_LFS_MODSETS);
+    assert(update_layered(&b, self, HidNpadButton_Plus));
+    wait_for_completion(&b);
+    assert(l->screen == IZ_LFS_ATMOSPHERE && l->atmosphere.enabled);
+    const unsigned atmosphere_history = l->history_count;
+    assert(update_layered(&b, self, HidNpadButton_A));
+    wait_for_completion(&b);
+    assert(!l->atmosphere.enabled && !l->atmosphere.message[0]);
+    assert(update_layered(&b, self, HidNpadButton_X));
+    wait_for_completion(&b);
+    assert(!l->atmosphere.enabled && l->history_count == atmosphere_history);
+    unreadable_item = "/atmosphere.cfg";
+    assert(update_layered(&b, self, HidNpadButton_X));
+    wait_for_completion(&b);
+    assert(l->atmosphere.message[0] && l->screen == IZ_LFS_ATMOSPHERE);
+    assert(update_layered(&b, self, HidNpadButton_A));
+    wait_for_completion(&b);
+    assert(strstr(l->atmosphere.message, "Could not save"));
+    unreadable_item = NULL;
+    assert(update_layered(&b, self, HidNpadButton_X));
+    wait_for_completion(&b);
+    assert(!l->atmosphere.enabled && !l->atmosphere.message[0]);
+    assert(l->history_count == atmosphere_history);
+    assert(update_layered(&b, self, HidNpadButton_B));
     assert(l->screen == IZ_LFS_MODSETS);
 
     stall("/modsets.profiles");

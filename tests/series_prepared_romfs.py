@@ -83,7 +83,7 @@ def test(tmp):
     home, data = tmp/'home', tmp/'data'
     home.mkdir(); data.mkdir()
     def run(action='build',result=0,**env):
-        done=subprocess.run([exe,action,home,data],env={**os.environ,**env},capture_output=True,text=True)
+        done=subprocess.run([exe,action,home,data],env={**os.environ,**env},capture_output=True,text=True,cwd=tmp)
         assert done.returncode == result, (action,env,done.returncode,done.stdout,done.stderr)
         return done.stdout.strip()
     def put(path,value):
@@ -187,6 +187,32 @@ def test(tmp):
     assert combined.is_dir() and len(list(combined.iterdir()))>1 and len(contents)==1204
     assert contents['benchmark/1199.txt']==b'data'*4
     print(f'Synthetic host filesystem, 1,200 loose files: build {build:.3f}s, input/output verification {lookup:.3f}s')
+    # The real image builder and cache lookup must see the external source and toggle.
+    data=tmp/'nsz-0100abcd00001000-layeredfs'; data.mkdir()
+    external=tmp/'sdmc:/atmosphere/contents/0100abcd00001000/romfs'
+    put(external/'common',b'atmosphere')
+    put(external/'added.txt',b'new file')
+    run()
+    contents=read_image(Path(run('use')))
+    assert contents['common']==b'atmosphere' and contents['added.txt']==b'new file'
+    before=(external/'added.txt').stat()
+    put(external/'added.txt',b'changed!')
+    os.utime(external/'added.txt',ns=(before.st_atime_ns,before.st_mtime_ns))
+    run('use',1); run()
+    assert read_image(Path(run('use')))['added.txt']==b'changed!'
+    put(data/'atmosphere.cfg',b'BreRun Atmosphere resources v1\nEnabled: 0\n')
+    run('use',1); run()
+    contents=read_image(Path(run('use')))
+    assert contents['common']==b'loose' and 'added.txt' not in contents
+    put(data/'atmosphere.cfg',b'BreRun Atmosphere resources v1\nEnabled: 1\n')
+    put(data/'modsets/Translation/romfs/common',b'local winner')
+    put(data/'modsets.enabled',b'Translation\n')
+    run('use',1); run()
+    contents=read_image(Path(run('use')))
+    assert contents['common']==b'local winner' and contents['added.txt']==b'changed!'
+    assert (external/'common').read_bytes()==b'atmosphere'
+    run('use',1,CLEAN='1')
+    print('Atmosphere replacement, added files, same-size source changes, disabling and local-set priority reached the real prepared RomFS image and invalidated old caches.')
 
 
 if __name__=='__main__':

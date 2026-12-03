@@ -10,7 +10,7 @@ Press **Y** on a game for saved data, launch settings, mods and supported update
 
 ## Install on Switch 2
 
-Extract `nx2-brerun-v0.9.0-117.zip` to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
+Download the ZIP from [Releases](https://github.com/byizmysh/nx2-brerun/releases) and extract it to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
 
 If the selected installation folder has no `standin.nso`, BreRun checks the other standard folder for the same edition of the app. It verifies the module before use. The card marker and existing save folders determine where each game's data is stored.
 
@@ -20,14 +20,14 @@ Use [**IZ2S 0.5**](https://github.com/byizmysh/IZ2S-Platform/releases) or later,
 
 To check the shared libraries on a mounted card, run `python3 nx2-brerun-update.pyz verify-system /path/to/card`. It reads `kaihen/system.json`, lists each component and its version, and compares each listed library with its size and SHA-256. A mismatch identifies the file on the card. The running HEN version is shown separately under Diagnostics.
 
-For an update with a rollback copy, connect the microSD to a computer and keep the release ZIP beside `nx2-brerun-update.pyz`. Close the game and reopen the previous BreRun once to finish any pending donor restoration before removing the card. From a terminal, run the following with Python 3.9 or later. Replace `/path/to/card` with the card's mount point or Windows drive, such as `E:/`.
+For an update with a rollback copy, connect the microSD to a computer and keep the release ZIP beside `nx2-brerun-update.pyz`. Close the game and reopen the previous BreRun once to finish any pending donor restoration before removing the card. From a terminal, run the following with Python 3.9 or later. Replace `VERSION` with the downloaded package version and `/path/to/card` with the card's mount point or Windows drive, such as `E:/`.
 
 ```sh
-python3 nx2-brerun-update.pyz install nx2-brerun-v0.9.0-117.zip /path/to/card
+python3 nx2-brerun-update.pyz install nx2-brerun-vVERSION.zip /path/to/card
 python3 nx2-brerun-update.pyz rollback /path/to/card
 ```
 
-The first command verifies the ZIP, backs up the files it is about to replace, and installs both layouts. It checks the files again after writing them. The second command restores the state before that update, including on cards that originally had only one layout. Game folders, mod sets and saves are outside the package file list. If the card was disconnected during installation, reconnect it to the computer and run the first command again or use the second command to restore the previous files before launching BreRun. Keep the hidden `.nx2-brerun-update` directory on the card for rollback. To check a ZIP on the computer, run `python3 nx2-brerun-update.pyz verify nx2-brerun-v0.9.0-117.zip`.
+The first command verifies the ZIP, backs up the files it is about to replace, and installs both layouts. It checks the files again after writing them. The second command restores the state before that update, including on cards that originally had only one layout. Game folders, mod sets and saves are outside the package file list. If the card was disconnected during installation, reconnect it to the computer and run the first command again or use the second command to restore the previous files before launching BreRun. Keep the hidden `.nx2-brerun-update` directory on the card for rollback. To check a ZIP on the computer, run `python3 nx2-brerun-update.pyz verify nx2-brerun-vVERSION.zip`.
 
 If the updater finds a pending journal for donor recovery, returned game files or a temporary system language, reopen the current BreRun on the console and finish recovery before changing versions or rolling back. The `install` command with the matching verified ZIP can restore missing launcher files first. For a card installed by unzipping, the updater verifies the existing launcher and module files before using that ZIP for repair.
 
@@ -43,7 +43,7 @@ If you last launched a game through LayeredFS, close the game and reopen the cur
 
 IZ2S versions look for either `launcher.nro` or `nx2-brerun.nro` in the module folder. The ZIP supplies the same program under both names.
 
-1. Extract `nx2-brerun-v0.9.0-117.zip` into the **root of the SD card**. Keep the directory structure from the archive.
+1. Extract `nx2-brerun-vVERSION.zip` into the **root of the SD card**. Keep the directory structure from the archive.
 2. Check that `SD:/iz2s/modules/nx2-brerun/` contains the NRO and `standin.nso`.
 3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
 
@@ -56,7 +56,7 @@ A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. Its
 ### kaiHEN and Homebrew Menu
 
 1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-v0.9.0-117.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
+2. Copy `nx2-brerun-vVERSION.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
 3. Copy the matching `standin.nso` to `SD:/switch/nx2-brerun/standin.nso`.
 4. Open **NX2 BreRun** in Homebrew Menu.
 
@@ -243,11 +243,15 @@ A shared patch can belong to another installed game. A game-local mismatch ident
 
 Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → Mods and translations**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. Use **L/R** to move a set up or down. When several active sets contain the same path, the last enabled set in the list supplies the file. Press **Y** on a set to inspect its files, description and overlapping paths. The screen opens while BreRun checks the card. Press **B** to return during the check or **X** to read the files again after it completes. With all sets off, BreRun uses the ordinary `mods/` folder.
 
+BreRun automatically includes `SD:/atmosphere/contents/<Program ID>/romfs/` for the matching game's **LayeredFS** launches. Use the exact 16-digit ID of the game being launched, not the donor. Keep the game's internal resource paths inside `romfs/`. No copying into a BreRun folder is needed. Open **Y → Mods and translations → Plus (Atmosphere folder)** and press **A** to disable or enable this source for that game; the preference is saved immediately. **X** refreshes its status and **B** returns. The preference is separate from mod profiles and save slots.
+
+Atmosphere resources are applied before the game's selected BreRun sets (or its fallback `mods/` folder), so local resources win when paths overlap. BreRun reads the Atmosphere source without changing it and respects `flags/fsmitm_disable.flag` in that title's directory. A prepared resource image is checked against the current source; editing or disabling the source prevents reuse of an outdated image. This option supports loose **RomFS resources only**. It does not import `romfs.bin`, `exefs/`, `exefs.nsp`, IPS patches, cheats or `manual_html`, and it is not used by direct NUP/RomFS launches. Detected unsupported components are noted on the source screen. See the [Atmosphere loader documentation](https://github.com/Atmosphere-NX/Atmosphere/blob/master/docs/components/modules/loader.md) for its separate code replacement and patch formats.
+
 The mod sets, profiles and ZIP inbox show their loading status while BreRun reads the card. Press **B** to return once the current check finishes.
 
 Press **ZL** in the mod set list to manage named profiles. A profile stores the checked sets in priority order. While saving or replacing a profile, use **L/R** to choose **Game setting** or bind it to a numbered save slot. **A** applies a profile immediately. The selected sets and slot binding are saved together. The installed game's separate self-save rule still applies when that route is in use. **ZR** in the profiles screen releases an active binding and saves the current selection. Replacing and deleting a named profile both require confirmation.
 
-For a one-time clean launch, press **ZR** in the mod set list and confirm. BreRun skips the selected sets, the ordinary `mods/` folder and the title’s optional BreRun-managed ExeFS patches. The game still uses its usual donor and save routing, including its selected slot. The next regular launch reads the saved mod selection again.
+For a one-time clean launch, press **ZR** in the mod set list and confirm. BreRun skips the selected sets, the ordinary `mods/` folder, automatic Atmosphere resources and the title’s optional BreRun-managed ExeFS patches. The game still uses its usual donor and save routing, including its selected slot. The next regular launch reads the saved mod selection again.
 
 Press **Minus** in the mod set list to open the game's `modsets.inbox/` folder. Place a ZIP there and reopen the screen. The ZIP can contain `romfs/` and an optional `about.txt`, directly or inside one enclosing folder. Review the pack name, file count and extracted size before installing. BreRun checks FAT filename collisions, unsupported code and patch formats, CRCs and available space. It stages files before publishing them. An interrupted replacement restores the previous imported pack or finishes cleaning up a completed install. Packs installed by hand are preserved. Limits are 4,096 entries, 128 MiB per file and 512 MiB extracted. The inbox accepts stored and Deflate ZIPs. New packs start disabled.
 
@@ -279,7 +283,7 @@ After BreRun restores a direct microSD session, it offers to copy that session�
 
 Use **Y → Maintenance → Diagnostics** to check a Switch 1 archive and view or export its logs. **LayeredFS preparation and launch** tracks import, preparation, save resizing, and the launch request, including the last completed step. `layered-status.txt` under the selected data root reports session support. The game's `layered-log.txt` records the selected donor, save allocation, and launch request. Compatibility depends on the game and the donor, whose original system permissions still apply. With **Whole RomFS** enabled, official kaiHEN 20261201 supports replacing the donor’s complete RomFS using the `romfs.replace` marker. On a host that ignores replacement markers, `romfs.bin` overlays the donor’s files. The separate **External RomFS paths (this session)** option requires a compatible kaiHEN fork that reads `nx2.ini`. [kaiHEN LayeredFS documentation](https://github.com/ouncebrew/kaihen/blob/20261201/layeredfs/README.md#what-a-mod-can-replace)
 
-For games with many loose translations or textures, open **Y → Mods and translations**, press the **right stick** and choose **Save and prepare**. BreRun builds a separate full image from the prepared base, optional `romfs.layer.bin`, game-local `romfs/` and selected sets in their saved order. **B** cancels preparation. Allow room for the new copy alongside the source and any previous cache. Large images are split into consecutive FAT32 parts.
+For games with many loose translations or textures, open **Y → Mods and translations**, press the **right stick** and choose **Save and prepare**. BreRun builds a separate full image from the prepared base, optional `romfs.layer.bin`, game-local `romfs/`, enabled Atmosphere resources and selected sets in their saved order. **B** cancels preparation. Allow room for the new copy alongside the source and any previous cache. Large images are split into consecutive FAT32 parts.
 
 Enable **Whole RomFS** to use the verified image. On an active protocol 14 LayeredFS host, BreRun temporarily moves the separate cache into the standard title folder as `romfs.bin` with `romfs.replace`. A directory of FAT32 parts moves as a unit. The rename needs no second copy of the image. Keep space for filesystem metadata and reopen BreRun after closing the game to return the cache and restore the donor. A compatible session with confirmed **External RomFS paths** can read the cache in place. BreRun rechecks SHA-256 for the input images, loose files and result. This reads the images again at launch. A changed input, damaged cache or clean launch uses the ordinary resource path. The per-game data folder stores the copy in `.brerun-resource-cache-v1/`; after closing the game and returning to BreRun, that cache directory can be removed to reclaim its space.
 

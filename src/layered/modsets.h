@@ -1,19 +1,28 @@
 #pragma once
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <strings.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Visits RomFS roots in overlay order. The fallback is used when no named sets are selected.
+typedef struct {
+    uint64_t program;
+    bool enabled, present, romfs, disabled_flag, image, code, cheats, manual;
+    char root[128], message[192];
+} IzAtmosphereMods;
+// Read-only discovery for this game's exact ID. Missing preference means enabled.
+bool iz_atmosphere_inspect(const char *data, IzAtmosphereMods *out);
+bool iz_atmosphere_set_enabled(const char *data, bool enabled);
+// Visits Atmosphere RomFS first, then local sets (or the local fallback).
 typedef bool (*IzVisitModDir)(void *context, const char *path, bool flat);
 int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit, void *context,
                      char *error, size_t capacity);
 // Read the current on-card selection without resuming or modifying an import.
 int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModDir visit, void *context,
                              char *error, size_t capacity);
-// Returns the number of explicitly enabled sets, or -1 on a settings read error.
+// Counts selected roots, including an active Atmosphere resource folder.
 int iz_modsets_enabled(const char *data);
 
 static inline bool iz_modset_flat_metadata(const char *name) {

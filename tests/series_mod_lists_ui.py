@@ -31,7 +31,7 @@ def case(source, name):
 with tempfile.TemporaryDirectory() as work:
     directory = Path(work)
     update = ui[ui.index('static bool update_layered_work('):]
-    lists_start = '        case LAYERED_MOD_SETS:'
+    lists_start = '        case LAYERED_ATMOSPHERE_READ:'
     lists_end = '        case LAYERED_HOME_PACKS:'
     install_start = '        case LAYERED_MOD_INSTALL:'
     install_end = '        case LAYERED_RESTORE:'
@@ -67,6 +67,8 @@ with tempfile.TemporaryDirectory() as work:
                                   '        if ((!in_grid || library_idle) && poll_transfer'),
         'worker_shutdown': section(browser, '    if (b.layered_work.active) {',
                                     '    if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING)'),
+        'atmosphere_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Plus))',
+                                     '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickR))'),
         'profiles_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL))',
                                    '    if (l->screen == IZ_LFS_MODPROFILES)'),
     }

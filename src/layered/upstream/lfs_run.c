@@ -1628,12 +1628,12 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     if (!G->skip_user_mods && loose && !s->ini_fingerprint && !s->prepared_sha[0] && G->data && *G->data) {
         const int enabled = iz_modsets_enabled(G->data);
         if (enabled < 0) {
-            snprintf(why, sizeof why, "Could not read modsets.enabled in the game's data folder.");
+            snprintf(why, sizeof why, "Could not read the game's mod selection or Atmosphere source.");
         } else if (enabled > 0) {
             if (G->confirmed_paths && plan.fallback)
                 snprintf(why, sizeof why, "Can't apply selected mods to this romfs/ folder: %s. Change the mod sets or use a full RomFS image.", plan.fallback);
             else
-                snprintf(why, sizeof why, "Selected mods for a romfs/ folder need external RomFS paths in a supported session. Turn off the mod sets to play without them.");
+                snprintf(why, sizeof why, "Selected mods for a romfs/ folder need external RomFS paths in a supported session. Disable the mod sets and Atmosphere source to play without them.");
         }
         if (enabled != 0) {
             say("%s\n", why);

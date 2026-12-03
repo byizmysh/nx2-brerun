@@ -118,7 +118,8 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_MOD_SETS, LAYERED_MOD_PROFILES, LAYERED_MOD_INBOX, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL,
                LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE,
                LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE,
-               LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE, LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS } LayeredAction;
+               LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE, LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS,
+               LAYERED_ATMOSPHERE_READ, LAYERED_ATMOSPHERE_CHANGE } LayeredAction;
 typedef struct {
     Thread thread;
     UEvent wake;
@@ -186,7 +187,8 @@ typedef struct {
 } LayeredWork;
 
 static bool layered_work_opens_mod_list(LayeredAction action) {
-    return action == LAYERED_MOD_SETS || action == LAYERED_MOD_PROFILES || action == LAYERED_MOD_INBOX;
+    return action == LAYERED_MOD_SETS || action == LAYERED_MOD_PROFILES || action == LAYERED_MOD_INBOX ||
+           action == LAYERED_ATMOSPHERE_READ;
 }
 
 static bool layered_work_can_go_back(LayeredAction action) {
@@ -961,6 +963,11 @@ static void draw_footer(const Browser *b) {
             if (files || b->mod_files.unavailable) shortcut(next, "X", "Refresh");
             return;
         }
+        if (screen == IZ_LFS_ATMOSPHERE) {
+            next = shortcut(next, "A", "Toggle");
+            shortcut(next, "X", "Refresh");
+            return;
+        }
         if (screen != IZ_LFS_EXTRACTING && screen != IZ_LFS_DELETE_DUPLICATES) {
             const char *action = screen == IZ_LFS_DUPLICATES ? "Mark" : "Select";
             if (launch && screen == IZ_LFS_CHOOSE_DONOR) action = "Use donor";
@@ -979,7 +986,8 @@ static void draw_footer(const Browser *b) {
         if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_MODSETS) next = shortcut(next, "X", "Save settings");
         if (screen == IZ_LFS_CONFIRM_ROUTE && b->layered.preview_ready) next = shortcut(next, "X", "Use donor once");
         if (screen == IZ_LFS_MODSETS) {
-            shortcut(next, "Y", "Files and conflicts");
+            next = shortcut(next, "Y", "Files and conflicts");
+            shortcut(next, "Plus", "Atmosphere folder");
             return;
         }
         if (screen == IZ_LFS_SETTINGS && !b->layered.nsz) next = shortcut(next, "L", "Library defaults");

@@ -91,6 +91,8 @@ static const char *const layered_actions[] = {
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
     [LAYERED_BUILD_IMAGE] = "Preparing a full resource image",
     [LAYERED_MOD_SETS] = "Reading RomFS mod sets",
+    [LAYERED_ATMOSPHERE_READ] = "Reading the Atmosphere folder",
+    [LAYERED_ATMOSPHERE_CHANGE] = "Saving the Atmosphere preference",
     [LAYERED_MOD_PROFILES] = "Reading RomFS profiles",
     [LAYERED_MOD_INBOX] = "Reading the mod ZIP inbox",
     [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
@@ -380,6 +382,23 @@ static void draw_layered(const Browser *b) {
             layered_text(706, iz_modfiles_path(files, l->cursor), TEXT);
             layered_text(820, iz_modfiles_status(files, l->cursor), GOLD);
         }
+        return;
+    }
+    if (l->screen == IZ_LFS_ATMOSPHERE) {
+        const IzAtmosphereMods *a = &l->atmosphere;
+        text(x, 227, ui_label("Atmosphere resources"), TEAL, PANEL, BODY_TEXT, width);
+        game_menu_row(295, ui_label("Automatic RomFS mods"), ui_label(a->enabled ? "On" : "Off"), true, false);
+        layered_text(390, a->root, TEAL);
+        const char *status = !a->program ? "The game's ID is not available yet." :
+            a->disabled_flag ? "Disabled by flags/fsmitm_disable.flag in Atmosphere." :
+            !a->romfs ? "No romfs/ resource folder for this game." :
+            !a->enabled ? "Disabled for this game in BreRun." : "RomFS resources will be read on the next LayeredFS launch.";
+        layered_text(465, ui_label(status), TEXT);
+        layered_text(550, ui_label("Local BreRun mod sets take priority. Clean launch skips both sources."), MUTED);
+        layered_text(635, ui_label("This source applies to LayeredFS. Direct NUP/RomFS launches do not use it."), MUTED);
+        if (a->image || a->code || a->cheats || a->manual)
+            layered_text(725, ui_label("Other components found: romfs.bin, ExeFS, cheats or manual files are not connected by this option."), GOLD);
+        if (a->message[0]) layered_text(825, ui_label(a->message), GOLD);
         return;
     }
     if (l->screen == IZ_LFS_MODSETS) {

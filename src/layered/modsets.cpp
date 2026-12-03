@@ -18,6 +18,7 @@
 extern "C" {
 #include "../settings.h"
 }
+#include "atmosphere_source.inc"
 
 namespace {
 using Names = std::set<std::string>;
@@ -106,7 +107,9 @@ const char *resource_directory(const std::string &root, std::string &path, bool 
 
 int iz_modsets_enabled(const char *data) {
     Names enabled;
-    return data && *data && read_selection(data, enabled) ? static_cast<int>(enabled.size()) : -1;
+    IzAtmosphereMods atmosphere{};
+    return data && *data && read_selection(data, enabled) && iz_atmosphere_inspect(data, &atmosphere) ?
+        static_cast<int>(enabled.size()) + atmosphere_active(atmosphere) : -1;
 }
 
 int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit, void *context,
@@ -130,6 +133,20 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
     std::vector<std::string> roots;
     for (const auto &name : order) roots.emplace_back(std::string(data) + "/modsets/" + name);
     if (roots.empty() && fallback && *fallback) roots.emplace_back(fallback);
+    IzAtmosphereMods atmosphere{};
+    if (!iz_atmosphere_inspect(data, &atmosphere)) {
+        std::snprintf(error, capacity, "%s", atmosphere.message);
+        return -1;
+    }
+    unsigned external = 0;
+    if (atmosphere_active(atmosphere)) {
+        const auto source = std::string(atmosphere.root) + "/romfs";
+        if (!visit(context, source.c_str(), false)) {
+            if (!error[0]) std::snprintf(error, capacity, "Could not apply Atmosphere RomFS: %s", source.c_str());
+            return -1;
+        }
+        external = 1;
+    }
     for (const auto &root : roots) {
         std::string path;
         bool flat;
@@ -142,7 +159,7 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
             return -1;
         }
     }
-    return static_cast<int>(roots.size());
+    return static_cast<int>(roots.size()) + external;
 }
 
 static bool read_editor(const char *data, Editor &next) {
@@ -351,6 +368,14 @@ void iz_modsets_request_report(const char *data, bool skip, bool fallback, char 
                 report += "\n  Additional sets: " + std::to_string(order.size() - shown);
         }
     }
+    if (!skip && data && *data) {
+        IzAtmosphereMods atmosphere{};
+        if (!iz_atmosphere_inspect(data, &atmosphere)) report += "\nAtmosphere: source unavailable";
+        else if (atmosphere_active(atmosphere))
+            report += "\nAtmosphere RomFS (before local sets): " + std::string(atmosphere.root) + "/romfs";
+        else if (atmosphere.present)
+            report += atmosphere.enabled ? "\nAtmosphere RomFS: no active resources" : "\nAtmosphere RomFS: disabled in BreRun";
+    }
     std::snprintf(out, IZ_MOD_REPORT_CAP, "%s", report.c_str());
 }
 
@@ -380,6 +405,14 @@ bool iz_modsets_summary(const char *data, IzModSummary *out) {
         } else if (errno != ENOENT) return false;
     }
     if (present) iz_modsets_matching_profile(data, order, out->slot, out->profile);
+    IzAtmosphereMods atmosphere{};
+    if (!iz_atmosphere_inspect(data, &atmosphere)) return false;
+    if (atmosphere_active(atmosphere)) {
+        const auto label = std::string("Atmosphere") + (!order.empty() ? ", " + order.front() :
+                                                      out->fallback ? ", mods/" : "");
+        std::snprintf(out->names, sizeof out->names, "%s", label.c_str());
+        out->count += 1 + out->fallback;
+    }
     return true;
 }
 
