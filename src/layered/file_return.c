@@ -28,6 +28,9 @@
 #define GAMES IZ_SHARED_DATA "/games"
 #define NATIVE IZ_SHARED_DATA "/native-switch"
 #define RECORD "sdmc:/nx2-flow/.brerun-file-return"
+#define NATIVE_NPDM_BACKUP ".brerun-memory.original"
+#define FLOW_NPDM_BACKUP "main.npdm.game.nx2"
+#define FLOW_NPDM_MARKER "main.npdm.nx2"
 static const char *const parts[] = {"exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin"};
 enum { PARTS = sizeof parts / sizeof *parts };
 typedef struct {
@@ -221,27 +224,32 @@ static bool destination(const char *home, int offered) {
 static bool isgameid(uint64_t id) {
     return id >> 56 == 1 || id >> 56 == 4;
 }
-static uint64_t title_from(const char *folder) {
-    // When the original was set aside, its metadata still identifies the game.
-    const char *const names[] = {".brerun-memory.original", "exefs/main.npdm.game.nx2", "exefs/main.npdm"};
-    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
-        char file[320];
-        unsigned char h[0x80], aci[0x18];
-        uint32_t offset;
-        uint64_t id = 0;
-        if (!join(file, sizeof file, folder, names[i]) || kind(file) != 2) continue;
-        FILE *f = fopen(file, "rb");
-        if (!f) continue;
-        if (fread(h, 1, sizeof h, f) == sizeof h && !memcmp(h, "META", 4)) {
-            memcpy(&offset, h + 0x70, 4);
-            if (offset >= sizeof h && offset <= 0x10000 && !fseek(f, (long)offset, SEEK_SET) &&
-                fread(aci, 1, sizeof aci, f) == sizeof aci && !memcmp(aci, "ACI0", 4))
-                memcpy(&id, aci + 0x10, 8);
-        }
-        fclose(f);
-        if (isgameid(id)) return id;
+static uint64_t descriptor_title(const char *file) {
+    if (kind(file) != 2) return 0;
+    FILE *f = fopen(file, "rb");
+    if (!f) return 0;
+    unsigned char h[0x80], aci[0x18];
+    uint32_t offset;
+    uint64_t id = 0;
+    if (fread(h, 1, sizeof h, f) == sizeof h && !memcmp(h, "META", 4)) {
+        memcpy(&offset, h + 0x70, 4);
+        if (offset >= sizeof h && offset <= 0x10000 && !fseek(f, (long)offset, SEEK_SET) &&
+            fread(aci, 1, sizeof aci, f) == sizeof aci && !memcmp(aci, "ACI0", 4))
+            memcpy(&id, aci + 0x10, 8);
     }
-    return 0;
+    fclose(f);
+    return isgameid(id) ? id : 0;
+}
+static uint64_t title_from(const char *folder) {
+    // A stranded Flow ExeFS can carry its own backup through a later BreRun launch.
+    // A Flow marker alone describes a donor copy, so it cannot identify the original game.
+    char file[320];
+    if (!join(file, sizeof file, folder, "exefs/" FLOW_NPDM_BACKUP)) return 0;
+    if (checked_kind(file) != 0) return descriptor_title(file);
+    if (checked_child(folder, "exefs/" FLOW_NPDM_MARKER) != 0) return 0;
+    if (!join(file, sizeof file, folder, NATIVE_NPDM_BACKUP)) return 0;
+    if (checked_kind(file) != 0) return descriptor_title(file);
+    return join(file, sizeof file, folder, "exefs/main.npdm") ? descriptor_title(file) : 0;
 }
 static uint64_t folder_title(const char *home) {
     char p[320], line[256];
@@ -604,22 +612,69 @@ static bool move_once(const char *from, const char *to) {
     if (src < 0 || dst < 0 || (!!src) == (!!dst)) return false;
     return dst || iz_sd_rename_no_replace(from, to, src == 1);
 }
-static bool original_descriptor(const char *claim, const char *ex) {
-    // Keep the installed version even when an abandoned session had exchanged the original.
-    const char *const candidates[] = {".brerun-memory.original", "exefs/main.npdm.game.nx2"};
-    char active[512], aside[512], original[512];
-    if (!join(active, sizeof active, ex, "main.npdm") || !join(aside, sizeof aside, claim, ".retained-main.npdm"))
-        return false;
-    for (size_t i = 0; i < sizeof candidates / sizeof *candidates; ++i) {
-        if (!join(original, sizeof original, claim, candidates[i])) return false;
-        const int k = checked_kind(original);
-        if (!k) continue;
-        const int current = checked_kind(active);
-        if (k != 2 || (current != 0 && (current != 2 || checked_kind(aside) != 0 ||
-                                       !iz_sd_rename_no_replace(active, aside, false)))) return false;
-        if (!iz_sd_rename_no_replace(original, active, false)) return false;
+static bool sync_descriptors(const char *claim, const char *exefs) {
+#ifdef __SWITCH__
+    (void)exefs;
+    return sync_return_directory(claim);
+#else
+    return sync_return_directory(claim) && sync_return_directory(exefs);
+#endif
+}
+static bool rename_descriptor(const char *from, const char *to, const char *claim, const char *exefs) {
+    return iz_sd_rename_no_replace(from, to, false) && sync_descriptors(claim, exefs);
+}
+static bool original_descriptor(const char *claim, const char *ex, const char *home, uint64_t donor) {
+    char active[512], native[512], flow[512], marker[512];
+    char retained_native[512], retained_flow[512], retained_marker[512];
+    if (!join(active, sizeof active, ex, "main.npdm") || !join(native, sizeof native, claim, NATIVE_NPDM_BACKUP) ||
+        !join(flow, sizeof flow, ex, FLOW_NPDM_BACKUP) || !join(marker, sizeof marker, ex, FLOW_NPDM_MARKER) ||
+        !join(retained_native, sizeof retained_native, claim, ".retained-main.npdm") ||
+        !join(retained_flow, sizeof retained_flow, claim, ".retained-main.npdm.nx2-flow") ||
+        !join(retained_marker, sizeof retained_marker, claim, ".retained-main.npdm.nx2-mark")) return false;
+    const int native_saved = checked_kind(native), flow_saved = checked_kind(flow), marked = checked_kind(marker);
+    if ((native_saved != 0 && native_saved != 2) || (flow_saved != 0 && flow_saved != 2) ||
+        (marked != 0 && marked != 2)) return false;
+    const bool unwind_flow = flow_saved || marked;
+    if (!native_saved && !unwind_flow) return true;
+    const int installed = checked_kind(active);
+    if (installed != 0 && installed != 2) return false;
+    const bool marker_only = marked && !flow_saved;
+    const bool retire_native = native_saved && installed;
+    const int prior_native = checked_kind(retained_native);
+    bool keep_installed = false;
+    if (marker_only && !native_saved && installed && prior_native) {
+        // Older BreRun could restore the Flow original and leave the marker.
+        // Its one retained descriptor is also used for an outer donor swap.
+        const uint64_t expected = folder_title(home), current = descriptor_title(active);
+        if (prior_native != 2 || !expected || iz_layered_donor_is_self(expected, donor)) return false;
+        keep_installed = iz_layered_donor_is_self(expected, current);
+        if (!keep_installed && !iz_layered_donor_is_self(donor, current)) return false;
     }
-    return true;
+    const bool retire_flow = unwind_flow && (native_saved || installed) && !keep_installed;
+    if ((retire_native && prior_native != 0) ||
+        (retire_flow && checked_kind(retained_flow) != 0) ||
+        (marked && checked_kind(retained_marker) != 0)) return false;
+    if (marked) {
+        struct stat st;
+        if (lstat(marker, &st) || !S_ISREG(st.st_mode) || st.st_size != 0) return false;
+    }
+    if (flow_saved) {
+        const uint64_t expected = folder_title(home), inner = descriptor_title(flow);
+        const char *alternate = native_saved ? native : installed ? active : retained_flow;
+        if (expected && inner && !iz_layered_donor_is_self(expected, inner) &&
+            iz_layered_donor_is_self(expected, descriptor_title(alternate))) return false;
+    }
+    // BreRun's newer backup lives outside ExeFS. Unwind it before the
+    // older Flow substitution stored inside the moved ExeFS directory.
+    if (!sync_descriptors(claim, ex)) return false;
+    if (native_saved && ((retire_native && !rename_descriptor(active, retained_native, claim, ex)) ||
+                         !rename_descriptor(native, marker_only ? retained_flow : active, claim, ex))) return false;
+    if (!unwind_flow) return true;
+    if (retire_flow && !(marker_only && native_saved) && !rename_descriptor(active, retained_flow, claim, ex)) return false;
+    // Once the game's own descriptor is reinstated, the marker must be absent.
+    // With only a marker, the original game did not have a descriptor.
+    if (marked && !rename_descriptor(marker, retained_marker, claim, ex)) return false;
+    return !flow_saved || rename_descriptor(flow, active, claim, ex);
 }
 
 #include "file_return_digest.inc"
@@ -629,12 +684,13 @@ static bool part_proof_path(char path[512], const char *claim, const ReturnRecor
     return size > 0 && size < 512;
 }
 
-static bool prepare_return_exefs(const char *claim, const char *from, const char *home, IzRestoreExecutables restore) {
-    if (!original_descriptor(claim, from) || !restore(from, home)) return false;
+static bool prepare_return_exefs(const char *claim, const char *from, const ReturnRecord *record,
+                                 IzRestoreExecutables restore) {
+    if (!original_descriptor(claim, from, record->home, record->donor) || !restore(from, record->home)) return false;
 #ifdef __SWITCH__
     return sync_return_directory(claim);
 #else
-    return sync_return_directory(from) && sync_return_directory(claim) && sync_return_directory(home);
+    return sync_return_directory(from) && sync_return_directory(claim) && sync_return_directory(record->home);
 #endif
 }
 
@@ -657,7 +713,7 @@ static bool move_return_part(const ReturnRecord *r, const char *claim, unsigned 
         if (!src) return true;
         if (!sync_return_parent(receipt)) return false;
     } else {
-        if (recorded || !src || (!index && src == 1 && !prepare_return_exefs(claim, from, r->home, restore))) return false;
+        if (recorded || !src || (!index && src == 1 && !prepare_return_exefs(claim, from, r, restore))) return false;
         *proof = (ReturnPart){.record = *r, .part = index};
         if (!hash_return_payload(from, src, proof->digest, &hashed) ||
             !publish_return_bytes(receipt, r, proof, sizeof *proof)) return false;
@@ -716,7 +772,8 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
         if (sealed) {
             if (!move_return_part(&r, claim, i, from, to, restore, &proofs[i])) goto blocked;
         } else {
-            if (i == 0 && kind(from) == 1 && (!original_descriptor(claim, from) || !restore(from, r.home))) goto blocked;
+            if (i == 0 && kind(from) == 1 &&
+                (!original_descriptor(claim, from, r.home, r.donor) || !restore(from, r.home))) goto blocked;
             if (!move_once(from, to)) goto blocked;
         }
     }

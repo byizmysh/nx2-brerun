@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -33,7 +34,7 @@ int __real_renameat2(int,const char*,int,const char*,unsigned);
 int __real_unlink(const char*);
 int __real_fsync(int);
 static const char *fault;
-static const char *cut_rename;
+static const char *cut_rename, *cut_rename_source;
 static const char *collision;
 static const char *replace_after, *replacement_file, *replacement_record;
 static const char *sync_fault, *sync_wait_missing;
@@ -43,7 +44,12 @@ static unsigned collisions, sync_faults;
 static uint64_t first_program, following_program;
 static unsigned probes;
 void fail_at(const char *text) { fault=text; }
-void cut_rename_at(const char *path, bool after) { cut_rename = path; cut_after_rename = after; }
+void cut_rename_at(const char *path, bool after) {
+    cut_rename = path; cut_rename_source = NULL; cut_after_rename = after;
+}
+void cut_rename_from(const char *source, const char *path, bool after) {
+    cut_rename_at(path, after); cut_rename_source = source;
+}
 void collide_at(const char *path, bool directory) {
     collision = path;
     collision_directory = directory;
@@ -79,7 +85,7 @@ static int fail(const char *p, bool deleting) {
     fault=NULL; errno=EIO; return 1;
 }
 int __wrap_renameat2(int from, const char *a, int to, const char *b, unsigned flags) {
-    const bool cut = cut_rename && !strcmp(b, cut_rename);
+    const bool cut = cut_rename && !strcmp(b, cut_rename) && (!cut_rename_source || !strcmp(a, cut_rename_source));
     if (cut && !cut_after_rename) _exit(80);
     assert(from == AT_FDCWD && to == AT_FDCWD && flags == RENAME_NOREPLACE);
     if (collision && !strcmp(b, collision)) {
@@ -168,6 +174,8 @@ with tempfile.TemporaryDirectory() as tmp:
     lib.running_program_probes.restype = C.c_uint
     lib.cut_rename_at.argtypes = [C.c_char_p, C.c_bool]
     lib.cut_rename_at.restype = None
+    lib.cut_rename_from.argtypes = [C.c_char_p, C.c_char_p, C.c_bool]
+    lib.cut_rename_from.restype = None
     lib.collide_at.argtypes = [C.c_char_p, C.c_bool]
     lib.collide_at.restype = None
     lib.rename_collisions.restype = C.c_uint
@@ -281,15 +289,19 @@ with tempfile.TemporaryDirectory() as tmp:
             verify(home)
             verify_layout_saves()
 
-    def cut_recovery(home, rename_target, after, restore=cleaner):
+    def cut_recovery(home, rename_target, after, restore=cleaner, *, source=None):
         pid = os.fork()
         if not pid:
             target = os.fsencode(rename_target)
-            lib.cut_rename_at(target, after)
+            if source is None:
+                lib.cut_rename_at(target, after)
+            else:
+                source_bytes = os.fsencode(source)
+                lib.cut_rename_from(source_bytes, target, after)
             begin(home, restore=restore)
             os._exit(81)
         _, status = os.waitpid(pid, 0)
-        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 80, (rename_target, after, status)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 80, (source, rename_target, after, status)
 
     def check_live_after_cuts():
         for i, layout in enumerate(layouts):
@@ -452,6 +464,207 @@ with tempfile.TemporaryDirectory() as tmp:
                 verify_layout_saves()
                 assert (home / "exefs/main.npdm").read_bytes() == b"original descriptor"
                 assert aside.read_bytes() == b"active descriptor"
+
+    descriptor_active = Path("exefs/main.npdm")
+    descriptor_native = Path(".brerun-memory.original")
+    descriptor_flow = Path("exefs/main.npdm.game.nx2")
+    descriptor_marker = Path("exefs/main.npdm.nx2")
+    retained_native = Path(".retained-main.npdm")
+    retained_flow = Path(".retained-main.npdm.nx2-flow")
+    retained_marker = Path(".retained-main.npdm.nx2-mark")
+    game_title = 0x0100000000008000
+
+    def make_npdm(title, stack):
+        descriptor = bytearray(0x110)
+        descriptor[:4] = b"META"
+        struct.pack_into("<I", descriptor, 0x1C, stack)
+        struct.pack_into("<4I", descriptor, 0x70, 0x80, 0x80, 0x100, 0x10)
+        descriptor[0x80:0x84] = b"ACI0"
+        struct.pack_into("<Q", descriptor, 0x90, title)
+        descriptor[0x100:0x110] = b"synthetic policy"
+        return bytes(descriptor)
+
+    working_native = make_npdm(DONOR, 0x500000)
+    working_flow = make_npdm(DONOR, 0x400000)
+    guest_original = make_npdm(game_title, 0x300000)
+
+    def nested_descriptor():
+        write(CONTENT / descriptor_active, working_native)
+        write(CONTENT / descriptor_native, working_flow)
+        write(CONTENT / descriptor_flow, guest_original)
+        write(CONTENT / descriptor_marker, b"")
+
+    def verify_nested_descriptor(home):
+        verify(home)
+        verify_layout_saves()
+        claim = home / f".brerun-return-{DONOR:016x}-0"
+        assert (home / descriptor_active).read_bytes() == guest_original
+        assert (claim / retained_native).read_bytes() == working_native
+        assert (claim / retained_flow).read_bytes() == working_flow
+        assert (claim / retained_marker).read_bytes() == b""
+        assert not any((claim / source).exists() for source in (descriptor_native, descriptor_flow, descriptor_marker))
+        assert not (home / descriptor_flow).exists() and not (home / descriptor_marker).exists()
+
+    def check_nested_descriptor_cuts():
+        renames = ((descriptor_active, retained_native), (descriptor_native, descriptor_active),
+                   (descriptor_active, retained_flow), (descriptor_marker, retained_marker),
+                   (descriptor_flow, descriptor_active))
+        for i, layout in enumerate(layouts):
+            for step, (source, target) in enumerate(renames):
+                for after in (False, True):
+                    home = fixture_layout(f"nested-descriptor-cut-{i}-{step}-{after}", layout)
+                    claim = home / f".brerun-return-{DONOR:016x}-0"
+                    nested_descriptor()
+                    cut_recovery(home, claim / target, after, source=claim / source)
+                    assert JOURNAL.exists() and HELD.exists() and not (home / "exefs").exists()
+                    assert not list(claim.glob(".brerun-return-part-0-*"))
+                    if step == len(renames) - 1:
+                        assert not (claim / descriptor_marker).exists(), "retire the marker before reinstalling the guest"
+                    assert resume(), (step, after, buf.value)
+                    verify_nested_descriptor(home)
+
+            # Reconstruct the genuine v175 dead end using its claim layout and
+            # exactly the two native descriptor renames it finishes before pausing.
+            home = fixture_layout(f"nested-descriptor-v175-prefix-{i}", layout)
+            claim = home / f".brerun-return-{DONOR:016x}-0"
+            nested_descriptor()
+            cut_recovery(home, claim, True)
+            (claim / descriptor_active).rename(claim / retained_native)
+            (claim / descriptor_native).rename(claim / descriptor_active)
+            assert resume(), buf.value
+            verify_nested_descriptor(home)
+
+    def check_descriptor_flush_failures():
+        for i, layout in enumerate(layouts):
+            for name in (descriptor_native, descriptor_marker, descriptor_flow):
+                for sync_exefs in (False, True):
+                    home = fixture_layout(f"descriptor-sync-{i}-{name.name}-{sync_exefs}", layout)
+                    claim = home / f".brerun-return-{DONOR:016x}-0"
+                    nested_descriptor()
+                    cut_recovery(home, claim, True)
+                    path = os.fsencode(claim / "exefs" if sync_exefs else claim)
+                    source = os.fsencode(claim / name)
+                    lib.fail_sync_at(path, False, source)
+                    assert not resume() and lib.sync_fault_count() == 1, (name, sync_exefs, buf.value)
+                    assert not (claim / name).exists() and JOURNAL.exists() and HELD.exists()
+                    assert not list(claim.glob(".brerun-return-part-0-*")) and not (home / "exefs").exists()
+                    if name == descriptor_marker:
+                        assert not (claim / descriptor_active).exists()
+                        assert (claim / descriptor_flow).read_bytes() == guest_original
+                    assert resume(), (name, sync_exefs, buf.value)
+                    verify_nested_descriptor(home)
+
+    def check_flow_descriptor_without_backup():
+        for i, layout in enumerate(layouts):
+            for outer in (False, True):
+                renames = [(descriptor_marker, retained_marker)]
+                if outer:
+                    renames.append((descriptor_native, retained_flow))
+                for source, target in renames:
+                    for after in (False, True):
+                        home = fixture_layout(f"flow-marker-only-{i}-{outer}-{target.name}-{after}", layout)
+                        claim = home / f".brerun-return-{DONOR:016x}-0"
+                        write(CONTENT / descriptor_active, working_native if outer else working_flow)
+                        if outer:
+                            write(CONTENT / descriptor_native, working_flow)
+                        write(CONTENT / descriptor_marker, b"")
+                        cut_recovery(home, claim / target, after, source=claim / source)
+                        assert not (claim / descriptor_active).exists()
+                        assert resume(), buf.value
+                        verify(home)
+                        verify_layout_saves()
+                        assert not (home / descriptor_active).exists() and not (home / descriptor_marker).exists()
+                        assert (claim / retained_marker).read_bytes() == b""
+                        assert (claim / retained_flow).read_bytes() == working_flow
+                        if outer:
+                            assert (claim / retained_native).read_bytes() == working_native
+
+            home = fixture_layout(f"flow-marker-before-active-{i}", layout)
+            claim = home / f".brerun-return-{DONOR:016x}-0"
+            write(CONTENT / descriptor_marker, b"")
+            assert begin(home), buf.value
+            verify(home)
+            verify_layout_saves()
+            assert (claim / retained_marker).read_bytes() == b""
+            assert not (home / descriptor_active).exists() and not (claim / retained_flow).exists()
+
+            # The active descriptor marked as made by nx2-flow belongs to the
+            # host. Its valid but different Program ID is not a game-folder hint.
+            home = fixture_layout(f"flow-marker-title-discovery-{i}", layout)
+            donor_alias = DONOR + 0x800
+            other = home.with_name("Host export")
+            write(other / "info.txt", f"title_id={donor_alias:016x}\n".encode())
+            (CONTENT / "nx2.ini").unlink()
+            write(CONTENT / descriptor_active, make_npdm(donor_alias, 0x400000))
+            assert lib.iz_return_choices(DONOR) and lib.iz_return_suggested()
+            assert os.fsdecode(lib.iz_return_choice(0)) == str(other)
+            write(CONTENT / descriptor_marker, b"")
+            state = state_hashes()
+            assert lib.iz_return_choices(DONOR) and not lib.iz_return_suggested()
+            assert state_hashes() == state
+
+    def check_v175_descriptor_marker_prefix():
+        for i, layout in enumerate(layouts):
+            for guest_already_active in (False, True):
+                home = fixture_layout(f"flow-marker-v175-prefix-{i}-{guest_already_active}", layout)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                write(CONTENT / descriptor_active, working_native)
+                source = descriptor_flow if guest_already_active else descriptor_native
+                write(CONTENT / source, guest_original if guest_already_active else working_flow)
+                write(CONTENT / descriptor_marker, b"")
+                cut_recovery(home, claim, True)
+                # v175 installed the backup before the new recovery code was
+                # able to retire Flow's marker or seal the returned ExeFS.
+                (claim / descriptor_active).rename(claim / retained_native)
+                (claim / source).rename(claim / descriptor_active)
+                assert not list(claim.glob(".brerun-return-part-0-*"))
+                if guest_already_active:
+                    info = home / "info.txt"
+                    original_info = info.read_bytes()
+                    write(info, b"name=Example\n")
+                    assert_conflict_retry_keeps_everything()
+                    write(info, original_info)
+                assert resume(), (guest_already_active, buf.value)
+                verify(home)
+                verify_layout_saves()
+                assert (claim / retained_native).read_bytes() == working_native
+                assert (claim / retained_marker).read_bytes() == b""
+                assert not (home / descriptor_marker).exists()
+                if guest_already_active:
+                    assert (home / descriptor_active).read_bytes() == guest_original
+                    assert not (claim / retained_flow).exists()
+                else:
+                    assert not (home / descriptor_active).exists()
+                    assert (claim / retained_flow).read_bytes() == working_flow
+
+    def check_nested_descriptor_preflight():
+        for i, layout in enumerate(layouts):
+            for node in (retained_native, retained_flow, retained_marker, descriptor_marker):
+                home = fixture_layout(f"nested-descriptor-preflight-{i}-{node.name}", layout)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                nested_descriptor()
+                cut_recovery(home, claim, True)
+                blocked = claim / node
+                write(blocked, b"pre-existing foreign file")
+                assert_conflict_retry_keeps_everything()
+                if node == descriptor_marker:
+                    blocked.unlink()
+                    blocked.mkdir()
+                    assert_conflict_retry_keeps_everything()
+                    blocked.rmdir()
+                    write(blocked, b"")
+                else:
+                    blocked.unlink()
+                assert resume(), (node, buf.value)
+                verify_nested_descriptor(home)
+
+            home = fixture_layout(f"nested-descriptor-foreign-title-{i}", layout)
+            claim = home / f".brerun-return-{DONOR:016x}-0"
+            nested_descriptor()
+            write(CONTENT / descriptor_native, make_npdm(game_title, 0x400000))
+            write(CONTENT / descriptor_flow, make_npdm(0x040000000000A000, 0x300000))
+            cut_recovery(home, claim, True)
+            assert_conflict_retry_keeps_everything()
 
     def check_replaced_journal_is_preserved():
         for i, layout in enumerate(layouts):
@@ -855,6 +1068,11 @@ with tempfile.TemporaryDirectory() as tmp:
         check_claim_collision()
         check_content_and_donor_collisions()
         check_descriptor_collisions()
+        check_nested_descriptor_cuts()
+        check_descriptor_flush_failures()
+        check_flow_descriptor_without_backup()
+        check_v175_descriptor_marker_prefix()
+        check_nested_descriptor_preflight()
         check_replaced_journal_is_preserved()
         check_returned_donor_needs_full_claim()
         check_ownership_proofs_follow_renames()
@@ -930,5 +1148,6 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS no-replace file return: both layouts, journal and temporary files, claim, resources, descriptors, donor directory, replaced record and safe retry")
         print("PASS owned file return: both layouts, proof cuts, missing and foreign marks, replacement directories, v1/v2 recovery, ENOSPC and durable journal cleanup")
         print("PASS file return contents: all six parts, modified and missing proofs, same-size replacements, different types, empty folders, borrowed and overlaid paths, interruption before rename and ENOSPC")
+        print("PASS nested descriptors: both layouts, all five renames, sync faults in both directories, v175 prefix, marker-only variants, preflight collisions and conflicting destination title")
     finally:
         os.chdir(previous)
