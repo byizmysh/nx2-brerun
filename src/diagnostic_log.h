@@ -15,6 +15,7 @@ typedef struct {
 
 bool iz_read_diagnostic_log(const char *path, IzDiagnosticLog *, const char **error);
 bool iz_read_last_launch_log(const char *path, IzDiagnosticLog *, const char **error);
+bool iz_diagnostic_profile_failure(const IzDiagnosticLog *log);
 bool iz_diagnostic_previous_log_path(char *folder, size_t capacity);
 bool iz_diagnostic_crash_path(char *folder, size_t capacity, bool previous);
 bool iz_append_diagnostic_note(IzDiagnosticLog *log, const char *note);

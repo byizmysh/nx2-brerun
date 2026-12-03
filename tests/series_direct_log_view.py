@@ -23,6 +23,17 @@ harness = r"""
 
 int main(int argc, char **argv) {
     assert(argc == 4);
+    if (!strcmp(argv[1], "profile")) {
+        IzDiagnosticLog view = {0};
+        const char *error = NULL;
+        assert(iz_read_diagnostic_log(argv[2], &view, &error));
+        assert(!view.tail_unavailable && view.cropped == (argv[3][0] == '1'));
+        printf("%d\n", iz_diagnostic_profile_failure(&view));
+        view.tail_unavailable = true;
+        assert(!iz_diagnostic_profile_failure(&view));
+        free(view.text);
+        return 0;
+    }
     char source[512];
     assert(strlen(argv[1]) < sizeof source);
     strcpy(source, argv[1]);
@@ -48,6 +59,41 @@ int main(int argc, char **argv) {
     puts(export_name);
 }
 """
+
+profile_unavailable = b"[ipc] appletOE (handle 4181f6) type 6 command 1: kernel 0, result 480, from sdk+1a5520\n"
+try_profile = b"[call] _ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE, from main+12030f0\n"
+try_nickname = b"[call] _ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE, from main+3c35a4c\n"
+account_unavailable = b"[ipc] acc:u0 (handle 6001c4) type 6 command 5: kernel 0, result 60a, from sdk+1a5520\n"
+terminal_result = b"[applet] the SDK reports why the game ends (result 60a): kept from the system\n"
+terminal_break = b"[svc] Break: the result given is 60a\n"
+body = profile_unavailable + try_profile + try_nickname + account_unavailable + terminal_result + terminal_break
+applet_success = profile_unavailable.replace(b"result 480", b"result 0")
+fallback_success = b"[applet] restored the verified launch profile after result 0x480\n"
+padding = b"[svc] Earlier diagnostic line from the same run\n" * 1800
+
+profile_cases = {
+    "legacy": (body, True, False),
+    "cropped": (padding + body, True, True),
+    "cropped-away-proof": (profile_unavailable + try_profile + padding +
+                           try_nickname + account_unavailable + terminal_result + terminal_break, False, True),
+    "crlf": (body.replace(b"\n", b"\r\n"), True, False),
+    "call-before-reply": (try_profile + profile_unavailable + body[len(profile_unavailable + try_profile):], True, False),
+    "successful-reply": (body.replace(try_nickname, applet_success + try_nickname), False, False),
+    "verified-fallback": (body.replace(try_nickname, fallback_success + try_nickname), False, False),
+    "no-account-query": (body.replace(try_profile, b""), False, False),
+    "unrelated-account-query": (body.replace(try_profile, b"[svc] Other request\n" * 12 + try_profile), False, False),
+    "no-applet-error": (body.replace(profile_unavailable, b""), False, False),
+    "lookalike-applet-code": (body.replace(b"result 480,", b"result 4800,"), False, False),
+    "wrong-applet-opcode": (body.replace(b"command 1:", b"command 2:"), False, False),
+    "wrong-account-service": (body.replace(b"acc:u0", b"acc:u1"), False, False),
+    "wrong-account-opcode": (body.replace(b"command 5:", b"command 4:"), False, False),
+    "kernel-error": (body.replace(b"kernel 0, result 480", b"kernel 480, result 480"), False, False),
+    "out-of-order": (account_unavailable + body.replace(account_unavailable, b""), False, False),
+    "out-of-order-terminal": (terminal_break + body.replace(terminal_break, b""), False, False),
+    "no-terminal-abort": (body.replace(terminal_break, b""), False, False),
+    "wrong-terminal-result": (body.replace(terminal_result, terminal_result.replace(b"60a", b"480")), False, False),
+    "unrelated-abort": (body.replace(terminal_break, terminal_break.replace(b"60a", b"402")), False, False),
+}
 
 with tempfile.TemporaryDirectory(prefix="brerun-previous-log-") as directory:
     root = Path(directory)
@@ -98,4 +144,15 @@ with tempfile.TemporaryDirectory(prefix="brerun-previous-log-") as directory:
         verify(0)
         assert canonical.read_bytes() == expected
 
+        crash = data / "crash.txt"
+        for label, (report, hint, cropped) in profile_cases.items():
+            crash.write_bytes(report)
+            run = subprocess.run(
+                [binary, "profile", crash, str(int(cropped))], capture_output=True, text=True,
+                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "halt_on_error=1"},
+            )
+            assert run.returncode == 0 and run.stdout.strip() == str(int(hint)), (layout, label, run)
+            assert crash.read_bytes() == report
+
 print("Previous direct game log lookup, bounded view and full export passed for both SD layouts.")
+print("Direct crash profile hint checks the ordered service and abort evidence within the bounded report in both layouts.")

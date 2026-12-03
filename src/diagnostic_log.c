@@ -42,6 +42,61 @@ bool iz_diagnostic_crash_path(char *path, size_t capacity, bool previous) {
     return !lstat(path, &status) && S_ISREG(status.st_mode) && status.st_size > 0;
 }
 
+static bool log_line_starts(const char *line, size_t length, const char *prefix) {
+    const size_t size = strlen(prefix);
+    return length >= size && !memcmp(line, prefix, size);
+}
+
+static bool profile_ipc_reply(const char *line, size_t length, const char *service, const char *reply) {
+    const size_t service_size = strlen(service);
+    if (!log_line_starts(line, length, service)) return false;
+    const char *handle = line + service_size;
+    const size_t digits = strspn(handle, "0123456789abcdefABCDEF");
+    if (!digits || digits > 16 || digits > length - service_size) return false;
+    const char *fields = handle + digits;
+    const size_t room = length - service_size - digits;
+    static const char type4[] = ") type 4 ", type6[] = ") type 6 ";
+    return (log_line_starts(fields, room, type4) || log_line_starts(fields, room, type6)) &&
+           log_line_starts(fields + sizeof type4 - 1, room - (sizeof type4 - 1), reply);
+}
+
+bool iz_diagnostic_profile_failure(const IzDiagnosticLog *log) {
+    if (!log || !log->text || log->tail_unavailable) return false;
+    static const char applet[] = "[ipc] appletOE (handle ", account[] = "[ipc] acc:u0 (handle ";
+    static const char lookup[] = "[call] _ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE, from ";
+    static const char restored[] = "[applet] restored the verified launch profile after result 0x480";
+    static const char reason[] = "[applet] the SDK reports why the game ends (result ";
+    static const char profile_reason[] = "[applet] the SDK reports why the game ends (result 60a): kept from the system";
+    static const char breaking[] = "[svc] Break: the result given is ";
+    static const char profile_break[] = "[svc] Break: the result given is 60a";
+    size_t read_user = 0, unavailable = 0, row = 1;
+    bool rejected = false, reported = false;
+    for (const char *line = log->text; *line; ++row) {
+        const size_t length = strcspn(line, "\n");
+        if (profile_ipc_reply(line, length, applet, "command 1: kernel 0, result 480, from ")) {
+            unavailable = row;
+            rejected = reported = false;
+        } else if (log_line_starts(line, length, lookup)) {
+            read_user = row;
+        } else if (log_line_starts(line, length, restored) ||
+                   profile_ipc_reply(line, length, applet, "command 1: kernel 0, result 0, from ")) {
+            read_user = unavailable = 0;
+            rejected = reported = false;
+        } else if (profile_ipc_reply(line, length, account, "command 5: kernel 0, result 60a, from ")) {
+            // Older runtimes can write the function trace just before or after its IPC result.
+            const size_t distance = read_user > unavailable ? read_user - unavailable : unavailable - read_user;
+            rejected = read_user && unavailable && distance <= 8;
+            reported = false;
+        } else if (log_line_starts(line, length, reason)) {
+            reported = rejected && length == sizeof profile_reason - 1 && !memcmp(line, profile_reason, length);
+        } else if (rejected && log_line_starts(line, length, breaking)) {
+            return reported && length == sizeof profile_break - 1 && !memcmp(line, profile_break, length);
+        }
+        line += length + (line[length] == '\n');
+    }
+    return false;
+}
+
 bool iz_read_diagnostic_log(const char *path, IzDiagnosticLog *log, const char **error) {
     FILE *file = fopen(path, "rb");
     if (!file) {

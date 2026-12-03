@@ -20,6 +20,8 @@ code = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "diagnostic_log.h"
+#include "direct_crash_paths.h"
 #include "library_cache.h"
 #include "layered/session.h"
 #include "switch_archive.h"
@@ -33,23 +35,29 @@ enum {
     HidNpadButton_StickLUp = 16, HidNpadButton_StickLDown = 32,
     HidNpadButton_AnyLeft = 1 | 64 | 128, HidNpadButton_AnyRight = 2 | 256 | 512,
     HidNpadButton_AnyUp = 4 | 16 | 1024, HidNpadButton_AnyDown = 8 | 32 | 2048,
-    HidNpadButton_A = 4096, HidNpadButton_B = 8192
+    HidNpadButton_A = 4096, HidNpadButton_B = 8192,
+    HidNpadButton_X = 16384, HidNpadButton_Y = 32768, HidNpadButton_L = 65536, HidNpadButton_R = 131072,
+    HidNpadButton_StickLLeft = 64, HidNpadButton_StickLRight = 256
 };
 #include "grid_navigation.h"
 '''
 code += portion(browser, 'enum { WIDTH =', 'enum { DIAG_IMAGE')
 code += portion(browser, 'enum { DIAG_IMAGE', 'static const char *const diagnostic_labels')
+code += portion(browser, 'static const char *const diagnostic_labels', '#define IZ_SCAN_LOG')
 code += r'''
 typedef struct {
-    Dialog dialog, layered_parent;
+    Dialog dialog, layered_parent, profile_launch_return, host_dialog_return;
     View view;
-    unsigned game_option, game_setting, history_job, history_target;
-    size_t count;
+    unsigned game_option, game_setting, history_job, history_target, diagnostic;
+    size_t count, log_first, log_column;
     bool options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return;
     bool history_policy, history_menu, history_details;
-    bool profile_picker_returned, profile_launch_error, host_blocked;
-    const char *profile_status;
+    bool profile_picker_returned, host_blocked, log_profile_retry, layered_recovery_tools;
+    const char *profile_status, *diagnostic_status;
     char path[512], save_path[512];
+    char log_path[512], log_export_folder[512], log_export_name[IZ_LOG_EXPORT_NAME_CAP];
+    IzDiagnosticLog log;
+    struct { uint64_t game; } return_snapshot;
     Entry options_game, layered_entry;
     IzLayeredSession layered;
     struct { Entry entry; bool settings_only; char path[512]; } layered_work;
@@ -61,10 +69,14 @@ typedef struct { int unused; } Scan;
 enum { HISTORY_NO_ACTION, LAYERED_OPEN, LAYERED_DONORS };
 static const char sd_root[] = "sdmc:/";
 static const char app[] = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
+#define IZ_NUP_TITLE "NX2 BreRun"
 static unsigned open_calls, donor_refreshes, mod_calls, old_runtime, erase_image, erase_saves;
 static unsigned launch_method, direct_calls, preview_calls;
 static bool direct_error;
 static unsigned picker_calls, picker_mode, chosen_calls, host_warning;
+static unsigned hint_checks, report_exports, snapshots;
+static const char *report_shortcuts[3];
+static size_t report_shortcut_count;
 typedef struct { uint64_t uid[2]; } AccountUid;
 typedef int Result;
 typedef struct { unsigned mode; } PselUiSettings;
@@ -90,7 +102,52 @@ static bool host_blocks_game(const Browser *b, const Entry *game) {
 static void show_switch2_host_required(Browser *b, const char *name) {
     assert(*name);
     ++host_warning;
+    b->host_dialog_return = b->dialog;
     b->dialog = DIALOG_HOST_REQUIRED;
+}
+
+bool iz_diagnostic_profile_failure(const IzDiagnosticLog *log) {
+    ++hint_checks;
+    return log->text && !strcmp(log->text, "recognized report");
+}
+
+static bool return_from_recovery_tool(Browser *b) {
+    assert(!b->layered_recovery_tools);
+    return false;
+}
+
+static void open_return_snapshot(Browser *b) {
+    assert(b->return_snapshot.game);
+    ++snapshots;
+    b->dialog = DIALOG_RETURN_SNAPSHOT;
+}
+
+static int shortcut(int x, const char *key, const char *label) {
+    static const char *const keys[] = {"B", "X", "Y"};
+    assert(report_shortcut_count < sizeof keys / sizeof *keys && !strcmp(key, keys[report_shortcut_count]));
+    report_shortcuts[report_shortcut_count++] = label;
+    return x + 1;
+}
+
+static bool iz_app_data_path(const char *self, const char *leaf, char *out, size_t capacity) {
+    assert(!strcmp(self, app) && !strcmp(leaf, IZ_LOG_EXPORT_DIRECTORY));
+    return snprintf(out, capacity, "sdmc:/%s", leaf) < (int)capacity;
+}
+
+bool iz_export_diagnostic_view(const IzDiagnosticLog *log, const char *directory, const char *title,
+                               const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]) {
+    (void)log; (void)directory; (void)title; (void)kind; (void)name;
+    abort();
+}
+
+bool iz_export_diagnostic_log(const char *source, const char *directory, const char *title,
+                              const char *kind, char name[IZ_LOG_EXPORT_NAME_CAP]) {
+    assert(!strcmp(source, "sdmc:/nup-0400486024dec000/crash.txt"));
+    assert(!strcmp(directory, "sdmc:/" IZ_LOG_EXPORT_DIRECTORY));
+    assert(!strcmp(title, "Title") && !strcmp(kind, "Loader crash report"));
+    ++report_exports;
+    strcpy(name, "crash.txt");
+    return true;
 }
 
 IzArchiveKind iz_archive_kind(const char *path, size_t *length) {
@@ -146,7 +203,7 @@ static bool queue_direct(Browser *b, const char *self, const char *path, uint64_
     assert(!strcmp(self, app));
     if (profile) {
         assert(!strcmp(path, "sdmc:/Games/test.nup") && title == b->options_game.title_id);
-        assert(b->dialog == DIALOG_OPTIONS && profile[0] == 7 && profile[1] == 42);
+        assert((b->dialog == DIALOG_OPTIONS || b->dialog == DIALOG_GAME_LOG) && profile[0] == 7 && profile[1] == 42);
         ++chosen_calls;
     } else {
         assert(!strcmp(path, "sdmc:/Games/loose") && title == b->layered.id);
@@ -272,8 +329,20 @@ code += portion(browser, 'typedef struct { Dialog dialog; unsigned page;', 'stat
 code += portion(layered, 'static Entry layered_game(', 'static bool save_layered_options(')
 code += portion(layered, 'static void open_selected_layered_section(Browser *b, const char *self) {', 'static void open_home_catalog(')
 code += portion(layered, 'static void open_layered(Browser *b, const char *self, const char *path,', 'static void open_duplicates(')
-code += portion(browser, 'static void launch_with_profile(', 'static bool update_game_options(')
+code += portion(browser, 'static void launch_with_profile(Browser *b, const char *self) {', 'static bool update_game_options(')
 code += portion(browser, 'static bool update_game_options(', 'static bool update_archives(')
+code += portion(browser, 'static size_t last_log_page(', 'static void open_diagnostic_log(')
+report_start = portion(browser, 'static void open_diagnostic_log(', 'static bool check_switch_image(')
+profile_gate = portion(report_start, "    const char *leaf = strrchr(path, '/');", "    b->log_export_name[0]")
+code += ('static void report_hint(Browser *b, const Entry *game, const char *path) {\n' + profile_gate + '}\n')
+report_footer = portion(browser, '    if (b->dialog == DIALOG_GAME_LOG) {',
+                        '\n#ifndef IZ_PREVIEW\n    if (b->dialog == DIALOG_RETURN_SNAPSHOT)')
+code += 'static void draw_report_footer(const Browser *b) {\n' + report_footer + '}\n'
+report_dispatch = portion(browser, 'static bool update_diagnostics(', '    if (up || down) {')
+code += report_dispatch + '    return false;\n}\n'
+launch_failure = portion(browser[browser.index('static bool update_dialog('):],
+                         '    if (b->dialog == DIALOG_LAUNCH_ERROR) {', '    if (b->dialog == DIALOG_SAVE_BACKUP) {')
+code += ('static bool dismiss_error(Browser *b, u64 keys) {\n' + launch_failure + '    return false;\n}\n')
 options_dispatch = portion(browser, '    if (b->dialog == DIALOG_OPTIONS) return update_game_options',
                            '    if (keys & HidNpadButton_B) {\n        b->dialog = DIALOG_NONE;')
 code += ('static bool input(Browser *b, u64 keys) {\n    Scan *scan = NULL;\n'
@@ -558,7 +627,7 @@ static void check_profile_selection(void) {
     picker_mode = 0;
     direct_error = true;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAUNCH_ERROR);
-    assert(!b.exit_requested && chosen_calls == 1 && b.profile_launch_error && !b.profile_status);
+    assert(!b.exit_requested && chosen_calls == 1 && b.profile_launch_return == DIALOG_OPTIONS && !b.profile_status);
     direct_error = false;
     b.dialog = DIALOG_OPTIONS;
     assert(input(&b, HidNpadButton_A) && b.exit_requested && chosen_calls == 2);
@@ -568,6 +637,94 @@ static void check_profile_selection(void) {
     show_game_options_page(&b, true, GAME_OPTION_DIRECT_PROFILE);
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_HOST_REQUIRED);
     assert(!b.exit_requested && host_warning == 1 && picker_calls == 4 && chosen_calls == 2);
+}
+
+static void check_crash_profile_retry(void) {
+    const char *current = "sdmc:/nup-0400486024dec000/crash.txt";
+    Browser b = {.diagnostic = DIAG_CRASH, .dialog = DIALOG_GAME_LOG, .options_game = nup,
+        .log = {.text = "recognized report", .lines = 64, .longest_line = 100}, .log_first = 20, .log_column = 48};
+    strcpy(b.log_path, current);
+    report_hint(&b, &b.options_game, current);
+    assert(b.log_profile_retry && hint_checks == 1);
+    draw_report_footer(&b);
+    assert(report_shortcut_count == 3 && !strcmp(report_shortcuts[2], "Retry with profile"));
+    report_hint(&b, &b.options_game, "sdmc:/nup-0400486024dec000/crash.prev.txt");
+    assert(!b.log_profile_retry && hint_checks == 1);
+    report_shortcut_count = 0;
+    draw_report_footer(&b);
+    assert(report_shortcut_count == 2);
+    report_hint(&b, &b.options_game, "sdmc:/nup-0400486024dec000/.crash-report.retired");
+    assert(!b.log_profile_retry && hint_checks == 1);
+    b.diagnostic = DIAG_PREVIOUS_CRASH;
+    report_hint(&b, &b.options_game, current);
+    assert(!b.log_profile_retry && hint_checks == 1);
+    b.diagnostic = DIAG_GAME_LOG;
+    report_hint(&b, &b.options_game, current);
+    assert(!b.log_profile_retry && hint_checks == 1);
+    b.diagnostic = DIAG_CRASH;
+    b.layered_recovery_tools = true;
+    report_hint(&b, &b.options_game, current);
+    assert(!b.log_profile_retry && hint_checks == 1);
+    b.layered_recovery_tools = false;
+    Entry absent = nup, incomplete = nup, blank = {0};
+    absent.name[0] = '\0';
+    incomplete.incomplete = true;
+    Entry ineligible[] = {switch1, prepared, absent, incomplete, blank};
+    for (size_t i = 0; i < sizeof ineligible / sizeof *ineligible; ++i) {
+        report_hint(&b, &ineligible[i], current);
+        assert(!b.log_profile_retry && hint_checks == 1);
+    }
+    b.log.text = "unrelated report";
+    report_hint(&b, &b.options_game, current);
+    assert(!b.log_profile_retry && hint_checks == 2);
+    const unsigned before_picker = picker_calls, before_launch = chosen_calls;
+    assert(update_diagnostics(&b, app, HidNpadButton_Y) && picker_calls == before_picker);
+
+    b.log.text = "recognized report";
+    report_hint(&b, &b.options_game, current);
+    assert(b.log_profile_retry && hint_checks == 3);
+    assert(update_diagnostics(&b, app, HidNpadButton_X | HidNpadButton_Y));
+    assert(report_exports == 1 && picker_calls == before_picker && !strcmp(b.log_export_name, "crash.txt"));
+    picker_mode = 1;
+    assert(update_diagnostics(&b, app, HidNpadButton_Y));
+    assert(b.dialog == DIALOG_GAME_LOG && b.log_profile_retry && b.profile_picker_returned);
+    assert(b.diagnostic_status && !b.profile_status && !b.log_export_name[0]);
+    assert(b.log_first == 20 && b.log_column == 48 && picker_calls == before_picker + 1);
+    assert(chosen_calls == before_launch && !b.exit_requested);
+
+    b.host_blocked = true;
+    assert(update_diagnostics(&b, app, HidNpadButton_Y));
+    assert(b.dialog == DIALOG_HOST_REQUIRED && b.host_dialog_return == DIALOG_GAME_LOG);
+    assert(picker_calls == before_picker + 1 && chosen_calls == before_launch);
+    b.dialog = b.host_dialog_return;
+    b.host_blocked = false;
+    picker_mode = 0;
+    direct_error = true;
+    assert(update_diagnostics(&b, app, HidNpadButton_Y) && b.dialog == DIALOG_LAUNCH_ERROR);
+    assert(b.profile_launch_return == DIALOG_GAME_LOG && !b.exit_requested);
+    assert(dismiss_error(&b, HidNpadButton_B) && b.dialog == DIALOG_GAME_LOG);
+    assert(b.log_profile_retry && b.log_first == 20 && b.log_column == 48);
+    assert(b.profile_launch_return == DIALOG_NONE);
+    direct_error = false;
+    assert(update_diagnostics(&b, app, HidNpadButton_Y) && b.exit_requested);
+    assert(picker_calls == before_picker + 3 && chosen_calls == before_launch + 2);
+
+    b.log.text = malloc(1);
+    assert(b.log.text);
+    assert(update_diagnostics(&b, app, HidNpadButton_B | HidNpadButton_Y));
+    assert(b.dialog == DIALOG_DIAGNOSTICS && !b.log_profile_retry && !b.log.text);
+    assert(picker_calls == before_picker + 3);
+
+    b.dialog = DIALOG_GAME_LOG;
+    b.diagnostic = DIAG_LAST_GAME;
+    b.return_snapshot.game = b.options_game.title_id;
+    report_shortcut_count = 0;
+    draw_report_footer(&b);
+    assert(report_shortcut_count == 3 && !strcmp(report_shortcuts[2], "Back up this session"));
+    assert(update_diagnostics(&b, app, HidNpadButton_Y));
+    assert(b.dialog == DIALOG_RETURN_SNAPSHOT && snapshots == 1);
+    assert(!strcmp(ui_label("Retry with profile"), "Повторить с профилем"));
+    assert(!strcmp(ui_label("This report shows a launch profile error."), "В отчёте зафиксирована ошибка стартового профиля."));
 }
 
 static void check_direct_diagnostic_visibility(void) {
@@ -648,6 +805,7 @@ int main(void) {
     russian();
     check_romfs_launch_routes();
     check_profile_selection();
+    check_crash_profile_retry();
     check_direct_diagnostic_visibility();
 }
 '''
@@ -659,3 +817,4 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([exe], check=True)
 print('Game Options: both pages, supported formats, Russian labels, held inputs, LayeredFS return and confirmation boundaries passed.')
 print('Switch 2 RomFS: Automatic and Direct skip LayeredFS preview, explicit LayeredFS and settings entry remain available.')
+print('Direct crash retry: current report eligibility, existing picker, host gate, cancel, queue failure, export and back priority passed.')

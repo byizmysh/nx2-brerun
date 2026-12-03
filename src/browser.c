@@ -3,6 +3,7 @@
 #include "game_card.h"
 #include "archive_inventory.h"
 #include "diagnostic_log.h"
+#include "direct_crash_paths.h"
 #include "layered/bridge.h"
 #include "layered/launch_observation.h"
 #include "layered/launch_recovery.h"
@@ -322,7 +323,8 @@ typedef struct {
     Dialog settings_return, content_return;
     uint64_t game_settings_title;
     bool settings_discard, settings_error, settings_exit, exit_requested;
-    bool profile_picker_returned, profile_launch_error;
+    bool profile_picker_returned;
+    Dialog profile_launch_return;
     const char *profile_status;
     IzLaunchError launch_error;
     bool backup_queued;
@@ -330,7 +332,7 @@ typedef struct {
     char backup_label[IZ_SAVE_BACKUP_LABEL_SIZE];
     unsigned diagnostic;
     const char *diagnostic_status;
-    bool diagnostic_ok, recovery_retry;
+    bool diagnostic_ok, recovery_retry, log_profile_retry;
     char diagnostic_host[104], diagnostic_memory[128];
     IzDiagnosticLog log;
     char log_path[512], log_export_folder[512], log_export_name[IZ_LOG_EXPORT_NAME_CAP];
@@ -1010,6 +1012,8 @@ static void draw_footer(const Browser *b) {
 #ifndef IZ_PREVIEW
         if (b->diagnostic == DIAG_LAST_GAME && b->return_snapshot.game)
             shortcut(next, "Y", "Back up this session");
+        else if (b->log_profile_retry)
+            shortcut(next, "Y", "Retry with profile");
 #endif
         return;
     }
@@ -1433,8 +1437,9 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
             snprintf(location, sizeof(location), "Lines %zu-%zu of %zu%s", b->log_first + 1,
                      b->log_first + shown, b->log.lines, section);
             text(x, 869, location, MUTED, PANEL, FOOTER_TEXT, width);
-            if (b->diagnostic_status)
-                text(x, 903, b->diagnostic_status, ALERT_INK, PANEL, FOOTER_TEXT, width);
+            const char *status = b->diagnostic_status;
+            if (!status && b->log_profile_retry) status = "This report shows a launch profile error.";
+            if (status) text(x, 903, ui_label(status), ALERT_INK, PANEL, FOOTER_TEXT, width);
         }
         return;
     }
@@ -3732,12 +3737,15 @@ static void open_diagnostics(Browser *b, bool for_game) {
 
 #include "layered/recovery_retry.inc"
 
+static void launch_with_profile(Browser *b, const char *self);
+
 static size_t last_log_page(const IzDiagnosticLog *log) {
     return log->lines > DIAG_LOG_ROWS ? log->lines - DIAG_LOG_ROWS : 0;
 }
 
 static void open_diagnostic_log(Browser *b, const char *self, const Entry *game) {
     b->return_snapshot = (IzReturnSnapshot){0};
+    b->log_profile_retry = false;
     char *path = b->log_path;
     const char *error = "Could not locate this log on the SD card.";
     bool found;
@@ -3812,6 +3820,10 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
         if (iz_return_snapshot_offer(path, game->title_id, &offer)) b->return_snapshot = offer;
     }
     b->diagnostic_status = NULL;
+    const char *leaf = strrchr(path, '/');
+    b->log_profile_retry = b->diagnostic == DIAG_CRASH && game->name[0] && leaf && !strcmp(leaf + 1, IZ_CRASH_CURRENT) &&
+        !b->layered_recovery_tools && game_option_available(game, GAME_OPTION_DIRECT_PROFILE) &&
+        iz_diagnostic_profile_failure(&b->log);
     b->log_export_name[0] = '\0';
     b->log_first = b->log.tail_unavailable ? 0 : last_log_page(&b->log);
     b->log_column = 0;
@@ -3890,6 +3902,7 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
             free(b->log.text);
             b->log = (IzDiagnosticLog){0};
             b->diagnostic_status = NULL;
+            b->log_profile_retry = false;
             b->dialog = DIALOG_DIAGNOSTICS;
         } else if (!return_from_recovery_tool(b)) {
             b->dialog = b->options_game.name[0] ? DIALOG_OPTIONS : DIALOG_NONE;
@@ -3914,6 +3927,11 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
                  iz_export_diagnostic_view(&b->log, b->log_export_folder, title, kind, b->log_export_name) :
                  iz_export_diagnostic_log(b->log_path, b->log_export_folder, title, kind, b->log_export_name));
             b->diagnostic_status = saved ? NULL : "Could not export the log to the SD card.";
+            return true;
+        }
+        if ((keys & HidNpadButton_Y) && b->log_profile_retry) {
+            b->log_export_name[0] = '\0';
+            launch_with_profile(b, self);
             return true;
         }
         const int step = up ? -1 : down ? 1 : keys & HidNpadButton_L ? -DIAG_LOG_ROWS :
@@ -3992,14 +4010,16 @@ static bool update_return_snapshot(Browser *b, const char *self, u64 keys) {
 
 static void launch_with_profile(Browser *b, const char *self) {
     const Entry *game = &b->options_game;
-    b->profile_status = NULL;
+    const Dialog parent = b->dialog;
+    const char **status = parent == DIALOG_GAME_LOG ? &b->diagnostic_status : &b->profile_status;
+    *status = NULL;
     if (host_blocks_game(b, game)) {
         show_switch2_host_required(b, display_name(game));
         return;
     }
     char path[512];
     if (!join_path(path, view_path(b), game->name)) {
-        b->profile_status = "Could not open this path.";
+        *status = "Could not open this path.";
         return;
     }
     PselUiSettings picker;
@@ -4010,11 +4030,11 @@ static void launch_with_profile(Browser *b, const char *self) {
         b->profile_picker_returned = true;
     }
     if (R_FAILED(result) || !accountUidIsValid(&user)) {
-        b->profile_status = "Profile selection canceled or unavailable.";
+        *status = "Profile selection canceled or unavailable.";
         return;
     }
-    if (!queue_direct(b, self, path, game->title_id, user.uid))
-        b->profile_launch_error = b->dialog == DIALOG_LAUNCH_ERROR;
+    if (!queue_direct(b, self, path, game->title_id, user.uid) && b->dialog == DIALOG_LAUNCH_ERROR)
+        b->profile_launch_return = parent;
 }
 
 static bool update_game_options(Browser *b, const char *self, u64 keys) {
@@ -4150,10 +4170,10 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return update_diagnostics(b, self, keys);
     if (b->dialog == DIALOG_LAUNCH_ERROR) {
         if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
-        b->dialog = b->profile_launch_error ? DIALOG_OPTIONS :
+        b->dialog = b->profile_launch_return ? b->profile_launch_return :
             b->layered_options.active ? DIALOG_LAYERED :
             b->options_from_layered ? DIALOG_OPTIONS : DIALOG_NONE;
-        b->profile_launch_error = false;
+        b->profile_launch_return = DIALOG_NONE;
         return true;
     }
     if (b->dialog == DIALOG_SAVE_BACKUP) {
