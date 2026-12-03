@@ -255,9 +255,24 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         assert (folder / "exefs/main").read_bytes()[:4] == b"NSO0"
         assert b"hello from NUP" in (folder / "romfs.bin").read_bytes()
         assert f"title_id={TITLE:016x}" in (folder / "info.txt").read_text()
+        assert f"romfs_size={(folder / 'romfs.bin').stat().st_size}" in (folder / "info.txt").read_text()
         check = subprocess.run([str(executable), source, target, "ready"],
                                check=True, cwd=work, capture_output=True, text=True)
         assert check.stdout.strip() == "ready"
+    split_image = work / "prepared/split/romfs.bin"
+    original_size = split_image.stat().st_size
+    with split_image.open("ab") as image:
+        image.write(b"X")
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/split", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
+    with split_image.open("r+b") as image:
+        image.truncate(original_size)
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/split", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "ready"
+    with split_image.open("r+b") as image:
+        image.truncate(original_size - 1)
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/split", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
     folder = work / "prepared/whole"
     ready_record = folder / ".brerun-ready-v2"
     original_record = ready_record.read_bytes()

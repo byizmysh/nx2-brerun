@@ -728,7 +728,8 @@ struct Facts {
 };
 
 /// info.txt, and the game's icon and control data, beside its exefs/ and romfs.bin.
-bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error, bool known_switch1 = false) {
+bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error,
+               bool known_switch1 = false, u64 image_size = 0) {
     bool has_main = false;
     const long long word = MainFirstWord(folder, &has_main);
     const std::vector<u8> npdm = ReadAll(folder + "/exefs/main.npdm");
@@ -765,6 +766,7 @@ bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error
                     "save=%llu\njournal=%llu\n",
                  static_cast<unsigned long long>(title), kind, flat(facts.title).c_str(), flat(facts.publisher).c_str(),
                  flat(facts.version).c_str(), static_cast<unsigned long long>(save), static_cast<unsigned long long>(journal));
+    if (image_size) std::fprintf(f, "romfs_size=%llu\n", static_cast<unsigned long long>(image_size));
     if (bits32) {
         std::fprintf(f, "aspace=%d\n", aspace);
     }
@@ -1243,7 +1245,7 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
     }
     if (ok) {
         Stage("What the game is");
-        ok = WriteInfo(work, facts, error);
+        ok = WriteInfo(work, facts, error, false, plan.layout.size);
     }
     if (ok) ok = PublishExtract(work, into, error);
     if (!ok && !work.empty()) RemoveTree(work);
@@ -2066,13 +2068,14 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             ok = false;
         }
     }
+    u64 expected_romfs_size = 0;
     if (ok) {
         u64 total = 0;
         for (const auto& [name, e] : modules) {
             total += e.size;
         }
-        const u64 romfs_size = romfs ? RomfsSize(*program, *romfs) : 0; // (a compressed one: its size unpacked)
-        total += romfs_size;
+        expected_romfs_size = romfs ? RomfsSize(*program, *romfs) : 0; // (a compressed one: its size unpacked)
+        total += expected_romfs_size;
         {
             std::lock_guard lock{g_mutex};
             g_progress.total = total;
@@ -2109,7 +2112,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
     if (ok && romfs) {
         Stage("The game's files");
         Out out;
-        const u64 size = RomfsSize(*program, *romfs);
+        const u64 size = expected_romfs_size;
         ok = size && out.OpenImage(work + "/romfs.bin", size) && WriteNspRomfs(*program, *romfs, out, error) &&
              out.written == size && out.Sync() && out.Close();
         if (!ok && error.empty()) {
@@ -2122,7 +2125,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         // regardless of the main module's first instruction. Native 04 games
         // and the independent NUP path retain their existing classification.
         ok = WriteInfo(work, ControlFacts(nsp.control, program->program_id), error,
-                       program->program_id >> 56 == 1);
+                       program->program_id >> 56 == 1, expected_romfs_size);
     }
     if (ok) ok = PublishExtract(work, into, error);
     if (!ok && !work.empty()) RemoveTree(work);
