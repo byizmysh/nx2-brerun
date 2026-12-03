@@ -491,6 +491,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"The prepared folder could not be verified.", "Не удалось проверить готовую папку."},
     {"The prepared image would require more than 64 FAT32 parts.", "Для образа потребуется более 64 частей FAT32."},
     {"The preserved folder changed after moving. Inspect its path.", "Сохранённая папка изменилась после переноса. Проверьте её путь."},
+    {"The previous LayeredFS game is still open. Close it from HOME with X, then retry.", "Предыдущая игра LayeredFS ещё открыта. Закройте её через HOME → X и повторите восстановление."},
     {"The previous donor needs recovery. Open BreRun with LayeredFS available.", "Требуется восстановить донора. Откройте BreRun с работающим LayeredFS."},
     {"The ready record's SD card commit could not be confirmed. Inspect the published folder before retrying.", "Не удалось подтвердить запись отметки готовности на карту. Проверьте папку перед повтором."},
     {"The resource cache location is occupied.", "Папка для образа уже занята."},

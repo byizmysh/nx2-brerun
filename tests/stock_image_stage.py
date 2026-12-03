@@ -43,6 +43,11 @@ static unsigned char buf[128];
 static char recovery_save_warning[300];
 static FILE *log_file;
 static bool completed_return_committed;
+static u64 test_program(const char *variable, u64 fallback) {
+    const char *value = getenv(variable);
+    return value ? strtoull(value, NULL, 16) : fallback;
+}
+uint64_t iz_other_running_program(void) { return test_program("RUNNING_PROGRAM", 0); }
 static bool cut_at(const char *point) {
     const char *cut = getenv("CUT");
     return cut && !strcmp(cut, point);
@@ -118,7 +123,8 @@ int __wrap_lstat(const char *path, struct stat *info) {
 }
 static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, SaveRecoveryMode mode,
                              unsigned version, unsigned started) {
-    if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !version || started) abort();
+    if (!getenv("SAVE_EXCHANGE") || getenv("RECOVERY_MUST_NOT_TOUCH_SAVES") ||
+        donor != folder_of(test_program("STAGE_DONOR", 0x1000)) || strcmp(root, SAVES_ROOT) || !version || started) abort();
     if (mode == SAVE_LEGACY_EXPORT) {
         char exported[512];
         if (snprintf(exported, sizeof exported, "%s/guest-export", slot) >= (int)sizeof exported) abort();
@@ -240,9 +246,10 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
         return 0;
     }
     FlowState state;
-    int result=move_in(0x1000,0x1000,&state);
+    const u64 donor = test_program("STAGE_DONOR", 0x1000);
+    int result=move_in(test_program("STAGE_PROGRAM", 0x1000),donor,&state);
     if (!result && getenv("SAVE_EXCHANGE")) {
-        state.donor = 0x1000;
+        state.donor = folder_of(donor);
         state.saves = state.save_roster = 1;
         result = state_write(&state);
     }
@@ -253,6 +260,129 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
     file = tmp/'stock.c'; obj=tmp/'stock.o'; file.write_text(src)
     subprocess.run(cc+['-c',file,'-o',obj],cwd=ROOT,check=True)
     return obj
+
+
+def check_running_recovery(tmp, exe, synthetic):
+    sd = Path("sdmc:")
+    home = sd / "guest"
+    state = sd / "nx2-flow/test-state"
+    previous = state.with_name(state.name + ".previous")
+    image = synthetic({"live-data": b"staged game"})
+    close_notice = "The previous LayeredFS game is still open"
+    program = "0400000000001888"
+    donor = "0100000000001111"
+    content = sd / "kaihen/contents/0400000000001000"
+    held = content.with_name(content.name + ".kept")
+
+    def put(card, name, data):
+        path = card / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def run(card, action, original, data, expected=0, **env):
+        result = subprocess.run([exe, action, str(original), str(data)], cwd=card, capture_output=True, text=True,
+                                env={**os.environ, "OLD": "1", "PUBLIC_RECOVERY": "1", **env})
+        assert result.returncode == expected, (action, card.name, env, result.returncode, result.stdout, result.stderr)
+        return result.stdout + result.stderr
+
+    layouts = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
+    for i, layout in enumerate(layouts):
+        card = tmp / f"live-recovery-{i}"
+        data = sd / layout / "nsz-0100000000010000-layeredfs"
+        alternate = sd / layouts[1 - i] / data.name
+        report = data / "last-layered-launch.txt"
+        receipt = data / "last-layered-recovery.txt"
+        user_save = data / "save-lfs-1/user/save"
+        alternate_save = alternate / "save-lfs-1/user/save"
+        exported = data / "save-lfs-1/guest-export"
+        put(card, home / "exefs/main", b"guest code")
+        put(card, home / "romfs.bin", image)
+        put(card, content / "romfs/donor.txt", b"donor original")
+        put(card, user_save, b"recorded slot progress")
+        put(card, alternate_save, b"alternate layout progress")
+        staged = {"STAGE_PROGRAM": program, "STAGE_DONOR": donor, "SAVE_EXCHANGE": "1", "NONCE": "fc10"}
+        run(card, "report", home, data, **staged, UNRESOLVED="1")
+        run(card, "stage", home, data, **staged)
+        journal = state if not i else previous
+        if i:
+            (card / state).rename(card / previous)
+        before = (card / journal).read_bytes()
+        old_receipt = (card / receipt).read_bytes()
+        old_report = (card / report).read_bytes()
+        assert b"report_v1\t" in before and f"{donor} {program}\n".encode() in before
+        assert b"saves\t1\n" in before
+
+        for running in (content.name, program, donor, "0100000000001000"):
+            message = run(card, "restore", home, alternate, 1, **staged, RUNNING_PROGRAM=running,
+                          RECOVERY_MUST_NOT_TOUCH_SAVES="1")
+            assert close_notice in message
+            assert (card / journal).read_bytes() == before and (card / receipt).read_bytes() == old_receipt
+            assert (card / report).read_bytes() == old_report
+            assert (card / content / "exefs/main").read_bytes() == b"guest code"
+            assert (card / content / "romfs.bin").read_bytes() == image
+            assert (card / held / "romfs/donor.txt").read_bytes() == b"donor original"
+            assert not (card / home / "exefs/main").exists() and not (card / exported).exists()
+            assert (card / user_save).read_bytes() == b"recorded slot progress"
+            assert (card / alternate_save).read_bytes() == b"alternate layout progress"
+
+        # A different program family or no observed application allows the same recovery to finish.
+        running = "0400000000002888" if not i else "0"
+        message = run(card, "restore", home, alternate, **staged, RUNNING_PROGRAM=running)
+        assert close_notice not in message and not (card / state).exists() and not (card / previous).exists()
+        assert b"\nrestored\n" in (card / receipt).read_bytes()
+        assert (card / home / "exefs/main").read_bytes() == b"guest code"
+        assert (card / home / "romfs.bin").read_bytes() == image and not (card / held).exists()
+        assert (card / content / "romfs/donor.txt").read_bytes() == b"donor original"
+        assert (card / user_save).read_bytes() == b"recorded slot progress"
+        assert (card / exported).read_bytes() == b"guest save from donor"
+        assert (card / alternate_save).read_bytes() == b"alternate layout progress"
+
+        file_only = {"STAGE_PROGRAM": program, "STAGE_DONOR": donor, "NONCE": "fc11"}
+        run(card, "report", home, data, **file_only, UNRESOLVED="1")
+        run(card, "stage", home, data, **file_only)
+        before = (card / state).read_bytes()
+        binding = f"{donor} {program}\n".encode()
+        assert binding in before and b"donor\t0000000000000000\n" in before and b"saves\t0\n" in before
+        message = run(card, "restore", home, data, 1, **file_only, RUNNING_PROGRAM=donor)
+        assert close_notice in message and (card / state).read_bytes() == before
+        # A conflicting optional report must not veto an otherwise safe return.
+        bad_program = "0400000000004888"
+        (card / state).write_bytes(before.replace(binding, f"{donor} {bad_program}\n".encode()))
+        running = bad_program if not i else donor
+        message = run(card, "restore", home, data, **file_only, RUNNING_PROGRAM=running)
+        assert close_notice not in message and not (card / state).exists()
+        assert (card / home / "exefs/main").read_bytes() == b"guest code"
+        assert (card / content / "romfs/donor.txt").read_bytes() == b"donor original"
+        assert (card / user_save).read_bytes() == b"recorded slot progress"
+
+        for old_root in ("nx2", "nx2-relink"):
+            card = tmp / f"live-legacy-{i}-{old_root}"
+            legacy = sd / old_root / ".layered"
+            original = legacy.parent / "fixture"
+            legacy_title = "0100000000003000"
+            source = sd / "kaihen/contents" / legacy_title
+            parked = source.with_name(source.name + ".kept")
+            record = f"fixture {legacy_title} 1\n".encode()
+            put(card, legacy, record)
+            (card / original).mkdir()
+            put(card, source / "exefs/main", b"legacy guest code")
+            put(card, source / "romfs.bin", image)
+            put(card, parked / "romfs/donor.txt", b"legacy donor original")
+            put(card, user_save, b"do not replace")
+            message = run(card, "restore", original, data, 1, RUNNING_PROGRAM="0100000000003002")
+            assert close_notice in message and (card / legacy).read_bytes() == record
+            assert (card / source / "exefs/main").read_bytes() == b"legacy guest code"
+            assert (card / source / "romfs.bin").read_bytes() == image
+            assert (card / parked / "romfs/donor.txt").read_bytes() == b"legacy donor original"
+            assert (card / user_save).read_bytes() == b"do not replace"
+            assert not (card / original / "exefs").exists()
+            run(card, "restore", original, data, RUNNING_PROGRAM="0")
+            assert not (card / legacy).exists() and not (card / parked).exists()
+            assert (card / original / "exefs/main").read_bytes() == b"legacy guest code"
+            assert (card / original / "romfs.bin").read_bytes() == image
+            assert (card / source / "romfs/donor.txt").read_bytes() == b"legacy donor original"
+            assert (card / user_save).read_bytes() == b"do not replace"
+    print("Both SD layouts deferred public modern and legacy donor recovery while their program was live and retried once clear.")
 
 
 def check_stock_launch(tmp,exe,synthetic,read_image):
@@ -384,3 +514,4 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         assert (card/other/'save-lfs-1/unrelated/save').read_bytes()==b'other installation progress'
     print('Standard whole-image move, real journal recovery, space, split output and refusals passed for both SD layouts.')
     print('Save exchange honored the recorded rollback intent after a failed journal update and process cuts, including when reopening from the other layout.')
+    check_running_recovery(tmp, exe, synthetic)

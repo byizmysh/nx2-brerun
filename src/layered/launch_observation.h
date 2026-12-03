@@ -17,6 +17,9 @@ typedef struct {
 } IzLaunchObservation;
 
 void iz_read_launch_observation(IzLaunchObservation *out);
+/* Positive evidence that an application other than BreRun is still registered.
+ * Zero does not establish that an earlier process has exited. */
+uint64_t iz_other_running_program(void);
 // Adds a read-only follow-up for the game process sampled during this request.
 bool iz_observe_return(const char *report, uint64_t game, uint64_t viewer_pid,
                        const IzLaunchObservation *now, char *note, size_t room);
