@@ -35,11 +35,11 @@ static bool add_export_entry(ExportInventory *inventory, const char *relative, c
 static bool inventory_directory(ExportInventory *inventory, const char *path, const char *relative, unsigned depth) {
     if (!depth) return false;
     uint64_t remaining;
-    DIR *dir = open_snapshot_directory(path, &remaining);
+    DIR *dir = iz_open_save_directory(path, &remaining);
     if (!dir) return false;
     bool ok = true;
     while (ok) {
-        const struct dirent *e = next_snapshot_entry(dir, &remaining, &ok);
+        const struct dirent *e = iz_next_save_entry(dir, &remaining, &ok);
         if (!e) break;
         if (!*relative && !snapshot_uid(e->d_name)) continue;
         struct stat st;

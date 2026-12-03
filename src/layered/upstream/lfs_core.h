@@ -568,19 +568,16 @@ static void copy_in(FsFileSystem *fs, const char *from, const char *to, int dept
         copy_errors++;
         return;
     }
-    DIR *d = opendir(from);
+    uint64_t remaining;
+    DIR *d = iz_open_save_directory(from, &remaining);
     if (!d) {
         copy_errors++;
         return;
     }
-    struct dirent *e;
+    bool complete = true;
     while (!copy_errors) {
-        errno = 0;
-        if (!(e = readdir(d))) {
-            if (errno) copy_errors++;
-            break;
-        }
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        const struct dirent *e = iz_next_save_entry(d, &remaining, &complete);
+        if (!e) break;
         char src[FS_MAX_PATH], dst[FS_MAX_PATH];
         const int a = snprintf(src, sizeof src, "%s/%s", from, e->d_name);
         const int b = snprintf(dst, sizeof dst, "%s%s%s", to, to[strlen(to) - 1] == '/' ? "" : "/", e->d_name);
@@ -616,7 +613,7 @@ static void copy_in(FsFileSystem *fs, const char *from, const char *to, int dept
         fsFileClose(&f);
         if (fclose(in)) copy_errors++;
     }
-    closedir(d);
+    if (closedir(d) || !complete) copy_errors++;
 }
 // the donor's account saves (one per user), or how many there are
 static int donor_saves(u64 donor_folder, FsSaveDataInfo *out, int max) {

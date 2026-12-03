@@ -11,6 +11,7 @@
 //   5. the system is asked to start the donor: kaiHEN serves the game's code and files in its place.
 // What it did is in <nx2-flow's folder of the game>/layered-log.txt; what putting back did, in sdmc:/nx2-flow/layered-restore.txt.
 #include "lfs_run.h"
+#include "../../save_backup.h"
 #include "lfs_core.h"
 #include "lfs_donor.h"
 #include "../donor_fit.h"
@@ -23,7 +24,6 @@
 #include "../prepared_romfs.h"
 #include "../save_audit.h"
 #include "../../library_cache.h"
-#include "../../save_backup.h"
 #include "../patch_catalog.h"
 #include "../../settings.h"
 #include "../launch_observation.h"

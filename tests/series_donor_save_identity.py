@@ -16,6 +16,7 @@ def compile_harness(temp):
     for name in ('save_directory', 'sync_close', 'clear_state', 'rm_tree', 'remove_generated_dir'):
         source += function(CORE, f'static {"int" if name == "save_directory" else "bool"} {name}(')
     source += function(CORE, 'static void slot_dir_at(')
+    source += function(CORE, 'static void copy_in(')
     source += CORE[CORE.index('// the donor\'s account saves (one per user)'):]
     for name in ('state_write', 'state_read', 'move_back', 'flow_clear_state', 'flow_restore_files', 'stage_error', 'swap_in'):
         source += function(RUN, f'static int {name}(')
@@ -24,8 +25,10 @@ def compile_harness(temp):
     (temp/'donor_save_identity.inc').write_text(source)
     executable = temp/'identity'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
+                    '-ffunction-sections', '-fdata-sections',
                     '-Wno-unused-function', '-Wno-format-truncation', '-Isrc', '-I'+str(temp),
-                    'tests/donor_save_identity.c', '-o', executable], cwd=ROOT, check=True)
+                    'tests/donor_save_identity.c', 'src/save_backup.c', 'src/settings.c', '-Wl,--gc-sections,--wrap=readdir',
+                    '-o', executable], cwd=ROOT, check=True)
     return executable
 
 
@@ -45,7 +48,7 @@ def check(exe, temp, layout):
     def run(action, fault='none', status=0):
         p = subprocess.run([exe, action, data, fault], cwd=card, capture_output=True, text=True)
         assert p.returncode == status, (layout, action, fault, p.returncode, p.stdout, p.stderr)
-        return p.stdout
+        return p.stdout + p.stderr
 
     def account(index):
         return f'{index:032x}'
@@ -69,6 +72,12 @@ def check(exe, temp, layout):
     def save_signatures():
         return {p.relative_to(card): p.read_bytes() for root in (slot, backups, native)
                 for p in root.rglob('*') if p.is_file()}
+
+    def unicode_profile(root, index):
+        current = profile(root, index)
+        hidden = current.with_name('進行.dat')
+        current.rename(hidden)
+        return hidden
 
     write(card/'sdmc:/game/exefs/main', b'game code')
     write(card/'sdmc:/game/romfs.bin', b'game data')
@@ -150,6 +159,40 @@ def check(exe, temp, layout):
     assert (native/'200').read_bytes() == b'original-2'
     assert profile(slot, 2).read_bytes() == b'after-play-2'
 
+    reset_saves()
+    assert run('lookup').strip() == str(data)
+    after_play()
+    hidden = unicode_profile(backups, 2)
+    history = journal.read_bytes()
+    future = 'iz2s/modules/nx2-brerun' if layout.startswith('switch') else 'switch/nx2-brerun'
+    other_data = Path('sdmc:')/future/data.name
+    unrelated = card/other_data/'save-lfs-1'/account(2)/'progress'
+    write(unrelated, b'other installation progress')
+    if future.startswith('iz2s'):
+        write(card/'sdmc:/iz2s/iz2sciv-sd-manifest.json', b'{"format":"iz2sciv.sd.v1"}')
+    assert run('lookup').strip() == str(other_data)
+    assert 'kept in the donor' in run('recover', 'card-full', status=1)
+    assert journal.read_bytes() == history and (native/'200').read_bytes() == b'after-play-2'
+    assert (native/'100').read_bytes() == b'original-1'
+    assert profile(slot, 1).read_bytes() == b'after-play-1'
+    assert profile(slot, 2).read_bytes() == b'before-play-2'
+    assert 'went back with' in run('recover', 'short-card-list', status=1)
+    assert journal.read_bytes() == history and (native/'200').read_bytes() == b'after-play-2'
+    assert profile(slot, 2).read_bytes() == b'after-play-2' and hidden.read_bytes() == b'original-2'
+    run('recover')
+    assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
+    assert unrelated.read_bytes() == b'other installation progress'
+    hidden.rename(profile(backups, 2))
+
+    reset_saves()
+    hidden = unicode_profile(slot, 2)
+    assert 'Could not prepare the donor save' in run('stage', 'short-card-list', status=1)
+    assert b'saves\t2\n' in journal.read_bytes() and (native/'200').read_bytes() == b'original-2'
+    assert hidden.read_bytes() == b'before-play-2'
+    run('recover')
+    assert not journal.exists() and (native/'100').read_bytes() == b'original-1'
+    assert hidden.read_bytes() == b'before-play-2' and unrelated.read_bytes() == b'other installation progress'
+
 
 with tempfile.TemporaryDirectory(prefix='brerun-native-saves-') as name:
     temp = Path(name)
@@ -157,4 +200,4 @@ with tempfile.TemporaryDirectory(prefix='brerun-native-saves-') as name:
     layouts = sys.argv[1:] or ['switch/nx2-brerun', 'iz2s/modules/nx2-brerun']
     for layout in layouts:
         check(executable, temp, layout)
-print('Donor save identities: replacement, mount race, malformed or missing roster version, rollback, commit retry, new UID and legacy records passed in both layouts.')
+print('Donor save exchange: identity, short SD listings, full second profile export, exact slot and retry passed in both layouts.')

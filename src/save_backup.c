@@ -253,17 +253,17 @@ static bool expected_entry_count(const char *path, uint64_t *count) {
     return true;
 }
 
-static DIR *open_snapshot_directory(const char *path, uint64_t *remaining) {
+DIR *iz_open_save_directory(const char *path, uint64_t *remaining) {
     return expected_entry_count(path, remaining) ? opendir(path) : NULL;
 }
 
-static const struct dirent *next_snapshot_entry(DIR *dir, uint64_t *remaining, bool *ok) {
+const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *complete) {
     for (;;) {
         errno = 0;
         const struct dirent *entry = readdir(dir);
-        if (!entry) { *ok = !errno && !*remaining; return NULL; }
+        if (!entry) { *complete = !errno && !*remaining; return NULL; }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-        if (!*remaining) { *ok = false; return NULL; }
+        if (!*remaining) { *complete = false; return NULL; }
         --*remaining;
         return entry;
     }
@@ -277,11 +277,11 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
     struct stat root;
     if (!depth || lstat(source, &root) || !S_ISDIR(root.st_mode)) return false;
     uint64_t remaining;
-    DIR *dir = open_snapshot_directory(source, &remaining);
+    DIR *dir = iz_open_save_directory(source, &remaining);
     if (!dir) return false;
     bool ok = true;
     while (ok) {
-        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
         if (!entry) break;
         char from[PATH_SIZE], to[PATH_SIZE];
         struct stat st, other;
@@ -299,10 +299,10 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
     if (closedir(dir)) ok = false;
     if (!ok || copy) return ok;
     if (lstat(target, &root) || !S_ISDIR(root.st_mode)) return false;
-    dir = open_snapshot_directory(target, &remaining);
+    dir = iz_open_save_directory(target, &remaining);
     if (!dir) return false;
     while (ok) {
-        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
         if (!entry) break;
         char from[PATH_SIZE], to[PATH_SIZE];
         struct stat st, other;
@@ -317,11 +317,11 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
 static bool snapshot_accounts(const char *slot, const char *stage, unsigned char *left,
                               unsigned char *right, bool copy, bool *has_files) {
     uint64_t remaining;
-    DIR *dir = open_snapshot_directory(slot, &remaining);
+    DIR *dir = iz_open_save_directory(slot, &remaining);
     if (!dir) return false;
     bool ok = true;
     while (ok) {
-        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
         if (!entry) break;
         if (!snapshot_uid(entry->d_name)) continue; // diagnostics and unrelated slot metadata
         char from[PATH_SIZE], to[PATH_SIZE];
@@ -335,10 +335,10 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     if (!ok || copy) return ok;
     // Every copied UID must still exist in the source; non-UID source files
     // are intentionally ignored, but cannot appear in our fresh snapshot.
-    dir = open_snapshot_directory(stage, &remaining);
+    dir = iz_open_save_directory(stage, &remaining);
     if (!dir) return false;
     while (ok) {
-        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
         if (!entry) break;
         char from[PATH_SIZE];
         struct stat st;
@@ -496,11 +496,11 @@ bool iz_save_restore_work_left(const char *root, unsigned slot, IzSaveRestoreWor
 static bool sync_save_tree(const char *path, unsigned depth) {
     if (!depth) return false;
     uint64_t remaining;
-    DIR *dir = open_snapshot_directory(path, &remaining);
+    DIR *dir = iz_open_save_directory(path, &remaining);
     if (!dir) return false;
     bool ok = true;
     while (ok) {
-        const struct dirent *entry = next_snapshot_entry(dir, &remaining, &ok);
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
         if (!entry) break;
         char child[PATH_SIZE];
         struct stat st;

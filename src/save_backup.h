@@ -1,11 +1,15 @@
 #ifndef IZ_SAVE_BACKUP_H
 #define IZ_SAVE_BACKUP_H
 
+#include <dirent.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <time.h>
 bool iz_save_snapshot_publication(const char *path, const char *name, time_t *when);
+/* Check the independent filesystem count while reading a profile directory. */
+DIR *iz_open_save_directory(const char *path, uint64_t *remaining);
+const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *complete);
 
 enum { IZ_SAVE_BACKUP_LABEL_SIZE = 32 };
 typedef enum {
