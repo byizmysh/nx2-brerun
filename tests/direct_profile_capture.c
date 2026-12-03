@@ -11,6 +11,7 @@ typedef struct { u64 uid[2]; } AccountUid;
 typedef struct { unsigned handle; } Service;
 typedef struct { bool in_send_pid; unsigned out_num_objects; Service *out_objects; } Params;
 static const AccountUid *context;
+static uint64_t iz_requested_profile[2];
 static int deny_service, deny_init, deny_profile, empty_profile;
 static unsigned sm_calls, init_calls, profile_calls, open_sessions;
 
@@ -84,5 +85,13 @@ int main(void) {
     empty_profile = 0;
     capture_preselected_user();
     assert(nx2_preselected_has() && profile_calls == 3 && !open_sessions);
+    iz_requested_profile[0] = 9;
+    iz_requested_profile[1] = 3;
+    context = NULL;
+    capture_preselected_user();
+    assert(nx2_preselected_has() && profile_calls == 3 && !open_sessions);
+    assert(!iz_requested_profile[0] && !iz_requested_profile[1]);
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && profile_calls == 3);
     puts("Passed confirmed profile, absent cache, failed service/init/profile, and closed sessions");
 }

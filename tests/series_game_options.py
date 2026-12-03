@@ -46,6 +46,8 @@ typedef struct {
     size_t count;
     bool options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return;
     bool history_policy, history_menu, history_details;
+    bool profile_picker_returned, profile_launch_error, host_blocked;
+    const char *profile_status;
     char path[512], save_path[512];
     Entry options_game, layered_entry;
     IzLayeredSession layered;
@@ -61,6 +63,34 @@ static const char app[] = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
 static unsigned open_calls, donor_refreshes, mod_calls, old_runtime, erase_image, erase_saves;
 static unsigned launch_method, direct_calls, preview_calls;
 static bool direct_error;
+static unsigned picker_calls, picker_mode, chosen_calls, host_warning;
+typedef struct { uint64_t uid[2]; } AccountUid;
+typedef int Result;
+typedef struct { unsigned mode; } PselUiSettings;
+enum { PselUiMode_UserSelector };
+#define R_SUCCEEDED(result) (!(result))
+#define R_FAILED(result) ((result) != 0)
+static bool accountUidIsValid(const AccountUid *user) { return user->uid[0] || user->uid[1]; }
+static Result pselUiCreate(PselUiSettings *picker, unsigned mode) {
+    picker->mode = mode;
+    return picker_mode == 3;
+}
+static Result pselUiShow(PselUiSettings *picker, AccountUid *user) {
+    assert(picker->mode == PselUiMode_UserSelector);
+    ++picker_calls;
+    if (picker_mode == 1) return 1;
+    if (picker_mode != 2) *user = (AccountUid){{7, 42}};
+    return 0;
+}
+static bool host_blocks_game(const Browser *b, const Entry *game) {
+    (void)game;
+    return b->host_blocked;
+}
+static void show_switch2_host_required(Browser *b, const char *name) {
+    assert(*name);
+    ++host_warning;
+    b->dialog = DIALOG_HOST_REQUIRED;
+}
 
 IzArchiveKind iz_archive_kind(const char *path, size_t *length) {
     const char *part = strstr(path, ".nsz");
@@ -110,10 +140,18 @@ void iz_layered_preview(IzLayeredSession *l) {
     l->preview_ready = true;
 }
 
-static bool queue_direct(Browser *b, const char *self, const char *path, uint64_t title) {
-    assert(!strcmp(self, app) && !strcmp(path, "sdmc:/Games/loose") && title == b->layered.id);
-    assert(b->dialog == DIALOG_NONE && !b->layered.preview_ready);
-    ++direct_calls;
+static bool queue_direct(Browser *b, const char *self, const char *path, uint64_t title,
+                         const uint64_t profile[2]) {
+    assert(!strcmp(self, app));
+    if (profile) {
+        assert(!strcmp(path, "sdmc:/Games/test.nup") && title == b->options_game.title_id);
+        assert(b->dialog == DIALOG_OPTIONS && profile[0] == 7 && profile[1] == 42);
+        ++chosen_calls;
+    } else {
+        assert(!strcmp(path, "sdmc:/Games/loose") && title == b->layered.id);
+        assert(b->dialog == DIALOG_NONE && !b->layered.preview_ready);
+        ++direct_calls;
+    }
     if (direct_error) b->dialog = DIALOG_LAUNCH_ERROR;
     else b->exit_requested = true;
     return !direct_error;
@@ -233,6 +271,7 @@ code += portion(browser, 'typedef struct { Dialog dialog; unsigned page;', 'stat
 code += portion(layered, 'static Entry layered_game(', 'static bool save_layered_options(')
 code += portion(layered, 'static void open_selected_layered_section(Browser *b, const char *self) {', 'static void open_home_catalog(')
 code += portion(layered, 'static void open_layered(Browser *b, const char *self, const char *path,', 'static void open_duplicates(')
+code += portion(browser, 'static void launch_with_profile(', 'static bool update_game_options(')
 code += portion(browser, 'static bool update_game_options(', 'static bool update_archives(')
 options_dispatch = portion(browser, '    if (b->dialog == DIALOG_OPTIONS) return update_game_options',
                            '    if (keys & HidNpadButton_B) {\n        b->dialog = DIALOG_NONE;')
@@ -305,7 +344,8 @@ static void page_matrix(void) {
     const char *const nup_common[] = {"Saved data", "Launch settings", "Add-on content", "Maintenance"};
     const char *const direct_tools[] = {"SD card storage", "Diagnostics", "Back up saved data",
         "Delete game image", "Delete all saved data"};
-    const char *const nup_tools[] = {"SD card storage", "Prepare for LayeredFS", "Diagnostics", "Back up saved data",
+    const char *const nup_tools[] = {"SD card storage", "Prepare for LayeredFS", "Diagnostics",
+        "Launch with a fallback profile", "Back up saved data",
         "Delete game image", "Delete all saved data"};
     const char *const archive_tools[] = {"SD card storage", "Split archive", "Diagnostics", "Back up saved data",
         "Delete game image", "Delete all saved data"};
@@ -501,6 +541,34 @@ static void russian(void) {
     assert(input(&b, HidNpadButton_B) && old_runtime == 1);
 }
 
+static void check_profile_selection(void) {
+    for (unsigned mode = 1; mode <= 3; ++mode) {
+        Browser b = {0};
+        open_game_options(&b, &nup, false);
+        show_game_options_page(&b, true, GAME_OPTION_DIRECT_PROFILE);
+        picker_mode = mode;
+        assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_OPTIONS);
+        assert(!b.exit_requested && !chosen_calls && b.profile_status);
+        assert(b.profile_picker_returned == (mode != 3));
+    }
+    Browser b = {0};
+    open_game_options(&b, &nup, false);
+    show_game_options_page(&b, true, GAME_OPTION_DIRECT_PROFILE);
+    picker_mode = 0;
+    direct_error = true;
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAUNCH_ERROR);
+    assert(!b.exit_requested && chosen_calls == 1 && b.profile_launch_error && !b.profile_status);
+    direct_error = false;
+    b.dialog = DIALOG_OPTIONS;
+    assert(input(&b, HidNpadButton_A) && b.exit_requested && chosen_calls == 2);
+
+    b = (Browser){.host_blocked = true};
+    open_game_options(&b, &nup, false);
+    show_game_options_page(&b, true, GAME_OPTION_DIRECT_PROFILE);
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_HOST_REQUIRED);
+    assert(!b.exit_requested && host_warning == 1 && picker_calls == 4 && chosen_calls == 2);
+}
+
 static void check_romfs_launch_routes(void) {
     const char *path = "sdmc:/Games/loose";
     Entry game = loose;
@@ -553,6 +621,7 @@ int main(void) {
     held_and_confirmation();
     russian();
     check_romfs_launch_routes();
+    check_profile_selection();
 }
 '''
 with tempfile.TemporaryDirectory() as work:

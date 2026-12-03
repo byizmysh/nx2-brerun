@@ -39,8 +39,8 @@ typedef struct { void *coordinator; } Scan;
 static const char sd_root[] = "sdmc:/";
 static bool launch_accepted;
 static char scheduled[512];
-bool iz_queue_game(const char *self, const char *path, uint64_t title, IzLaunchError *error) {
-    assert(self && title && error);
+bool iz_queue_game(const char *self, const char *path, uint64_t title, const uint64_t profile[2], IzLaunchError *error) {
+    assert(self && title && error && !profile);
     snprintf(scheduled, sizeof scheduled, "%s", path);
     return launch_accepted;
 }

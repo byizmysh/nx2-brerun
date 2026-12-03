@@ -1,6 +1,7 @@
 #include <switch.h>
 #include <dirent.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,7 @@ unsigned nx2_module_count;
 int nx2_whole;
 IzGameMemory iz_memory;
 unsigned iz_direct_reported_mib;
+uint64_t iz_requested_profile[2];
 uint64_t iz_game_language_override;
 uint64_t iz_game_title_id;
 uint8_t iz_rom_program_index;
@@ -647,6 +649,22 @@ bool iz_decode_path(const char *arg, char *path, unsigned capacity) {
     return !strncmp(path, "sdmc:/", 6);
 }
 
+static bool decode_launch_profile(const char *arg, uint64_t profile[2]) {
+    static const char prefix[] = "--profile=";
+    if (!arg || strncmp(arg, prefix, sizeof(prefix) - 1)) return false;
+    arg += sizeof(prefix) - 1;
+    if (strlen(arg) != 32) return false;
+    uint64_t decoded[2] = {0};
+    for (unsigned i = 0; i < 32; ++i) {
+        const int value = digit(arg[i]);
+        if (value < 0) return false;
+        decoded[i / 16] = (decoded[i / 16] << 4) | (unsigned)value;
+    }
+    if (!(decoded[0] | decoded[1])) return false;
+    memcpy(profile, decoded, sizeof decoded);
+    return true;
+}
+
 unsigned iz_loader_room_mib(void) {
     // libounce provides the raw argument string before it allocates the libc heap.
     static unsigned room;
@@ -654,11 +672,12 @@ unsigned iz_loader_room_mib(void) {
     return room;
 }
 
-bool iz_queue_game(const char *self, const char *path, uint64_t title, IzLaunchError *report) {
+bool iz_queue_game(const char *self, const char *path, uint64_t title, const uint64_t profile[2],
+                   IzLaunchError *report) {
     static const char alphabet[] = "0123456789abcdef";
     char args[1792];
     report->stage = "Launch request";
-    if (!envHasNextLoad() || !self || strncmp(self, "sdmc:/", 6) || strchr(self, '"')) {
+    if (!envHasNextLoad() || !self || strncmp(self, "sdmc:/", 6) || strlen(self) >= 512 || strchr(self, '"')) {
         report->reason = "This session cannot start the game. Reopen BreRun from IZ2S or Homebrew Menu.";
         return false;
     }
@@ -687,6 +706,15 @@ bool iz_queue_game(const char *self, const char *path, uint64_t title, IzLaunchE
     if (suffix < 0 || (size_t)suffix >= sizeof(args) - used) {
         report->reason = "The selected path is too long.";
         return false;
+    }
+    if (profile) {
+        const size_t end = used + (size_t)suffix;
+        const int added = snprintf(args + end, sizeof(args) - end,
+                                   " --profile=%016" PRIx64 "%016" PRIx64, profile[0], profile[1]);
+        if (added < 0 || (size_t)added >= sizeof(args) - end) {
+            report->reason = "The selected path is too long.";
+            return false;
+        }
     }
     const Result result = envSetNextLoad(self, args);
     if (R_FAILED(result)) {
@@ -724,8 +752,11 @@ int main(int argc, char **argv) {
         } else if (iz_program_platform(lfs_host_title()) == IZ_HOST_SWITCH1) {
             report.stage = "Switch 2 host required";
             report.reason = IZ_SWITCH2_HOST_INSTRUCTIONS;
+        } else if (argc > 3 && (argc != 4 || !decode_launch_profile(argv[3], iz_requested_profile) ||
+                              !iz_confirm_launch_profile(iz_requested_profile))) {
+            report.reason = "Could not confirm the selected profile. Choose it again from Game options.";
         } else if (prepare_game(self, &report)) {
-            const int result = nx2_game_main(argc, argv);
+            const int result = argc == 4 ? nx2_game_main(0, NULL) : nx2_game_main(argc, argv);
             if (result) {
                 report.stage = "Game runtime";
                 report.reason = "The runtime returned an error. See the game's log for details.";
@@ -734,6 +765,7 @@ int main(int argc, char **argv) {
             }
             return result;
         }
+        memset(iz_requested_profile, 0, sizeof iz_requested_profile);
         iz_log_launch_error(self, &report);
     }
     const int result = iz_browser(self, argc > 1 ? &report : NULL);

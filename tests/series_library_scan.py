@@ -155,7 +155,8 @@ static bool has_extension(const char *name,const char *ext){(void)name;(void)ext
 static bool host_blocks_game(const Browser *b,const Entry *e){(void)b;(void)e;abort();}
 static const char *display_name(const Entry *e){return e->name;}
 static void show_switch2_host_required(Browser *b,const char *label){(void)b;(void)label;abort();}
-static bool queue_direct(Browser *b,const char *self,const char *p,uint64_t id){
+static bool queue_direct(Browser *b,const char *self,const char *p,uint64_t id,const uint64_t profile[2]){
+    assert(!profile);
     (void)b;(void)self;(void)p;(void)id;abort();
 }
 static void open_layered(Browser *b,const char *self,const char *p,const Entry *e,bool opt){

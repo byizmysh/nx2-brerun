@@ -1,4 +1,5 @@
-static bool queue_direct(Browser *b, const char *self, const char *path, uint64_t title) {
+static bool queue_direct(Browser *b, const char *self, const char *path, uint64_t title,
+                         const uint64_t profile[2]) {
     if (b->host_platform == IZ_HOST_SWITCH1) {
         const char *leaf = strrchr(path, '/');
         show_switch2_host_required(b, leaf ? leaf + 1 : path);
@@ -7,7 +8,7 @@ static bool queue_direct(Browser *b, const char *self, const char *path, uint64_
     IzLaunchError *error = &b->launch_error;
     *error = (IzLaunchError){.title = title};
     snprintf(error->path, sizeof(error->path), "%s", path);
-    if (iz_queue_game(self, path, title, error)) {
+    if (iz_queue_game(self, path, title, profile, error)) {
         remember_launch_focus(b, path);
         b->exit_requested = true;
         return true;
@@ -462,7 +463,7 @@ static void layered_request_start(Browser *b, const char *self) {
     }
     if (l->settings.method == IZ_LAYERED_DIRECT ||
         (!l->support.usable && l->settings.method == IZ_LAYERED_AUTO)) {
-        if (l->direct) queue_direct(b, self, l->path, l->id);
+        if (l->direct) queue_direct(b, self, l->path, l->id, NULL);
         else layered_failure_note(l, l->support.usable ? "This game needs LayeredFS." : l->support.why);
         return;
     }
@@ -505,7 +506,7 @@ static void layered_request_start(Browser *b, const char *self) {
             review_preparation_space(b, self, IZ_LFS_CONFIRM_COPY);
         } else review_preparation_space(b, self, IZ_LFS_EXTRACT);
     } else if (!l->folder[0]) {
-        if (l->direct && l->settings.method == IZ_LAYERED_AUTO) queue_direct(b, self, l->path, l->id);
+        if (l->direct && l->settings.method == IZ_LAYERED_AUTO) queue_direct(b, self, l->path, l->id, NULL);
         else layered_failure_note(l, "LayeredFS needs a romfs.bin image, a romfs.bin part folder or a romfs folder and the original ExeFS.");
     } else if (!l->preview_ready) {
         start_layered_work(b, self, LAYERED_PREVIEW);
@@ -552,7 +553,7 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
     l->settings_only = settings_only;
     if (!settings_only && entry->loose && game_is_switch2(entry) && l->direct &&
         l->settings.method != IZ_LAYERED_ENABLED) {
-        queue_direct(b, self, l->path, l->id);
+        queue_direct(b, self, l->path, l->id, NULL);
         return;
     }
     iz_layered_preview(l);

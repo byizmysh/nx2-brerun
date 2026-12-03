@@ -70,7 +70,8 @@ typedef enum { DIALOG_NONE, DIALOG_ARCHIVES, DIALOG_OPTIONS, DIALOG_TRANSFER, DI
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED, DIALOG_RETURN_SNAPSHOT } Dialog;
 enum { GAME_OPTION_SAVES, GAME_OPTION_LAUNCH, GAME_OPTION_MODS, GAME_OPTION_UPDATES,
        GAME_OPTION_SETTINGS, GAME_OPTION_TOOLS,
-       GAME_OPTION_STORAGE, GAME_OPTION_PREPARE_NUP, GAME_OPTION_ARCHIVE, GAME_OPTION_DIAGNOSTICS, GAME_OPTION_BACKUP, GAME_OPTION_COMPATIBILITY,
+       GAME_OPTION_STORAGE, GAME_OPTION_PREPARE_NUP, GAME_OPTION_ARCHIVE, GAME_OPTION_DIAGNOSTICS, GAME_OPTION_DIRECT_PROFILE,
+       GAME_OPTION_BACKUP, GAME_OPTION_COMPATIBILITY,
        GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
 enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_REPORTED, GAME_SETTING_NATIVE_NVN,
        GAME_SETTING_RESET };
@@ -318,6 +319,8 @@ typedef struct {
     Dialog settings_return, content_return;
     uint64_t game_settings_title;
     bool settings_discard, settings_error, settings_exit, exit_requested;
+    bool profile_picker_returned, profile_launch_error;
+    const char *profile_status;
     IzLaunchError launch_error;
     bool backup_queued;
     IzSaveBackupResult backup_result;
@@ -396,6 +399,9 @@ static bool game_option_available(const Entry *game, unsigned option) {
         case GAME_OPTION_DIAGNOSTICS:
             return game->switch1 || game->archive || game->incomplete ||
                 (game->layered_only ? known : game->loose || game->nup);
+        case GAME_OPTION_DIRECT_PROFILE:
+            return known && !game->directory && !game->switch1 && !game->incomplete && !game->needs_exefs &&
+                !game->layered_only && game_is_switch2(game) && (game->nup || game->loose);
         case GAME_OPTION_COMPATIBILITY: return game->switch1 && !game->incomplete;
         case GAME_OPTION_ARCHIVE:
             return (game->switch1 || game->archive) && !game->directory && !game->incomplete &&
@@ -426,6 +432,7 @@ static void open_game_options(Browser *b, const Entry *game, bool from_layered) 
     b->options_game = *game;
     b->options_from_layered = from_layered;
     b->archive_return = false;
+    b->profile_status = NULL;
     show_game_options_page(b, false, GAME_OPTION_SAVES);
     b->dialog = DIALOG_OPTIONS;
 }
@@ -1131,6 +1138,7 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_PREPARE_NUP] = "Prepare for LayeredFS",
         [GAME_OPTION_ARCHIVE] = current->split ? "Join archive parts" : "Split archive",
         [GAME_OPTION_DIAGNOSTICS] = "Diagnostics",
+        [GAME_OPTION_DIRECT_PROFILE] = "Launch with a fallback profile",
         [GAME_OPTION_BACKUP] = "Back up saved data",
         [GAME_OPTION_COMPATIBILITY] = "Compatibility mode (experimental)",
         [GAME_OPTION_DELETE_IMAGE] = "Delete game image",
@@ -1148,6 +1156,7 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_ARCHIVE] = current->split ? "Combine verified parts into a new file" :
             "Create numbered parts in a separate folder",
         [GAME_OPTION_DIAGNOSTICS] = "Check the image and read launch and crash logs",
+        [GAME_OPTION_DIRECT_PROFILE] = "Choose a profile in case the system does not provide one",
         [GAME_OPTION_BACKUP] = "Copy the direct-loader save to a dated folder",
         [GAME_OPTION_COMPATIBILITY] = "Alternate runtime. Games may close unexpectedly.",
         [GAME_OPTION_DELETE_IMAGE] = current->loose ? "Remove this game's RomFS files" :
@@ -1161,7 +1170,9 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         shown[count++] = i;
         if (i >= GAME_OPTION_DELETE_IMAGE) removal = true;
     }
-    rounded_panel(464, 251, 992, 189 + 63 * (int)count + (removal ? 14 : 0), 24, PANEL, 0x111a2a);
+    const char *status = b->game_option == GAME_OPTION_DIRECT_PROFILE ? b->profile_status : NULL;
+    rounded_panel(464, 251, 992, 189 + 63 * (int)count + (removal ? 14 : 0) + (status ? 24 : 0),
+                  24, PANEL, 0x111a2a);
     rect(524, 367, 872, 1, OUTLINE);
     text(524, 294, ui_label(b->game_options_tools ? "Maintenance" : "Game options"), TEXT, PANEL, TITLE_TEXT, 872);
     text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
@@ -1174,6 +1185,7 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         game_menu_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_option, danger);
         if (i == GAME_OPTION_COMPATIBILITY) draw_experiment_marker(y);
     }
+    if (status) text(544, y + 3, ui_label(status), GOLD, PANEL, FOOTER_TEXT, 824);
 }
 
 static bool game_setting_visible(const Entry *game, unsigned setting) {
@@ -1315,7 +1327,7 @@ static void draw_launch_error(const IzLaunchError *error) {
     text(x, 221, "Game could not start", ALERT_INK, PANEL, TITLE_TEXT, width);
     rect(x, 295, width, 1, OUTLINE);
     const char *reason = error->reason ? error->reason : "No additional details were returned.";
-    wrapped_title(x, 321, reason, BODY_TEXT, width);
+    wrapped_title(x, 321, ui_label(reason), BODY_TEXT, width);
 
     char line[128];
     int y = 404;
@@ -3943,6 +3955,33 @@ static bool update_return_snapshot(Browser *b, const char *self, u64 keys) {
     return false;
 }
 
+static void launch_with_profile(Browser *b, const char *self) {
+    const Entry *game = &b->options_game;
+    b->profile_status = NULL;
+    if (host_blocks_game(b, game)) {
+        show_switch2_host_required(b, display_name(game));
+        return;
+    }
+    char path[512];
+    if (!join_path(path, view_path(b), game->name)) {
+        b->profile_status = "Could not open this path.";
+        return;
+    }
+    PselUiSettings picker;
+    AccountUid user = {0};
+    Result result = pselUiCreate(&picker, PselUiMode_UserSelector);
+    if (R_SUCCEEDED(result)) {
+        result = pselUiShow(&picker, &user);
+        b->profile_picker_returned = true;
+    }
+    if (R_FAILED(result) || !accountUidIsValid(&user)) {
+        b->profile_status = "Profile selection canceled or unavailable.";
+        return;
+    }
+    if (!queue_direct(b, self, path, game->title_id, user.uid))
+        b->profile_launch_error = b->dialog == DIALOG_LAUNCH_ERROR;
+}
+
 static bool update_game_options(Browser *b, const char *self, u64 keys) {
     const Entry *game = &b->options_game;
     if (keys & HidNpadButton_B) {
@@ -3994,6 +4033,7 @@ static bool update_game_options(Browser *b, const char *self, u64 keys) {
         case GAME_OPTION_PREPARE_NUP: open_nup_prepare(b); break;
         case GAME_OPTION_ARCHIVE: open_sd_parts(b); break;
         case GAME_OPTION_DIAGNOSTICS: open_diagnostics(b, true); break;
+        case GAME_OPTION_DIRECT_PROFILE: launch_with_profile(b, self); break;
         case GAME_OPTION_BACKUP:
             b->backup_queued = true;
             b->dialog = DIALOG_SAVE_BACKUP;
@@ -4075,8 +4115,10 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return update_diagnostics(b, self, keys);
     if (b->dialog == DIALOG_LAUNCH_ERROR) {
         if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
-        b->dialog = b->layered_options.active ? DIALOG_LAYERED :
+        b->dialog = b->profile_launch_error ? DIALOG_OPTIONS :
+            b->layered_options.active ? DIALOG_LAYERED :
             b->options_from_layered ? DIALOG_OPTIONS : DIALOG_NONE;
+        b->profile_launch_error = false;
         return true;
     }
     if (b->dialog == DIALOG_SAVE_BACKUP) {
@@ -4228,7 +4270,7 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
     } else if (!entry->incomplete && (entry->switch1 || (!entry->needs_exefs &&
                (entry->loose || entry->nup || entry->archive)))) {
         if (b->scanning && !saves) invalidate_library_scan(scan->coordinator);
-        if (entry->nup) return !queue_direct(b, self, path, entry->title_id);
+        if (entry->nup) return !queue_direct(b, self, path, entry->title_id, NULL);
         open_layered(b, self, path, entry, false);
     } else if (entry->needs_exefs || entry->incomplete) {
         IzLaunchError *error = &b->launch_error;
@@ -4423,6 +4465,11 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         if (poll_archives_scan(&b, &scan, first_frame, library_idle, keys)) dirty = true;
         if (b.dialog != DIALOG_NONE) {
             if (update_dialog(&b, &scan, &network, self, keys)) dirty = true;
+            if (b.profile_picker_returned) {
+                b.profile_picker_returned = false;
+                controls_ready = false;
+                repeat = (NavigationRepeat){0};
+            }
             if (b.exit_requested) break;
         } else if ((keys & HidNpadButton_StickL) && b.view == VIEW_LIBRARY) {
             open_archives(&b);

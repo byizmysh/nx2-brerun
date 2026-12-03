@@ -74,7 +74,9 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
 static int iz_program_platform(uint64_t id) { return id >> 56; }
 static bool host_blocks_game(Browser *b, Entry *e) { (void)b; (void)e; return false; }
 static void show_switch2_host_required(Browser *b, const char *n) { (void)b; (void)n; assert(0); }
-static void queue_direct(Browser *b,const char *s,const char *p,uint64_t id) { (void)b;(void)s;(void)p;(void)id;assert(0); }
+static void queue_direct(Browser *b,const char *s,const char *p,uint64_t id,const uint64_t profile[2]) {
+    (void)b;(void)s;(void)p;(void)id;(void)profile;assert(0);
+}
 static void layered_choose_archive(Browser *b,const char *s,int i) { (void)b;(void)s;(void)i;assert(0); }
 static void start_layered_work(Browser *b,const char *s,int a) { (void)s;
     if (a==LAYERED_SPACE) { ++reviews; iz_layered_show(&b->layered,b->layered.space_screen); return; }

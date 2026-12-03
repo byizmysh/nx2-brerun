@@ -74,6 +74,8 @@ After you close a game and reopen BreRun, the library selects the same copy and 
 
 For Switch 2 ExeFS + RomFS folders supported by the direct loader, **A** starts the game directly in **Automatic** mode. To use LayeredFS for that copy, open **Y → Launch and donor** and select **LayeredFS** as its launch method.
 
+If a direct Switch 2 game closes because its launch profile is unavailable, use **Y → Maintenance → Launch with a fallback profile**. Choose your usual Switch profile in the system dialog. The selection applies to one launch when the system has no profile for the game. BreRun keeps using that game's existing direct save folder.
+
 - In both Homebrew Menu and IZ2S, the library scans `SD:/Games/`, `SD:/nx2-relink/`, `SD:/iz2s/modules/nx2-brerun/`, `SD:/nx2-flow/games/`, `SD:/nx2-brerun/games/`, `SD:/nx2/`, `SD:/switch/nx2-brerun/`, and `SD:/switch/nx2-relink/`, including subfolders. `SD:/nx2-flow/games/` can hold one shared set of NUPs for both launchers.
 - Keep consecutive parts of a split dump together and use the same naming pattern for every part. Supported examples include `game.nup.001`, `game.nup.aa`, `game.nup.part1`, `game.part1.nup`, `game.001.nup`, `game.nu0`, and `00`, `01` in a game folder.
 - When the archive header is readable and data is missing, the sidebar marks the entry **Incomplete NUP** and shows a message to check the transfer and split parts.
