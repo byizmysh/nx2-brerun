@@ -49,6 +49,15 @@ int main(void) {
                                    "Games/removed.nsp",8)==3);
   assert(iz_archive_inventory_find(visible,launchable,excluded,2,NULL,0,
                                    scanned[2].name,0)==0);
+  IzLibraryEntry content[6] = {
+    {.nup=true,.title_id=1}, {.loose=true,.title_id=2}, {.switch1=true,.title_id=3},
+    {.nup=true,.title_id=4,.incomplete=true}, {.nup=true}, {.title_id=5}
+  };
+  size_t content_indices[6];
+  assert(iz_content_inventory_collect(content,6,content_indices,6)==3);
+  assert(content_indices[0]==0 && content_indices[1]==1 && content_indices[2]==2);
+  assert(iz_content_inventory_collect(content,6,content_indices,1)==1);
+  assert(iz_content_inventory_collect(content,6,NULL,0)==0);
   char dir[]="/tmp/brerun-archives-XXXXXX";assert(mkdtemp(dir));
   uint64_t generation=0;assert(iz_library_cache_write(dir,list,8,&generation));
   IzLibraryEntry *restored=NULL;size_t count=0;uint64_t loaded=0;

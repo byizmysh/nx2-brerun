@@ -38,22 +38,32 @@ bool iz_switch1_import(const char *path, char folder[512], uint64_t *title) {
     return iz_switch1_import_flags(path, folder, title, NULL);
 }
 
-bool iz_switch1_update_file(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp) {
+static bool switch1_update_file(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp, bool selected) {
 #ifdef IZ_HAS_SWITCH1
     IzSwitchArchive archive;
-    if (!strncmp(source, "sdmc:/", 6) && iz_archive_find_update(source, path) > 0 &&
+    if (!strncmp(source, "sdmc:/", 6) &&
+        (selected ? iz_archive_find_update(source, path) : iz_archive_find_update_source(source, path)) > 0 &&
         iz_archive_open(&archive, path)) {
         *bytes = iz_archive_size(&archive);
         if (stamp) *stamp = archive.stamp;
+        iz_archive_close(&archive);
         return true;
     }
 #else
+    (void)selected;
     (void)source;
     (void)bytes;
     (void)stamp;
 #endif
     path[0] = 0;
     return false;
+}
+
+bool iz_switch1_update_file(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp) {
+    return switch1_update_file(source, path, bytes, stamp, true);
+}
+bool iz_switch1_update_available(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp) {
+    return switch1_update_file(source, path, bytes, stamp, false);
 }
 
 bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out) {

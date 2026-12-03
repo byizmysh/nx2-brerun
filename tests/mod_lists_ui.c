@@ -27,6 +27,8 @@ typedef struct {
 } Thread;
 
 #include "types.inc"
+#include "switch_archive_internal.h"
+#include "switch1/archive_preview.h"
 
 typedef struct {
     LayeredWork layered_work;
@@ -34,6 +36,11 @@ typedef struct {
     IzReturnSnapshot return_snapshot;
     char return_snapshot_message[128];
     int mod_files;
+    char switch_update_name[512], switch_update_source[512], switch_update_error[192], switch_keys[512];
+    uint64_t switch_update_bytes;
+    uint32_t switch_update_version;
+    bool switch_update_imported, switch_update_embedded, switch_update_toggle, switch_update_enabled, transfer_refresh;
+    Dialog content_return;
     bool settings_error, layered_exit, backup_queued;
     HistoryAction history_job;
     unsigned history_target, history_slot;
@@ -42,7 +49,7 @@ typedef struct {
     Dialog dialog, layered_parent;
 } Browser;
 
-enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16 };
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16, grid_up = 32, grid_down = 64 };
 #define R_SUCCEEDED(rc) ((rc) == 0)
 #define R_FAILED(rc) ((rc) != 0)
 
@@ -53,6 +60,7 @@ static atomic_uint_fast64_t extra_ticks;
 static const char *blocked_leaf, *unreadable_item, *blocked_stat;
 static bool sleep_disabled, fail_create, fail_start;
 static bool return_pending;
+int lfs_in_place(void) { return false; }
 static unsigned creates, starts, joins, closes, disables, enables;
 
 static void poll_pause(void) {
@@ -129,6 +137,8 @@ static void *launch(void *input) {
 }
 static Result threadStart(Thread *t) {
     assert(t->created && !t->started);
+    const Browser *b = t->context;
+    assert(b->dialog == DIALOG_LAYERED_WAIT && b->layered_work.active);
     ++starts;
     if (fail_start) return EIO;
     const Result result = pthread_create(&t->id, NULL, launch, t);
@@ -214,6 +224,17 @@ static void history_restore_targets(Browser *b, const char *self) {
 
 #include "pages.inc"
 #include "actions.inc"
+#define IZ_HAS_SWITCH1
+#include "update_archive.inc"
+#undef IZ_HAS_SWITCH1
+bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out) {
+    assert(!pthread_equal(controller,pthread_self())); (void)source; (void)keys; (void)cover;
+    *out = (IzSwitchArchivePreview){.update_version=65536}; return true;
+}
+bool iz_switch1_import(const char *source, char *folder, uint64_t *title) {
+    (void)source; (void)folder; (void)title; return false;
+}
+#include "update_read.inc"
 
 static void run_layered_work(void *argument) {
     Browser *b = argument;
@@ -221,6 +242,7 @@ static void run_layered_work(void *argument) {
     IzLayeredSession *l = &b->layered;
     switch (work->action) {
 #include "reads.inc"
+#include "update_jobs.inc"
 #include "install.inc"
 #include "import_save.inc"
 #include "history_save.inc"
@@ -243,6 +265,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
 #include "poll.inc"
     switch (work->action) {
 #include "show_lists.inc"
+#include "show_update.inc"
 #include "show_install.inc"
 #include "show_import.inc"
 #include "show_history_save.inc"
@@ -253,6 +276,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
 }
 
 static void request_list(Browser *b, const char *self, u64 keys) {
+    (void)self;
     IzLayeredSession *l = &b->layered;
     switch (l->cursor) {
 #include "mods_row.inc"
@@ -277,6 +301,7 @@ static void request_import_row(Browser *b, u64 keys) {
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
 #include "import_back.inc"
+#include "mods_menu.inc"
 #include "atmosphere_button.inc"
     const bool accept = keys & HidNpadButton_A;
     switch (l->screen) {
@@ -287,6 +312,11 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         default: return false;
     }
     return keys != 0;
+}
+
+static bool update_content(Browser *b, const char *self, u64 keys) {
+#include "update_buttons.inc"
+    return false;
 }
 
 static bool poll_import_dialog(Browser *b, const char *self, u64 keys) {
@@ -541,36 +571,51 @@ int main(void) {
 
     l->id = UINT64_C(0x0100000000001000);
     assert(iz_title_data_path(self, l->id, "nsz-", "-layeredfs", true, l->data, sizeof l->data));
-    l->screen = IZ_LFS_SETTINGS;
-    l->cursor = IZ_LAYERED_MODS_ROW;
+    l->screen = IZ_LFS_MODS_MENU;
+    l->cursor = IZ_MODS_SETS;
     l->nsz = true;
     l->settings_only = true;
     l->profile_slot = 3;
+    l->screen = IZ_LFS_SETTINGS; l->cursor = IZ_LAYERED_MODS_ROW;
+    request_list(&b, self, HidNpadButton_A);
+    assert(l->screen == IZ_LFS_MODS_MENU && l->history_count == 1);
+    assert(iz_layered_back(l) && l->screen == IZ_LFS_SETTINGS);
+    l->screen = IZ_LFS_MODS_MENU; l->cursor = IZ_MODS_PROFILES;
+    char other_game[512];
+    assert(iz_title_data_path(self, l->id + 0x2000, "nsz-", "-layeredfs", true, other_game, sizeof other_game));
+    assert(iz_modsets_edit(other_game) && !iz_modsets_count());
+    // Opening profiles directly must switch the editor away from the previous game.
+    assert(update_layered(&b, self, HidNpadButton_A));
+    wait_for_completion(&b);
+    assert(l->screen == IZ_LFS_MODPROFILES && iz_modprofiles_count() == 1);
+    assert(!strcmp(iz_modprofile_name(0), "Default") && iz_modsets_count() == 2);
+    assert(iz_layered_back(l) && l->screen == IZ_LFS_MODS_MENU);
+    l->cursor = IZ_MODS_SETS;
 
     stall("/modsets");
-    request_list(&b, self, HidNpadButton_A);
+    assert(update_layered(&b, self, HidNpadButton_A));
     assert(b.dialog == DIALOG_LAYERED_WAIT && b.layered_work.compact_progress);
     wait_for_read();
     assert(update_layered_work(&b, self, HidNpadButton_B) && b.layered_work.back_requested);
-    assert(b.layered_work.active && l->screen == IZ_LFS_SETTINGS);
+    assert(b.layered_work.active && l->screen == IZ_LFS_MODS_MENU);
     atomic_store(&hold, false);
     wait_for_completion(&b);
-    assert(b.dialog == DIALOG_LAYERED && l->screen == IZ_LFS_SETTINGS);
-    assert(l->cursor == IZ_LAYERED_MODS_ROW && !l->history_count);
+    assert(b.dialog == DIALOG_LAYERED && l->screen == IZ_LFS_MODS_MENU);
+    assert(l->cursor == IZ_MODS_SETS && !l->history_count);
 
-    request_list(&b, self, HidNpadButton_A);
+    assert(update_layered(&b, self, HidNpadButton_A));
     wait_for_completion(&b);
     assert(l->screen == IZ_LFS_MODSETS && iz_modsets_count() == 2 && iz_modsets_edit_binding() == 3);
     assert(!strcmp(iz_modset_name(0), "Translation") && iz_modset_selected(0));
     assert(iz_layered_back(l));
     unreadable_item = "/modsets/Textures";
-    request_list(&b, self, HidNpadButton_A);
+    assert(update_layered(&b, self, HidNpadButton_A));
     wait_for_completion(&b);
     assert(l->screen == IZ_LFS_MESSAGE && strstr(l->message, "Could not read the mod folders"));
     assert(iz_modsets_count() == 2 && iz_modset_selected(0) && !iz_modset_missing(1));
     unreadable_item = NULL;
     assert(iz_layered_back(l));
-    request_list(&b, self, HidNpadButton_A);
+    assert(update_layered(&b, self, HidNpadButton_A));
     wait_for_completion(&b);
     assert(l->screen == IZ_LFS_MODSETS);
 
@@ -646,4 +691,26 @@ int main(void) {
     check_import_work(&b, self);
     check_history_work(&b, self);
     check_return_sleep(&b, self);
+    // Update metadata and preference changes use the same worker, with their own return route.
+    b.dialog = b.content_return = DIALOG_OPTIONS;
+    strcpy(b.switch_update_source, "sdmc:/Games/test.nsp");
+    blocked_stat = ".update.cfg"; atomic_store(&blocked,false); atomic_store(&hold,true);
+    start_layered_work(&b,self,LAYERED_UPDATE_READ);
+    wait_for_read();
+    assert(update_layered_work(&b,self,HidNpadButton_B));
+    atomic_store(&hold,false);wait_for_completion(&b);blocked_stat=NULL;
+    assert(b.dialog == DIALOG_OPTIONS);
+    start_layered_work(&b,self,LAYERED_UPDATE_READ);wait_for_completion(&b);
+    assert(b.dialog == DIALOG_SWITCH_CONTENT && b.switch_update_enabled && b.switch_update_toggle);
+    assert(b.switch_update_bytes == 64 && b.switch_update_version == 65536);
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(!b.switch_update_enabled && b.transfer_refresh);
+    char update_source[512]; uint64_t update_bytes;
+    assert(!iz_switch1_update_file(b.switch_update_source, update_source, &update_bytes, NULL));
+    assert(iz_switch1_update_available(b.switch_update_source, update_source, &update_bytes, NULL) && update_bytes == 64);
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(!b.switch_update_enabled);
+    assert(update_content(&b,self,HidNpadButton_B));
+    assert(b.dialog == DIALOG_OPTIONS);
+
 }

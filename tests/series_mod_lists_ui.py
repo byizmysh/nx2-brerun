@@ -36,13 +36,19 @@ with tempfile.TemporaryDirectory() as work:
     install_start = '        case LAYERED_MOD_INSTALL:'
     install_end = '        case LAYERED_RESTORE:'
     chunks = {
-        'types': section(browser, 'typedef enum { DIALOG_NONE,', 'enum { GAME_OPTION_SAVES,') +
+        'types': section(browser, 'typedef enum { DIALOG_NONE,', 'enum { GAME_OPTION_LAUNCH,') +
                  section(browser, 'typedef enum { LAYERED_RESTORE,', 'typedef struct {') +
                  section(browser, 'typedef struct {\n    Thread thread;\n    atomic_bool finished, stop_preparing;', '#endif'),
         'pages': section(session, 'void iz_layered_show(', 'void iz_layered_choose_archive(') +
                  section(ui, 'static void layered_note(', 'static void layered_end_clean('),
         'actions': section(draw, 'static const char *const layered_actions', 'static void draw_return_snapshot('),
         'reads': section(ui, lists_start, lists_end),
+        'update_read': section(browser, 'static void read_switch_content(Browser *b) {', 'static void open_switch_content('),
+        'update_archive': section((src/'switch1/launch.inc').read_text(), 'static bool switch1_update_file(', 'bool iz_switch1_archive_preview('),
+        'update_jobs': case(ui, 'LAYERED_UPDATE_READ') + case(ui, 'LAYERED_UPDATE_CHANGE'),
+        'show_update': case(update, 'LAYERED_UPDATE_READ') + case(update, 'LAYERED_UPDATE_CHANGE'),
+        'update_buttons': section(browser[browser.index('static bool update_dialog('):],
+                                 '    if (b->dialog == DIALOG_SWITCH_CONTENT) {', '    if (b->dialog >= DIALOG_GLOBAL_SETTINGS)'),
         'install': section(ui, install_start, install_end),
         'import_save': case(ui, 'LAYERED_IMPORT_SAVE'),
         'history_save': case(ui, 'LAYERED_HISTORY_SAVE'),
@@ -67,6 +73,7 @@ with tempfile.TemporaryDirectory() as work:
                                   '        if ((!in_grid || library_idle) && poll_transfer'),
         'worker_shutdown': section(browser, '    if (b.layered_work.active) {',
                                     '    if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING)'),
+        'mods_menu': section(ui, '    if (l->screen == IZ_LFS_MODS_MENU) {', '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Plus))'),
         'atmosphere_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Plus))',
                                      '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickR))'),
         'profiles_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL))',
@@ -78,7 +85,7 @@ with tempfile.TemporaryDirectory() as work:
     cc = [os.environ.get('CC', 'cc'), *shlex.split(os.environ.get('CFLAGS', ''))]
     cxx = [os.environ.get('CXX', 'c++'), *shlex.split(os.environ.get('CXXFLAGS', ''))]
     objects = []
-    for name in ('tests/mod_lists_ui.c', 'src/settings.c'):
+    for name in ('tests/mod_lists_ui.c', 'src/settings.c', 'src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c'):
         obj = directory / (Path(name).stem + '.o')
         subprocess.run([*cc, '-std=gnu17', *flags, '-pthread', '-c', name, '-o', obj], cwd=repo, check=True)
         objects.append(obj)
@@ -93,9 +100,13 @@ with tempfile.TemporaryDirectory() as work:
             (card / 'iz2s').mkdir(parents=True)
             (card / 'iz2s/iz2sciv-sd-manifest.json').write_text('{"format":"iz2sciv.sd.v1"}')
         game = card / install / 'nx2-brerun/nsz-0100000000001000-layeredfs'
+        (card / install / 'nx2-brerun/nsz-0100000000003000-layeredfs/modsets').mkdir(parents=True)
         for path in ('modsets/Translation/romfs', 'modsets/Textures/romfs', 'modsets.inbox',
                      'modsets.profiles/Default', 'save-import', 'history-save', 'history-targets'):
             (game / path).mkdir(parents=True)
+        (card/'Games').mkdir(parents=True,exist_ok=True)
+        (card/'Games/test.nsp').write_bytes(b'PFS0'+bytes(60))
+        (card/'Games/test.nsp.update.nsp').write_bytes(b'PFS0'+b'U'*60)
         selection = '/slot=3\nTranslation\n'
         (game / 'modsets.enabled').write_text(selection)
         (game / 'modsets.profiles/Default/modsets.enabled').write_text(selection)

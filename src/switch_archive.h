@@ -23,6 +23,10 @@ bool iz_archive_first(const char *path);
 /* Resolve the name of a whole archive or its first part. 1 found, 0 absent, -1 unreadable or missing the first part. */
 int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]);
 int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]);
+/* Unfiltered discovery for the UI; import and launch use the selection above. */
+int iz_archive_find_update_source(const char *source, char path[IZ_ARCHIVE_PATH_CAP]);
+bool iz_archive_updates_enabled(const char *source, bool *enabled);
+bool iz_archive_set_updates_enabled(const char *source, bool enabled);
 bool iz_archive_check_pfs0(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size);
 bool iz_switch_save_allocation_read(const char *folder, uint64_t *size, uint64_t *journal);
 void iz_switch_save_allocation_cache(const char *folder, uint64_t size, uint64_t journal);

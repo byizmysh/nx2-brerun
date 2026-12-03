@@ -21,6 +21,7 @@ typedef struct {
     IzArchiveExclusion reason;
 } IzArchiveExcluded;
 
+size_t iz_content_inventory_collect(const IzLibraryEntry *entries, size_t count, size_t *indices, size_t capacity);
 size_t iz_archive_inventory_collect(const IzLibraryEntry *entries, size_t count, size_t *indices, size_t capacity);
 size_t iz_archive_inventory_excluded(const IzLibraryEntry *scanned, size_t scanned_count,
                                      const IzLibraryEntry *visible, size_t visible_count,

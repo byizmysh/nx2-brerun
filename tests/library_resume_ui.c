@@ -35,7 +35,8 @@ typedef struct {
     IzLibraryFocus launch_focus;
     size_t *archive_indices, archive_count, archive_cursor, archive_excluded_count;
     IzArchiveExcluded *archive_excluded;
-    bool archive_return;
+    bool archive_return, content_catalog;
+    unsigned game_option;
     bool profile_picker_returned, options_from_layered;
     int layered_parent, profile_launch_return;
     Entry layered_entry;
@@ -51,7 +52,7 @@ static bool cached_profile = true;
 typedef struct { uint64_t uid[2]; } AccountUid;
 typedef struct { unsigned mode; } PselUiSettings;
 typedef int Result;
-enum { PselUiMode_UserSelector, LAYERED_OPEN = 10 };
+enum { PselUiMode_UserSelector, LAYERED_OPEN = 10, GAME_OPTION_MODS };
 #define R_SUCCEEDED(rc) (!(rc))
 #define R_FAILED(rc) ((rc) != 0)
 static bool accountUidIsValid(const AccountUid *user) { return user->uid[0] || user->uid[1]; }

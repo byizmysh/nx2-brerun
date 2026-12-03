@@ -50,7 +50,7 @@ typedef struct {
     View view;
     unsigned game_option, game_setting, history_job, history_target, diagnostic;
     size_t count, log_first, log_column;
-    bool options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return;
+    bool options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return, content_options, content_catalog;
     bool history_policy, history_menu, history_details;
     bool profile_picker_returned, host_blocked, log_profile_retry, layered_recovery_tools;
     const char *profile_status, *diagnostic_status;
@@ -70,7 +70,7 @@ enum { HISTORY_NO_ACTION, LAYERED_OPEN, LAYERED_DONORS };
 static const char sd_root[] = "sdmc:/";
 static const char app[] = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
 #define IZ_NUP_TITLE "NX2 BreRun"
-static unsigned open_calls, donor_refreshes, mod_calls, old_runtime, erase_image, erase_saves;
+static unsigned open_calls, donor_refreshes, old_runtime, erase_image, erase_saves;
 static unsigned launch_method, direct_calls, preview_calls;
 static bool direct_error;
 static unsigned picker_calls, picker_mode, chosen_calls, host_warning;
@@ -173,12 +173,7 @@ static void start_layered_work(Browser *b, const char *self, int action) {
     }
 }
 
-static void layered_settings_input(Browser *b, const char *self, u64 keys) {
-    assert(!strcmp(self, app) && keys == HidNpadButton_A);
-    assert(b->layered.cursor == IZ_LAYERED_MODS_ROW);
-    ++mod_calls;
-    b->layered.screen = IZ_LFS_MODSETS;
-}
+static void open_archives(Browser *b) { b->dialog = DIALOG_ARCHIVES; }
 
 void iz_layered_open(IzLayeredSession *l, const char *self, const char *path, const char *name,
                      uint64_t title, bool archive, bool allow_direct, bool from_nsz) {
@@ -327,6 +322,9 @@ code += portion(browser, 'static void draw_experiment_marker(', 'static void dra
 code += portion(browser, 'static const u64 grid_up', '\n#include "grid_navigation.h"')
 code += portion(browser, 'typedef struct { Dialog dialog; unsigned page;', 'static bool update_grid_scroll(')
 code += portion(layered, 'static Entry layered_game(', 'static bool save_layered_options(')
+code += portion((repo / 'src/layered/session.c').read_text(), 'void iz_layered_show(', 'void iz_layered_choose_archive(')
+code += 'void iz_home_catalog_close(void) {}\n'
+code += portion(layered, 'static void layered_end_clean(IzLayeredSession *l) {', 'static void read_layered_donors(')
 code += portion(layered, 'static void open_selected_layered_section(Browser *b, const char *self) {', 'static void open_home_catalog(')
 code += portion(layered, 'static void open_layered(Browser *b, const char *self, const char *path,', 'static void open_duplicates(')
 code += portion(browser, 'static void launch_with_profile(Browser *b, const char *self) {', 'static bool update_game_options(')
@@ -370,9 +368,10 @@ static void check_rows(Browser *b, const char *const *labels, size_t count, size
     draw_game_options(b, &b->options_game);
     assert(row_count == count && panel_bottom < 982 && selection_count == 1);
     assert(!strcmp(game_heading, display_name(&b->options_game)));
-    assert(!strcmp(page_heading, ui_label(b->game_options_tools ? "Maintenance" : "Game options")));
+    assert(!strcmp(page_heading, ui_label(b->content_options ? "Game content" : b->game_options_tools ? "Maintenance" : "Game options")));
     unsigned danger = 0, experimental = 0;
     for (size_t i = 0; i < count; ++i) {
+        if (strcmp(rows[i].label, ui_label(labels[i]))) fprintf(stderr, "Row %zu: got %s expected %s\n", i, rows[i].label, ui_label(labels[i]));
         assert(!strcmp(rows[i].label, ui_label(labels[i])));
         if (i) assert(rows[i].y - rows[i - 1].y >= 63);
         const bool remove = !strncmp(labels[i], "Delete", 6);
@@ -407,20 +406,18 @@ static void check_pages(const Entry *game, const char *const *common, size_t com
 
 #define COUNT(items) (sizeof(items) / sizeof((items)[0]))
 static void page_matrix(void) {
-    const char *const switch1_common[] = {"Saved data", "Launch and donor", "Mods and translations",
-        "Game update", "Language and performance", "Maintenance"};
-    const char *const switch1_tools[] = {"SD card storage", "Split archive", "Diagnostics", "Compatibility mode (experimental)",
+    const char *const switch1_common[] = {"Launch and donor", "Language and performance", "Mods", "Game update", "Saved data", "Maintenance"};
+    const char *const switch1_tools[] = {"SD card storage", "Split archive", "Source archives", "Diagnostics", "Compatibility mode (experimental)",
         "Delete game image", "Delete all saved data"};
-    const char *const nup_common[] = {"Saved data", "Launch settings", "Add-on content", "Maintenance"};
-    const char *const direct_tools[] = {"SD card storage", "Diagnostics", "Back up saved data",
+    const char *const nup_common[] = {"Launch settings", "Add-on content", "Saved data", "Maintenance"};
+    const char *const direct_tools[] = {"SD card storage", "Source archives", "Diagnostics", "Back up saved data",
         "Delete game image", "Delete all saved data"};
-    const char *const nup_tools[] = {"SD card storage", "Prepare for LayeredFS", "Diagnostics",
+    const char *const nup_tools[] = {"SD card storage", "Prepare for LayeredFS", "Source archives", "Diagnostics",
         "Launch with a fallback profile", "Back up saved data",
         "Delete game image", "Delete all saved data"};
-    const char *const archive_tools[] = {"SD card storage", "Split archive", "Diagnostics", "Back up saved data",
+    const char *const archive_tools[] = {"SD card storage", "Split archive", "Source archives", "Diagnostics", "Back up saved data",
         "Delete game image", "Delete all saved data"};
-    const char *const layered_common[] = {"Saved data", "Launch and donor", "Mods and translations",
-        "Language and performance", "Maintenance"};
+    const char *const layered_common[] = {"Launch and donor", "Language and performance", "Mods", "Saved data", "Maintenance"};
     check_pages(&switch1, switch1_common, COUNT(switch1_common), switch1_tools, COUNT(switch1_tools));
     check_pages(&nup, nup_common, COUNT(nup_common), nup_tools, COUNT(nup_tools));
     check_pages(&loose, layered_common, COUNT(layered_common), direct_tools, COUNT(direct_tools));
@@ -429,8 +426,8 @@ static void page_matrix(void) {
 
     Entry incomplete = switch1;
     incomplete.incomplete = true;
-    const char *const incomplete_common[] = {"Saved data", "Language and performance", "Maintenance"};
-    const char *const incomplete_tools[] = {"SD card storage", "Diagnostics", "Delete game image", "Delete all saved data"};
+    const char *const incomplete_common[] = {"Language and performance", "Saved data", "Maintenance"};
+    const char *const incomplete_tools[] = {"SD card storage", "Source archives", "Diagnostics", "Delete game image", "Delete all saved data"};
     check_pages(&incomplete, incomplete_common, COUNT(incomplete_common), incomplete_tools, COUNT(incomplete_tools));
     incomplete = nup;
     incomplete.incomplete = true;
@@ -448,6 +445,7 @@ static void page_matrix(void) {
 static void actions(void) {
     Browser b = {0};
     open_game_options(&b, &nup, false);
+    b.game_option = GAME_OPTION_SAVES;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SWITCH_SAVES);
     open_game_options(&b, &nup, false);
     b.game_option = GAME_OPTION_LAUNCH;
@@ -485,12 +483,24 @@ static void actions(void) {
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A));
     assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_ARCHIVE);
+    assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_SOURCE_FILES);
     assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_DIAGNOSTICS);
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_DIAGNOSTICS);
     open_game_options(&b, &archive, false);
     b.game_option = GAME_OPTION_MODS;
-    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODSETS);
-    assert(b.layered.settings_only && mod_calls == 1);
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODS_MENU);
+    assert(b.layered.settings_only && !b.layered.history_count);
+    iz_layered_show(&b.layered, IZ_LFS_MODSETS);
+    layered_back(&b);
+    assert(b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODS_MENU);
+    layered_back(&b);
+    assert(b.dialog == DIALOG_OPTIONS && b.game_option == GAME_OPTION_MODS);
+    // Content entry uses this same game and exposes only its content actions.
+    b.archive_return = b.content_options = true;
+    show_game_options_page(&b, false, GAME_OPTION_MODS);
+    const char *content_rows[] = {"Mods"};
+    check_rows(&b, content_rows, 1, 0);
+    assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_ARCHIVES);
     open_game_options(&b, &switch1, false);
     b.game_option = GAME_OPTION_LAUNCH;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED_WAIT && b.layered_work.settings_only);
@@ -593,8 +603,8 @@ static void russian(void) {
     reset_draw();
     draw_game_options(&b, &b.options_game);
     assert(!strcmp(page_heading, "Параметры игры") && !strcmp(game_heading, game.title));
-    assert(!strcmp(rows[1].label, "Запуск и донор"));
-    assert(!strcmp(rows[2].label, "Моды и переводы") && !strcmp(rows[3].label, "Обновление игры"));
+    assert(!strcmp(rows[0].label, "Запуск и донор"));
+    assert(!strcmp(rows[2].label, "Моды") && !strcmp(rows[3].label, "Обновление игры"));
     assert(!strcmp(rows[5].label, "Обслуживание"));
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A));
@@ -602,7 +612,7 @@ static void russian(void) {
     draw_game_options(&b, &b.options_game);
     assert(!strcmp(page_heading, "Обслуживание") && amber_count == 1 && danger_count == 2);
     assert(!strcmp(rows[1].label, "Разделить архив"));
-    assert(!strcmp(rows[5].label, "Удалить все сохранения"));
+    assert(!strcmp(rows[6].label, "Удалить все сохранения"));
     b.game_option = GAME_OPTION_COMPATIBILITY;
     assert(input(&b, HidNpadButton_A));
     reset_draw();
@@ -797,10 +807,33 @@ static void check_romfs_launch_routes(void) {
     assert(direct_calls == 3 && b.exit_requested && b.dialog == DIALOG_NONE);
 }
 
+static void mods_return_from_launch(void) {
+    Browser b = {.dialog = DIALOG_LAYERED, .layered_entry = switch1};
+    b.layered.screen = IZ_LFS_CHOOSE_DONOR;
+    b.layered.cursor = 3;
+    b.layered.nsz = true;
+    b.layered.id = switch1.title_id;
+    b.layered.settings.slot = 4;
+    strcpy(b.layered.name, "Title");
+    open_layered_game_options(&b);
+    b.game_option = GAME_OPTION_MODS;
+    const unsigned before = preview_calls;
+    assert(input(&b, HidNpadButton_A) && b.layered.screen == IZ_LFS_MODS_MENU);
+    assert(!b.layered.history_count && preview_calls == before);
+    iz_layered_show(&b.layered, IZ_LFS_ATMOSPHERE);
+    layered_back(&b);
+    assert(b.layered.screen == IZ_LFS_MODS_MENU && b.dialog == DIALOG_LAYERED);
+    layered_back(&b);
+    assert(b.dialog == DIALOG_OPTIONS && b.options_from_layered);
+    assert(b.layered.screen == IZ_LFS_CHOOSE_DONOR && b.layered.cursor == 3 && b.layered.settings.slot == 4);
+    assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_LAYERED);
+}
+
 int main(void) {
     page_matrix();
     actions();
     layered_return();
+    mods_return_from_launch();
     held_and_confirmation();
     russian();
     check_romfs_launch_routes();

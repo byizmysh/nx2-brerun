@@ -88,7 +88,7 @@ typedef struct {
     struct {bool used;struct {void *pixels;} image;} covers[2];
     IzLaunchError launch_error;
     int view,save_return_view,dialog;const char *self;uint64_t cache_generation;
-    bool show_all,switch_saves_active,archive_return;size_t library_first;double scroll,scroll_from,scroll_to;
+    bool show_all,switch_saves_active,archive_return,content_catalog,content_options;size_t library_first;double scroll,scroll_from,scroll_to;
     char path[512],save_root[512];
     char notice[256],return_game[512],cache_dir[512],switch_keys[512],save_path[512];
     size_t *archive_indices,archive_count,archive_cursor,archive_excluded_count;
@@ -100,6 +100,8 @@ enum {DIALOG_NONE,DIALOG_DELETE,DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUN
 enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8,HidNpadButton_Minus=16,
     HidNpadButton_L=32,HidNpadButton_R=64,HidNpadButton_Left=128,HidNpadButton_Right=256,
     HidNpadButton_StickLLeft=512,HidNpadButton_StickLRight=1024,grid_up=2048,grid_down=4096,GAME_ROWS=2};
+enum {GAME_OPTION_MODS};
+static void show_game_options_page(Browser *b,bool tools,unsigned row){(void)b;(void)tools;(void)row;abort();}
 static void open_game_options(Browser *b,const Entry *e,bool opt){(void)b;(void)e;(void)opt;abort();}
 static void open_diagnostics(Browser *b,bool opt){(void)b;(void)opt;abort();}
 static void move(Browser *b,int n){(void)b;(void)n;abort();}
@@ -181,11 +183,11 @@ static void scan_entry(Browser *b,Scan *s,const FsDirectoryEntry *row){
             while(atomic_load(&block_entry))rest(1);
         }
         if (!row->directory && !b->show_all && !strstr(row->name,".nup"))return;
-        Entry *e=new_entry(b,s);assert(e);*e=(Entry){.directory=row->directory};
+        Entry *e=new_entry(b,s);assert(e);*e=(Entry){.directory=row->directory,.nup=!row->directory && strstr(row->name,".nup"),.title_id=1};
         strcpy(e->name,row->name);return;
     }
     if (!strstr(row->name,".nup"))return;
-    Entry *e=new_entry(b,s);assert(e);*e=(Entry){.nup=true,.bytes=8192,.source_key=1,.art_key=1};
+    Entry *e=new_entry(b,s);assert(e);*e=(Entry){.nup=true,.title_id=1,.bytes=8192,.source_key=1,.art_key=1};
     assert(join_path(e->name,s->path+6,row->name));
 }
 '''
@@ -235,6 +237,20 @@ static void files_navigation(Browser *b,Scan *scan){
     atomic_store(&block_entry,false);
     finish(b,scan);
     assert(b->count==3 && !strcmp(b->items[b->selected].name,first));
+    b->content_catalog=false;open_archives(b);assert(b->archive_count==2);
+    b->archive_cursor=1;
+    const IzArchiveExcluded *excluded;
+    char archive_path[512];strcpy(archive_path,archive_entry(b,1,&excluded)->name);assert(!excluded);
+    atomic_store(&block_entry,true);atomic_store(&entry_entered,false);
+    assert(update_archives(b,scan,HidNpadButton_X) && b->count==3);
+    for(unsigned i=0;i<5000 && !atomic_load(&entry_entered);++i){scan_step(b,scan);rest(1);}
+    assert(atomic_load(&entry_entered));
+    for(unsigned i=0;i<1000;++i){scan_step(b,scan);assert(b->count==3 && b->archive_count==2);}
+    atomic_store(&block_entry,false);finish(b,scan);
+    assert(b->dialog==DIALOG_ARCHIVES && b->archive_count==2);
+    assert(!strcmp(archive_entry(b,b->archive_cursor,&excluded)->name,archive_path) && !excluded);
+    assert(update_archives(b,scan,HidNpadButton_A) && b->view==VIEW_FILES && b->dialog==DIALOG_NONE);
+    assert(!strcmp(b->path,"sdmc:/browse-old"));finish(b,scan);
     assert(!find_game(b->items,b->count,"hidden.txt"));
     const Entry *child=find_game(b->items,b->count,"child");assert(child && child->directory);
     select_entry(b,child-b->items);
@@ -331,7 +347,9 @@ int main(void){
     finish(&b,&scan);assert(b.count==8 && b.cache_generation==1 && !joins);index_count(8,1);
     assert(!find_game(b.items,b.count,"Games/a.nup") && find_game(b.items,b.count,"switch/nx2-relink/h.nup"));
     assert(opens>=8 && !strcmp(b.switch_keys,"fixture"));
+    b.content_catalog=true;
     open_archives(&b);
+    assert(b.archive_count==b.count);
     b.archive_cursor=b.archive_count-1;
     const IzArchiveExcluded *excluded;
     char archive_path[512];strcpy(archive_path,archive_entry(&b,b.archive_cursor,&excluded)->name);
@@ -347,6 +365,7 @@ int main(void){
     }
     assert(!b.scanning && b.dialog==DIALOG_ARCHIVES);
     assert(!strcmp(archive_entry(&b,b.archive_cursor,&excluded)->name,archive_path) && !excluded);
+    b.content_catalog=false;
     b.dialog=DIALOG_NONE;free(b.archive_indices);b.archive_indices=NULL;b.archive_count=0;
     size_t focus=6;char selected[512];strcpy(selected,b.items[focus].name);b.selected=focus;
     scan_begin(&b,&scan);start_review(&b,&scan,&w);

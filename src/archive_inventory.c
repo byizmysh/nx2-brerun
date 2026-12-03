@@ -3,6 +3,16 @@
 #include <string.h>
 #include <strings.h>
 
+size_t iz_content_inventory_collect(const IzLibraryEntry *entries, size_t count, size_t *indices, size_t capacity) {
+    size_t written = 0;
+    for (size_t i = 0; i < count && written < capacity; ++i) {
+        const IzLibraryEntry *e = &entries[i];
+        if (e->title_id && !e->incomplete && (e->nup || e->switch1 || e->loose || e->archive || e->layered_only))
+            indices[written++] = i;
+    }
+    return written;
+}
+
 size_t iz_archive_inventory_collect(const IzLibraryEntry *entries, size_t count, size_t *indices, size_t capacity) {
     size_t found = 0;
     for (size_t i = 0; i < count; ++i) {

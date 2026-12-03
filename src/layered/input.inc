@@ -63,6 +63,7 @@ static void layered_failure_note(IzLayeredSession *l, const char *reason) {
 
 static void layered_pick_donor(Browser *b, const char *self);
 static void open_selected_layered_section(Browser *b, const char *self);
+static void read_switch_content(Browser *b);
 
 static void choose_another_donor(Browser *b, const char *self, const char *reason) {
     IzLayeredSession *l = &b->layered;
@@ -287,6 +288,16 @@ static void run_layered_work(void *argument) {
             l->message[0] = 0;
             iz_patch_catalog_scan(l->data,l->folder);
             break;
+        case LAYERED_UPDATE_READ:
+            read_switch_content(b);
+            break;
+        case LAYERED_UPDATE_CHANGE: {
+            const bool saved = iz_archive_set_updates_enabled(b->switch_update_source, !b->switch_update_enabled);
+            read_switch_content(b);
+            if (!saved) snprintf(b->switch_update_error, sizeof b->switch_update_error, "Could not save the update preference.");
+            work->result = saved;
+            break;
+        }
         case LAYERED_ATMOSPHERE_READ:
             work->result = iz_atmosphere_inspect(l->data, &l->atmosphere);
             break;
@@ -298,10 +309,11 @@ static void run_layered_work(void *argument) {
             break;
         }
         case LAYERED_MOD_SETS:
+        case LAYERED_MOD_PREPARE:
             work->result = iz_modsets_edit(l->data);
             break;
         case LAYERED_MOD_PROFILES:
-            work->result = iz_modprofiles_list();
+            work->result = (l->screen != IZ_LFS_MODS_MENU || iz_modsets_edit(l->data)) && iz_modprofiles_list();
             break;
         case LAYERED_MOD_INBOX:
             l->message[0] = 0;
@@ -393,6 +405,7 @@ static void run_layered_work(void *argument) {
     if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
         work->action != LAYERED_RETURN_SNAPSHOT && work->action != LAYERED_IMPORT_SAVE &&
         work->action != LAYERED_HISTORY_SAVE && work->action != LAYERED_HISTORY_TARGETS &&
+        work->action != LAYERED_UPDATE_READ && work->action != LAYERED_UPDATE_CHANGE &&
         !layered_work_opens_mod_list(work->action) &&
         iz_app_data_path(work->self, IZ_LAYERED_TIMING_LOG, path, sizeof path)) {
         FILE *log = fopen(path, "a");
@@ -416,7 +429,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     }
     work->self = self;
     work->action = action;
-    work->compact_progress = action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
+    work->compact_progress = action == LAYERED_UPDATE_READ || action == LAYERED_UPDATE_CHANGE || action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
         action == LAYERED_HISTORY_TARGETS || layered_work_opens_mod_list(action) ||
         (layered_donor_progress(action) && !b->original_global_settings.progress_screens);
     work->previous = b->dialog;
@@ -441,6 +454,9 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         bool sleep_disabled;
         work->restore_sleep = keep_awake && R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) &&
                               !sleep_disabled && R_SUCCEEDED(appletSetAutoSleepDisabled(true));
+        // Publish the waiting page before the worker can inspect its UI context.
+        work->active = true;
+        b->dialog = DIALOG_LAYERED_WAIT;
         rc = threadStart(&work->thread);
         if (R_FAILED(rc)) {
             if (work->restore_sleep) appletSetAutoSleepDisabled(false);
@@ -449,6 +465,8 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         }
     }
     if (R_FAILED(rc)) {
+        work->active = false;
+        b->dialog = work->previous;
         char message[160];
         snprintf(message, sizeof message, "Could not start the LayeredFS task (0x%x).", rc);
         if (action == LAYERED_RESTORE) {
@@ -467,8 +485,6 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         } else layered_note(&b->layered, message);
         return;
     }
-    work->active = true;
-    b->dialog = DIALOG_LAYERED_WAIT;
 }
 
 static void join_layered_work(LayeredWork *work) {
@@ -612,7 +628,7 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
         queue_direct(b, self, l->path, l->id, NULL);
         return;
     }
-    iz_layered_preview(l);
+    if (!settings_only || b->game_option != GAME_OPTION_MODS) iz_layered_preview(l);
     b->dialog = DIALOG_LAYERED;
     if (settings_only) open_selected_layered_section(b, self);
     if (!settings_only && (!l->settings.ask || l->settings.method == IZ_LAYERED_DIRECT ||
@@ -737,6 +753,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     b->dialog = DIALOG_LAYERED;
     if (work->action == LAYERED_ENLARGE && work->result == 0) l->preview.small = 0;
     if (work->back_requested) {
+        if (work->action == LAYERED_UPDATE_READ) { b->dialog = work->previous; return true; }
         if (layered_work_opens_mod_list(work->action)) return true;
         if (work->action == LAYERED_OPEN || (l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS))
             b->dialog = b->layered_parent;
@@ -745,6 +762,11 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_UPDATE_READ:
+        case LAYERED_UPDATE_CHANGE:
+            if (work->action == LAYERED_UPDATE_CHANGE && work->result) b->transfer_refresh = true;
+            b->dialog = DIALOG_SWITCH_CONTENT;
+            break;
         case LAYERED_RETURN_SNAPSHOT:
             b->return_snapshot_finished = work->result == IZ_SAVE_BACKUP_DONE || work->result == IZ_SAVE_BACKUP_EMPTY;
             b->dialog = DIALOG_RETURN_SNAPSHOT;
@@ -782,6 +804,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_ATMOSPHERE_READ:
         case LAYERED_ATMOSPHERE_CHANGE:
             if (l->screen != IZ_LFS_ATMOSPHERE) iz_layered_show(l, IZ_LFS_ATMOSPHERE);
+            break;
+        case LAYERED_MOD_PREPARE:
+            if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
+            else iz_layered_show(l, IZ_LFS_PREPARE_IMAGE);
             break;
         case LAYERED_MOD_SETS:
             if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
@@ -991,7 +1017,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         case IZ_LAYERED_MODS_ROW:
             if (!(keys & HidNpadButton_A)) return;
             if (!l->data[0] || !l->id) layered_note(l, "Import the game first to configure its mod sets.");
-            else start_layered_work(b, self, LAYERED_MOD_SETS);
+            else iz_layered_show(l, IZ_LFS_MODS_MENU);
             return;
         case IZ_LAYERED_IMPORT_ROW:
             if (keys & HidNpadButton_A) iz_layered_show(l, IZ_LFS_CONFIRM_IMPORT);
@@ -1023,8 +1049,10 @@ static void open_selected_layered_section(Browser *b, const char *self) {
         return;
     }
     if (b->game_option != GAME_OPTION_MODS) return;
-    l->cursor = IZ_LAYERED_MODS_ROW;
-    layered_settings_input(b, self, HidNpadButton_A);
+    (void)self;
+    l->history_count = 0;
+    l->screen = IZ_LFS_MODS_MENU;
+    l->cursor = 0;
 }
 
 static void open_home_catalog(Browser *b, const char *self) {
@@ -1200,6 +1228,26 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
     }
     if (l->screen == IZ_LFS_PATCH_CONFIRM) {
         if (keys & HidNpadButton_A) start_layered_work(b,self,LAYERED_PATCH_CHANGE);
+        return keys != 0;
+    }
+    if (l->screen == IZ_LFS_MODS_MENU) {
+        if ((keys & grid_up) && l->cursor) --l->cursor;
+        else if ((keys & grid_down) && l->cursor + 1 < IZ_MODS_MENU_COUNT) ++l->cursor;
+        else if (keys & HidNpadButton_A) {
+            switch (l->cursor) {
+                case IZ_MODS_SETS: start_layered_work(b, self, LAYERED_MOD_SETS); break;
+                case IZ_MODS_ATMOSPHERE: start_layered_work(b, self, LAYERED_ATMOSPHERE_READ); break;
+                case IZ_MODS_IMPORT: open_mod_inbox(b, self); break;
+                case IZ_MODS_PROFILES: start_layered_work(b, self, LAYERED_MOD_PROFILES); break;
+                case IZ_MODS_PATCHES: start_layered_work(b, self, LAYERED_PATCH_CATALOG); break;
+                case IZ_MODS_CLEAN: iz_layered_show(l, IZ_LFS_CLEAN_CONFIRM); break;
+                case IZ_MODS_PREPARE:
+                    if (lfs_in_place()) layered_note(l, ui_label("Finish recovery of the previous game first."));
+                    else if (!l->folder[0]) layered_note(l, ui_label("Prepare the game on microSD first."));
+                    else start_layered_work(b, self, LAYERED_MOD_PREPARE);
+                    break;
+            }
+        }
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Plus)) {

@@ -19,6 +19,7 @@ typedef struct {
 } IzSwitchArchivePreview;
 
 bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out);
+bool iz_switch1_update_available(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp);
 bool iz_switch1_update_file(const char *source, char path[512], uint64_t *bytes, uint64_t *stamp);
 
 #endif

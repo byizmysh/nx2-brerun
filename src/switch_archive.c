@@ -136,11 +136,18 @@ int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]) {
     return find_numbered_parts(inside, path) == 1 ? 1 : -1;
 }
 
+#include "switch_update_selection.inc"
+
 int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]) {
+    bool enabled;
+    path[0] = 0;
+    if (!iz_archive_updates_enabled(source, &enabled)) { errno = EIO; return -1; }
+    return enabled ? iz_archive_find_update_source(source, path) : 0;
+}
+
+static int archive_find_update_suffix(const char *source, const char *suffix, char path[IZ_ARCHIVE_PATH_CAP]) {
     size_t base;
-    const IzArchiveKind kind = iz_archive_kind(source, &base);
-    if (!kind || base >= IZ_ARCHIVE_PATH_CAP) return -1;
-    const char *suffix = kind == IZ_ARCHIVE_NSZ ? ".update.nsz" : ".update.nsp";
+    if (!iz_archive_kind(source, &base) || base >= IZ_ARCHIVE_PATH_CAP) return -1;
     char name[IZ_ARCHIVE_PATH_CAP];
     const int n = snprintf(name, sizeof name, "%.*s%s", (int)base, source, suffix);
     if (n < 0 || (size_t)n >= sizeof name) return -1;
@@ -157,6 +164,12 @@ int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]) {
     const int sibling = snprintf(name, sizeof name, "%.*s%.*s%s", (int)(folder - source), source,
                                  (int)leaf_length, slash + 1, suffix);
     return sibling < 0 || (size_t)sibling >= sizeof name ? -1 : iz_archive_find(name, path);
+}
+
+int iz_archive_find_update_source(const char *source, char path[IZ_ARCHIVE_PATH_CAP]) {
+    const bool nsz = iz_archive_kind(source, NULL) == IZ_ARCHIVE_NSZ;
+    const int preferred = archive_find_update_suffix(source, nsz ? ".update.nsz" : ".update.nsp", path);
+    return preferred ? preferred : archive_find_update_suffix(source, nsz ? ".update.nsp" : ".update.nsz", path);
 }
 
 bool iz_archive_check_pfs0(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size) {

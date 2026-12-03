@@ -156,7 +156,7 @@ static void stop_library_scan(Browser *b, LibraryScanWork *w) {
 static void apply_library_scan(Browser *b, Browser *result) {
     const size_t old_row = b->selected / GAME_COLUMNS;
     char archive_path[sizeof b->return_game] = {0};
-    const bool archives_open = b->view == VIEW_LIBRARY && b->dialog == DIALOG_ARCHIVES;
+    const bool archives_open = b->dialog == DIALOG_ARCHIVES;
     const size_t previous_archive_cursor = b->archive_cursor;
     if (archives_open && b->archive_indices && b->archive_cursor < b->archive_count) {
         const IzArchiveExcluded *excluded;
@@ -198,12 +198,12 @@ static void apply_library_scan(Browser *b, Browser *result) {
         b->restore_game = false;
         b->library_cache_filtered = result->library_cache_filtered;
         strcpy(b->switch_keys, result->switch_keys);
-        if (archives_open) {
-            open_archives(b);
-            b->archive_cursor = iz_archive_inventory_find(b->items, b->count,
-                b->archive_excluded, b->archive_excluded_count, b->archive_indices,
-                b->archive_count, archive_path, previous_archive_cursor);
-        }
+    }
+    if (archives_open) {
+        open_archives(b);
+        b->archive_cursor = iz_archive_inventory_find(b->items, b->count,
+            b->archive_excluded, b->archive_excluded_count, b->archive_indices,
+            b->archive_count, archive_path, previous_archive_cursor);
     }
     if (!b->notice[0] && result->notice[0]) notice(b, result->notice);
 }
@@ -230,7 +230,7 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
             const size_t found = current ? atomic_load_explicit(&w->found, memory_order_relaxed) : 0;
             // Save deletion confirms a displayed row. Publish that list only
             // after sorting and closing the underlying directory.
-            const bool preview = current && w->view == VIEW_FILES && take_file_rows(b, w);
+            const bool preview = current && w->view == VIEW_FILES && b->dialog != DIALOG_ARCHIVES && take_file_rows(b, w);
             const bool changed = preview || (!b->count && b->scan_count != found);
             b->scan_count = found;
             return changed;

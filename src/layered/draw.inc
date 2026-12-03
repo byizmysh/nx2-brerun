@@ -91,6 +91,9 @@ static const char *const layered_actions[] = {
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
     [LAYERED_BUILD_IMAGE] = "Preparing a full resource image",
     [LAYERED_MOD_SETS] = "Reading RomFS mod sets",
+    [LAYERED_MOD_PREPARE] = "Reading RomFS mod sets",
+    [LAYERED_UPDATE_READ] = "Reading the game update",
+    [LAYERED_UPDATE_CHANGE] = "Saving the update selection",
     [LAYERED_ATMOSPHERE_READ] = "Reading the Atmosphere folder",
     [LAYERED_ATMOSPHERE_CHANGE] = "Saving the Atmosphere preference",
     [LAYERED_MOD_PROFILES] = "Reading RomFS profiles",
@@ -205,7 +208,7 @@ static void draw_layered(const Browser *b) {
     const bool launch = l->nsz && !l->settings_only;
     const int x = 524, width = 872;
     rounded_panel(464, 73, 992, 878, 24, PANEL, 0x111a2a);
-    text(x, 100, l->home_catalog ? ui_label("Installed game mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
+    text(x, 100, l->home_catalog ? ui_label("Installed game mods") : iz_layered_mod_screen(l->screen) ? ui_label("Mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
          TEXT, PANEL, TITLE_TEXT, width);
     text(x, 172, l->screen == IZ_LFS_HOME_TITLES ? ui_label("Console library") : l->name, MUTED, PANEL, BODY_TEXT, width);
     if (l->screen == IZ_LFS_RETURN_SELECT || l->screen == IZ_LFS_RETURN_CONFIRM) {
@@ -384,6 +387,14 @@ static void draw_layered(const Browser *b) {
         }
         return;
     }
+    if (l->screen == IZ_LFS_MODS_MENU) {
+        text(x, 227, ui_label("For LayeredFS launches"), MUTED, PANEL, FOOTER_TEXT, width);
+        static const char *const labels[] = {"Mod sets", "Atmosphere folder", "Import ZIP", "Profiles", "Code patches", "Launch without mods", "Prepare full image"};
+        static const char *const details[] = {"Enable translations and texture packs", "Automatic RomFS resources for this game", "Install a resource pack from the inbox", "Save or apply a mod selection", "Inspect and toggle compatible executable patches", "Skip user mods for one launch", "Combine resources into a separate cached image"};
+        for (int i = 0; i < IZ_MODS_MENU_COUNT; ++i)
+            game_menu_row(254 + i * 80, ui_label(labels[i]), ui_label(details[i]), l->cursor == i, false);
+        return;
+    }
     if (l->screen == IZ_LFS_ATMOSPHERE) {
         const IzAtmosphereMods *a = &l->atmosphere;
         text(x, 227, ui_label("Atmosphere resources"), TEAL, PANEL, BODY_TEXT, width);
@@ -402,21 +413,19 @@ static void draw_layered(const Browser *b) {
         return;
     }
     if (l->screen == IZ_LFS_MODSETS) {
-        text(x, 227, "RomFS mod sets", TEAL, PANEL, BODY_TEXT, width);
+        text(x, 227, ui_label("Mod sets"), TEAL, PANEL, BODY_TEXT, width);
         const int count = iz_modsets_count();
         if (count) {
             const int first = l->cursor / 7 * 7;
             for (int i = first; i < count && i < first + 7; ++i) {
                 const char *status = iz_modset_missing(i) ? "Folder missing" : iz_modset_selected(i) ? "On" : "Off";
-                game_menu_row(294 + 63 * (i - first), iz_modset_name(i), status, l->cursor == i, false);
+                game_menu_row(294 + 63 * (i - first), iz_modset_name(i), ui_label(status), l->cursor == i, false);
             }
-            layered_text(747, "L/R moves a set. The lowest enabled set wins. ZL opens profiles. With all sets off, the game's mods/ folder is used.", MUTED);
+            layered_text(747, ui_label("The lowest enabled set wins when files overlap."), MUTED);
         } else {
-            layered_text(306, "Add a folder for each set under the game's modsets/ directory, then open this screen again.", MUTED);
+            layered_text(306, ui_label("No mod sets yet. Add a pack to modsets/ or choose Import ZIP in Mods."), MUTED);
             layered_text(457, l->data, TEAL);
         }
-        layered_text(821,ui_label("R stick  ·  Prepare full image"),TEAL);
-        layered_text(866, "ZR  ·  Clean launch     Minus  ·  Import ZIP     L stick  ·  HOME resources", TEAL);
         return;
     }
     if (l->screen == IZ_LFS_DUPLICATES) {
