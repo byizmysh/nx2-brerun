@@ -1,6 +1,7 @@
 #ifndef IZ_SAVE_HISTORY_H
 #define IZ_SAVE_HISTORY_H
 
+#include "save_backup.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -53,7 +54,8 @@ bool iz_save_history_set_pin(const char *path, bool pinned);
 bool iz_save_history_is_pinned(const char *path);
 bool iz_save_history_label(const char *path, const char *label);
 void iz_save_history_read_label(const char *path, char out[64]);
-bool iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]);
+/* Both successful and unconfirmed publication return the visible export path. */
+IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]);
 unsigned iz_save_history_active_slot(const char *self, const char *root, IzSaveHistoryGame game);
 IzSaveSelection iz_save_history_activate(const char *self, const char *root, IzSaveHistoryGame game, unsigned slot);
 bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned *available);

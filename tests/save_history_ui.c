@@ -99,6 +99,9 @@ static unsigned stop_after_sync;
 static bool resume_on_input;
 static bool low_space, stop_after_ready, pause_after_ready, fail_ready_move;
 static bool cut_after_publish, forbid_restore_publication;
+static bool fail_export_parent_sync;
+static char unconfirmed_export[IZ_HISTORY_PATH];
+#define EXPORT_GAME_ROOT "sdmc:/BreRun/exports/0100000000001000"
 static enum { SYNC_NO_FAULT, SYNC_STAGED_DIRECTORY, SYNC_PUBLISHED_SLOT } restore_sync_fault;
 static char restore_game_root[IZ_HISTORY_PATH], restore_game_target[IZ_HISTORY_PATH];
 
@@ -132,6 +135,15 @@ int __wrap_fsync(int fd) {
     }
     if (fail_sync) { fail_sync=false; errno=ENOSPC; return -1; }
     if (fail_restore_sync(fd)) { errno=EIO; return -1; }
+    if (fail_export_parent_sync && unconfirmed_export[0]) {
+        struct stat target, root;
+        if (!fstat(fd, &target) && S_ISDIR(target.st_mode) && !stat(EXPORT_GAME_ROOT, &root) &&
+            target.st_dev == root.st_dev && target.st_ino == root.st_ino) {
+            fail_export_parent_sync = false;
+            errno = EIO;
+            return -1;
+        }
+    }
     if (race_destination) {
         assert(!mkdir(race_destination,0700));
         race_destination=NULL;
@@ -164,6 +176,11 @@ int __wrap_renameat2(int old_dir, const char *old_path, int new_dir, const char 
         return -1;
     }
     const int result = __real_renameat2(old_dir, old_path, new_dir, new_path, flags);
+    if (!result && fail_export_parent_sync &&
+        !strncmp(new_path, EXPORT_GAME_ROOT "/slot-", sizeof(EXPORT_GAME_ROOT "/slot-") - 1)) {
+        assert(strlen(new_path) < sizeof unconfirmed_export);
+        strcpy(unconfirmed_export, new_path);
+    }
     if (!result && publishing && cut_after_publish) _exit(86);
     if (!result && stop_after_ready && strstr(old_path, "/.restore-") &&
         !strcmp(strrchr(old_path, '/'), "/tmp") && !strcmp(strrchr(new_path, '/'), "/ready")) {
@@ -949,16 +966,25 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], 0);
     assert(!b.history_menu && strstr(b.history_message, "/BreRun/exports/0100000000001000/slot-2-"));
     assert(save_dispatches[HISTORY_EXPORT] == 1);
+    update_save_history(&b, apps[0], HidNpadButton_Y);
+    for (int i=0;i<3;++i) update_save_history(&b, apps[0], grid_down);
+    update_save_history(&b, apps[0], HidNpadButton_A);
+    fail_export_parent_sync = true;
+    update_save_history(&b, apps[0], 0);
+    assert(!fail_export_parent_sync && unconfirmed_export[0] && save_dispatches[HISTORY_EXPORT] == 2);
+    assert(strstr(b.history_message, "unconfirmed") && strstr(b.history_message, unconfirmed_export + 5));
+    assert(!access(unconfirmed_export, F_OK));
     char exported[512], second[512], file[600];
-    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, exported));
-    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, second));
+    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, exported) == IZ_SAVE_BACKUP_DONE);
+    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, second) == IZ_SAVE_BACKUP_DONE);
     assert(strcmp(exported,second));
     snprintf(file, sizeof file, "%s/" UID "/save.bin",exported);
     FILE *copy=fopen(file,"rb");
     memset(bytes,0,sizeof bytes);
     assert(copy && fread(bytes,1,sizeof bytes,copy)==5 && !fclose(copy) && !strcmp(bytes,"coins"));
     fail_sync=true;
-    assert(!iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, second) && !second[0]);
+    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, second) ==
+           IZ_SAVE_BACKUP_ERROR && !second[0]);
     update_save_history(&b, apps[0], HidNpadButton_B);
     FILE *cfg = fopen(KAI GAME "/layered.cfg", "ab");
     assert(cfg && fputs("future=keep\n",cfg)>=0 && !fclose(cfg));

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "save_backup.h"
+#include "save_history.h"
 #include "layered/save_slot.h"
 #include "settings.h"
 
@@ -414,8 +415,8 @@ static bool clear_save_stage(const char *stage) {
     return S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL) && !rmdir(stage);
 }
 
-static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target, bool exporting) {
-    const IzSaveBackupResult result = copy_and_verify_accounts(source, stage, exporting);
+static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target) {
+    const IzSaveBackupResult result = copy_and_verify_accounts(source, stage, false);
     if (result == IZ_SAVE_BACKUP_DONE && publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_DONE;
     clear_save_stage(stage);
     return result == IZ_SAVE_BACKUP_EMPTY ? result : IZ_SAVE_BACKUP_ERROR;
@@ -974,12 +975,58 @@ IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *roo
     return result;
 }
 
-IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf) {
-    char target[PATH_SIZE], stage[PATH_SIZE], pending[96];
+static bool export_paths(const char *root, const char *leaf, char stage[PATH_SIZE], char target[PATH_SIZE]) {
+    char pending[96];
     const int n = snprintf(pending, sizeof pending, ".pending-%s", leaf);
-    if (n <= 0 || (size_t)n >= sizeof pending || !join(stage, root, pending) ||
-        !new_save_destination(source, root, leaf, target) || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
-    return verified_copy(source, stage, target, true);
+    return n > 0 && (size_t)n < sizeof pending && join(stage, root, pending) && join(target, root, leaf);
+}
+
+IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf) {
+    char target[PATH_SIZE], stage[PATH_SIZE];
+    if (!export_paths(root, leaf, stage, target) || !new_save_destination(source, root, leaf, target) ||
+        mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
+    const IzSaveBackupResult copied = copy_and_verify_accounts(source, stage, true);
+    if (copied == IZ_SAVE_BACKUP_DONE && sync_prepared_save(stage, root) && publish_new_directory(stage, target))
+        return sync_save_directory(root) ? IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+    clear_save_stage(stage);
+    return copied == IZ_SAVE_BACKUP_EMPTY ? copied : IZ_SAVE_BACKUP_ERROR;
+}
+
+static bool ensure_export_folder(const char *path) {
+    return !mkdir(path, 0777) || (errno == EEXIST && return_directory(path));
+}
+
+IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]) {
+    out[0] = 0;
+    title &= ~UINT64_C(0xfff);
+    if (!source || !*source || !title || slot < 1 || slot > 9) return IZ_SAVE_BACKUP_ERROR;
+    char root[PATH_SIZE], date[24], leaf[64], target[PATH_SIZE], stage[PATH_SIZE];
+    time_t now = time(NULL);
+    struct tm utc;
+    if (!gmtime_r(&now, &utc) || !strftime(date, sizeof date, "%Y%m%d-%H%M%SZ", &utc)) return IZ_SAVE_BACKUP_ERROR;
+    snprintf(root, sizeof root, "sdmc:/BreRun/exports/%016llx", (unsigned long long)title);
+    if (!ensure_export_folder("sdmc:/BreRun") || !ensure_export_folder("sdmc:/BreRun/exports") ||
+        !ensure_export_folder(root)) return IZ_SAVE_BACKUP_ERROR;
+#ifndef __SWITCH__
+    // On the console the pre-publication commit covers the entire card.
+    // Host filesystems must also persist each newly linked ancestor.
+    if (!sync_save_directory("sdmc:/BreRun/exports") || !sync_save_directory("sdmc:/BreRun") ||
+        !sync_save_directory("sdmc:/")) return IZ_SAVE_BACKUP_ERROR;
+#endif
+    for (unsigned i = 0; i < 1000; ++i) {
+        snprintf(leaf, sizeof leaf, "slot-%u-%s-%03u", slot, date, i);
+        if (!export_paths(root, leaf, stage, target)) return IZ_SAVE_BACKUP_ERROR;
+        struct stat st;
+        if (!lstat(target, &st)) continue;
+        if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
+        if (!lstat(stage, &st)) continue;
+        if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
+        const IzSaveBackupResult status = iz_export_save_accounts_new(source, root, leaf);
+        if (status == IZ_SAVE_BACKUP_DONE || status == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED)
+            strcpy(out, target);
+        return status;
+    }
+    return IZ_SAVE_BACKUP_ERROR;
 }
 
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
@@ -1012,7 +1059,7 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
             if (errno == EEXIST) continue;
             return IZ_SAVE_BACKUP_ERROR;
         }
-        const IzSaveBackupResult result = verified_copy(slot, stage, target, false);
+        const IzSaveBackupResult result = verified_copy(slot, stage, target);
         if (result == IZ_SAVE_BACKUP_DONE) {
             strcpy(out_path, target);
             retain_after_verification(slot, folder, target, name);

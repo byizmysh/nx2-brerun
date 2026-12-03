@@ -190,10 +190,14 @@ static void history_run_job(Browser *b, const char *self) {
         return;
     }
     if (job == HISTORY_EXPORT) {
-        if (iz_save_history_export(path, b->options_game.title_id, b->history_slot, result)) {
+        const IzSaveBackupResult status = iz_save_history_export(path, b->options_game.title_id, b->history_slot, result);
+        if (status == IZ_SAVE_BACKUP_DONE || status == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
             b->history_menu = false;
-            snprintf(b->history_message, sizeof b->history_message, "Verified export to %.142s", result + 5);
-        } else strcpy(b->history_message, "Export failed. Check free space and the SD card.");
+            const char *message = status == IZ_SAVE_BACKUP_DONE ? "Verified export to %.120s" :
+                                  "Export visible at %.110s. Card write unconfirmed.";
+            snprintf(b->history_message, sizeof b->history_message, ui_label(message), result + 5);
+        } else strcpy(b->history_message, ui_label(status == IZ_SAVE_BACKUP_EMPTY ?
+                      "This slot has no profile save files to copy." : "Export failed. Check free space and the SD card."));
         return;
     }
     if (job == HISTORY_RESTORE) {

@@ -33,6 +33,6 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -I"$project/src" "$project/tests/save_export_inventory.c" "$project/src/save_history.c" \
     "$project/src/save_backup.c" -Wl,--gc-sections -Wl,--wrap=readdir -Wl,--wrap=opendir \
-    -Wl,--wrap=open -Wl,--wrap=fsync -o "$test_dir/export"
+    -Wl,--wrap=open -Wl,--wrap=fsync -Wl,--wrap=renameat2 -o "$test_dir/export"
 mkdir "$test_dir/export-tree"
 (cd "$test_dir/export-tree" && "$test_dir/export")

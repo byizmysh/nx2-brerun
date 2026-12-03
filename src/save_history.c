@@ -342,33 +342,3 @@ bool iz_save_history_has_space(const char *source, const char *volume_directory,
     iz_save_profiles_free(&profiles);
     return ok;
 }
-
-static bool ensure_folder(const char *path) {
-    struct stat st;
-    return !mkdir(path, 0777) || (errno == EEXIST && !lstat(path, &st) && S_ISDIR(st.st_mode));
-}
-
-bool iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]) {
-    out[0] = 0;
-    title &= ~UINT64_C(0xfff);
-    if (!title || slot < 1 || slot > 9) return false;
-    char root[IZ_HISTORY_PATH], date[24], leaf[64], target[IZ_HISTORY_PATH], pending[IZ_HISTORY_PATH];
-    time_t now = time(NULL);
-    struct tm utc;
-    if (!gmtime_r(&now, &utc) || !strftime(date, sizeof date, "%Y%m%d-%H%M%SZ", &utc)) return false;
-    snprintf(root, sizeof root, "sdmc:/BreRun/exports/%016llx", (unsigned long long)title);
-    if (!ensure_folder("sdmc:/BreRun") || !ensure_folder("sdmc:/BreRun/exports") || !ensure_folder(root)) return false;
-    for (unsigned i = 0; i < 1000; ++i) {
-        char stage[80];
-        snprintf(leaf, sizeof leaf, "slot-%u-%s-%03u", slot, date, i);
-        snprintf(stage, sizeof stage, ".pending-%s", leaf);
-        bool unused = true;
-        if (!path_join(target, root, leaf) || !path_join(pending, root, stage) || !absent(target, &unused) ||
-            !absent(pending, &unused)) return false;
-        if (!unused) continue;
-        if (iz_export_save_accounts_new(source, root, leaf) != IZ_SAVE_BACKUP_DONE) return false;
-        strcpy(out, target);
-        return true;
-    }
-    return false;
-}
