@@ -37,6 +37,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"Apply", "Применить"},
     {"Archive header and part numbering checked.", "Заголовок архива и нумерация частей проверены."},
     {"Archive parts or destination are invalid.", "Части архива или папка назначения некорректны."},
+    {"Archives", "Архивы"},
     {"Archives and preparation", "Архивы и подготовка игр"},
     {"Auto", "Авто"},
     {"Auto can try 8992 or 9600 MiB after a repeated startup stall.", "При повторном зависании возможен подбор 8992 или 9600 МиБ."},

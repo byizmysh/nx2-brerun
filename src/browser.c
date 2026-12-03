@@ -881,15 +881,13 @@ static void draw_footer(const Browser *b) {
             next = shortcut(next, "L/R", "Change slot");
             if (b->history.count) next = shortcut(next, "A", "Details");
         }
-        shortcut(next, "D-pad", "Choose");
         return;
     }
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         int next = shortcut(64, "B", "Back");
         next = shortcut(next, "X", "Slot history");
         if (b->switch_save_count) {
-            next = shortcut(next, "A", "Open folder");
-            shortcut(next, "D-pad", "Choose");
+            shortcut(next, "A", "Open folder");
         }
         return;
     }
@@ -899,20 +897,17 @@ static void draw_footer(const Browser *b) {
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" : "Back");
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
-            next = shortcut(next, "D-pad", "Choose");
             next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
             next = shortcut(next, "X", "Refresh");
             if (screen == IZ_LFS_HOME_PACKS) shortcut(next, "Minus", "Import ZIP");
             return;
         }
         if (screen == IZ_LFS_PATCHES) {
-            next = shortcut(next, "D-pad", "Browse patches");
             if (iz_patch_catalog_count()) next = shortcut(next, "A", "Details");
             shortcut(next, "X", "Rescan");
             return;
         }
         if (screen == IZ_LFS_PATCH_SOURCE) {
-            if (iz_patch_source_count() > 1) next = shortcut(next, "D-pad", "Browse source notes");
             shortcut(next, "X", "Refresh");
             return;
         }
@@ -942,7 +937,6 @@ static void draw_footer(const Browser *b) {
         if (screen == IZ_LFS_MODPROFILE_DELETE || screen == IZ_LFS_MODPROFILE_REPLACE) { shortcut(next, "A", "Confirm"); return; }
         if (screen == IZ_LFS_MODFILES) {
             const IzModFiles *files = b->mod_files.result;
-            if (files && iz_modfiles_count(files)) next = shortcut(next, "D-pad", "Browse files");
             if (files && *iz_modfiles_about(files)) next = shortcut(next, "A", "Read about.txt");
             if (files || b->mod_files.unavailable) shortcut(next, "X", "Refresh");
             return;
@@ -962,8 +956,6 @@ static void draw_footer(const Browser *b) {
             if (layered_donor_confirmation(screen) && !b->layered.preview_ready) action = "Review launch";
             next = shortcut(next, "A", action);
         }
-        if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_MODSETS || screen == IZ_LFS_CHOOSE_ARCHIVE ||
-            screen == IZ_LFS_CHOOSE_DONOR || screen == IZ_LFS_RETURN_SELECT || screen == IZ_LFS_CONFIRM_COPY) next = shortcut(next, "D-pad", "Choose");
         if (screen == IZ_LFS_SETTINGS || screen == IZ_LFS_DEFAULTS || screen == IZ_LFS_MODSETS) next = shortcut(next, "X", "Save settings");
         if (screen == IZ_LFS_CONFIRM_ROUTE && b->layered.preview_ready) next = shortcut(next, "X", "Use donor once");
         if (screen == IZ_LFS_MODSETS) {
@@ -973,7 +965,6 @@ static void draw_footer(const Browser *b) {
         if (screen == IZ_LFS_SETTINGS && !b->layered.nsz) next = shortcut(next, "L", "Library defaults");
         if (screen == IZ_LFS_DEFAULTS) next = shortcut(next, "ZR", "Check duplicates");
         if (screen == IZ_LFS_DUPLICATES) {
-            next = shortcut(next, "D-pad", "Choose");
             next = shortcut(next, "X", "Review marked");
         }
         if (screen == IZ_LFS_DELETE_DUPLICATES) next = shortcut(next, "X", "Delete marked");
@@ -997,8 +988,6 @@ static void draw_footer(const Browser *b) {
     }
     if (b->dialog == DIALOG_GAME_LOG) {
         int next = shortcut(64, "B", "Back");
-        next = shortcut(next, "D-pad", "Scroll");
-        next = shortcut(next, "L/R", "Page");
         next = shortcut(next, "X", "Export log");
 #ifndef IZ_PREVIEW
         if (b->diagnostic == DIAG_LAST_GAME && b->return_snapshot.game)
@@ -1028,7 +1017,6 @@ static void draw_footer(const Browser *b) {
     if (b->dialog == DIALOG_ARCHIVES) {
         int next = shortcut(64, "A", "Options");
         next = shortcut(next, "B", "Back");
-        next = shortcut(next, "L/R", "Page");
         next = shortcut(next, "Y", "Files");
         shortcut(next, "X", "Refresh");
         return;
@@ -1048,7 +1036,6 @@ static void draw_footer(const Browser *b) {
             toggle || (b->dialog == DIALOG_GLOBAL_SETTINGS && b->global_setting != GLOBAL_LANGUAGE && b->global_setting != GLOBAL_HOME_MODS) ? "Change" : "Open";
         int next = shortcut(64, "A", action);
         next = shortcut(next, "B", "Back");
-        if (!confirm_delete) next = shortcut(next, "D-pad", "Choose");
         if (b->dialog == DIALOG_EXEFS) shortcut(next, "L/R", "128 MiB");
         if (b->dialog == DIALOG_REPORTED_MEMORY) {
             next = shortcut(next, "L/R", "1024 MiB");
@@ -1066,8 +1053,7 @@ static void draw_footer(const Browser *b) {
         next = shortcut(next, "A", blocked ? "Details" : library ? "Play" : "Open");
     }
     next = shortcut(next, "B", "Back");
-    next = shortcut(next, "L/R", "Page");
-    next = shortcut(next, "D-pad", "Move");
+    if (library) next = shortcut(next, "L Stick", "Archives");
     next = shortcut(next, "X", "Refresh");
     if (library_game(b) || switch1_file) next = shortcut(next, "Y", "Options");
     else if (library) next = shortcut(next, "Y", "Diagnostics");
@@ -2002,7 +1988,6 @@ static void draw(Browser *b) {
         library ? "%zu games" : "%zu entries", library && b->scanning ? b->scan_count : b->count);
     if (library) {
         text(88, 166, count, MUTED, PANEL, FOOTER_TEXT, 650);
-        text(841, 166, ui_label("L Stick  Archives"), TEAL, PANEL, FOOTER_TEXT, 340);
     }
     else {
         const int count_width = text_width(count, FOOTER_TEXT);
