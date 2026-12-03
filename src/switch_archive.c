@@ -352,3 +352,22 @@ bool iz_archive_read(IzSwitchArchive *archive, uint64_t offset, void *data, size
 uint64_t iz_archive_size(const IzSwitchArchive *archive) {
     return nup_parts_size(&archive->parts);
 }
+
+uint64_t iz_archive_layout_stamp(const IzSwitchArchive *archive) {
+    if (!archive) return 0;
+    uint64_t stamp = UINT64_C(14695981039346656037);
+    for (unsigned part = 0; part < archive->parts.count; ++part) {
+        stamp = (stamp ^ archive->parts.ends[part]) * UINT64_C(1099511628211);
+        for (const unsigned char *p = (const unsigned char *)archive->suffixes[part]; *p; ++p)
+            stamp = (stamp ^ *p) * UINT64_C(1099511628211);
+    }
+    return stamp;
+}
+
+unsigned iz_archive_part_count(const IzSwitchArchive *archive) {
+    return archive ? archive->parts.count : 0;
+}
+
+uint64_t iz_archive_part_end(const IzSwitchArchive *archive, unsigned part) {
+    return part < iz_archive_part_count(archive) ? archive->parts.ends[part] : 0;
+}

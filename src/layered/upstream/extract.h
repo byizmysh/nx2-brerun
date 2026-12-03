@@ -29,6 +29,7 @@ struct Progress {
     std::string stage;   // What it is doing, in words.
     std::string error;   // Why it stopped, when it did.
     std::string folder;  // The folder made (card path as the C library takes it), once it is whole.
+    std::string recovery; // An identified unfinished archive folder that can be retained before retry.
 };
 
 /// A NUP container's game unpacked into `into` (as the C library takes it; it mustn't be there yet). False, with `error`,
@@ -54,7 +55,7 @@ bool SetSwitchPinned(const std::string& root, std::uint64_t title, bool pinned);
 /// file), with its update's NSP over it when `update` isn't empty (an update on the same game card is taken by itself). `want`:
 /// which game, of a dump that has more than one (0: its largest).
 bool StartNsp(const std::string& nsp, const std::string& update, const std::string& keys, const std::string& into, std::uint64_t want,
-              std::string& error);
+              std::string& error, const std::string& confirmed = {});
 
 /// The games in an NSP or a game card's dump (a collection's card has several): read with the keys, at once.
 struct Title {

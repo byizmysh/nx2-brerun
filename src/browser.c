@@ -941,6 +941,7 @@ static void draw_footer(const Browser *b) {
             return;
         }
         if (screen == IZ_LFS_PREPARE_IMAGE) { shortcut(next,"A","Save and prepare"); return; }
+        if (screen == IZ_LFS_ARCHIVE_RECOVERY) { shortcut(next, "A", "Keep files and retry"); return; }
         if (screen == IZ_LFS_CLEAN_CONFIRM) { shortcut(next, "A", "Launch once"); return; }
         if (screen == IZ_LFS_MODPROFILES) {
             next = shortcut(next, "A", b->layered.cursor ? "Apply" : "Save new");

@@ -114,6 +114,7 @@ WinRAR's volume option creates an archive. If the original NUP is inside a multi
 - For direct Switch 2 launches, open **Previous game log** in Diagnostics to read `log.prev.txt`. An interrupted rotation can leave a copy under `log.prev.hold` in the same folder for manual inspection.
 - Open **Y → Maintenance → Diagnostics** to check an image and read its game log or crash report on the console. The image check covers the NUP index and total size, or the RomFS layout and ExeFS headers for a loose game. The **Launch errors for all games** view reads the shared log, and the Diagnostics screen also shows information about the current homebrew session.
 - Press **X** while viewing a diagnostic log to export the full file to `nx2-brerun-logs/` under the selected data root. The exported filename includes the game title, log type, and UTC timestamp.
+- If LayeredFS archive preparation is interrupted, select the same NSP or XCI and title again. When BreRun can match an unfinished folder to the archive and update, **Keep files and retry** moves the unfinished files aside and starts preparation again from the original archive. The check compares the part layout and samples from each part.
 
 | Card layout | Default location for new saves |
 | --- | --- |

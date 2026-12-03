@@ -589,10 +589,11 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
     } else {
         char destination[256];
         snprintf(destination, sizeof(destination), GAME_ROOT "/%016llx", (unsigned long long)l->id);
-        if (iz_layered_incomplete_preparation(destination)) {
-            snprintf(l->message, sizeof(l->message),
-                     "An interrupted prepared folder is preserved in games/. Move it aside in Files before retrying the archive.");
-        } else if (iz_layered_unpack(l->path, destination, l->keys, l->archive_title, l->message, sizeof(l->message))) {
+        const bool started = l->screen == IZ_LFS_ARCHIVE_RECOVERY ?
+            iz_layered_recover_archive(l->path, destination, l->keys, l->archive_title,
+                                       l->archive_unfinished, l->message, sizeof(l->message)) :
+            iz_layered_unpack(l->path, destination, l->keys, l->archive_title, l->message, sizeof(l->message));
+        if (started) {
             iz_layered_log_step(l, app, "Unpack archive", "Started");
             iz_layered_show(l, IZ_LFS_EXTRACTING);
             return;
@@ -604,6 +605,12 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
 
 static void finish_unpack(IzLayeredSession *l, const char *app) {
     const char *step = l->nsz ? "Prepare LayeredFS copy" : "Unpack archive";
+    if (!l->nsz && l->extraction.recovery[0]) {
+        snprintf(l->archive_unfinished, sizeof l->archive_unfinished, "%s", l->extraction.recovery);
+        iz_layered_log_step(l, app, step, l->extraction.error);
+        l->screen = IZ_LFS_ARCHIVE_RECOVERY;
+        return;
+    }
     if (l->extraction.error[0]) {
         snprintf(l->message, sizeof(l->message), "%s", l->extraction.error);
     } else {

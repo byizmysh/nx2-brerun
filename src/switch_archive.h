@@ -32,6 +32,9 @@ IzSwitchArchive *iz_archive_create(const char *path);
 void iz_archive_destroy(IzSwitchArchive *archive);
 bool iz_archive_read(IzSwitchArchive *archive, uint64_t offset, void *data, size_t bytes);
 uint64_t iz_archive_size(const IzSwitchArchive *archive);
+uint64_t iz_archive_layout_stamp(const IzSwitchArchive *archive);
+unsigned iz_archive_part_count(const IzSwitchArchive *archive);
+uint64_t iz_archive_part_end(const IzSwitchArchive *archive, unsigned part);
 
 #ifdef __cplusplus
 }

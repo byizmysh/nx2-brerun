@@ -37,12 +37,12 @@ inline void hash(const void *source, size_t size, unsigned char digest[32]) {
 #endif
 }
 
-inline std::string prefix(const std::string& destination) {
+inline std::string prefix(const std::string& destination, const char* type = "nup") {
     unsigned char digest[32];
     hash(destination.data(), destination.size(), digest);
     char name[64];
-    std::snprintf(name, sizeof name, ".unpacking-nup-%02x%02x%02x%02x%02x%02x%02x%02x-",
-                  digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]);
+    std::snprintf(name, sizeof name, ".unpacking-%s-%02x%02x%02x%02x%02x%02x%02x%02x-",
+                  type, digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]);
     return name;
 }
 

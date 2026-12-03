@@ -1020,7 +1020,8 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             return true;
         }
         iz_layered_back(l);
-        if (result == IZ_LFS_MESSAGE) layered_launch_error(l);
+        if (result == IZ_LFS_ARCHIVE_RECOVERY) iz_layered_show(l, IZ_LFS_ARCHIVE_RECOVERY);
+        else if (result == IZ_LFS_MESSAGE) layered_launch_error(l);
         else if (pick_donor && l->import_bytes) layered_pick_donor(b, self);
         else {
             if (l->screen == IZ_LFS_EXTRACT || l->screen == IZ_LFS_CONFIRM_COPY) iz_layered_back(l);
@@ -1351,6 +1352,12 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             break;
         case IZ_LFS_EXTRACT:
             if (accept) layered_prepare(l, self);
+            break;
+        case IZ_LFS_ARCHIVE_RECOVERY:
+            if (accept) {
+                iz_layered_begin_unpack(l, self);
+                if (l->screen == IZ_LFS_EXTRACTING) appletSetAutoSleepDisabled(true);
+            }
             break;
         case IZ_LFS_CONFIRM_COPY:
             if (keys & grid_up) l->replace_previous = true;

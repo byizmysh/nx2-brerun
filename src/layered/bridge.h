@@ -33,7 +33,7 @@ typedef struct {
 typedef struct {
     bool running, finished;
     uint64_t done, total;
-    char stage[128], error[384];
+    char stage[128], error[384], recovery[512];
 } IzLayeredProgress;
 
 typedef struct {
@@ -99,6 +99,8 @@ bool iz_layered_unpack_nup(const char *source, const char *destination, uint64_t
                            char *error, size_t error_size);
 bool iz_layered_unpack(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                        char *error, size_t error_size);
+bool iz_layered_recover_archive(const char *path, const char *destination, const char *keys, uint64_t selected_title,
+                                 const char *confirmed, char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
                              const char *name, const char *replace, uint64_t reclaim, char *error, size_t error_size);
 void iz_layered_poll(IzLayeredProgress *progress);

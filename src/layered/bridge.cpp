@@ -673,8 +673,8 @@ extern "C" bool iz_layered_unpack_nup(const char* source, const char* destinatio
     return started;
 }
 
-extern "C" bool iz_layered_unpack(const char* path, const char* destination, const char* keys, uint64_t title,
-                                   char* error, size_t error_size) {
+static bool start_archive(const char* path, const char* destination, const char* keys, uint64_t title,
+                          const char* confirmed, char* error, size_t error_size) {
     std::string reason;
     bool started = false;
     if (!file_exists(keys)) {
@@ -683,10 +683,25 @@ extern "C" bool iz_layered_unpack(const char* path, const char* destination, con
         char adjacent[IZ_ARCHIVE_PATH_CAP];
         const int update = iz_archive_find_update(path, adjacent);
         if (update < 0) reason = "Could not locate the adjacent update. Check that its first part is present.";
-        else started = Extract::StartNsp(path, update ? adjacent : title_update(path, title), keys, destination, title, reason);
+        else started = Extract::StartNsp(path, update ? adjacent : title_update(path, title), keys, destination, title,
+                                         reason, confirmed);
     }
     if (!started) std::snprintf(error, error_size, "%s", reason.c_str());
     return started;
+}
+
+extern "C" bool iz_layered_unpack(const char* path, const char* destination, const char* keys, uint64_t title,
+                                   char* error, size_t error_size) {
+    return start_archive(path, destination, keys, title, "", error, error_size);
+}
+
+extern "C" bool iz_layered_recover_archive(const char* path, const char* destination, const char* keys, uint64_t title,
+                                            const char* confirmed, char* error, size_t error_size) {
+    if (!confirmed || !*confirmed || lfs_in_place()) {
+        std::snprintf(error, error_size, "Finish the active game and select the unfinished archive folder again.");
+        return false;
+    }
+    return start_archive(path, destination, keys, title, confirmed, error, error_size);
 }
 
 extern "C" bool iz_layered_stage_switch(const char* imported, const char* destination, uint64_t title, uint64_t romfs_size,
@@ -706,6 +721,7 @@ extern "C" void iz_layered_poll(IzLayeredProgress* result) {
     result->total = progress.total;
     std::snprintf(result->stage, sizeof(result->stage), "%s", progress.stage.c_str());
     std::snprintf(result->error, sizeof(result->error), "%s", progress.error.c_str());
+    std::snprintf(result->recovery, sizeof(result->recovery), "%s", progress.recovery.c_str());
 }
 
 extern "C" void iz_layered_cancel(void) { Extract::Cancel(); }

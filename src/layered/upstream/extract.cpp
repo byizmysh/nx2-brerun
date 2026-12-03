@@ -10,6 +10,7 @@
 #include "lfs_run.h"
 #include "nup_lz4b.h"
 #include "../nup_work.h"
+#include "../archive_work.h"
 #include "../prepared_state.h"
 #include "switch_archive.h"
 
@@ -1099,21 +1100,10 @@ bool CreateExtractWork(const std::string& into, std::string& work, std::string& 
     return false;
 }
 
-bool WriteNupIntent(const std::string& work, const std::string& source, const std::string& into,
-                    u64 title, u64 bytes, std::string& error) {
-    IzNupWork::Receipt receipt;
-    if (!IzNupWork::make(into, source, title, bytes, receipt)) {
-        error = "The NUP preparation paths are too long to record safely.";
-        return false;
-    }
-    const std::string path = work + '/' + IzNupWork::receipt_name;
+bool SaveWorkReceipt(const std::string& path, const void* receipt, size_t left) {
     const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) {
-        error = "Could not record the NUP preparation before writing files.";
-        return false;
-    }
-    const unsigned char* data = reinterpret_cast<const unsigned char*>(&receipt);
-    size_t left = sizeof receipt;
+    if (fd < 0) return false;
+    const unsigned char* data = static_cast<const unsigned char*>(receipt);
     while (left) {
         const ssize_t written = write(fd, data, left);
         if (written < 0 && errno == EINTR) continue;
@@ -1123,9 +1113,26 @@ bool WriteNupIntent(const std::string& work, const std::string& source, const st
     }
     const bool synced = !left && !fsync(fd);
     const bool closed = !close(fd);
-    const bool saved = synced && closed && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+    return synced && closed && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+}
+
+bool WriteNupIntent(const std::string& work, const std::string& source, const std::string& into,
+                    u64 title, u64 bytes, std::string& error) {
+    IzNupWork::Receipt receipt;
+    if (!IzNupWork::make(into, source, title, bytes, receipt)) {
+        error = "The NUP preparation paths are too long to record safely.";
+        return false;
+    }
+    const bool saved = SaveWorkReceipt(work + '/' + IzNupWork::receipt_name, &receipt, sizeof receipt);
     if (!saved) error = "Could not confirm the NUP preparation record on the SD card.";
     return saved;
+}
+
+bool PublishArchiveReceipt(const std::string& work, const IzArchiveWork::Receipt& receipt) {
+    const std::string path = work + '/' + IzArchiveWork::leaf;
+    const std::string pending = path + ".pending";
+    return SaveWorkReceipt(pending, &receipt, sizeof receipt) && PublishNew(pending, path, false) &&
+        R_SUCCEEDED(fsdevCommitDevice("sdmc"));
 }
 
 bool PublishExtract(std::string& work, const std::string& into, std::string& error) {
@@ -2016,7 +2023,113 @@ Facts ControlFacts(Nca* control, u64 title_id) {
     return facts;
 }
 
-void RunNsp(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want) {
+bool FindArchiveWork(const std::string& into, std::string& pending, std::string& error) {
+    struct stat status{};
+    if (!lstat(into.c_str(), &status)) {
+        if (!S_ISDIR(status.st_mode) || !iz_layered_incomplete_preparation(into.c_str())) {
+            error = "The game folder already exists. Its contents were kept.";
+            return false;
+        }
+        pending = into;
+    } else if (errno != ENOENT) {
+        error = "Could not check the prepared game folder.";
+        return false;
+    }
+    const std::string parent = Parent(into), prefix = IzArchiveWork::prefix(into);
+    DIR* folder = opendir(parent.c_str());
+    if (!folder) {
+        error = "Could not inspect earlier archive preparation.";
+        return false;
+    }
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const dirent* row = readdir(folder);
+        if (!row) {
+            ok = !errno;
+            break;
+        }
+        if (std::strncmp(row->d_name, prefix.c_str(), prefix.size())) continue;
+        if (!pending.empty()) {
+            error = "Several unfinished folders match this game. Inspect them in Files.";
+            ok = false;
+        } else pending = parent + '/' + row->d_name;
+    }
+    if (closedir(folder)) ok = false;
+    if (!ok && error.empty()) error = "Could not inspect earlier archive preparation.";
+    return ok;
+}
+
+bool KeepArchiveWork(const std::string& into, const std::string& pending, const IzArchiveWork::Receipt& receipt,
+                     std::string& error) {
+    const std::string retained = Parent(into) + "/.brerun-archive-recovered-" + std::to_string(armGetSystemTick());
+    struct stat status{};
+    const std::string inside = pending + '/';
+    const std::string source(receipt.source), update(receipt.update);
+    if (source == pending || update == pending || !source.compare(0, inside.size(), inside) ||
+        !update.compare(0, inside.size(), inside)) {
+        error = "An archive or update is inside the unfinished folder. Its files were kept.";
+        return false;
+    }
+    if (R_FAILED(fsdevCommitDevice("sdmc")) || lstat(pending.c_str(), &status) || !S_ISDIR(status.st_mode) ||
+        !IzArchiveWork::matches(pending, receipt) ||
+        (pending == into && !iz_layered_incomplete_preparation(into.c_str())) ||
+        g_cancel || !PublishNew(pending, retained, true)) {
+        error = "Could not preserve the unfinished archive folder. Its files were kept.";
+        return false;
+    }
+    if (R_FAILED(fsdevCommitDevice("sdmc")) || !IzArchiveWork::matches(retained, receipt) ||
+        !lstat(pending.c_str(), &status) || errno != ENOENT) {
+        error = "Could not confirm the preserved archive folder. Inspect: " + retained;
+        return false;
+    }
+    return true;
+}
+
+bool CheckArchivePreparation(const std::string& into, const std::string& confirmed,
+                             const IzArchiveWork::Receipt& receipt, std::string& recovery, std::string& error) {
+    std::string pending;
+    if (!FindArchiveWork(into, pending, error)) return false;
+    if (pending.empty()) {
+        if (confirmed.empty()) return true;
+        error = "The unfinished archive folder changed. Inspect it before retrying.";
+        return false;
+    }
+    struct stat status{};
+    if (pending.size() >= IZ_ARCHIVE_PATH_CAP || lstat(pending.c_str(), &status) ||
+        !S_ISDIR(status.st_mode) || !IzArchiveWork::matches(pending, receipt)) {
+        error = "Could not match the unfinished folder to this archive and update. Its files were kept at " + pending;
+        return false;
+    }
+    if (confirmed.empty()) {
+        recovery = pending;
+        error = "This archive has an unfinished preparation.";
+        return false;
+    }
+    if (pending != confirmed) {
+        error = "The unfinished archive folder changed. Inspect it before retrying.";
+        return false;
+    }
+    pending.clear();
+    if (!KeepArchiveWork(into, confirmed, receipt, error)) return false;
+    if (!FindArchiveWork(into, pending, error)) return false;
+    if (pending.empty()) return true;
+    error = "Another unfinished folder appeared. Its files were kept.";
+    return false;
+}
+
+bool ArchiveSourcesStillMatch(const std::string& path, const std::string& update,
+                              const IzArchiveWork::Receipt& receipt) {
+    File current, patch;
+    IzArchiveWork::Identity base{}, newer{};
+    return current.Open(path) && IzArchiveWork::identify(current.archive, base) &&
+        IzArchiveWork::same(receipt.base, base) &&
+        (update.empty() || (patch.Open(update) && IzArchiveWork::identify(patch.archive, newer) &&
+                           IzArchiveWork::same(receipt.patch, newer)));
+}
+
+void RunNsp(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want,
+            std::string confirmed) {
     std::string error;
     std::string work;
     Keys keys;
@@ -2073,6 +2186,14 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             ok = false;
         }
     }
+    IzArchiveWork::Receipt receipt{};
+    std::string recovery;
+    if (ok && !IzArchiveWork::make(into, path, update_path, want ? want : program->program_id,
+                                    nsp.file.archive, update.file.archive, receipt)) {
+        error = "Could not identify all parts of the archive and update.";
+        ok = false;
+    }
+    if (ok) ok = CheckArchivePreparation(into, confirmed, receipt, recovery, error);
     u64 expected_romfs_size = 0;
     if (ok) {
         u64 total = 0;
@@ -2093,7 +2214,11 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         }
     }
     if (ok) {
-        ok = CreateExtractWork(into, work, error);
+        ok = CreateExtractWork(into, work, error, IzArchiveWork::prefix(into));
+        if (ok && !PublishArchiveReceipt(work, receipt)) {
+            error = "Could not confirm the archive preparation record on the SD card.";
+            ok = false;
+        }
     }
     for (const auto& [name, e] : modules) {
         if (!ok) {
@@ -2132,14 +2257,18 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         ok = WriteInfo(work, ControlFacts(nsp.control, program->program_id), error,
                        program->program_id >> 56 == 1, expected_romfs_size);
     }
+    if (ok && !ArchiveSourcesStillMatch(path, update_path, receipt)) {
+        error = "The archive or update changed. The unfinished files were kept.";
+        ok = false;
+    }
     if (ok) ok = PublishExtract(work, into, error);
-    if (!ok && !work.empty()) RemoveTree(work);
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
     g_progress.done = g_done;
-    g_progress.error = ok ? std::string{} : (g_cancel ? std::string{"stopped: nothing was kept, and the file is as it was"} : error);
+    g_progress.error = ok ? std::string{} : (g_cancel ? std::string{"Preparation stopped. Temporary files were kept."} : error);
     g_progress.folder = ok ? into : std::string{};
+    g_progress.recovery = !g_cancel ? recovery : std::string{};
     g_progress.stage = ok ? "Done" : "Stopped";
 }
 
@@ -2260,11 +2389,11 @@ bool StartSwitch(const std::string& imported, const std::string& into, std::uint
 }
 
 bool StartNsp(const std::string& nsp, const std::string& update, const std::string& keys, const std::string& into, std::uint64_t want,
-              std::string& error) {
+              std::string& error, const std::string& confirmed) {
     if (!Begin(error)) {
         return false;
     }
-    g_thread = std::thread{RunNsp, nsp, update, keys, into, want};
+    g_thread = std::thread{RunNsp, nsp, update, keys, into, want, confirmed};
     return true;
 }
 
