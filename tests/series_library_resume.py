@@ -37,6 +37,8 @@ functions = [
     function(browser, 'static IzLibraryFocus capture_launch_focus('),
     function(browser, 'static void remember_launch_focus('),
     function(browser, 'static void load_library_cache('),
+    function(browser, 'static void open_archives('),
+    function(browser, 'static const Entry *archive_entry('),
     function(browser, 'static void move(Browser'),
     function(browser, 'static void move_game('),
     function(browser, 'static bool update_grid_scroll('),
@@ -65,7 +67,7 @@ with tempfile.TemporaryDirectory() as work:
         subprocess.run([os.environ.get('CC', 'cc'), *shlex.split(os.environ.get('CFLAGS', '')),
                         '-std=gnu17', '-O1', '-Wall', '-Wextra', '-Werror', '-ffunction-sections',
                         '-fdata-sections', *flags, '-Isrc', '-I' + str(tmp), 'tests/library_resume_ui.c',
-                        'src/library_cache.c', 'src/settings.c', 'src/switch_archive.c',
+                        'src/library_cache.c', 'src/archive_inventory.c', 'src/settings.c', 'src/switch_archive.c',
                         '-Wl,--gc-sections', '-o', exe], cwd=repo, check=True)
         for layout in ('kaiHEN', 'IZ2S'):
             card = tmp / (edition + '-' + layout)

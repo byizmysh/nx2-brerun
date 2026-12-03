@@ -1,5 +1,6 @@
 #include "boot.h"
 #include "library_cache.h"
+#include "archive_inventory.h"
 #include "settings.h"
 #include <assert.h>
 #include <stdio.h>
@@ -12,7 +13,7 @@
 typedef IzLibraryEntry Entry;
 typedef uint64_t u64;
 enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES };
-enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS };
+enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES };
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
        HidNpadButton_Minus=16, HidNpadButton_L=32, HidNpadButton_R=64, HidNpadButton_Left=128,
        HidNpadButton_Right=256, HidNpadButton_StickLLeft=512, HidNpadButton_StickLRight=1024,
@@ -30,6 +31,9 @@ typedef struct {
     const char *self;
     IzLaunchError launch_error;
     IzLibraryFocus launch_focus;
+    size_t *archive_indices, archive_count, archive_cursor, archive_excluded_count;
+    IzArchiveExcluded *archive_excluded;
+    bool archive_return;
 } Browser;
 typedef struct { void *coordinator; } Scan;
 static const char sd_root[] = "sdmc:/";
@@ -95,6 +99,7 @@ static void publish(Browser *b, Browser disk) {
     apply_library_scan(b, &disk);
     b->scanning = false;
     free(disk.items);
+    free(disk.archive_excluded);
 }
 static void write_index(const char *dir, Browser disk) {
     uint64_t generation = 0;
@@ -133,6 +138,18 @@ int main(int argc, char **argv) {
     assert(!strcmp(scheduled, "sdmc:/Games/Separate copy/game.nup"));
     expect_saved_focus(cache, target, (uint32_t)original_margin);
     free(b.items);
+
+    Browser overlay = reopen();
+    publish(&overlay, catalog(20, true, "Last card"));
+    open_archives(&overlay);
+    overlay.archive_cursor = iz_archive_inventory_find(overlay.items,overlay.count,
+        overlay.archive_excluded,overlay.archive_excluded_count,overlay.archive_indices,
+        overlay.archive_count,target,0);
+    publish(&overlay, catalog(25, true, "AAAA"));
+    const IzArchiveExcluded *excluded;
+    assert(!strcmp(archive_entry(&overlay,overlay.archive_cursor,&excluded)->name,target) && !excluded);
+    free(overlay.archive_indices);
+    free(overlay.items);
 
     // Reopen with a changed order and a second copy with the same title ID.
     write_index(cache, catalog(20, true, "Card 13X"));
