@@ -19,6 +19,21 @@ static void layered_text(int y, const char *message, unsigned ink) {
     }
 }
 
+static void mod_card(int position, const char *label, const char *detail, const char *badge,
+                     bool active, unsigned accent) {
+    const int x = 106 + (position % IZ_CONTENT_COLUMNS) * 576;
+    const int y = 266 + (position / IZ_CONTENT_COLUMNS) * 200;
+    const int width = 556, height = 180;
+    const unsigned background = active ? 0x294357 : CARD;
+    rounded_panel(x, y, width, height, 18, active ? TEAL : OUTLINE, active ? TEAL : OUTLINE);
+    rounded_panel(x + 3, y + 3, width - 6, height - 6, 15, background, background);
+    const int badge_width = text_width(badge, FOOTER_TEXT) + 24;
+    rounded_panel(x + 22, y + 18, badge_width, 34, 10, PANEL, PANEL);
+    text(x + 34, y + 22, badge, accent, PANEL, FOOTER_TEXT, width - 68);
+    wrapped_title(x + 22, y + 66, label, BODY_TEXT, width - 44);
+    text(x + 22, y + 139, detail, MUTED, background, FOOTER_TEXT, width - 44);
+}
+
 /* Source notes may contain long URLs or Cyrillic names without spaces. */
 static void draw_source_value(const char *value, int y, int rows) {
     for (int i = 0; *value && i < rows; ++i, y += 30) {
@@ -206,8 +221,9 @@ static void draw_layered_space(const IzLayeredSession *l, int y) {
 static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
-    const int x = 524, width = 872;
-    rounded_panel(464, 73, 992, 878, 24, PANEL, 0x111a2a);
+    const bool cards = l->screen == IZ_LFS_MODS_MENU || l->screen == IZ_LFS_MODSETS;
+    const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
+    rounded_panel(cards ? 64 : 464, 73, cards ? 1792 : 992, 878, 24, PANEL, 0x111a2a);
     text(x, 100, l->home_catalog ? ui_label("Installed game mods") : iz_layered_mod_screen(l->screen) ? ui_label("Mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
          TEXT, PANEL, TITLE_TEXT, width);
     text(x, 172, l->screen == IZ_LFS_HOME_TITLES ? ui_label("Console library") : l->name, MUTED, PANEL, BODY_TEXT, width);
@@ -391,8 +407,10 @@ static void draw_layered(const Browser *b) {
         text(x, 227, ui_label("For LayeredFS launches"), MUTED, PANEL, FOOTER_TEXT, width);
         static const char *const labels[] = {"Mod sets", "Atmosphere folder", "Import ZIP", "Profiles", "Code patches", "Launch without mods", "Prepare full image"};
         static const char *const details[] = {"Enable translations and texture packs", "Automatic RomFS resources for this game", "Install a resource pack from the inbox", "Save or apply a mod selection", "Inspect and toggle compatible executable patches", "Skip user mods for one launch", "Combine resources into a separate cached image"};
+        static const char *const badges[] = {"RomFS", "SD", "ZIP", "SET", "IPS", "1x", "CACHE"};
         for (int i = 0; i < IZ_MODS_MENU_COUNT; ++i)
-            game_menu_row(254 + i * 80, ui_label(labels[i]), ui_label(details[i]), l->cursor == i, false);
+            mod_card(i, ui_label(labels[i]), "", badges[i], l->cursor == i, TEAL);
+        text(x, 897, ui_label(details[l->cursor]), MUTED, PANEL, FOOTER_TEXT, width);
         return;
     }
     if (l->screen == IZ_LFS_ATMOSPHERE) {
@@ -416,15 +434,21 @@ static void draw_layered(const Browser *b) {
         text(x, 227, ui_label("Mod sets"), TEAL, PANEL, BODY_TEXT, width);
         const int count = iz_modsets_count();
         if (count) {
-            const int first = l->cursor / 7 * 7;
-            for (int i = first; i < count && i < first + 7; ++i) {
-                const char *status = iz_modset_missing(i) ? "Folder missing" : iz_modset_selected(i) ? "On" : "Off";
-                game_menu_row(294 + 63 * (i - first), iz_modset_name(i), ui_label(status), l->cursor == i, false);
+            const int first = l->cursor / IZ_CONTENT_PAGE * IZ_CONTENT_PAGE;
+            for (int i = first; i < count && i < first + IZ_CONTENT_PAGE; ++i) {
+                const bool missing = iz_modset_missing(i), enabled = iz_modset_selected(i);
+                const char *status = missing ? "Folder missing" : enabled ? "On" : "Off";
+                char order[32]; snprintf(order, sizeof order, "%d / %d", i + 1, count);
+                mod_card(i - first, iz_modset_name(i), order, ui_label(status), l->cursor == i,
+                         missing ? GOLD : enabled ? TEAL : MUTED);
             }
-            layered_text(747, ui_label("The lowest enabled set wins when files overlap."), MUTED);
+            text(x, 897, ui_label("The last enabled set wins when files overlap."), MUTED, PANEL, FOOTER_TEXT, width);
+            char page[40]; snprintf(page, sizeof page, "%d / %d", first / IZ_CONTENT_PAGE + 1,
+                                   (count + IZ_CONTENT_PAGE - 1) / IZ_CONTENT_PAGE);
+            text(x + width - text_width(page, FOOTER_TEXT), 227, page, MUTED, PANEL, FOOTER_TEXT, 180);
         } else {
-            layered_text(306, ui_label("No mod sets yet. Add a pack to modsets/ or choose Import ZIP in Mods."), MUTED);
-            layered_text(457, l->data, TEAL);
+            text(x, 306, ui_label("No mod sets yet. Add a pack to modsets/ or choose Import ZIP in Mods."), MUTED, PANEL, FOOTER_TEXT, width);
+            text(x, 457, l->data, TEAL, PANEL, FOOTER_TEXT, width);
         }
         return;
     }

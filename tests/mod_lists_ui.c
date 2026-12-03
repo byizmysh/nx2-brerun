@@ -4,6 +4,7 @@
 #include "library_cache.h"
 #include "save_history_menu.h"
 #include "settings.h"
+#include "content_grid.h"
 
 #include <assert.h>
 #include <dirent.h>
@@ -49,7 +50,7 @@ typedef struct {
     Dialog dialog, layered_parent;
 } Browser;
 
-enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16, grid_up = 32, grid_down = 64 };
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16, grid_up = 32, grid_down = 64, HidNpadButton_Left = 128, HidNpadButton_Right = 256 };
 #define R_SUCCEEDED(rc) ((rc) == 0)
 #define R_FAILED(rc) ((rc) != 0)
 
@@ -578,9 +579,16 @@ int main(void) {
     l->profile_slot = 3;
     l->screen = IZ_LFS_SETTINGS; l->cursor = IZ_LAYERED_MODS_ROW;
     request_list(&b, self, HidNpadButton_A);
-    assert(l->screen == IZ_LFS_MODS_MENU && l->history_count == 1);
+    assert(l->screen == IZ_LFS_MODS_MENU && !l->cursor && l->history_count == 1);
     assert(iz_layered_back(l) && l->screen == IZ_LFS_SETTINGS);
-    l->screen = IZ_LFS_MODS_MENU; l->cursor = IZ_MODS_PROFILES;
+    l->screen = IZ_LFS_MODS_MENU; l->cursor = 0;
+    assert(update_layered(&b, self, HidNpadButton_Right) && l->cursor == 1);
+    assert(update_layered(&b, self, HidNpadButton_Right) && l->cursor == 2);
+    assert(update_layered(&b, self, HidNpadButton_Right) && l->cursor == 2);
+    assert(update_layered(&b, self, grid_down) && l->cursor == 5);
+    assert(update_layered(&b, self, grid_down) && l->cursor == 6);
+    assert(update_layered(&b, self, grid_up) && l->cursor == 3);
+    l->cursor = IZ_MODS_PROFILES;
     char other_game[512];
     assert(iz_title_data_path(self, l->id + 0x2000, "nsz-", "-layeredfs", true, other_game, sizeof other_game));
     assert(iz_modsets_edit(other_game) && !iz_modsets_count());

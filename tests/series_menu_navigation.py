@@ -24,6 +24,7 @@ enum { HidNpadButton_Left=1, HidNpadButton_Right=2, HidNpadButton_Up=4, HidNpadB
        HidNpadButton_A=1<<12, HidNpadButton_B=1<<13, HidNpadButton_L=1<<14, HidNpadButton_R=1<<15,
        HidNpadButton_X=1<<16, HidNpadButton_Y=1<<17, HidNpadButton_Minus=1<<18 };
 #include "grid_navigation.h"
+#include "content_grid.h"
 '''
 code += portion(browser, 'typedef enum { VIEW_LIBRARY', 'enum { DIAG_IMAGE')
 code += portion(session, 'typedef enum {\n    IZ_LFS_SETTINGS', '} IzLayeredScreen;') + '} IzLayeredScreen;\n'
@@ -136,6 +137,11 @@ static void files_and_dialog(void) {
     assert(b.selected==12);
 }
 static void donor_and_mods(void) {
+    Browser scope={.dialog=DIALOG_LAYERED};
+    const IzLayeredScreen lists[]={IZ_LFS_SETTINGS,IZ_LFS_DUPLICATES,IZ_LFS_CHOOSE_ARCHIVE,IZ_LFS_CHOOSE_DONOR};
+    for(unsigned i=0;i<sizeof lists/sizeof *lists;++i){scope.layered.screen=lists[i];assert(navigation_page(&scope).axes==(HidNpadButton_Up|HidNpadButton_Down));}
+    scope.layered.screen=IZ_LFS_MODS_MENU;
+    assert(navigation_page(&scope).axes==(HidNpadButton_Up|HidNpadButton_Down|HidNpadButton_Left|HidNpadButton_Right));
     Browser b={.dialog=DIALOG_LAYERED,.layered={.screen=IZ_LFS_CHOOSE_DONOR,.donor_count=9}};
     Pad p={0}; unsigned old_toggles=toggles;
     for(unsigned i=0;i<18;i++) donor_or_mods(&b,frame(&b,&p,0,0,down,neutral));
@@ -149,13 +155,13 @@ static void donor_and_mods(void) {
     assert(!b.layered.cursor && toggles==old_toggles && launches==1);
     release(&b,&p);
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,0,0,neutral,down));
-    assert(b.layered.cursor==7 && toggles==old_toggles);
+    assert(b.layered.cursor==9 && toggles==old_toggles);
     release(&b,&p);
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,HidNpadButton_A,i?0:HidNpadButton_A,neutral,neutral));
     assert(toggles==old_toggles+1);
     release(&b,&p);
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,HidNpadButton_L,i?0:HidNpadButton_L,neutral,neutral));
-    assert(b.layered.cursor==6); // held L cannot keep moving a mod's priority
+    assert(b.layered.cursor==8); // held L cannot keep moving a mod's priority
 }
 static void startup_and_empty_list(void) {
     Browser b={.view=VIEW_LIBRARY}; Pad p={0};

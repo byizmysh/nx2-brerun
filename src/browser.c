@@ -1,5 +1,6 @@
 #include "boot.h"
 #include "cover.h"
+#include "content_grid.h"
 #include "game_card.h"
 #include "archive_inventory.h"
 #include "diagnostic_log.h"
@@ -457,6 +458,16 @@ static void open_game_options(Browser *b, const Entry *game, bool from_layered) 
     b->profile_status = NULL;
     show_game_options_page(b, false, GAME_OPTION_LAUNCH);
     b->dialog = DIALOG_OPTIONS;
+}
+
+static bool open_game_content(Browser *b) {
+    if (b->selected >= b->count) return false;
+    const Entry *game = &b->items[b->selected];
+    if (!game_option_available(game, GAME_OPTION_MODS) && !game_option_available(game, GAME_OPTION_UPDATES)) return false;
+    open_game_options(b, game, false);
+    b->content_options = true;
+    show_game_options_page(b, false, GAME_OPTION_MODS);
+    return true;
 }
 
 static bool layered_donor_confirmation(IzLayeredScreen screen) {
@@ -1110,7 +1121,10 @@ static void draw_footer(const Browser *b) {
         next = shortcut(next, "A", blocked ? "Details" : library ? "Play" : "Open");
     }
     next = shortcut(next, "B", "Back");
-    if (library) next = shortcut(next, "L Stick", "Game content");
+    if (library && b->selected < b->count &&
+        (game_option_available(&b->items[b->selected], GAME_OPTION_MODS) ||
+         game_option_available(&b->items[b->selected], GAME_OPTION_UPDATES)))
+        next = shortcut(next, "L Stick", "Game content");
     next = shortcut(next, "X", "Refresh");
     if (library_game(b) || switch1_file) next = shortcut(next, "Y", "Options");
     else if (library) next = shortcut(next, "Y", "Diagnostics");
@@ -3019,8 +3033,11 @@ static NavigationPage navigation_page(const Browser *b) {
         case DIALOG_LAYERED:
             p.page = b->layered.screen;
             switch (b->layered.screen) {
+                case IZ_LFS_MODS_MENU: case IZ_LFS_MODSETS:
+                    p.axes = all;
+                    break;
                 case IZ_LFS_SETTINGS: case IZ_LFS_DUPLICATES: case IZ_LFS_CHOOSE_ARCHIVE:
-                case IZ_LFS_CHOOSE_DONOR: case IZ_LFS_MODSETS: case IZ_LFS_MODFILES:
+                case IZ_LFS_CHOOSE_DONOR: case IZ_LFS_MODFILES:
                 case IZ_LFS_MODPROFILES: case IZ_LFS_MODZIP: case IZ_LFS_RETURN_SELECT:
                 case IZ_LFS_HOME_TITLES: case IZ_LFS_HOME_VERSIONS: case IZ_LFS_HOME_PACKS:
                 case IZ_LFS_PATCHES: case IZ_LFS_PATCH_SOURCE:
@@ -4604,9 +4621,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         if (b.dialog != DIALOG_NONE) {
             if (update_dialog(&b, &scan, &network, self, keys)) dirty = true;
         } else if ((keys & HidNpadButton_StickL) && b.view == VIEW_LIBRARY) {
-            b.content_catalog = true;
-            open_archives(&b);
-            dirty = true;
+            if (open_game_content(&b)) dirty = true;
         } else if (keys & HidNpadButton_StickR) {
             open_global_settings(&b);
             dirty = true;

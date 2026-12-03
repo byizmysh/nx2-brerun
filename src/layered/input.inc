@@ -1017,7 +1017,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         case IZ_LAYERED_MODS_ROW:
             if (!(keys & HidNpadButton_A)) return;
             if (!l->data[0] || !l->id) layered_note(l, "Import the game first to configure its mod sets.");
-            else iz_layered_show(l, IZ_LFS_MODS_MENU);
+            else { iz_layered_show(l, IZ_LFS_MODS_MENU); l->cursor = 0; }
             return;
         case IZ_LAYERED_IMPORT_ROW:
             if (keys & HidNpadButton_A) iz_layered_show(l, IZ_LFS_CONFIRM_IMPORT);
@@ -1231,8 +1231,10 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if (l->screen == IZ_LFS_MODS_MENU) {
-        if ((keys & grid_up) && l->cursor) --l->cursor;
-        else if ((keys & grid_down) && l->cursor + 1 < IZ_MODS_MENU_COUNT) ++l->cursor;
+        if (keys & (HidNpadButton_Left | HidNpadButton_Right | grid_up | grid_down))
+            l->cursor = iz_content_move(l->cursor, IZ_MODS_MENU_COUNT,
+                (keys & HidNpadButton_Right) ? 1 : (keys & HidNpadButton_Left) ? -1 : 0,
+                (keys & grid_down) ? 1 : (keys & grid_up) ? -1 : 0);
         else if (keys & HidNpadButton_A) {
             switch (l->cursor) {
                 case IZ_MODS_SETS: start_layered_work(b, self, LAYERED_MOD_SETS); break;
@@ -1414,8 +1416,10 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
                 l->cursor = iz_modset_move(l->cursor, (keys & HidNpadButton_R) ? 1 : -1);
                 break;
             }
-            if ((keys & grid_up) && l->cursor > 0) --l->cursor;
-            else if ((keys & grid_down) && l->cursor + 1 < iz_modsets_count()) ++l->cursor;
+            if (keys & (HidNpadButton_Left | HidNpadButton_Right | grid_up | grid_down))
+                l->cursor = iz_content_move(l->cursor, iz_modsets_count(),
+                (keys & HidNpadButton_Right) ? 1 : (keys & HidNpadButton_Left) ? -1 : 0,
+                (keys & grid_down) ? 1 : (keys & grid_up) ? -1 : 0);
             else if (accept && l->cursor >= 0 && l->cursor < iz_modsets_count()) iz_modset_toggle(l->cursor);
             else if (keys & HidNpadButton_X) {
                 if (iz_modsets_save()) layered_back(b);

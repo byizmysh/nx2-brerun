@@ -62,7 +62,7 @@ A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. Its
 
 ## Game content
 
-Press **L Stick** in the library, choose a game and open **Mods** or **Game update**. NUP games show their supported **Add-on content** controls. **B** returns to the game list, then to the library. **X** refreshes the list and keeps the selected game when it is still present. The same content controls are available through **Y** on a game. [Инструкция на русском](docs/game-content.ru.md)
+Highlight a game in the library and press **L Stick** to open that game’s **Mods** or **Game update**. NUP games show their supported **Add-on content** controls. **B** returns to the library with the same game selected. The same content controls are available through **Y** on a game. [Инструкция на русском](docs/game-content.ru.md)
 
 **Y → Maintenance → Source archives** is a technical file list. It includes original archives, updates and duplicate copies hidden from the normal library. **A** opens the selected source's folder in Files; **X** refreshes the list. From Files, it shows archives in the current folder. Use this page to locate source files or incomplete transfers. Mod selection belongs in **Mods**.
 
@@ -247,7 +247,7 @@ A shared patch can belong to another installed game. A game-local mismatch ident
 
 ### RomFS mod sets
 
-Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → Mods → Mod sets**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. Use **L/R** to move a set up or down. When several active sets contain the same path, the last enabled set in the list supplies the file. Press **Y** on a set to inspect its files, description and overlapping paths. The screen opens while BreRun checks the card. Press **B** to return during the check or **X** to read the files again after it completes. With all sets off, BreRun uses the ordinary `mods/` folder.
+Under the game's data folder, put each set in its own directory, for example `modsets/Translation/romfs/`. Match the game's internal RomFS paths underneath. Open **Y → Mods → Mod sets**, toggle sets with **A** and save with **X**. For a full RomFS image, several sets can be active together. Move between cards with the D-pad or either stick; holding a direction repeats. Use **L/R** to change a set’s priority. When several active sets contain the same path, the last enabled set in the numbered order supplies the file. Press **Y** on a set to inspect its files, description and overlapping paths. The screen opens while BreRun checks the card. Press **B** to return during the check or **X** to read the files again after it completes. With all sets off, BreRun uses the ordinary `mods/` folder.
 
 BreRun automatically includes `SD:/atmosphere/contents/<Program ID>/romfs/` for the matching game's **LayeredFS** launches. Use the exact 16-digit ID of the game being launched, not the donor. Keep the game's internal resource paths inside `romfs/`. No copying into a BreRun folder is needed. Open **Y → Mods → Atmosphere folder** and press **A** to disable or enable this source for that game; the preference is saved immediately. **X** refreshes its status and **B** returns. The preference is separate from mod profiles and save slots.
 

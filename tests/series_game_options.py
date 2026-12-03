@@ -49,7 +49,8 @@ typedef struct {
     Dialog dialog, layered_parent, profile_launch_return, host_dialog_return;
     View view;
     unsigned game_option, game_setting, history_job, history_target, diagnostic;
-    size_t count, log_first, log_column;
+    size_t count, selected, log_first, log_column;
+    Entry *items;
     bool options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return, content_options, content_catalog;
     bool history_policy, history_menu, history_details;
     bool profile_picker_returned, host_blocked, log_profile_retry, layered_recovery_tools;
@@ -496,11 +497,17 @@ static void actions(void) {
     layered_back(&b);
     assert(b.dialog == DIALOG_OPTIONS && b.game_option == GAME_OPTION_MODS);
     // Content entry uses this same game and exposes only its content actions.
-    b.archive_return = b.content_options = true;
-    show_game_options_page(&b, false, GAME_OPTION_MODS);
+    Entry content_games[] = {switch1, archive};
+    b.items = content_games; b.count = 2; b.selected = 1;
+    assert(open_game_content(&b) && b.content_options && !b.archive_return);
+    assert(!strcmp(b.options_game.name, archive.name));
     const char *content_rows[] = {"Mods"};
     check_rows(&b, content_rows, 1, 0);
-    assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_ARCHIVES);
+    assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_NONE && b.selected == 1);
+    b.selected = 0;
+    assert(open_game_content(&b) && !strcmp(b.options_game.name, switch1.name));
+    b.selected = b.count; assert(!open_game_content(&b));
+    b.count = b.selected = 0; assert(!open_game_content(&b));
     open_game_options(&b, &switch1, false);
     b.game_option = GAME_OPTION_LAUNCH;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED_WAIT && b.layered_work.settings_only);
