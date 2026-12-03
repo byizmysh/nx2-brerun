@@ -215,7 +215,9 @@ static bool read_part(void *context, unsigned index, uint64_t offset, void *data
         char name[IZ_ARCHIVE_PATH_CAP];
         const char *path = archive->path;
         if (index) {
-            if (!nup_part_path(path, &archive->naming, index, name, sizeof name)) return false;
+            const int length = snprintf(name, sizeof name, "%.*s%s", (int)archive->base_length,
+                                        path, archive->suffixes[index]);
+            if (length < 0 || (size_t)length >= sizeof name) return false;
             path = name;
         }
         archive->file = fopen(path, "rb");
@@ -225,27 +227,42 @@ static bool read_part(void *context, unsigned index, uint64_t offset, void *data
     return !fseeko(archive->file, (off_t)offset, SEEK_SET) && fread(data, 1, bytes, archive->file) == bytes;
 }
 
-static bool no_later_parts(const IzSwitchArchive *archive) {
+static bool scan_numbered_parts(IzSwitchArchive *archive) {
     const char *leaf;
     DIR *dir = parent_directory(archive->path, &leaf);
     if (!dir) return false;
-    const NupPartName *part = &archive->naming;
-    const size_t prefix = part->offset - (size_t)(leaf - archive->path);
+    const size_t prefix = archive->base_length - (size_t)(leaf - archive->path);
+    unsigned last = 0;
     int failure = 0;
     for (;;) {
         errno = 0;
         const struct dirent *entry = readdir(dir);
         if (!entry) { failure = errno; break; }
         const char *name = entry->d_name;
-        const size_t length = strlen(name);
-        if (length < prefix + part->width || length > prefix + 4 || strncasecmp(name, leaf, prefix) ||
-            strspn(name + prefix, "0123456789") != length - prefix ||
-            (length > prefix + part->width && name[prefix] == '0')) continue;
+        size_t base;
+        if (iz_archive_kind(name, &base) == IZ_ARCHIVE_NONE || base != prefix ||
+            strncmp(name, leaf, prefix)) continue;
+        const char *suffix = name + prefix;
+        const char *digits = suffix + 1;
+        if (!strncasecmp(digits, "part", 4)) digits += 4;
         unsigned number = 0;
-        for (size_t i = prefix; i < length; ++i) number = number * 10 + (unsigned)(name[i] - '0');
-        if (number >= part->first + archive->parts.count) { failure = EINVAL; break; }
+        for (const char *p = digits; *p; ++p) number = number * 10 + (unsigned)(*p - '0');
+        if (number < archive->naming.first || number - archive->naming.first >= NUP_PART_LIMIT) {
+            failure = EINVAL;
+            break;
+        }
+        const unsigned index = number - archive->naming.first;
+        if (archive->suffixes[index][0]) { failure = EINVAL; break; }
+        strcpy(archive->suffixes[index], suffix);
+        if (index > last) last = index;
     }
     closedir(dir);
+    if (!failure && (strcmp(archive->path + archive->base_length, archive->suffixes[0]) ||
+                     last + 1 > archive->naming.limit - archive->naming.first)) failure = EINVAL;
+    for (unsigned i = 0; !failure && i <= last; ++i) {
+        if (!archive->suffixes[i][0]) failure = EINVAL;
+    }
+    archive->parts.count = failure ? 0 : last + 1;
     errno = failure;
     return failure == 0;
 }
@@ -258,17 +275,21 @@ bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
     const bool split = named && path[length];
     if (!named || (split && !nup_part_start(path, &archive->naming))) { errno = EINVAL; return false; }
     strcpy(archive->path, path);
+    archive->base_length = length;
     archive->parts.read = read_part;
     archive->parts.user = archive;
     archive->stamp = UINT64_C(14695981039346656037);
+    if (split && !scan_numbered_parts(archive)) return false;
+    const unsigned count = split ? archive->parts.count : 1;
+    archive->parts.count = 0;
     char part_path[IZ_ARCHIVE_PATH_CAP];
-    strcpy(part_path, path);
-    for (;;) {
+    for (unsigned index = 0; index < count; ++index) {
+        const int length = split ? snprintf(part_path, sizeof part_path, "%.*s%s", (int)archive->base_length,
+                                            path, archive->suffixes[index]) :
+                                   snprintf(part_path, sizeof part_path, "%s", path);
+        if (length < 0 || (size_t)length >= sizeof part_path) { errno = ENAMETOOLONG; return false; }
         struct stat st;
-        if (stat(part_path, &st)) {
-            if (archive->parts.count && errno == ENOENT) break;
-            return false;
-        }
+        if (stat(part_path, &st)) return false;
         if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !nup_parts_append(&archive->parts, (uint64_t)st.st_size)) {
             errno = EINVAL;
             return false;
@@ -276,10 +297,12 @@ bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
         const uint64_t fields[] = {(uint64_t)st.st_size, (uint64_t)st.st_mtime, (uint64_t)st.st_ctime};
         for (size_t i = 0; i < sizeof fields / sizeof *fields; ++i)
             archive->stamp = (archive->stamp ^ fields[i]) * UINT64_C(1099511628211);
-        if (!split) return true;
-        if (!nup_part_path(path, &archive->naming, archive->parts.count, part_path, sizeof part_path)) break;
+        if (split) {
+            for (const unsigned char *p = (const unsigned char *)archive->suffixes[index]; *p; ++p)
+                archive->stamp = (archive->stamp ^ *p) * UINT64_C(1099511628211);
+        }
     }
-    return no_later_parts(archive);
+    return true;
 }
 
 void iz_archive_close(IzSwitchArchive *archive) {
