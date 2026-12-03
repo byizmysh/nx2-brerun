@@ -1780,9 +1780,64 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
 }
 
 // ---------------------------------------------------------------- a title's save made larger (nx2-layered's enlarge_saves)
-// The title's save of each user, copied to the card first (.donor-saves/<title>/before-enlarge/<user>/; a copy that isn't whole
-// leaves that user's save as it is), then made as large as the game asks (data and journal; never smaller: fsp-srv
-// ExtendSaveDataFileSystem). For the title the last start found too small (lfs_launch's 2).
+// The title's save of each user is copied to a new, verified directory under
+// .donor-saves/<title>/before-enlarge/ before fsp-srv enlarges it. Older copies
+// are kept. A failed or interrupted copy never authorizes an extension.
+static bool reserve_enlarge_backup(const char *top, const FsSaveDataInfo *user,
+                                   char stage[256], char published[256]) {
+    const u64 seed = armGetSystemTick() ^ ((u64)time(NULL) << 16) ^ (u64)getpid();
+    for (unsigned i = 0; i < 128; ++i) {
+        char leaf[64];
+        const int n = snprintf(leaf, sizeof leaf, "%016llx%016llx-%08llx",
+                               (unsigned long long)user->uid.uid[1],
+                               (unsigned long long)user->uid.uid[0],
+                               (unsigned long long)((seed + i) & 0xffffffffu));
+        const int a = snprintf(stage, 256, "%s/.pending-%s", top, leaf);
+        const int b = snprintf(published, 256, "%s/%s", top, leaf);
+        if (n < 0 || n >= (int)sizeof leaf || a < 0 || a >= 256 || b < 0 || b >= 256)
+            return false;
+        const int target = listed_path(published);
+        if (target < 0) return false;
+        if (target) continue;
+        if (!mkdir(stage, 0700)) return true;
+        if (errno != EEXIST) return false;
+    }
+    return false;
+}
+
+static bool prepare_enlarge_backup(const FsSaveDataInfo *user, const char *top, char published[256]) {
+    char stage[256];
+    if (!reserve_enlarge_backup(top, user, stage, published)) {
+        say("enlarge: could not reserve an unused backup directory; existing copies were kept\n");
+        return false;
+    }
+    FsFileSystem fs;
+    if (!open_verified_account_save(user, false, &fs)) goto failed;
+    SaveContents contents = {0};
+    copy_errors = 0;
+    copy_dir(&fs, "/", stage, 0, &contents);
+    unsigned char digest[SAVE_DIGEST_SIZE], live[SAVE_DIGEST_SIZE];
+    save_contents_finish(&contents, digest);
+    const bool copied = !copy_errors && !copy_verified_save(NULL, stage, digest);
+    const bool unchanged = copied && !native_save_tree_digest(&fs, live) &&
+                           !memcmp(live, digest, sizeof live);
+    fsFsClose(&fs);
+    if (!unchanged || R_FAILED(fsdevCommitDevice("sdmc"))) goto failed;
+
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!sd || listed_path(published) != 0 ||
+        R_FAILED(fsFsRenameDirectory(sd, stage + 5, published + 5))) goto failed;
+    // The published copy remains for inspection if the final commit fails.
+    // Neither that failure nor a changed SD tree may resize the native save.
+    if (R_FAILED(fsdevCommitDevice("sdmc")) || copy_verified_save(NULL, published, digest)) goto failed;
+    return true;
+failed:
+    say("enlarge: verified backup could not be published at %s; staging, if present, is %s\n", published, stage);
+    return false;
+}
+
+// Make a donor's data and journal at least as large as the selected game asks.
+// The title was found too small during the last launch (lfs_launch's 2).
 int lfs_enlarge(const LfsPreview *preview, const char *data, char *msg, size_t size) {
     msg[0] = 0;
     if (preview->sdsaves) {
@@ -1813,10 +1868,24 @@ int lfs_enlarge(const LfsPreview *preview, const char *data, char *msg, size_t s
     const u64 need = (preview->need + 0x3fff) & ~0x3fffull;
     const u64 jneed = (preview->need_journal + 0x3fff) & ~0x3fffull;
     char top[160];
-    snprintf(top, sizeof top, SAVES_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
-    mkdir(SAVES_ROOT, 0777), mkdir(SAVES_ROOT "/.donor-saves", 0777), mkdir(top, 0777);
+    const int top_size = snprintf(top, sizeof top, SAVES_ROOT "/.donor-saves/%016llx",
+                                  (unsigned long long)folder_of(donor));
+    if (top_size < 0 || top_size >= (int)sizeof top ||
+        (mkdir(SAVES_ROOT, 0777) && (errno != EEXIST || save_directory(SAVES_ROOT) != 1)) ||
+        (mkdir(SAVES_ROOT "/.donor-saves", 0777) &&
+         (errno != EEXIST || save_directory(SAVES_ROOT "/.donor-saves") != 1)) ||
+        (mkdir(top, 0777) && (errno != EEXIST || save_directory(top) != 1)) ||
+        (size_t)top_size + sizeof("/before-enlarge") > sizeof top) {
+        snprintf(msg, size, "The donor backup directory could not be opened.");
+        if (log_file) fclose(log_file), log_file = NULL;
+        return -1;
+    }
     strcat(top, "/before-enlarge");
-    mkdir(top, 0777);
+    if (mkdir(top, 0777) && (errno != EEXIST || save_directory(top) != 1)) {
+        snprintf(msg, size, "The donor backup directory could not be opened.");
+        if (log_file) fclose(log_file), log_file = NULL;
+        return -1;
+    }
     appletBeginBlockingHomeButton(0);
     say("Checking and enlarging donor saved data for %016llx\n", (unsigned long long)donor);
     int done = 0, bad = 0, already = 0;
@@ -1833,16 +1902,11 @@ int lfs_enlarge(const LfsPreview *preview, const char *data, char *msg, size_t s
             continue;
         }
         char copy[256];
-        user_dir(copy, sizeof copy, top, &users[k]);
-        rm_tree(copy);
-        FsFileSystem fs;
-        copy_errors = 0;
-        if (R_FAILED(open_save(&users[k], 0, &fs))) copy_errors++;
-        else copy_dir(&fs, "/", copy, 0, NULL), fsFsClose(&fs);
-        if (copy_errors) {
-            say("enlarge: a user's save couldn't be copied whole first: left as it is\n"), bad++;
+        if (!prepare_enlarge_backup(&users[k], top, copy)) {
+            say("enlarge: a user's save could not be backed up and verified; it was left as it is\n"), bad++;
             continue;
         }
+        say("enlarge: verified backup for this profile: %s\n", copy);
         const Result rc = fsExtendSaveDataFileSystem(FsSaveDataSpaceId_User, users[k].save_data_id, (s64)d, (s64)j);
         FsSaveDataExtraData y;
         memset(&y, 0, sizeof y);

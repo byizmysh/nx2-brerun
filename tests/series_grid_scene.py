@@ -58,12 +58,17 @@ def library(work,assets,original):
 
 def main(tmp):
     def comparable(pointer, w, h, stride):
-        # v127 adds one library shortcut in the header; the remainder of the
-        # scene must still match the old renderer pixel for pixel.
+        # v127 added a library shortcut in the header. v136 moved that
+        # shortcut into the footer and removed redundant control hints. The
+        # grid, cards, and all other scene pixels still match the old renderer.
         image=bytearray(C.string_at(pointer,stride*h))
         for y in range(150*h//height,215*h//height):
             start=y*stride+810*w//width*4
             end=y*stride+1220*w//width*4
+            image[start:end]=b'\0'*(end-start)
+        for y in range(990*h//height,1057*h//height):
+            start=y*stride+64*w//width*4
+            end=y*stride+1856*w//width*4
             image[start:end]=b'\0'*(end-start)
         return image
     assets=args.font_dir.resolve() if args.font_dir else tmp

@@ -428,6 +428,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"The base or update is not a complete readable RomFS. Check all image parts and file tables.", "Не удалось прочитать основу или обновление как полный RomFS. Проверьте части образа и таблицы файлов."},
     {"The completed session no longer matches this report. Reopen Last LayeredFS launch.", "Запись этой сессии изменилась. Снова откройте «Последний запуск LayeredFS»."},
     {"The destination already contains another folder or file. Inspect it in Files.", "В целевой папке уже есть файл или другая папка. Проверьте их в «Файлах»."},
+    {"The donor backup directory could not be opened.", "Не удалось открыть папку резервной копии донора."},
     {"The donor's save size will be checked during launch.", "Размер сохранений донора будет проверен при запуске."},
     {"The estimated extra files may exceed the available space.", "Свободного места может не хватить для всех файлов."},
     {"The game folder was published, but its ready record could not be confirmed. Inspect it before retrying.", "Папка игры опубликована, но не удалось подтвердить её готовность. Проверьте её перед повтором."},
