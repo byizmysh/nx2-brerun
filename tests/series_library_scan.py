@@ -14,6 +14,7 @@ def select(start,stop):
 adapter=r'''
 #define _DEFAULT_SOURCE
 #include "library_cache.h"
+#include "archive_inventory.h"
 #include "layered/save_slot.h"
 #include <assert.h>
 #include <dirent.h>
@@ -88,10 +89,12 @@ typedef struct {
     bool show_all,switch_saves_active,archive_return;size_t library_first;double scroll,scroll_from,scroll_to;
     char path[512],save_root[512];
     char notice[256],return_game[512],cache_dir[512],switch_keys[512],save_path[512];
+    size_t *archive_indices,archive_count,archive_cursor,archive_excluded_count;
+    IzArchiveExcluded *archive_excluded;
 } Browser;
 static bool join_path(char o[512],const char *a,const char *b){return snprintf(o,512,"%s%s%s",a,a[strlen(a)-1]=='/'?"":"/",b)<512;}
 typedef int View;
-enum {DIALOG_NONE,DIALOG_DELETE,DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUNCH_ERROR};
+enum {DIALOG_NONE,DIALOG_DELETE,DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUNCH_ERROR,DIALOG_ARCHIVES};
 enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8,HidNpadButton_Minus=16,
     HidNpadButton_L=32,HidNpadButton_R=64,HidNpadButton_Left=128,HidNpadButton_Right=256,
     HidNpadButton_StickLLeft=512,HidNpadButton_StickLRight=1024,grid_up=2048,grid_down=4096,GAME_ROWS=2};
@@ -325,6 +328,14 @@ int main(void){
     finish(&b,&scan);assert(b.count==8 && b.cache_generation==1 && !joins);index_count(8,1);
     assert(!find_game(b.items,b.count,"Games/a.nup") && find_game(b.items,b.count,"switch/nx2-relink/h.nup"));
     assert(opens>=8 && !strcmp(b.switch_keys,"fixture"));
+    open_archives(&b);
+    b.archive_cursor=b.archive_count-1;
+    const IzArchiveExcluded *excluded;
+    char archive_path[512];strcpy(archive_path,archive_entry(&b,b.archive_cursor,&excluded)->name);
+    assert(!excluded);
+    scan_begin(&b,&scan);finish(&b,&scan);
+    assert(!strcmp(archive_entry(&b,b.archive_cursor,&excluded)->name,archive_path) && !excluded);
+    b.dialog=DIALOG_NONE;free(b.archive_indices);b.archive_indices=NULL;b.archive_count=0;
     size_t focus=6;char selected[512];strcpy(selected,b.items[focus].name);b.selected=focus;
     scan_begin(&b,&scan);start_review(&b,&scan,&w);
     put("sdmc:/Games/new.nup");scan_begin(&b,&scan);finish(&b,&scan);
@@ -354,7 +365,7 @@ int main(void){
     scan_begin(&b,&scan);assert(scan_step(&b,&scan) && !b.scanning && strstr(b.notice,"retry") && b.count==9);
     atomic_store(&deny_start,false);scan_begin(&b,&scan);finish(&b,&scan);assert(b.count==8);
     assert(!find_game(b.items,b.count,"Games/new.nup"));files_navigation(&b,&scan);save_navigation(&b,&scan);stop_library_scan(&b,&w);
-    free(b.items);
+    free(b.items);free(b.archive_excluded);free(b.archive_indices);
 }
 '''
 settings=(root/"src/settings.c").read_text()
@@ -362,6 +373,7 @@ save_path=settings[settings.index("static bool save_component("):settings.index(
 save_rows=select("static void scan_entry(","    if (!join_path(path, scan->path, row->name))").replace("static void scan_entry(","static void scan_save_entry(")+"(void)library;}\n"
 code=(adapter+save_path+select("static size_t game_rows(", "static const char *view_path(")
       +select("static size_t grid_max(", "static void draw_game_grid(")
+      +select("static void open_archives(", "static bool settings_dirty(").replace("#endif\n", "")
       +select("typedef struct PendingFolder","static void load_library_cache(")
       +select("static void merge_layered_cards(","static bool scan_switch1_archive(")
       +save_rows+entries+faults+select("static bool scan_step_io(","static void move(Browser")
@@ -387,7 +399,7 @@ with tempfile.TemporaryDirectory() as temp:
                 for name in leaves: (d/name).touch()
         flags=["-DIZ_BRERUN_TEST_INSTALL"] if edition.endswith("-test") else []
         subprocess.run([os.environ.get("CC","cc"), "-O2", *shlex.split(os.environ.get("CFLAGS","")), *flags,"-std=gnu17","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-function",
-                    "-ffunction-sections","-fdata-sections","-Isrc",tmp/"scanner.c","src/library_cache.c","src/switch_archive.c",
+                    "-ffunction-sections","-fdata-sections","-Isrc",tmp/"scanner.c","src/library_cache.c","src/archive_inventory.c","src/switch_archive.c",
                     "-Wl,--gc-sections","-o",tmp/"scan"],cwd=root,check=True)
         subprocess.run([tmp/"scan"],cwd=card,check=True,timeout=20)
 print("Library, Files, and Saved Data passed blocked reads, directory navigation, partial lists, stale results, focus, filtering, retries and shutdown.")
