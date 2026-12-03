@@ -508,6 +508,30 @@ static bool sync_return_parent(const char *path) {
 #endif
 }
 
+static bool sync_return_move(const char *from, const char *to) {
+#ifdef __SWITCH__
+    (void)to;
+    return sync_return_parent(from);
+#else
+    return sync_return_parent(from) && sync_return_parent(to);
+#endif
+}
+
+bool iz_return_move_file(const char *from, const char *to) {
+    return checked_kind(from) == 2 && sync_return_move(from, to) &&
+           iz_sd_rename_no_replace(from, to, false) && sync_return_move(from, to);
+}
+
+bool iz_return_retain_file(const char *path, const char *claim, const char *group) {
+    const int file = checked_kind(path);
+    if (!file) return true;
+    char kept[512];
+    const char *leaf = strrchr(path, '/');
+    if (file != 2 || !leaf) return false;
+    const int length = snprintf(kept, sizeof kept, "%s/.retained-%s-%s", claim, group, leaf + 1);
+    return length > 0 && (size_t)length < sizeof kept && iz_return_move_file(path, kept);
+}
+
 static bool record_matches(const char *path, const ReturnRecord *r) {
     ReturnRecord written;
     return read_record_bytes(path, &written) && !memcmp(r, &written, sizeof *r);

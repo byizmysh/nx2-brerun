@@ -23,6 +23,13 @@ def function(source, name):
     return source[start:end]
 
 
+def stand_in_helpers():
+    paths = (function(CORE, name) for name in ("listed_in", "listed_path"))
+    start = CORE.index("static bool same_recovery_file(")
+    end = CORE.index("static const char legacy_return_tag", start)
+    return "\n".join(paths) + CORE[start:end]
+
+
 PREAMBLE = r'''
 #include <assert.h>
 #include <errno.h>
@@ -37,7 +44,9 @@ PREAMBLE = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #include <openssl/sha.h>
+#include "layered/file_return.h"
 #include "save_backup.h"
+#include "sd_rename.h"
 #include "settings.h"
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -46,6 +55,14 @@ typedef uint64_t u64;
 typedef struct { const char *saves, *data, *home; u64 title, attempt; int standin, sdsaves, kind; } LfsGame;
 typedef u32 Result;
 #define R_FAILED(rc) ((rc) != 0)
+bool iz_return_move_file(const char *from, const char *to) {
+    (void)from; (void)to;
+    abort(); // The normal journal must never enter the manual return path.
+}
+bool iz_return_retain_file(const char *path, const char *claim, const char *group) {
+    (void)path; (void)claim; (void)group;
+    abort();
+}
 static bool sd_standin_available, sd_card_available;
 static bool host_ready=true;
 static Result probe_result;
@@ -358,8 +375,7 @@ int main(int argc, char **argv) {
 
 def main():
     module = pathlib.Path(sys.argv[1]).resolve()
-    helpers = [function(CORE, name) for name in
-               ("listed_in", "listed_path", "same_recovery_file", "stand_in_out")]
+    helpers = [stand_in_helpers()]
     helpers += [function(RUN, name) for name in
                 ("sd_word", "sd_module_load", "sd_slot_valid", "sd_free_slot", "sd_prepare_slot", "sd_preflight", "standin_planned", "card_saves_planned", "card_saves_for", "sd_inject")]
     with tempfile.TemporaryDirectory(prefix="brerun-sd-launcher-") as temp:
@@ -370,7 +386,7 @@ def main():
                                RUN.index('report_step = "Verifying the selected save slot and donor backup";'))
         gate = RUN[gate_start:RUN.index('    FlowState s;', gate_start)]
         src.write_text(PREAMBLE + config + "\n".join(helpers) + PRELAUNCH + gate + PRELAUNCH_END + HARNESS)
-        subprocess.run(["cc", "-D_DEFAULT_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation",
+        subprocess.run(["cc", "-D_GNU_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation",
                         "-fsanitize=address,undefined", "-g", "-ffunction-sections", "-fdata-sections",
                         "-I" + str(ROOT / "src"), str(src), str(ROOT / "src/settings.c"),
                         "-Wl,--gc-sections", "-lcrypto", "-o", str(folder / "test")], check=True)

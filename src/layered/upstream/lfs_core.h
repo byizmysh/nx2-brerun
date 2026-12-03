@@ -21,6 +21,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <switch.h>
+#include "../../sd_rename.h"
+#include "../file_return.h"
 
 #define ROOT "sdmc:/nx2"                    // (the games' folders, their saves, the donors' saves, the state)
 #define STATE ROOT "/.layered"
@@ -137,7 +139,13 @@ static bool same_recovery_file(const char *left, const char *right) {
 // sdk.nx2): it goes back to home, and the game's own back in place. The main.npdm.srs.<hex> mark (the system resource size, for
 // the modified kaiHEN), which the launcher makes anew at each start, is removed. And from the first try at the filter (a module
 // in a subsdk slot whose stub was set aside as <slot>.stub.nx2), the module removed and the stub given back. Nothing else.
-static bool stand_in_out(const char *exefs, const char *home) {
+static bool move_stand_in_file(const char *from, const char *to, const char *claim) {
+    return claim ? iz_return_move_file(from, to) : iz_sd_rename_no_replace(from, to, false);
+}
+static bool retire_stand_in_file(const char *path, const char *claim) {
+    return claim ? iz_return_retain_file(path, claim, "stand-in") : !unlink(path);
+}
+static bool stand_in_recover(const char *exefs, const char *home, const char *claim) {
     char sdk[400], aside[400], kept[400];
     if (snprintf(sdk, sizeof sdk, "%s/sdk", exefs) >= (int)sizeof sdk ||
         snprintf(aside, sizeof aside, "%s/sdk.nx2", exefs) >= (int)sizeof aside ||
@@ -151,8 +159,8 @@ static bool stand_in_out(const char *exefs, const char *home) {
             (active && (lstat(sdk, &st) || !S_ISREG(st.st_mode))) ||
             (saved && (lstat(kept, &st) || !S_ISREG(st.st_mode)))) return false;
         if (active && saved && !same_recovery_file(sdk, kept)) return false;
-        if (active && (saved ? unlink(sdk) : rename(sdk, kept))) return false;
-        if (rename(aside, sdk)) return false;
+        if (active && !(saved ? retire_stand_in_file(sdk, claim) : move_stand_in_file(sdk, kept, claim))) return false;
+        if (!move_stand_in_file(aside, sdk, claim)) return false;
     }
     // Old imports can contain more than one temporary file. Close the directory before changing it on FAT.
     for (;;) {
@@ -187,12 +195,16 @@ static bool stand_in_out(const char *exefs, const char *home) {
         struct stat st;
         if (lstat(from, &st) || !S_ISREG(st.st_mode) || st.st_size) return false;
         if (marker) {
-            if (unlink(from)) return false;
+            if (!retire_stand_in_file(from, claim)) return false;
         } else {
             const int temp = listed_path(active);
-            if (temp < 0 || listed_path(restored) != 0 || (temp && unlink(active)) || rename(from, restored)) return false;
+            if (temp < 0 || listed_path(restored) != 0 || (temp && !retire_stand_in_file(active, claim)) ||
+                !move_stand_in_file(from, restored, claim)) return false;
         }
     }
+}
+static bool stand_in_out(const char *exefs, const char *home) {
+    return stand_in_recover(exefs, home, NULL);
 }
 static const char legacy_return_tag[] = "!BreRun legacy donor return v1 ";
 enum { LEGACY_RETURN_PROOF_SIZE = sizeof legacy_return_tag + 64 };

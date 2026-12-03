@@ -702,7 +702,12 @@ static int launch_recorded(void) { return exists(FLOW_STATE) || exists(FLOW_STAT
 int lfs_in_place(void) { return launch_recorded() || iz_return_pending(); }
 
 static bool restore_returned_exefs(const char *exefs, const char *home) {
-    return iz_layered_restore_game_sdk(exefs) && stand_in_out(exefs, home);
+    char claim[FS_MAX_PATH];
+    if (snprintf(claim, sizeof claim, "%s", exefs) >= (int)sizeof claim) return false;
+    char *suffix = strrchr(claim, '/');
+    if (!suffix || strcmp(suffix, "/exefs")) return false;
+    *suffix = 0;
+    return iz_layered_return_game_sdk(exefs, claim) && stand_in_recover(exefs, home, claim);
 }
 int lfs_return_files(uint64_t donor, const char *home, int create, char *msg, size_t size) {
     if (lfs_in_place()) {

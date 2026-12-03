@@ -17,6 +17,8 @@ bool iz_return_suggested(void);
 void iz_return_clear(void);
 bool iz_return_new_home(const char *name, char home[256]);
 typedef bool (*IzRestoreExecutables)(const char *exefs, const char *home);
+bool iz_return_move_file(const char *from, const char *to);
+bool iz_return_retain_file(const char *path, const char *claim, const char *group);
 bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExecutables restore, char *message,
                      size_t size);
 bool iz_return_resume(IzRestoreExecutables restore, char *message, size_t size);

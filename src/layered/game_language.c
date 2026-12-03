@@ -1,6 +1,8 @@
 #include "language.h"
+#include "file_return.h"
 #include "../nso.h"
 #include "../nup_lz4b.h"
+#include "../sd_rename.h"
 #include "../settings.h"
 
 #include <switch.h>
@@ -249,21 +251,31 @@ const char *iz_layered_stage_game_language(const char *exefs, uint64_t title, ui
     return error;
 }
 
-bool iz_layered_restore_game_sdk(const char *exefs) {
+static bool retire_language_file(const char *path, const char *claim) {
+    return claim ? iz_return_retain_file(path, claim, "language") : !unlink(path) || errno == ENOENT;
+}
+
+static bool restore_game_sdk(const char *exefs, const char *claim) {
     char active[400], pending[400], original[400];
     for (size_t i = 0; i < sizeof modules / sizeof *modules; ++i) {
         const char *name = modules[i];
-        snprintf(pending, sizeof pending, "%s/%s" PENDING_SUFFIX, exefs, name);
-        if (unlink(pending) && errno != ENOENT) return false;
-        snprintf(original, sizeof original, "%s/%s" SAVED_SUFFIX, exefs, name);
+        if (snprintf(pending, sizeof pending, "%s/%s" PENDING_SUFFIX, exefs, name) >= (int)sizeof pending ||
+            snprintf(original, sizeof original, "%s/%s" SAVED_SUFFIX, exefs, name) >= (int)sizeof original ||
+            snprintf(active, sizeof active, "%s/%s", exefs, name) >= (int)sizeof active) return false;
         struct stat status;
-        if (lstat(original, &status)) {
-            if (errno == ENOENT) continue;
-            return false;
-        }
-        if (!S_ISREG(status.st_mode)) return false;
-        snprintf(active, sizeof active, "%s/%s", exefs, name);
-        if ((unlink(active) && errno != ENOENT) || rename(original, active)) return false;
+        const bool saved = !lstat(original, &status);
+        if ((saved ? !S_ISREG(status.st_mode) : errno != ENOENT) || !retire_language_file(pending, claim)) return false;
+        if (!saved) continue;
+        if (!retire_language_file(active, claim) ||
+            !(claim ? iz_return_move_file(original, active) : iz_sd_rename_no_replace(original, active, false))) return false;
     }
     return true;
+}
+
+bool iz_layered_restore_game_sdk(const char *exefs) {
+    return restore_game_sdk(exefs, NULL);
+}
+
+bool iz_layered_return_game_sdk(const char *exefs, const char *claim) {
+    return restore_game_sdk(exefs, claim);
 }

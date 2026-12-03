@@ -9,6 +9,8 @@ import struct
 import subprocess
 import tempfile
 
+from layered_sd_saves import RUN, function, stand_in_helpers
+
 ROOT = Path(__file__).resolve().parents[1]
 DONOR = 0x0100000000001000
 CONTENT = Path(f"sdmc:/kaihen/contents/{DONOR:016x}")
@@ -20,6 +22,7 @@ CACHE = Path("sdmc:/Games/One.nxbrerun")
 SHIM = r"""
 #define _GNU_SOURCE
 #include <assert.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -30,6 +33,9 @@ SHIM = r"""
 #include <stdint.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "layered/file_return.h"
+#include "sd_rename.h"
+#define FS_MAX_PATH 0x301
 int __real_renameat2(int,const char*,int,const char*,unsigned);
 int __real_unlink(const char*);
 int __real_fsync(int);
@@ -133,6 +139,20 @@ bool iz_layered_import_stage(const char *p,char stage[256]) {
 }
 """
 
+LANGUAGE = (ROOT / "src/layered/game_language.c").read_text()
+LANGUAGE_NAMES = "\n".join(line for line in LANGUAGE.splitlines() if line.startswith(
+    ("#define SAVED_SUFFIX ", "#define PENDING_SUFFIX ", "static const char *const modules[] ")))
+LANGUAGE_HELPERS = LANGUAGE_NAMES + "\n" + "\n".join(
+    function(LANGUAGE, name) for name in ("retire_language_file", "restore_game_sdk", "iz_layered_return_game_sdk"))
+STAND_IN_CALLBACK = function(RUN, "restore_returned_exefs") + r"""
+bool fixture_orphan_stand_in(const char *exefs, const char *home) {
+    return restore_returned_exefs(exefs, home);
+}
+bool fixture_normal_stand_in(const char *exefs, const char *home) {
+    return stand_in_out(exefs, home);
+}
+"""
+
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -152,7 +172,7 @@ assert C.sizeof(LegacyRecord) == 800 and C.sizeof(Record) == 808 and C.sizeof(Pa
 
 with tempfile.TemporaryDirectory() as tmp:
     temp = Path(tmp)
-    (temp/"shim.c").write_text(SHIM)
+    (temp/"shim.c").write_text(SHIM + stand_in_helpers() + LANGUAGE_HELPERS + STAND_IN_CALLBACK)
     libpath = temp/"test.so"
     subprocess.run(["cc","-Wall","-Wextra","-Werror","-fPIC","-shared","-fvisibility=hidden",
                     "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-Wl,--wrap=renameat2,--wrap=unlink,--wrap=fsync",
@@ -185,6 +205,8 @@ with tempfile.TemporaryDirectory() as tmp:
     lib.fail_sync_at.restype = None
     lib.sync_fault_count.restype = C.c_uint
     cleaner = C.CFUNCTYPE(C.c_bool,C.c_char_p,C.c_char_p)(lambda ex, home: True)
+    orphan_stand_in = type(cleaner)(("fixture_orphan_stand_in", lib))
+    normal_stand_in = type(cleaner)(("fixture_normal_stand_in", lib))
     lib.iz_return_begin.argtypes = [C.c_uint64,C.c_char_p,C.c_bool,type(cleaner),C.c_void_p,C.c_size_t]
     lib.iz_return_resume.argtypes = [type(cleaner),C.c_void_p,C.c_size_t]
     buf = C.create_string_buffer(768)
@@ -666,6 +688,163 @@ with tempfile.TemporaryDirectory() as tmp:
             cut_recovery(home, claim, True)
             assert_conflict_retry_keeps_everything()
 
+    sdk = Path("exefs/sdk")
+    sdk_original = sdk.with_name("sdk.nx2")
+    sdk_home = Path("ngc-sdk.nso")
+    subsdk = Path("exefs/subsdk9")
+    stub = subsdk.with_name("subsdk9.stub")
+    stub_original = subsdk.with_name("subsdk9.stub.nx2")
+    srs_marker = Path("exefs/main.npdm.srs.00000020")
+    sdk_patch_bytes = b"working name-filter sdk"
+    sdk_original_bytes = b"game's original sdk"
+    working_subsdk_bytes = b"working or user-supplied subsdk9"
+
+    def retained_stand_in(path):
+        return Path(f".retained-stand-in-{path.name}")
+
+    def stand_in_fixture(case, layout, duplicate=False):
+        home = fixture_layout(case, layout)
+        claim = home / f".brerun-return-{DONOR:016x}-0"
+        write(CONTENT / sdk, sdk_patch_bytes)
+        write(CONTENT / sdk_original, sdk_original_bytes)
+        write(CONTENT / subsdk, working_subsdk_bytes)
+        write(CONTENT / stub_original, b"")
+        write(CONTENT / srs_marker, b"")
+        if duplicate:
+            write(home / sdk_home, sdk_patch_bytes)
+        return home, claim
+
+    def verify_returned_stand_in(home, claim, duplicate):
+        verify(home)
+        verify_layout_saves()
+        assert (home / sdk).read_bytes() == sdk_original_bytes
+        assert (home / sdk_home).read_bytes() == sdk_patch_bytes
+        assert (home / stub).read_bytes() == b""
+        for path in (sdk_original, subsdk, stub_original, srs_marker):
+            assert not (home / path).exists()
+        assert (claim / retained_stand_in(subsdk)).read_bytes() == working_subsdk_bytes
+        assert (claim / retained_stand_in(srs_marker)).read_bytes() == b""
+        duplicate_sdk = claim / retained_stand_in(sdk)
+        if duplicate:
+            assert duplicate_sdk.read_bytes() == sdk_patch_bytes
+        else:
+            assert not duplicate_sdk.exists()
+
+    def check_stand_in_collisions():
+        for i, layout in enumerate(layouts):
+            for label, to, original, original_bytes, duplicate in (
+                ("home-sdk", sdk_home, sdk, sdk_patch_bytes, False),
+                ("active-sdk", sdk, sdk_original, sdk_original_bytes, False),
+                ("restored-stub", stub, stub_original, b"", False),
+                ("retain-stub", retained_stand_in(subsdk), subsdk, working_subsdk_bytes, False),
+                ("retain-duplicate-sdk", retained_stand_in(sdk), sdk, sdk_patch_bytes, True),
+                ("retain-srs", retained_stand_in(srs_marker), srs_marker, b"", False),
+            ):
+                home, claim = stand_in_fixture(f"stand-in-collision-{i}-{label}", layout, duplicate)
+                destination = (home if label == "home-sdk" else claim) / to
+                destination_bytes = os.fsencode(destination)
+                lib.collide_at(destination_bytes, False)
+                assert not begin(home, restore=orphan_stand_in) and lib.rename_collisions() == 1, (label, buf.value)
+                assert destination.read_bytes() == foreign_bytes
+                assert (claim / original).read_bytes() == original_bytes
+                assert JOURNAL.exists() and HELD.exists() and not (home / "exefs").exists()
+                assert not list(claim.glob(".brerun-return-part-0-*"))
+                verify_layout_saves()
+                destination.unlink()  # Remove only the competing file inserted by the fixture.
+                assert resume(restore=orphan_stand_in), (label, buf.value)
+                verify_returned_stand_in(home, claim, duplicate)
+
+            # A different cached name filter cannot be treated as an identical copy.
+            home, claim = stand_in_fixture(f"stand-in-home-conflict-{i}", layout)
+            write(home / sdk_home, foreign_bytes)
+            assert not begin(home, restore=orphan_stand_in) and JOURNAL.exists(), buf.value
+            before = state_hashes()
+            assert not resume(restore=orphan_stand_in) and state_hashes() == before
+            assert (claim / sdk).read_bytes() == sdk_patch_bytes
+            assert (home / sdk_home).read_bytes() == foreign_bytes
+            (home / sdk_home).unlink()
+            assert resume(restore=orphan_stand_in), buf.value
+            verify_returned_stand_in(home, claim, False)
+
+    def check_stand_in_rename_cuts():
+        for i, layout in enumerate(layouts):
+            for label, source, target, duplicate in (
+                ("home-sdk", sdk, sdk_home, False),
+                ("active-sdk", sdk_original, sdk, False),
+                ("retained-sdk", sdk, retained_stand_in(sdk), True),
+                ("retained-subslot", subsdk, retained_stand_in(subsdk), False),
+                ("restored-subslot", stub_original, stub, False),
+                ("retained-srs", srs_marker, retained_stand_in(srs_marker), False),
+            ):
+                for after in (False, True):
+                    home, claim = stand_in_fixture(f"stand-in-cut-{i}-{label}-{after}", layout, duplicate)
+                    destination = (home if label == "home-sdk" else claim) / target
+                    cut_recovery(home, destination, after, orphan_stand_in, source=claim / source)
+                    assert destination.exists() == after and (claim / source).exists() != after
+                    assert JOURNAL.exists() and HELD.exists() and not (home / "exefs").exists()
+                    assert not list(claim.glob(".brerun-return-part-0-*"))
+                    assert resume(restore=orphan_stand_in), (label, after, buf.value)
+                    verify_returned_stand_in(home, claim, duplicate)
+
+    def check_stand_in_sync_failure():
+        for i, layout in enumerate(layouts):
+            for label, original, destination, file_bytes in (
+                ("cached-sdk", sdk, sdk_home, sdk_patch_bytes),
+                ("retained-subslot", subsdk, retained_stand_in(subsdk), working_subsdk_bytes),
+            ):
+                home, claim = stand_in_fixture(f"stand-in-sync-{i}-{label}", layout)
+                cut_recovery(home, claim, True)
+                parent = home if label == "cached-sdk" else claim
+                parent_bytes, original_bytes = map(os.fsencode, (parent, claim / original))
+                lib.fail_sync_at(parent_bytes, False, original_bytes)
+                assert not resume(restore=orphan_stand_in) and lib.sync_fault_count() == 1, (label, buf.value)
+                assert (parent / destination).read_bytes() == file_bytes and not (claim / original).exists()
+                assert JOURNAL.exists() and not list(claim.glob(".brerun-return-part-0-*"))
+                assert resume(restore=orphan_stand_in), (label, buf.value)
+                verify_returned_stand_in(home, claim, False)
+
+    def check_stacked_language_stand_in():
+        language_original = sdk.with_name("sdk.brerun-original")
+        language_patched = b"language modification to the name-filter SDK"
+        for i, layout in enumerate(layouts):
+            for label, src, dst in (("language", language_original, sdk), ("stand-in", sdk, sdk_home)):
+                for after in (False, True):
+                    home, claim = stand_in_fixture(f"stacked-language-{i}-{label}-{after}", layout)
+                    write(CONTENT / language_original, sdk_patch_bytes)
+                    write(CONTENT / sdk, language_patched)
+                    target = (home if label == "stand-in" else claim) / dst
+                    cut_recovery(home, target, after, orphan_stand_in, source=claim / src)
+                    assert JOURNAL.exists() and not (home / "exefs").exists()
+                    assert (claim / ".retained-language-sdk").read_bytes() == language_patched
+                    assert resume(restore=orphan_stand_in), (label, after, buf.value)
+                    verify_returned_stand_in(home, claim, False)
+                    assert not (home / language_original).exists() and not (claim / language_original).exists()
+                    assert (claim / ".retained-language-sdk").read_bytes() == language_patched
+
+    def check_normal_stand_in_collisions():
+        for i, layout in enumerate(layouts):
+            for label, to, original, data in (
+                ("home-sdk", sdk_home, sdk, sdk_patch_bytes),
+                ("active-sdk", sdk, sdk_original, sdk_original_bytes),
+                ("restored-stub", stub, stub_original, b""),
+            ):
+                home, _ = stand_in_fixture(f"normal-stand-in-collision-{i}-{label}", layout)
+                exefs_bytes, home_bytes = os.fsencode(CONTENT / "exefs"), os.fsencode(home)
+                destination = (home if label == "home-sdk" else CONTENT) / to
+                destination_bytes = os.fsencode(destination)
+                lib.collide_at(destination_bytes, False)
+                assert not normal_stand_in(exefs_bytes, home_bytes) and lib.rename_collisions() == 1
+                assert destination.read_bytes() == foreign_bytes and (CONTENT / original).read_bytes() == data
+                destination.unlink()
+                assert normal_stand_in(exefs_bytes, home_bytes)
+                assert (CONTENT / sdk).read_bytes() == sdk_original_bytes
+                assert (home / sdk_home).read_bytes() == sdk_patch_bytes
+                assert (CONTENT / stub).read_bytes() == b""
+                for path in (sdk_original, subsdk, stub_original, srs_marker):
+                    assert not (CONTENT / path).exists()
+                assert HELD.exists() and not JOURNAL.exists()
+                verify_layout_saves()
+
     def check_replaced_journal_is_preserved():
         for i, layout in enumerate(layouts):
             home = fixture_layout(f"rename-replaced-journal-{i}", layout)
@@ -1073,6 +1252,11 @@ with tempfile.TemporaryDirectory() as tmp:
         check_flow_descriptor_without_backup()
         check_v175_descriptor_marker_prefix()
         check_nested_descriptor_preflight()
+        check_stand_in_collisions()
+        check_stand_in_rename_cuts()
+        check_stand_in_sync_failure()
+        check_stacked_language_stand_in()
+        check_normal_stand_in_collisions()
         check_replaced_journal_is_preserved()
         check_returned_donor_needs_full_claim()
         check_ownership_proofs_follow_renames()
@@ -1149,5 +1333,6 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS owned file return: both layouts, proof cuts, missing and foreign marks, replacement directories, v1/v2 recovery, ENOSPC and durable journal cleanup")
         print("PASS file return contents: all six parts, modified and missing proofs, same-size replacements, different types, empty folders, borrowed and overlaid paths, interruption before rename and ENOSPC")
         print("PASS nested descriptors: both layouts, all five renames, sync faults in both directories, v175 prefix, marker-only variants, preflight collisions and conflicting destination title")
+        print("PASS stand-in recovery: both layouts, cached and original SDK plus stub collisions, retained working bytes, process cuts, parent sync faults and stacked language restoration")
     finally:
         os.chdir(previous)

@@ -31,6 +31,7 @@ mkdir "$test_dir/audit-data"
 )
 python3 "$project/tests/layered_sd_saves.py" "$module"
 python3 "$project/tests/layered_file_return.py"
+python3 "$project/tests/layered_language_return.py"
 python3 "$project/tests/layered_stage_errors.py"
 python3 "$project/tests/loader_root.py"
 python3 "$project/tests/switch1_launch_ui.py"

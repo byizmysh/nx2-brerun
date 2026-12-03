@@ -36,6 +36,7 @@ static unsigned char buf[128];
 #define OLD_ROOT "sdmc:/nx2-relink"
 #define OLD_STATE OLD_ROOT "/.layered"
 #define stand_in_out(...) true
+#define stand_in_recover(...) (abort(),false)
 #define swap_out(...) (abort(),-1)
 #define iz_layered_language_restore(...) true
 #define iz_return_resume(...) (abort(),false)
@@ -136,6 +137,7 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     return 0;
 }
 #define iz_layered_restore_game_sdk(...) (abort(),false)
+#define iz_layered_return_game_sdk(...) (abort(),false)
 #define iz_native_resource_restore(...) (abort(),false)
 #define iz_patch_prepare_selection(...) (abort(),false)
 #define remove_generated_dir(...) (abort(),false)
