@@ -200,7 +200,7 @@ static bool allowed_for_receiver(const IzTransfer *transfer, const char *name, u
     const size_t length = strlen(name);
     return upload_name_allowed(name) && zip_upload(name) == transfer->mods && size >= upload_header_size(name) &&
         size <= IZ_TRANSFER_AUTO_PART * NUP_PART_LIMIT && (!transfer->mods ||
-        (size <= UINT64_C(512) * 1024 * 1024 && length < 96 && name[length-5] != '.' && name[length-5] != ' '));
+        (length < 96 && name[length-5] != '.' && name[length-5] != ' '));
 }
 
 static void queue_publish(IzTransfer *transfer) {
@@ -567,11 +567,32 @@ static bool check_zip(Output *out) {
             const unsigned char *e = tail + i;
             const unsigned comment = e[20] | (unsigned)e[21] << 8;
             if (i + 22 + comment != size) continue;
-            const unsigned entries = e[10] | (unsigned)e[11] << 8;
-            const uint64_t central_size = iz_le32(e + 12), central_at = iz_le32(e + 16);
-            valid = !e[4] && !e[5] && !e[6] && !e[7] && entries && entries <= 4096 &&
-                e[8] == e[10] && e[9] == e[11] && central_size &&
-                central_at + central_size == out->saved.size - size + i;
+            uint64_t entries = e[10] | (unsigned)e[11] << 8;
+            uint64_t central_size = iz_le32(e + 12), central_at = iz_le32(e + 16);
+            uint64_t end = out->saved.size - size + i;
+            if (e[4] || e[5] || e[6] || e[7] || e[8] != e[10] || e[9] != e[11]) break;
+            // PKWARE APPNOTE 4.3.14/4.3.15: one-disk ZIP64 footer and locator.
+            unsigned char locator[20];
+            const bool zip64 = end >= sizeof locator &&
+                output_read(out, end - sizeof locator, locator, sizeof locator) && !memcmp(locator, "PK\6\7", 4);
+            if (zip64) {
+                unsigned char record[56];
+                const uint64_t record_at = iz_le64(locator + 8);
+                if (iz_le32(locator + 4) || iz_le32(locator + 16) != 1 ||
+                    !iz_span(record_at, sizeof record, end - sizeof locator) ||
+                    !output_read(out, record_at, record, sizeof record) || memcmp(record, "PK\6\6", 4) ||
+                    iz_le64(record + 4) < 44 || iz_le64(record + 4) != end - sizeof locator - record_at - 12 ||
+                    iz_le32(record + 16) || iz_le32(record + 20) || iz_le64(record + 24) != iz_le64(record + 32)) break;
+                if ((entries != UINT16_MAX && entries != iz_le64(record + 32)) ||
+                    (central_size != UINT32_MAX && central_size != iz_le64(record + 40)) ||
+                    (central_at != UINT32_MAX && central_at != iz_le64(record + 48))) break;
+                entries = iz_le64(record + 32);
+                central_size = iz_le64(record + 40);
+                central_at = iz_le64(record + 48);
+                end = record_at;
+            } else if (entries == UINT16_MAX || central_size == UINT32_MAX || central_at == UINT32_MAX) break;
+            valid = entries && entries <= 4096 && central_size &&
+                iz_span(central_at, central_size, end) && central_size == end - central_at;
             break;
         }
     }
@@ -719,7 +740,7 @@ static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, 
     out->saved = (SavedUpload){.magic = state_magic, .size = upload->size};
     strcpy(out->saved.name, upload->name);
     strcpy(out->saved.key, upload->key);
-    if (transfer->part_size && upload->size > transfer->part_size)
+    if (!transfer->mods && transfer->part_size && upload->size > transfer->part_size)
         out->saved.part_size = transfer->part_size;
     if (!target_path(out, transfer->directory)) return IZ_TRANSFER_DISK_ERROR;
     if (!destination_available(transfer, out)) return IZ_TRANSFER_EXISTS;
@@ -733,7 +754,7 @@ static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, 
     IzTransferStatus failure = IZ_TRANSFER_DISK_ERROR;
     if (mkdir(path, 0777)) goto failed;
     int fd = reserve(out, 0);
-    if (fd < 0 && !out->saved.part_size && upload->size > IZ_TRANSFER_WHOLE_LIMIT) {
+    if (fd < 0 && !transfer->mods && !out->saved.part_size && upload->size > IZ_TRANSFER_WHOLE_LIMIT) {
         out->saved.part_size = IZ_TRANSFER_AUTO_PART;
         if (!target_path(out, transfer->directory)) goto failed;
         if (!path_available(out->target)) {
@@ -744,6 +765,8 @@ static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, 
     }
     if (fd < 0) {
         if (errno == ENOSPC) failure = IZ_TRANSFER_NO_SPACE;
+        else if (transfer->mods && (errno == EFBIG || errno == EINVAL) && upload->size > IZ_TRANSFER_WHOLE_LIMIT)
+            failure = IZ_TRANSFER_FILE_LIMIT;
         goto failed;
     }
     if (close(fd)) goto failed;
@@ -913,6 +936,7 @@ static void upload_reply(int client, IzTransferStatus status, bool mods) {
         case IZ_TRANSFER_CANCELLED: code = "409 Conflict"; message = "Transfer cancelled. Partial data removed."; break;
         case IZ_TRANSFER_RESUME_ERROR: code = "409 Conflict"; message = "Saved transfer could not be verified. Discard it to start over."; break;
         case IZ_TRANSFER_NO_SPACE: code = "507 Insufficient Storage"; message = "Not enough free space on the SD card."; break;
+        case IZ_TRANSFER_FILE_LIMIT: code = "413 Content Too Large"; message = "This ZIP exceeds the filesystem's single-file limit. FAT32 requires ZIPs smaller than 4 GiB."; break;
         default: break;
     }
     respond(client, code, "text/plain", message);
@@ -1016,12 +1040,12 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     if (!(queue ? parse_fields(line_end + 2, &upload, false, true) : parse_upload(line_end + 2, &upload, sending)) ||
         initial > upload.length) {
         respond(client, "400 Bad Request", "text/plain", transfer->mods ?
-            "Select a mod ZIP up to 512 MiB for the selected game." : "Select a .nup, .nsp, .nsz or .xci file.");
+            "Select a mod ZIP for the selected game." : "Select a .nup, .nsp, .nsz or .xci file.");
         return;
     }
     if (!queue && !allowed_for_receiver(transfer, upload.name, upload.size)) {
         respond(client, "400 Bad Request", "text/plain", transfer->mods ?
-            "Select a mod ZIP up to 512 MiB for the selected game." : "Select a NUP, NSP, NSZ or XCI game file.");
+            "Select a mod ZIP for the selected game." : "Select a NUP, NSP, NSZ or XCI game file.");
         return;
     }
     if (transfer->attempts >= 8) {

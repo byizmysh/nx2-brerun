@@ -41,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
             port,code=start('mods1',random); assert code==expected
         port,code=start('mods1',42)
         status,html=request('GET','/'); assert status==200
-        text=html.decode(); assert 'maxlength=4' in text and "pattern='[0-9]{4}'" in text
+        text=html.decode(); assert '512 MiB' not in text
+        assert 'maxlength=4' in text and "pattern='[0-9]{4}'" in text
         assert len(code)==4 and re.fullmatch('[0-9]{4}',code)
         status,body=request('GET','/config'); config=json.loads(body)
         assert status==200 and config=={'mods':True,'destination':'Игра <test> "quoted"','directory':str(root/'mods1/modsets.inbox')}
@@ -80,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         planned=queue_state()['items'];assert [i['name'] for i in planned]==[n for n,_ in plan]
         assert all(i['state']==0 for i in planned)
         for bad in [[('../save.zip',4)],[('same.zip',4),('SAME.ZIP',4)],[('game.nsp',32)],
-                    [('big.zip',536870913)],[('bad..zip',32)],[('x'+str(i)+'.zip',32) for i in range(65)]]:
+                    [('bad..zip',32)],[('x'+str(i)+'.zip',32) for i in range(65)]]:
             assert announce(bad)[0]==400,bad
             assert queue_state()['items']==planned
         for body in [b'4\tbad%00.zip\n',b'4\tbroken.zip',b'4\tbad.zip\n\0',b'\n',b'18446744073709551616\tbig.zip\n']:
@@ -88,6 +89,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
             assert queue_state()['items']==planned
         assert announce([('x'+str(i)+'.zip',32) for i in range(64)])[0]==200
         assert len(queue_state()['items'])==64
+        assert announce([('big.zip',536870913),('zip64.zip',5368709120)])[0]==200
         assert announce(plan)[0]==200
         assert upload('queue-a.zip',payload)[0]==201
         assert queue_state()['items'][0]['state']==2
@@ -123,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         (root/'mods1/save-lfs-1').mkdir(); secret=root/'mods1/save-lfs-1/secret';secret.write_bytes(b'save')
         for name in ['../save-lfs-1/secret.zip','%2e%2e%2fsave-lfs-1%2fsecret.zip','%2Ftmp%2Fevil.zip','bad%00.zip','game.nsp','x'*96+'.zip','bad..zip']:
             assert resume(name=name)[0]==400,name
-        assert resume(size=536870913)[0]==400
+        status,body=resume(size=536870913);assert status==200 and json.loads(body)['offset']==0
         assert upload('pack.zip',payload)[0]==201
         assert (inbox/'pack.zip').read_bytes()==payload
         assert upload('pack.zip',payload)[0]==409

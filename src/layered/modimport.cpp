@@ -23,7 +23,6 @@
 
 namespace {
 using namespace brerun_resources;
-constexpr uint64_t MiB = 1024 * 1024, MaxSize = 512 * MiB;
 constexpr size_t MaxCount = 4096;
 constexpr char Receipt[] = "/.brerun-resource-id";
 constexpr char Work[] = IZ_MODIMPORT_WORK;
@@ -139,8 +138,9 @@ bool catalog(unzFile z, std::vector<Entry> &entries, IzModArchive &info, Error e
             (meta.compression_method != 0 && meta.compression_method != Z_DEFLATED))
             return err.fail("Only regular, unencrypted, stored or Deflate ZIP resources are supported.");
         if (!safe_path(name)) return err.fail("The archive contains an unsafe path or unsupported code or patch file.");
-        if (meta.uncompressed_size > 128*MiB || info.bytes + meta.uncompressed_size > MaxSize || (dir && meta.uncompressed_size))
-            return err.fail("The archive exceeds 128 MiB per file or 512 MiB extracted.");
+        if (meta.uncompressed_size > INT64_MAX || meta.uncompressed_size > UINT64_MAX - info.bytes ||
+            (dir && meta.uncompressed_size))
+            return err.fail("The archive contains invalid or unsupported resource sizes.");
         info.bytes += meta.uncompressed_size;
         entries.push_back({name,dir,meta.uncompressed_size,meta.crc});
         if (i+1 < global.number_entry && unzGoToNextFile(z) != UNZ_OK) return err.fail("The ZIP catalog is incomplete.");
@@ -247,25 +247,30 @@ bool inspect(const std::string &data, const std::string &archive, unzFile z, std
     struct statvfs space{};
     if (statvfs(data.c_str(),&space) || !space.f_frsize) return err.fail("Could not check free space on the card.");
     const uint64_t unit = std::max<uint64_t>(space.f_frsize, space.f_bsize);
-    uint64_t clusters = 4;
+    uint64_t available = space.f_bavail / (unit / space.f_frsize);
+    if (available < 4) return err.fail("There is insufficient free space to stage and verify this pack.");
+    available -= 4;
     std::set<std::string> dirs;
     for (const auto &item : entries) {
         if (data.size() + sizeof(Work) + 5 + item.path.size() >= 0x300) return err.fail("A resource path exceeds the card path limit.");
         for (size_t pos = item.path.find('/'); pos != std::string::npos; pos = item.path.find('/',pos+1))
             dirs.insert(item.path.substr(0,pos));
         if (item.dir) dirs.insert(item.path);
-        else clusters += (item.size + unit - 1) / unit;
+        else {
+            const uint64_t clusters = item.size / unit + (item.size % unit != 0);
+            if (clusters > available) return err.fail("There is insufficient free space to stage and verify this pack.");
+            available -= clusters;
+        }
     }
-    const uint64_t free_clusters = space.f_bavail / (unit / space.f_frsize);
-    return free_clusters >= clusters + dirs.size() || err.fail("There is insufficient free space to stage and verify this pack.");
+    return available >= dirs.size() || err.fail("There is insufficient free space to stage and verify this pack.");
 }
 bool source_path(const std::string &data,const char *archive,std::string &path,Error err) {
     if (!archive || !zip_name(archive) || kind(data) != Kind::dir || kind(data + "/modsets.inbox") != Kind::dir)
         return err.fail("Invalid ZIP inbox or archive name.");
     path = data + "/modsets.inbox/" + archive;
     struct stat st{};
-    return (!lstat(path.c_str(),&st) && S_ISREG(st.st_mode) && st.st_size > 0 && uint64_t(st.st_size) <= MaxSize) ||
-        err.fail("Choose a regular ZIP file up to 512 MiB.");
+    return (!lstat(path.c_str(),&st) && S_ISREG(st.st_mode) && st.st_size > 0) ||
+        err.fail("Choose a non-empty regular ZIP file.");
 }
 } // namespace
 

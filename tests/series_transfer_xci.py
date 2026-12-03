@@ -150,7 +150,7 @@ mods=true;
 n.files=[{name:'translation.zip',size:100},{name:'textures.ZIP',size:200}];
 assert.equal(selectedUploads().length,2);
 n.files=[{name:'game.xci',size:10}];assert.throws(selectedUploads,/mod ZIP/);
-n.files=[{name:'pack.zip',size:536870913}];assert.throws(selectedUploads,/512 MiB/);
+n.files=[{name:'pack.zip',size:536870913},{name:'huge.zip',size:5368709120}];assert.equal(selectedUploads().length,2);
 n.files=[{name:'pack.zip',size:100},{name:'PACK.ZIP',size:100}];assert.throws(selectedUploads,/only once/);
 console.log('XCI and mod ZIP browser selection: mixed suffixes accepted; duplicate and gaps rejected');
 """
