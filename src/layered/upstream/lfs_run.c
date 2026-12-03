@@ -32,6 +32,7 @@
 
 #include <fcntl.h>
 #include <strings.h>
+#include <time.h>
 
 #ifndef FLOW_STATE  // (lfs_core.h has it: nx2-layered refuses to start while it is there)
 #define FLOW_STATE "sdmc:/nx2-flow/.layered"
@@ -1294,38 +1295,129 @@ int lfs_titles(int kind, int aspace, uint64_t game, int self, int available_only
 }
 
 // ---------------------------------------------------------------- the saves (launcher.c's swap_in, with the slot's folder given)
-static void back_up_saves(u64 donor) {
+// This one-time copy is separate from the verified current/ backup used by swap_in.
+// Never infer its completeness from the existence of the donor directory: old
+// releases could leave that directory empty after an interrupted first copy.
+static bool original_backup_valid(const char *original, u64 donor) {
+    SaveRoster roster = {0};
+    if (save_directory(original) != 1 ||
+        !save_roster_read(original, &roster, SAVE_ROSTER_VERIFIED_PREPARATION)) return false;
+    for (unsigned i = 0; i < roster.count; ++i) {
+        const SaveAllocation *saved = &roster.users[i];
+        if (!saved->allocation || folder_of(saved->application) != folder_of(donor) ||
+            (!saved->uid.uid[0] && !saved->uid.uid[1])) return false;
+        for (unsigned j = 0; j < i; ++j)
+            if (!memcmp(&saved->uid, &roster.users[j].uid, sizeof saved->uid)) return false;
+        FsSaveDataInfo user = {.uid = saved->uid};
+        char path[192];
+        user_dir(path, sizeof path, original, &user);
+        if (copy_verified_save(NULL, path, roster.digests[i])) return false;
+    }
+    DIR *dir = opendir(original);
+    if (!dir) return false;
+    unsigned seen = 0;
+    bool valid = true;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) valid = false;
+            break;
+        }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") || !strcmp(entry->d_name, "users")) continue;
+        bool known = false;
+        for (unsigned i = 0; i < roster.count; ++i) {
+            char name[33];
+            snprintf(name, sizeof name, "%016llx%016llx", (unsigned long long)roster.users[i].uid.uid[1],
+                     (unsigned long long)roster.users[i].uid.uid[0]);
+            if (!strcmp(entry->d_name, name)) known = true;
+        }
+        if (!known) valid = false;
+        ++seen;
+    }
+    if (closedir(dir)) valid = false;
+    return valid && seen == roster.count;
+}
+
+static bool original_backup_stage(char *path, size_t room, const char *top) {
+    const uint64_t seed = ((uint64_t)time(NULL) << 16) ^ (uint64_t)getpid();
+    for (unsigned i = 0; i < 64; ++i) {
+        const int length = snprintf(path, room, "%s/.original-v1.pending-%016llx-%02u", top,
+                                    (unsigned long long)seed, i);
+        if (length < 0 || (size_t)length >= room) return false;
+        if (!mkdir(path, 0777)) return true;
+        if (errno != EEXIST) return false;
+    }
+    return false;
+}
+
+static bool back_up_saves(u64 donor) {
     char top[128];
     snprintf(top, sizeof top, SAVES_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
     char old[128];
     snprintf(old, sizeof old, OLD_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
-    if (exists(old) && !exists(top)) {
-        say("the donor's saves were copied before, by an earlier version of nx2-layered (%s): not again\n", old);
-        return;
+    char original[160];
+    snprintf(original, sizeof original, "%s/original-v1", top);
+    const int published = save_directory(original);
+    if (published < 0) {
+        say("the donor's original backup has an unexpected entry at %s; it was left untouched\n", original);
+        return false;
     }
-    if (exists(top)) {
-        say("the donor's saves were copied before (%s): not again\n", top);
-        return;
+    if (published) {
+        if (original_backup_valid(original, donor) && R_SUCCEEDED(fsdevCommitDevice("sdmc"))) {
+            say("the donor's verified original backup is at %s\n", original);
+            return true;
+        }
+        say("the donor's original backup at %s could not be verified and committed; it was left untouched\n", original);
+        return false;
     }
-    mkdir(SAVES_ROOT, 0777);
-    mkdir(SAVES_ROOT "/.donor-saves", 0777);
-    mkdir(top, 0777);
+    if ((mkdir(SAVES_ROOT, 0777) && (errno != EEXIST || save_directory(SAVES_ROOT) != 1)) ||
+        (mkdir(SAVES_ROOT "/.donor-saves", 0777) &&
+         (errno != EEXIST || save_directory(SAVES_ROOT "/.donor-saves") != 1)) ||
+        (mkdir(top, 0777) && (errno != EEXIST || save_directory(top) != 1))) {
+        say("the donor's supplementary original backup folder could not be opened\n");
+        return false;
+    }
     static FsSaveDataInfo users[SAVE_PROFILE_LIMIT];
     const int n = donor_saves(donor, users, SAVE_PROFILE_LIMIT);
     if (n < 0) {
-        say("the system's list of saves can't be read: the donor's saves are NOT copied\n");
-        return;
+        say("the system's list of saves can't be read: the donor's original backup is NOT complete\n");
+        return false;
     }
+    char pending[192];
+    if (!original_backup_stage(pending, sizeof pending, top)) {
+        say("the donor's original backup staging directory could not be reserved\n");
+        return false;
+    }
+    SaveRoster roster = {.magic = "BRSAVE6", .count = (unsigned)n};
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
-        if (R_FAILED(open_save(&users[k], 0, &fs))) continue;  // (read-only: nothing written)
+        if (!open_verified_account_save(&users[k], false, &fs)) goto failed;
         char to[192];
-        user_dir(to, sizeof to, top, &users[k]);
+        user_dir(to, sizeof to, pending, &users[k]);
+        SaveContents contents = {0};
         copy_errors = 0;
-        copy_dir(&fs, "/", to, 0, NULL);
+        copy_dir(&fs, "/", to, 0, &contents);
+        save_contents_finish(&contents, roster.digests[k]);
+        const bool copied = !copy_errors && !copy_verified_save(NULL, to, roster.digests[k]);
+        unsigned char live[SAVE_DIGEST_SIZE];
+        const bool unchanged = copied && !native_save_tree_digest(&fs, live) &&
+                               !memcmp(live, roster.digests[k], sizeof live);
         fsFsClose(&fs);
+        if (!unchanged) goto failed;
+        roster.users[k] = (SaveAllocation){users[k].uid, users[k].application_id,
+                                           users[k].save_data_id, users[k].save_data_index};
     }
-    say("the donor's saves copied, read-only, to %s: %d\n", top, n);
+    if (!save_roster_write(pending, &roster) || !original_backup_valid(pending, donor) ||
+        R_FAILED(fsdevCommitDevice("sdmc")) || listed_path(original) != 0 ||
+        rename(pending, original) || R_FAILED(fsdevCommitDevice("sdmc")) ||
+        !original_backup_valid(original, donor)) goto failed;
+    say("the donor's original saves copied and verified at %s: %d profile(s)%s\n", original, n,
+        exists(old) ? "; earlier backup left untouched" : "");
+    return true;
+failed:
+    say("the donor's supplementary original backup is incomplete. Staging: %s\n", pending);
+    return false;
 }
 
 // Keep the first failed operation for the launch dialog, including across rollback.
@@ -2050,7 +2142,10 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     // are unless its options chose a slot for that (nx2-layered's selfsave): then swapped as any title's, its own copied aside first
     report_step = "Verifying the selected save slot and donor backup";
     const char *slot = card_saves_for(donor) ? NULL : is_self(donor) ? self_slot() : g->saves;
-    if (slot) back_up_saves(donor);
+    // This historical, one-time copy is supplementary. swap_in below makes and
+    // verifies a separate current/ backup before touching the donor save.
+    if (slot && !back_up_saves(donor))
+        say("the supplementary original backup is unavailable; the verified current/ exchange backup is still required\n");
     if (card_saves_for(donor)) {
         if (!sd_prepare_slot(g, msg, size)) goto end;
         char snapshot[512], attempt[32];

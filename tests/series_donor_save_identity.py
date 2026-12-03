@@ -22,6 +22,8 @@ def compile_harness(temp):
     for name in ('native_save_tree_digest', 'save_tree_digest', 'copy_verified_save'):
         source += function(CORE, f'static int {name}(')
     source += CORE[CORE.index('// the donor\'s account saves (one per user)'):]
+    for name in ('original_backup_valid', 'original_backup_stage', 'back_up_saves'):
+        source += function(RUN, f'static bool {name}(')
     for name in ('state_write', 'state_read', 'move_back', 'flow_clear_state', 'flow_restore_files', 'stage_error', 'swap_in'):
         source += function(RUN, f'static int {name}(')
         if name == 'state_read':
@@ -504,10 +506,68 @@ def check(exe, temp, layout):
     assert (native/'200').read_bytes() == b'original-2'
 
 
+def check_baseline(exe, temp, layout):
+    account = lambda i: f'{i:032x}'
+    for fault in ('none', 'baseline-enumeration-error', 'change-on-read-open', 'native-read-error',
+                  'baseline-card-full', 'baseline-readback-tamper', 'baseline-commit-error',
+                  'baseline-cut-after-first-commit', 'baseline-final-commit-error',
+                  'baseline-occupied-target'):
+        card = temp / (layout.replace('/', '-') + '-baseline-' + fault)
+        native = card / 'native'
+        top = card / 'sdmc:/nx2/.donor-saves/0100000000001000'
+        original = top / 'original-v1'
+        native.mkdir(parents=True)
+        top.mkdir(parents=True)
+        (native/'100').write_bytes(b'original-1')
+        (native/'200').write_bytes(b'original-2')
+        # A previous release may have put root-level profile copies here.
+        legacy = top/account(1)/'progress'
+        legacy.parent.mkdir()
+        legacy.write_bytes(b'old separate backup')
+        current = top/'current'/account(2)/'progress'
+        current.parent.mkdir(parents=True)
+        current.write_bytes(b'active recovery backup')
+
+        def run(case, code=0):
+            p = subprocess.run([exe, 'baseline', 'unused', case], cwd=card, capture_output=True, text=True)
+            assert p.returncode == code, (layout, fault, case, p.returncode, p.stdout, p.stderr)
+            return p.stdout + p.stderr
+
+        run(fault, 84 if fault == 'baseline-cut-after-first-commit' else 1 if fault != 'none' else 0)
+        assert legacy.read_bytes() == b'old separate backup'
+        assert current.read_bytes() == b'active recovery backup'
+        assert (native/'100').read_bytes() == b'original-1' and (native/'200').read_bytes() == b'original-2'
+        if fault == 'baseline-occupied-target':
+            assert original.is_dir() and not list(original.iterdir())
+            run('none', 1)  # A foreign occupied destination is never replaced.
+            original.rmdir()
+        elif fault in ('baseline-final-commit-error', 'none'):
+            assert (original/'users').is_file()
+        else:
+            assert not original.exists(), fault
+        run('none')
+        assert legacy.read_bytes() == b'old separate backup'
+        assert current.read_bytes() == b'active recovery backup'
+        assert (original/account(1)/'progress').read_bytes() == b'original-1'
+        assert (original/account(2)/'progress').read_bytes() == b'original-2'
+        assert (original/'users').is_file()
+        before = (original/'users').read_bytes()
+        staged = sorted(top.glob('.original-v1.pending-*'))
+        (native/'200').write_bytes(b'new donor progress')
+        run('none')
+        assert (original/'users').read_bytes() == before and sorted(top.glob('.original-v1.pending-*')) == staged
+        assert (original/account(2)/'progress').read_bytes() == b'original-2'
+        (original/account(2)/'progress').write_bytes(b'corrupt--2')
+        assert 'could not be verified' in run('none', 1)
+        assert (original/account(2)/'progress').read_bytes() == b'corrupt--2'
+        assert current.read_bytes() == b'active recovery backup'
+
+
 with tempfile.TemporaryDirectory(prefix='brerun-native-saves-') as name:
     temp = Path(name)
     executable = compile_harness(temp)
     layouts = sys.argv[1:] or ['switch/nx2-brerun', 'iz2s/modules/nx2-brerun']
     for layout in layouts:
         check(executable, temp, layout)
-print('Donor save exchange: partial preparation, verified exports and returns, interrupted commits, and legacy journals passed in both layouts.')
+        check_baseline(executable, temp, layout)
+print('Donor saves: verified one-time baseline, interrupted copies, occupied targets, legacy backup preservation, exchange and recovery passed in both layouts.')

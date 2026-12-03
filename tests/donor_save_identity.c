@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <openssl/sha.h>
@@ -57,6 +58,7 @@ static void sha256ContextGetHash(Sha256Context *sha, unsigned char *digest) { as
 #define CONTENTS "sdmc:/kaihen/contents"
 #define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"
 #define SAVES_ROOT "sdmc:/nx2"
+#define OLD_ROOT "sdmc:/nx2-relink"
 #define FLOW_STATE "sdmc:/nx2-flow/.layered"
 #define FS_MAX_PATH 0x301
 static const u64 donor = UINT64_C(0x0100000000001000);
@@ -65,7 +67,8 @@ static unsigned account_count;
 static unsigned char buf[128];
 static int copy_errors;
 static const char *fault;
-static bool expect_sd_commit, sd_committed, staging_saves;
+static bool expect_sd_commit, sd_committed, staging_saves, baseline_saves;
+static unsigned baseline_commits;
 static unsigned committed_started;
 static char second_game_save[352];
 static LfsGame game;
@@ -117,6 +120,15 @@ static const char second_backup[] = SAVES_ROOT "/.donor-saves/0100000000001000/c
 
 FILE *__real_fopen(const char *path, const char *mode);
 FILE *__wrap_fopen(const char *path, const char *mode) {
+    if (scenario("baseline-card-full") && !strcmp(mode, "wb") &&
+        strstr(path, "/.original-v1.pending-") && ends_with(path, "/00000000000000000000000000000002/progress")) {
+        errno = ENOSPC;
+        return NULL;
+    }
+    if (scenario("baseline-readback-tamper") && !strcmp(mode, "rb") &&
+        strstr(path, "/.original-v1.pending-") && ends_with(path, "/00000000000000000000000000000002/progress")) {
+        assert(write_bytes(path, "corrupt--2"));
+    }
     if (scenario("card-full") && !strcmp(mode, "wb") && strstr(path, "/00000000000000000000000000000002.new/")) {
         errno = ENOSPC;
         return NULL;
@@ -129,6 +141,11 @@ FILE *__wrap_fopen(const char *path, const char *mode) {
 
 int __real_rename(const char *from, const char *to);
 int __wrap_rename(const char *from, const char *to) {
+    if (scenario("baseline-occupied-target") && ends_with(to, "/original-v1")) {
+        assert(!mkdir(to, 0777));
+        errno = EEXIST;
+        return -1;
+    }
     int result = __real_rename(from, to);
     if (!result && scenario("cut-after-publication") &&
         ends_with(from, "/00000000000000000000000000000001.new")) _exit(84);
@@ -179,6 +196,7 @@ int __wrap_fsync(int fd) {
 
 static inline Result fsOpenSaveDataInfoReader(FsSaveDataInfoReader *out, FsSaveDataSpaceId space) {
     assert(space == FsSaveDataSpaceId_User);
+    if (scenario("baseline-enumeration-error")) return 1;
     *out = (FsSaveDataInfoReader){0};
     return 0;
 }
@@ -258,6 +276,14 @@ static Result fsFsCommit(FsFileSystem *fs) {
 }
 
 static Result fsdevCommitDevice(const char *device) {
+    if (baseline_saves) {
+        assert(!strcmp(device, "sdmc"));
+        ++baseline_commits;
+        if (scenario("baseline-commit-error") ||
+            (scenario("baseline-final-commit-error") && baseline_commits == 2)) return 1;
+        if (scenario("baseline-cut-after-first-commit") && baseline_commits == 1) _exit(84);
+        return 0;
+    }
     assert((expect_sd_commit || staging_saves) && !strcmp(device, "sdmc"));
     FILE *journal = fopen(FLOW_STATE, "r");
     assert(journal);
@@ -387,6 +413,10 @@ int main(int argc, char **argv) {
         FsSaveDataInfo first = accounts[0];
         accounts[0] = accounts[1];
         accounts[1] = first;
+    }
+    if (!strcmp(action, "baseline")) {
+        baseline_saves = true;
+        return !back_up_saves(donor);
     }
     if (!strcmp(action, "stage")) {
         game.data = data;
