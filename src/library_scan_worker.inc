@@ -155,6 +155,14 @@ static void stop_library_scan(Browser *b, LibraryScanWork *w) {
 
 static void apply_library_scan(Browser *b, Browser *result) {
     const size_t old_row = b->selected / GAME_COLUMNS;
+    char archive_path[sizeof b->return_game] = {0};
+    const bool archives_open = b->view == VIEW_LIBRARY && b->dialog == DIALOG_ARCHIVES;
+    const size_t previous_archive_cursor = b->archive_cursor;
+    if (archives_open && b->archive_indices && b->archive_cursor < b->archive_count) {
+        const IzArchiveExcluded *excluded;
+        const Entry *chosen = archive_entry(b, b->archive_cursor, &excluded);
+        strcpy(archive_path, chosen->name);
+    }
     const uint32_t offset = b->view == VIEW_LIBRARY ? library_focus_offset(b) : 0;
     char selected[sizeof b->return_game] = {0};
     if (b->view == VIEW_LIBRARY && b->restore_game)
@@ -190,6 +198,12 @@ static void apply_library_scan(Browser *b, Browser *result) {
         b->restore_game = false;
         b->library_cache_filtered = result->library_cache_filtered;
         strcpy(b->switch_keys, result->switch_keys);
+        if (archives_open) {
+            open_archives(b);
+            b->archive_cursor = iz_archive_inventory_find(b->items, b->count,
+                b->archive_excluded, b->archive_excluded_count, b->archive_indices,
+                b->archive_count, archive_path, previous_archive_cursor);
+        }
     }
     if (!b->notice[0] && result->notice[0]) notice(b, result->notice);
 }

@@ -78,3 +78,15 @@ size_t iz_archive_inventory_move(size_t selected, size_t count, int delta) {
     const size_t forward = (size_t)delta;
     return forward >= count - selected ? count - 1 : selected + forward;
 }
+
+size_t iz_archive_inventory_find(const IzLibraryEntry *visible, size_t visible_count,
+                                 const IzArchiveExcluded *excluded, size_t excluded_count,
+                                 const size_t *indices, size_t count, const char *path, size_t fallback) {
+    if (path && *path) for (size_t i = 0; i < count; ++i) {
+        const size_t index = indices[i];
+        const IzLibraryEntry *entry = index < visible_count ? &visible[index] :
+            index - visible_count < excluded_count ? &excluded[index - visible_count].entry : NULL;
+        if (entry && !strcmp(entry->name, path)) return i;
+    }
+    return count ? (fallback < count ? fallback : count - 1) : 0;
+}

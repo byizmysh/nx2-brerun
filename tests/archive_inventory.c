@@ -40,6 +40,15 @@ int main(void) {
   assert(!strcmp(excluded[0].entry.name,scanned[1].name) && excluded[0].reason==IZ_ARCHIVE_EXCLUDED_DUPLICATE);
   assert(!strcmp(excluded[1].entry.name,scanned[2].name) && excluded[1].reason==IZ_ARCHIVE_EXCLUDED_UPDATE);
   assert(iz_archive_inventory_excluded(scanned,4,visible,launchable,NULL,0)==2);
+  /* A background refresh can reorder visible games and excluded rows while
+     the archive dialog is open. Its selected path must survive that swap. */
+  size_t refreshed_indices[] = {0,1,2,3};
+  assert(iz_archive_inventory_find(visible,launchable,excluded,2,refreshed_indices,4,
+                                   scanned[2].name,0)==3);
+  assert(iz_archive_inventory_find(visible,launchable,excluded,2,refreshed_indices,4,
+                                   "Games/removed.nsp",8)==3);
+  assert(iz_archive_inventory_find(visible,launchable,excluded,2,NULL,0,
+                                   scanned[2].name,0)==0);
   char dir[]="/tmp/brerun-archives-XXXXXX";assert(mkdtemp(dir));
   uint64_t generation=0;assert(iz_library_cache_write(dir,list,8,&generation));
   IzLibraryEntry *restored=NULL;size_t count=0;uint64_t loaded=0;
