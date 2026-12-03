@@ -29,3 +29,4 @@ done
 echo 'Prepared-copy cleanup: original imports, both save layouts, pinned and active games, changed contents, disk-full, interrupted state and rollback passed.'
 python3 "$project/tests/prepared_replacement.py"
 python3 "$project/tests/archive_parts_mixed.py"
+python3 "$project/tests/series_sd_parts.py"

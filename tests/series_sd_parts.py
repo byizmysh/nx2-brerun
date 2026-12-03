@@ -40,6 +40,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-sd-parts-") as temporary:
                                       Progress, ctypes.c_void_p, ctypes.POINTER(Result)]
     lib.iz_sd_parts_join.argtypes = [ctypes.c_char_p, ctypes.c_char_p, Progress,
                                      ctypes.c_void_p, ctypes.POINTER(Result)]
+    lib.iz_archive_create.argtypes = [ctypes.c_char_p]
+    lib.iz_archive_create.restype = ctypes.c_void_p
 
     def split(source: Path, target: Path, part: int = 4096, cb=None) -> Result:
         result = Result()
@@ -65,6 +67,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-sd-parts-") as temporary:
     assert Path(os.fsdecode(result.pending)).is_dir()
     assert source.read_bytes() == data
     assert split(source, interrupted).status == EXISTS
+    assert not lib.iz_archive_create(os.fsencode(interrupted.with_name(
+        interrupted.name + ".brerun-pending") / "game.nsp.001"))
 
     destination = work / "finished"
     result = split(source, destination)
@@ -140,6 +144,18 @@ with tempfile.TemporaryDirectory(prefix="brerun-sd-parts-") as temporary:
     assert result.status == CHANGED and not (work / "changed-split").exists(), result.status
     assert Path(os.fsdecode(result.pending)).is_dir()
 
+    foreign_stage = work / "foreign-stage"
+    changed = False
+    def add_foreign_stage_file(_user, done, _total):
+        global changed
+        if done and not changed:
+            (work / "foreign-stage.brerun-pending" / "foreign.txt").write_text("keep")
+            changed = True
+        return True
+    result = split(source, foreign_stage, cb=add_foreign_stage_file)
+    assert result.status == IO_ERROR and not foreign_stage.exists()
+    assert (work / "foreign-stage.brerun-pending" / "foreign.txt").read_text() == "keep"
+
     changed = False
     def mutate_part(_user, done, _total):
         global changed
@@ -186,4 +202,56 @@ with tempfile.TemporaryDirectory(prefix="brerun-sd-parts-") as temporary:
     assert not (work / "too-many.brerun-pending").exists()
     assert split(source, work / "huge-part", part=0xFF000001).status == INVALID
     assert split(parts[0], work / "no-resplit").status == INVALID
+    (work / "symlink.nsp").symlink_to(source)
+    assert split(work / "symlink.nsp", work / "linked-out").status == INVALID
+    linked_parts = work / "linked-parts"
+    linked_parts.mkdir()
+    (linked_parts / "game.nsp.001").symlink_to(parts[0])
+    (linked_parts / "game.nsp.002").write_bytes(parts[1].read_bytes())
+    assert join(linked_parts / "game.nsp.001", work / "linked-join.nsp").status == INVALID
+
+    raced = work / "raced.nsp"
+    raced.write_bytes(data)
+    moved = work / "raced-original.nsp"
+    changed = False
+    def replace_before_open(_user, done, _total):
+        global changed
+        if not done and not changed:
+            raced.rename(moved)
+            raced.symlink_to(moved)
+            changed = True
+        return True
+    result = split(raced, work / "race-out", cb=replace_before_open)
+    assert result.status == CHANGED and moved.read_bytes() == data
+    assert not (work / "race-out").exists()
+
+    raced_parts = work / "raced-parts"
+    raced_parts.mkdir()
+    (raced_parts / "game.nsp.001").write_bytes(data[:4096])
+    (raced_parts / "game.nsp.002").write_bytes(data[4096:])
+    moved_part = work / "moved-part"
+    changed = False
+    def replace_part_before_read(_user, done, _total):
+        global changed
+        if not done and not changed:
+            first = raced_parts / "game.nsp.001"
+            first.rename(moved_part)
+            first.symlink_to(moved_part)
+            changed = True
+        return True
+    result = join(raced_parts / "game.nsp.001", work / "race-join.nsp", cb=replace_part_before_read)
+    assert result.status == IO_ERROR and not (work / "race-join.nsp").exists()
+
+    for location in ("switch/nx2-brerun-test", "iz2s/modules/nx2-brerun"):
+        layout = work / "sdmc:" / location
+        layout.mkdir(parents=True)
+        original = layout / "layout.xci"
+        original.write_bytes(data)
+        folder = layout / "layout.xci.parts"
+        result = split(original, folder, part=4096)
+        assert result.status == OK and result.parts == 3
+        combined = layout / "layout.joined.xci"
+        result = join(folder / "layout.xci.001", combined)
+        assert result.status == OK and combined.read_bytes() == data
+        assert original.read_bytes() == data
     print("SD Split/Join: exact content, collisions, source changes, cancellation and process cut passed.")

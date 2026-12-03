@@ -22,6 +22,7 @@ code = r'''
 #include <string.h>
 #include "library_cache.h"
 #include "layered/session.h"
+#include "switch_archive.h"
 #include "ui_labels.h"
 typedef IzLibraryEntry Entry;
 typedef uint64_t u64;
@@ -58,6 +59,16 @@ enum { HISTORY_NO_ACTION, LAYERED_OPEN, LAYERED_DONORS };
 static const char sd_root[] = "sdmc:/";
 static const char app[] = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
 static unsigned open_calls, donor_refreshes, mod_calls, old_runtime, erase_image, erase_saves;
+
+IzArchiveKind iz_archive_kind(const char *path, size_t *length) {
+    const char *part = strstr(path, ".nsz");
+    IzArchiveKind kind = IZ_ARCHIVE_NSZ;
+    if (!part) { part = strstr(path, ".nsp"); kind = IZ_ARCHIVE_NSP; }
+    if (!part) { part = strstr(path, ".xci"); kind = IZ_ARCHIVE_XCI; }
+    if (!part) return IZ_ARCHIVE_NONE;
+    if (length) *length = (size_t)(part - path) + 4;
+    return kind;
+}
 
 static void start_layered_work(Browser *b, const char *self, int action) {
     assert(!strcmp(self, app));
@@ -113,6 +124,7 @@ static void open_switch_content(Browser *b, const Entry *game) {
 
 static void open_saves(Browser *b) { b->dialog = DIALOG_SWITCH_SAVES; }
 static void open_storage(Browser *b) { b->dialog = DIALOG_STORAGE; }
+static void open_sd_parts(Browser *b) { b->dialog = DIALOG_SD_PARTS; }
 static void open_diagnostics(Browser *b, bool from_game) {
     assert(from_game);
     b->dialog = DIALOG_DIAGNOSTICS;
@@ -266,17 +278,19 @@ static void check_pages(const Entry *game, const char *const *common, size_t com
 static void page_matrix(void) {
     const char *const switch1_common[] = {"Saved data", "Launch and donor", "Mods and translations",
         "Game update", "Language and performance", "Maintenance"};
-    const char *const switch1_tools[] = {"SD card storage", "Diagnostics", "Compatibility mode (experimental)",
+    const char *const switch1_tools[] = {"SD card storage", "Split archive", "Diagnostics", "Compatibility mode (experimental)",
         "Delete game image", "Delete all saved data"};
     const char *const nup_common[] = {"Saved data", "Launch settings", "Add-on content", "Maintenance"};
     const char *const direct_tools[] = {"SD card storage", "Diagnostics", "Back up saved data",
+        "Delete game image", "Delete all saved data"};
+    const char *const archive_tools[] = {"SD card storage", "Split archive", "Diagnostics", "Back up saved data",
         "Delete game image", "Delete all saved data"};
     const char *const layered_common[] = {"Saved data", "Launch and donor", "Mods and translations",
         "Language and performance", "Maintenance"};
     check_pages(&switch1, switch1_common, COUNT(switch1_common), switch1_tools, COUNT(switch1_tools));
     check_pages(&nup, nup_common, COUNT(nup_common), direct_tools, COUNT(direct_tools));
     check_pages(&loose, layered_common, COUNT(layered_common), direct_tools, COUNT(direct_tools));
-    check_pages(&archive, layered_common, COUNT(layered_common), direct_tools, COUNT(direct_tools));
+    check_pages(&archive, layered_common, COUNT(layered_common), archive_tools, COUNT(archive_tools));
     check_pages(&prepared, layered_common, COUNT(layered_common), direct_tools, COUNT(direct_tools));
 
     Entry incomplete = switch1;
@@ -326,6 +340,12 @@ static void actions(void) {
     assert(!input(&b, HidNpadButton_A) && !erase_image && b.dialog == DIALOG_OPTIONS);
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A) && b.game_option == GAME_OPTION_STORAGE);
+    assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_ARCHIVE);
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SD_PARTS);
+    open_game_options(&b, &raw_archive, false);
+    b.game_option = GAME_OPTION_TOOLS;
+    assert(input(&b, HidNpadButton_A));
+    assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_ARCHIVE);
     assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_DIAGNOSTICS);
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_DIAGNOSTICS);
     open_game_options(&b, &archive, false);
@@ -442,7 +462,8 @@ static void russian(void) {
     reset_draw();
     draw_game_options(&b, &b.options_game);
     assert(!strcmp(page_heading, "Обслуживание") && amber_count == 1 && danger_count == 2);
-    assert(!strcmp(rows[4].label, "Удалить все сохранения"));
+    assert(!strcmp(rows[1].label, "Разделить архив"));
+    assert(!strcmp(rows[5].label, "Удалить все сохранения"));
     b.game_option = GAME_OPTION_COMPATIBILITY;
     assert(input(&b, HidNpadButton_A));
     reset_draw();

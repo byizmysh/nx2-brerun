@@ -10,6 +10,7 @@
 #endif
 
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,9 @@
 
 enum { PATH_CAP = 512, BLOCK = 256 * 1024, MAX_PARTS = NUP_PART_LIMIT };
 static const uint64_t PART_MAX = UINT64_C(0xff000000);
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
 
 typedef struct {
 #ifdef __SWITCH__
@@ -157,7 +161,9 @@ static bool publish(const char *pending, const char *target, bool directory) {
 }
 
 static bool hash_file(const char *path, uint64_t expected, unsigned char output[32]) {
-    FILE *file = fopen(path, "rb");
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    FILE *file = fd >= 0 ? fdopen(fd, "rb") : NULL;
+    if (!file && fd >= 0) close(fd);
     if (!file) return false;
     struct stat status;
     bool ok = !fstat(fileno(file), &status) && S_ISREG(status.st_mode) && status.st_size >= 0 &&
@@ -195,6 +201,63 @@ static bool hash_archive(IzSwitchArchive *archive, uint64_t size, unsigned char 
     return ok;
 }
 
+static bool hash_split_stage(const char *folder, const char *leaf, uint64_t size, uint64_t part_size,
+                             unsigned count, unsigned char output[32]) {
+    DIR *dir = opendir(folder);
+    if (!dir) return false;
+    unsigned seen = 0;
+    bool exact = true;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) exact = false; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        bool expected = false;
+        for (unsigned index = 0; index < count; ++index) {
+            char name[256];
+            const int length = snprintf(name, sizeof name, "%s.%03u", leaf, index + 1);
+            if (length > 0 && (size_t)length < sizeof name && !strcmp(entry->d_name, name)) {
+                expected = true;
+                ++seen;
+                break;
+            }
+        }
+        if (!expected) { exact = false; break; }
+    }
+    if (closedir(dir)) exact = false;
+    if (!exact || seen != count) return false;
+    Digest hash = {0};
+    bool ok = digest_begin(&hash);
+    unsigned char *block = ok ? malloc(BLOCK) : NULL;
+    ok = ok && block;
+    uint64_t done = 0;
+    for (unsigned index = 0; ok && index < count; ++index) {
+        char path[PATH_CAP];
+        const int length = snprintf(path, sizeof path, "%s/%s.%03u", folder, leaf, index + 1);
+        if (length < 0 || (size_t)length >= sizeof path) { ok = false; break; }
+        const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+        FILE *file = fd >= 0 ? fdopen(fd, "rb") : NULL;
+        if (!file && fd >= 0) close(fd);
+        if (!file) { ok = false; break; }
+        struct stat st;
+        const uint64_t volume = size - done < part_size ? size - done : part_size;
+        if (fstat(fileno(file), &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size != volume)
+            ok = false;
+        for (uint64_t local = 0; ok && local < volume;) {
+            const size_t want = volume - local < BLOCK ? (size_t)(volume - local) : BLOCK;
+            ok = fread(block, 1, want, file) == want && digest_add(&hash, block, want);
+            local += want;
+            done += want;
+        }
+        const bool ended = fgetc(file) == EOF && !ferror(file);
+        if (fclose(file) || !ended) ok = false;
+    }
+    if (ok && done == size) ok = digest_end(&hash, output);
+    else digest_discard(&hash);
+    free(block);
+    return ok;
+}
+
 static IzSdPartsStatus check_output(const char *source, const char *target, const char *pending,
                                     uint64_t bytes, IzSdPartsResult *r) {
     char parent[PATH_CAP];
@@ -226,8 +289,16 @@ void iz_sd_parts_split(const char *source, const char *output_directory, uint64_
     if (r->status != IZ_SD_PARTS_OK) return;
     if (progress && !progress(user, 0, r->bytes)) { r->status = IZ_SD_PARTS_INTERRUPTED; return; }
     if (mkdir(r->pending, 0777)) { r->status = errno == EEXIST ? IZ_SD_PARTS_EXISTS : IZ_SD_PARTS_IO_ERROR; return; }
-    FILE *input = fopen(source, "rb");
-    if (!input) { r->status = IZ_SD_PARTS_IO_ERROR; return; }
+    const int source_fd = open(source, O_RDONLY | O_NOFOLLOW);
+    struct stat opened;
+    const bool same = source_fd >= 0 && !fstat(source_fd, &opened) && S_ISREG(opened.st_mode) &&
+        opened.st_dev == status.st_dev && opened.st_ino == status.st_ino && opened.st_size == status.st_size;
+    FILE *input = same ? fdopen(source_fd, "rb") : NULL;
+    if (!input) {
+        if (source_fd >= 0) close(source_fd);
+        r->status = IZ_SD_PARTS_CHANGED;
+        return;
+    }
     unsigned char *block = malloc(BLOCK);
     Digest copied = {0};
     bool ok = block && digest_begin(&copied);
@@ -263,19 +334,11 @@ void iz_sd_parts_split(const char *source, const char *output_directory, uint64_
         r->status = IZ_SD_PARTS_CHANGED;
         return;
     }
-    char first[PATH_CAP];
-    if (snprintf(first, sizeof first, "%s/%s.001", r->pending, leaf) >= (int)sizeof first) {
-        r->status = IZ_SD_PARTS_INVALID;
-        return;
-    }
-    IzSwitchArchive archive;
-    if (!iz_archive_open(&archive, first) || iz_archive_size(&archive) != r->bytes ||
-        !hash_archive(&archive, r->bytes, staged) || memcmp(staged, actual, 32)) {
-        iz_archive_close(&archive);
+    if (!hash_split_stage(r->pending, leaf, r->bytes, part_size, r->parts, staged) ||
+        memcmp(staged, actual, 32)) {
         r->status = IZ_SD_PARTS_IO_ERROR;
         return;
     }
-    iz_archive_close(&archive);
     if (!durable_directory(r->pending)) { r->status = IZ_SD_PARTS_IO_ERROR; return; }
     if (!publish(r->pending, output_directory, true)) {
         r->status = errno == EEXIST ? IZ_SD_PARTS_EXISTS : IZ_SD_PARTS_IO_ERROR;
@@ -341,7 +404,11 @@ void iz_sd_parts_join(const char *first_part, const char *output_file,
     }
     iz_archive_close(&input);
     char parent[PATH_CAP];
-    if (!parent_dir(output_file, parent) || !durable_directory(parent)) { r->status = IZ_SD_PARTS_IO_ERROR; return; }
+    if (!parent_dir(output_file, parent) || !durable_directory(parent) ||
+        !hash_file(r->pending, r->bytes, actual) || memcmp(actual, staged, 32)) {
+        r->status = IZ_SD_PARTS_IO_ERROR;
+        return;
+    }
     if (!publish(r->pending, output_file, false)) {
         r->status = errno == EEXIST ? IZ_SD_PARTS_EXISTS : IZ_SD_PARTS_IO_ERROR;
         return;

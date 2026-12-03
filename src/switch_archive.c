@@ -4,10 +4,12 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 // Read the initial code word without loading the complete NSO into memory.
 int64_t iz_switch_main_word(FILE *file, uint64_t size) {
@@ -220,7 +222,13 @@ static bool read_part(void *context, unsigned index, uint64_t offset, void *data
             if (length < 0 || (size_t)length >= sizeof name) return false;
             path = name;
         }
-        archive->file = fopen(path, "rb");
+        int flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+        flags |= O_NOFOLLOW;
+#endif
+        const int fd = open(path, flags);
+        archive->file = fd >= 0 ? fdopen(fd, "rb") : NULL;
+        if (!archive->file && fd >= 0) close(fd);
         if (!archive->file) return false;
         archive->active = index;
     }
@@ -271,6 +279,18 @@ bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
     *archive = (IzSwitchArchive){0};
     size_t length;
     if (strlen(path) >= sizeof archive->path) { errno = ENAMETOOLONG; return false; }
+    const char *last_slash = strrchr(path, '/');
+    if (last_slash) {
+        const char *before = last_slash;
+        while (before > path && before[-1] != '/') --before;
+        const size_t parent_length = (size_t)(last_slash - before);
+        static const char pending[] = ".brerun-pending";
+        if (parent_length >= sizeof pending - 1 &&
+            !memcmp(last_slash - (sizeof pending - 1), pending, sizeof pending - 1)) {
+            errno = EBUSY;
+            return false;
+        }
+    }
     const bool named = iz_archive_kind(path, &length) != IZ_ARCHIVE_NONE;
     const bool split = named && path[length];
     if (!named || (split && !nup_part_start(path, &archive->naming))) { errno = EINVAL; return false; }
@@ -289,7 +309,7 @@ bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
                                    snprintf(part_path, sizeof part_path, "%s", path);
         if (length < 0 || (size_t)length >= sizeof part_path) { errno = ENAMETOOLONG; return false; }
         struct stat st;
-        if (stat(part_path, &st)) return false;
+        if (lstat(part_path, &st)) return false;
         if (!S_ISREG(st.st_mode) || st.st_size <= 0 || !nup_parts_append(&archive->parts, (uint64_t)st.st_size)) {
             errno = EINVAL;
             return false;
