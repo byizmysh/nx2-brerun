@@ -66,7 +66,7 @@ bool iz_return_snapshot_published(const char *slot, uint64_t attempt, uint64_t n
  * snapshot path, with retention deferred. attempt must be filename-safe. */
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity);
-/* Reuse a matching confirmed automatic generation or publish a matching
+/* Reuse or confirm a matching automatic generation, or publish a matching
  * sealed staging copy. Otherwise prepare and commit a new snapshot. */
 IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *attempt,
                                                char *out_path, size_t capacity, bool *reused);

@@ -469,7 +469,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"The RomFS files and their parts will be deleted.", "Будут удалены файлы RomFS и все их части."},
     {"The alternate runtime may close the game unexpectedly.", "В этом режиме игра может неожиданно закрыться."},
     {"The base or update is not a complete readable RomFS. Check all image parts and file tables.", "Не удалось прочитать основу или обновление как полный RomFS. Проверьте части образа и таблицы файлов."},
-    {"The card did not confirm the pre-launch snapshot. Confirm it in save history, then retry.", "Карта не подтвердила запись снимка. Подтвердите её в истории сохранений и повторите запуск."},
+    {"The card did not confirm the pre-launch snapshot. Retry, or confirm it in save history.", "Карта не подтвердила запись снимка. Повторите запуск или подтвердите запись в истории сохранений."},
     {"The completed session no longer matches this report. Reopen Last LayeredFS launch.", "Запись этой сессии изменилась. Снова откройте «Последний запуск LayeredFS»."},
     {"The destination already contains another folder or file. Inspect it in Files.", "В целевой папке уже есть файл или другая папка. Проверьте их в «Файлах»."},
     {"The donor backup directory could not be opened.", "Не удалось открыть папку резервной копии донора."},

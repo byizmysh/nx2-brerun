@@ -2235,7 +2235,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         if (saved != IZ_SAVE_BACKUP_DONE && saved != IZ_SAVE_BACKUP_EMPTY) {
             if (saved == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
                 say("pre-launch snapshot visible but not confirmed: %s\n", snapshot);
-                snprintf(msg, size, "The card did not confirm the pre-launch snapshot. Confirm it in save history, then retry.");
+                snprintf(msg, size, "The card did not confirm the pre-launch snapshot. Retry, or confirm it in save history.");
             } else {
                 snprintf(msg, size, "The microSD save slot could not be backed up and verified. Check free space and card access. The game was not started.");
             }

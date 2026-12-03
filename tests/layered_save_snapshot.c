@@ -528,6 +528,9 @@ static void test_prelaunch_ineligible(const char *root) {
     side_path(proof, pending, ".managed");
     const char auto_proof[] = "BreRun automatic snapshot v1\n";
     write_file(proof, auto_proof, sizeof auto_proof - 1);
+    char pending_seal[512];
+    path(pending_seal, pending, SNAPSHOT_SEAL);
+    write_file(pending_seal, "broken seal", 11);
     assert(iz_save_snapshot_unconfirmed(pending));
     slot_file(backups, "0000000000003202-000", legacy, old_profile, old_save);
     slot_file(backups, "0000000000003203-000", foreign, old_profile, old_save);
@@ -551,6 +554,7 @@ static void test_prelaunch_ineligible(const char *root) {
     check_payload(manual);
     check_payload(other_copy);
     expect_file(foreign_proof, "foreign proof", 13);
+    expect_file(pending_seal, "broken seal", 11);
 
     assert(iz_snapshot_layered_saves(slot, "manual-0000000000003207", output, sizeof output) == IZ_SAVE_BACKUP_DONE);
     assert(strcmp(output, fresh) && strcmp(output, manual));
@@ -798,6 +802,213 @@ static void test_prelaunch_resume_revalidates(const char *root) {
     }
 }
 
+static void test_prelaunch_confirms_visible(const char *root) {
+    char slot[512], profile[512], live[512], out[512], confirmed[512], confirmed_proof[512];
+    PreparedSnapshot visible, hidden, fresh;
+    slot_file(root, "visible-pending-priority", slot, profile, live);
+    assert(iz_snapshot_layered_saves(slot, "0000000000005001", confirmed, sizeof confirmed) == IZ_SAVE_BACKUP_DONE);
+    prepared_paths(&visible, slot, "0000000000005002");
+    pending_snapshot(slot, "0000000000005002", visible.target);
+    cut_preparation(slot, "0000000000005003", &hidden, false);
+    prepared_paths(&fresh, slot, "0000000000005004");
+
+    char seal[512], guard[512], copy_profile[512], copy[512];
+    path(seal, visible.target, SNAPSHOT_SEAL);
+    path(guard, visible.target, LEGACY_PENDING);
+    path(copy_profile, visible.target, uid);
+    path(copy, copy_profile, "save.bin");
+    struct stat saved, current;
+    assert(!stat(copy, &saved));
+    bool reused;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000005004", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(out, confirmed) && !exists(fresh.target));
+    assert(iz_save_snapshot_unconfirmed(visible.target) && !exists(visible.proof));
+    expect_sealed_stage(&hidden);
+    side_path(confirmed_proof, confirmed, ".managed");
+    assert(!unlink(confirmed_proof));
+
+    target_renamed = sync_fault_after_rename = false;
+    sync_fault_path = visible.backups;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000005004", out, sizeof out, &reused) ==
+           IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED);
+    assert(!reused && !sync_fault_path && !strcmp(out, visible.target) && !exists(visible.proof));
+    assert(exists(guard) && exists(seal) && iz_save_snapshot_unconfirmed(out));
+
+    sync_fault_path = visible.backups;
+    required_sidecar = visible.proof;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000005004", out, sizeof out, &reused) ==
+           IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED);
+    assert(!reused && !sync_fault_path && !strcmp(out, visible.target) && exists(visible.proof));
+    assert(exists(guard) && exists(seal) && iz_save_snapshot_unconfirmed(out));
+    required_sidecar = NULL;
+
+    sync_fault_path = visible.target;
+    removed_guard = guard;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000005004", out, sizeof out, &reused) ==
+           IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED);
+    assert(!reused && !sync_fault_path && !strcmp(out, visible.target) && exists(visible.proof));
+    assert(!exists(guard) && exists(seal) && iz_save_snapshot_unconfirmed(out));
+    removed_guard = NULL;
+
+    watched_target = fresh.target;
+    rename_fault = RENAME_OCCUPIED;
+    fail_file_flush = true;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000005004", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(out, visible.target) && fail_file_flush && rename_fault == RENAME_OCCUPIED);
+    rename_fault = RENAME_NORMAL;
+    watched_target = NULL;
+    fail_file_flush = false;
+    assert(!exists(guard) && !exists(seal) && !iz_save_snapshot_unconfirmed(out));
+    assert(!exists(fresh.target) && !exists(fresh.stage) && !exists(hidden.target));
+    assert(!stat(copy, &current) && saved.st_ino == current.st_ino && saved.st_dev == current.st_dev);
+    expect_sealed_stage(&hidden);
+    check_payload(confirmed);
+    check_payload(out);
+    expect_file(live, "confirmed-save", 14);
+}
+
+static void test_prelaunch_confirms_visible_legacy(const char *root) {
+    static const char second_uid[] = "abcdefabcdefabcdefabcdefabcdefab";
+    char slot[512], profile[512], live[512], out[512], visible[512], copied_profile[512], copy[512], pending[512];
+    char second_live[512], second_copy[512], chapter[512];
+    PreparedSnapshot paths, fresh;
+    slot_file(root, "visible-legacy-exact", slot, profile, live);
+    prepared_paths(&paths, slot, "0000000000005101");
+    prepared_paths(&fresh, slot, "0000000000005102");
+    folder(paths.backups);
+    slot_file(paths.backups, "0000000000005101-000", visible, copied_profile, copy);
+    path(second_live, slot, second_uid);
+    path(second_copy, visible, second_uid);
+    folder(second_live);
+    folder(second_copy);
+    path(chapter, second_live, "empty-chapter");
+    folder(chapter);
+    path(chapter, second_copy, "empty-chapter");
+    folder(chapter);
+    path(pending, visible, LEGACY_PENDING);
+    write_file(pending, "", 0);
+    struct stat saved, current;
+    assert(!stat(copy, &saved));
+
+    fail_file_flush = true;
+    allowed_file_flush = paths.proof;
+    bool reused = false;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000005102", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(out, visible) && fail_file_flush);
+    fail_file_flush = false;
+    allowed_file_flush = NULL;
+    assert(!exists(pending) && exists(paths.proof) && !iz_save_snapshot_unconfirmed(out));
+    assert(!exists(fresh.target) && !exists(fresh.stage));
+    assert(!stat(copy, &current) && saved.st_ino == current.st_ino && saved.st_dev == current.st_dev);
+    assert(exists(chapter));
+    check_payload(out);
+    expect_file(live, "confirmed-save", 14);
+}
+
+static void test_prelaunch_refuses_bad_visible(const char *root) {
+    enum Refusal { MANUAL, WRONG_SLOT, STALE, TAMPERED, NO_GUARD, BAD_GUARD, FOREIGN_PROOF, LEGACY_STALE, LEGACY_ROSTER };
+    static const struct { const char *dir; enum Refusal reason; } cases[] = {
+        {"visible-pending-manual", MANUAL}, {"visible-pending-wrong-slot", WRONG_SLOT},
+        {"visible-pending-stale", STALE}, {"visible-pending-tampered", TAMPERED},
+        {"visible-pending-no-guard", NO_GUARD}, {"visible-pending-bad-guard", BAD_GUARD},
+        {"visible-pending-foreign-proof", FOREIGN_PROOF}, {"visible-pending-legacy-stale", LEGACY_STALE},
+        {"visible-pending-legacy-roster", LEGACY_ROSTER},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        char slot[512], profile[512], live[512], out[512], copy_profile[512], copy[512], guard[512], extra[512];
+        PreparedSnapshot p, fresh;
+        const enum Refusal reason = cases[i].reason;
+        const char *const attempt = reason == MANUAL ? "manual-0000000000005201" : "0000000000005201";
+        slot_file(root, cases[i].dir, slot, profile, live);
+        prepared_paths(&p, slot, attempt);
+        if (reason == WRONG_SLOT) {
+            char other[512], other_profile[512], other_file[512], other_visible[512];
+            slot_file(root, "visible-pending-original-slot", other, other_profile, other_file);
+            pending_snapshot(other, attempt, other_visible);
+            folder(p.backups);
+            assert(!rename(other_visible, p.target));
+        } else if (reason == LEGACY_STALE || reason == LEGACY_ROSTER) {
+            folder(p.backups);
+            slot_file(p.backups, "0000000000005201-000", p.target, copy_profile, copy);
+            path(guard, p.target, LEGACY_PENDING);
+            write_file(guard, "", 0);
+        } else {
+            pending_snapshot(slot, attempt, p.target);
+        }
+        path(copy_profile, p.target, uid);
+        path(copy, copy_profile, "save.bin");
+        path(guard, p.target, LEGACY_PENDING);
+        switch (reason) {
+            case MANUAL: side_path(p.proof, p.target, ".verified"); break;
+            case STALE:
+            case LEGACY_STALE: write_file(live, "different-save", 14); break;
+            case TAMPERED: write_file(copy, "different-save", 14); break;
+            case NO_GUARD: assert(!unlink(guard)); break;
+            case BAD_GUARD: write_file(guard, "foreign guard", 13); break;
+            case FOREIGN_PROOF: write_file(p.proof, "foreign proof", 13); break;
+            case LEGACY_ROSTER:
+                path(extra, slot, "abcdefabcdefabcdefabcdefabcdefab");
+                folder(extra);
+                break;
+            case WRONG_SLOT: break;
+        }
+        struct stat original, current;
+        assert(!stat(copy, &original));
+        prepared_paths(&fresh, slot, "0000000000005202");
+        PreparedSnapshot hidden;
+        if (reason == FOREIGN_PROOF) cut_preparation(slot, "0000000000005203", &hidden, false);
+        bool reused = true;
+        assert(iz_prepare_prelaunch_snapshot(slot, "0000000000005202", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+        assert(iz_save_snapshot_unconfirmed(p.target));
+        assert(!stat(copy, &current) && original.st_ino == current.st_ino && original.st_dev == current.st_dev);
+        expect_file(copy, reason == TAMPERED ? "different-save" : "confirmed-save", 14);
+        if (reason == FOREIGN_PROOF) {
+            assert(reused && !strcmp(out, hidden.target) && !exists(fresh.target));
+            expect_file(p.proof, "foreign proof", 13);
+        } else {
+            assert(!reused && !strcmp(out, fresh.target) && !exists(p.proof));
+        }
+        if (reason == BAD_GUARD) expect_file(guard, "foreign guard", 13);
+        if (reason == NO_GUARD) assert(!exists(guard));
+        if (reason == LEGACY_STALE || reason == LEGACY_ROSTER) expect_file(guard, "", 0);
+        expect_file(live, reason == STALE || reason == LEGACY_STALE ? "different-save" : "confirmed-save", 14);
+    }
+}
+
+static void test_prelaunch_visible_revalidates(const char *root) {
+    static const struct { const char *dir; bool legacy, mutate_copy; } cases[] = {
+        {"visible-change-live", false, false}, {"visible-change-copy", false, true},
+        {"visible-legacy-change-live", true, false}, {"visible-legacy-change-copy", true, true},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        char slot[512], profile[512], live[512], out[512], copy_profile[512], copy[512], guard[512];
+        PreparedSnapshot p, fresh;
+        slot_file(root, cases[i].dir, slot, profile, live);
+        prepared_paths(&p, slot, "0000000000005301");
+        prepared_paths(&fresh, slot, "0000000000005302");
+        if (cases[i].legacy) {
+            folder(p.backups);
+            slot_file(p.backups, "0000000000005301-000", p.target, copy_profile, copy);
+            path(guard, p.target, LEGACY_PENDING);
+            write_file(guard, "", 0);
+        } else {
+            pending_snapshot(slot, "0000000000005301", p.target);
+        }
+        path(copy_profile, p.target, uid);
+        path(copy, copy_profile, "save.bin");
+        change_after_sync = p.target;
+        change_file = cases[i].mutate_copy ? copy : live;
+        bool reused = true;
+        IzSaveBackupResult status = iz_prepare_prelaunch_snapshot(slot, "0000000000005302", out, sizeof out, &reused);
+        assert(status == IZ_SAVE_BACKUP_INVALID_SNAPSHOT || status == IZ_SAVE_BACKUP_ERROR);
+        assert(!change_after_sync && !reused && !out[0] && iz_save_snapshot_unconfirmed(p.target));
+        assert(!exists(p.proof) && !exists(fresh.target) && !exists(fresh.stage));
+        expect_file(change_file, "different-save", 14);
+        expect_file(cases[i].mutate_copy ? live : copy, "confirmed-save", 14);
+        change_file = NULL;
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2); folder(argv[1]);
     char slot[512], user[512], file[512], output[512], backup[512], other[512];
@@ -868,10 +1079,15 @@ int main(int argc, char **argv) {
     test_prelaunch_preparation_errors(argv[1]);
     test_prelaunch_refuses_bad_stages(argv[1]);
     test_prelaunch_resume_revalidates(argv[1]);
+    test_prelaunch_confirms_visible(argv[1]);
+    test_prelaunch_confirms_visible_legacy(argv[1]);
+    test_prelaunch_refuses_bad_visible(argv[1]);
+    test_prelaunch_visible_revalidates(argv[1]);
     puts("Layered save snapshots: full-tree readback, empty/missing slots, collisions, symlinks, full-card and corruption failures passed");
     puts("Layered save snapshots: staged and final sync faults, proof, no-replace, process cuts and retention passed");
     puts("Layered save snapshots: sealed and v166 confirmation, repeated commit faults, changed source, malformed proof and foreign bytes passed");
     puts("Layered save snapshots: pre-launch reuse, newest verified copy, same-size changes, roster, empty directories, ENOSPC and ineligible candidates passed");
     puts("Layered save snapshots: sealed preparation cuts and reuse, commit faults, collisions, tampering and revalidation passed");
+    puts("Layered save snapshots: visible pending priority, sealed and legacy confirmation, repeat failures, exclusions and mandatory revalidation passed");
     return 0;
 }
