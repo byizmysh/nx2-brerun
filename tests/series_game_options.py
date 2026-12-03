@@ -212,7 +212,7 @@ code += portion(browser, 'typedef struct { Dialog dialog; unsigned page;', 'stat
 code += portion(layered, 'static Entry layered_game(', 'static bool save_layered_options(')
 code += portion(layered, 'static void open_selected_layered_section(Browser *b, const char *self) {', 'static void open_home_catalog(')
 code += portion(layered, 'static void open_layered(Browser *b, const char *self, const char *path,', 'static void open_duplicates(')
-code += portion(browser, 'static bool update_game_options(', 'static bool update_dialog(')
+code += portion(browser, 'static bool update_game_options(', 'static bool update_archives(')
 options_dispatch = portion(browser, '    if (b->dialog == DIALOG_OPTIONS) return update_game_options',
                            '    if (keys & HidNpadButton_B) {\n        b->dialog = DIALOG_NONE;')
 code += ('static bool input(Browser *b, u64 keys) {\n    Scan *scan = NULL;\n'
