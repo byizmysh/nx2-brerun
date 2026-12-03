@@ -668,20 +668,68 @@ bool iz_import_save_pending(const char *source, const char *slot) {
            read_save_publication(&import_publication, prefix, slot, source, slot, &proof);
 }
 
-IzSaveBackupResult iz_confirm_import_save(const char *source, const char *slot, const char (*users)[33], size_t count) {
-    char root[PATH_SIZE], prefix[32], actual[65];
-    SavePublication proof, current;
-    if (!source || !*source || !valid_import_users(users, count) || !import_paths(slot, root, prefix) ||
-        !read_save_publication(&import_publication, prefix, slot, source, slot, &proof)) return IZ_SAVE_BACKUP_ERROR;
+static bool verify_import_publication(const char *source, const char *tree, const char *slot, const char *prefix,
+                                      const char (*users)[33], size_t count, const SavePublication *proof) {
     unsigned char *buffers = malloc(2 * BUFFER_SIZE);
     bool has_files = false;
-    const bool verified = buffers && verify_imported_profiles(source, slot, users, count, 1, buffers, &has_files) &&
+    const bool verified = buffers && verify_imported_profiles(source, tree, users, count, 1, buffers, &has_files) &&
                           has_files;
     free(buffers);
-    if (!verified || !save_tree_digest(slot, actual, true) || strcmp(proof.digest, actual) ||
-        !read_save_publication(&import_publication, prefix, slot, source, slot, &current) ||
-        strcmp(proof.name, current.name) || strcmp(proof.digest, current.digest)) return IZ_SAVE_BACKUP_ERROR;
+    char actual[65];
+    SavePublication current;
+    return verified && save_tree_digest(tree, actual, true) && !strcmp(proof->digest, actual) &&
+        read_save_publication(&import_publication, prefix, tree, source, slot, &current) &&
+        !strcmp(proof->name, current.name) && !strcmp(proof->digest, current.digest);
+}
+
+IzSaveBackupResult iz_confirm_import_save(const char *source, const char *slot, const char (*users)[33], size_t count) {
+    char root[PATH_SIZE], prefix[32];
+    SavePublication proof;
+    if (!source || !*source || !valid_import_users(users, count) || !import_paths(slot, root, prefix) ||
+        !read_save_publication(&import_publication, prefix, slot, source, slot, &proof) ||
+        !verify_import_publication(source, slot, slot, prefix, users, count, &proof)) return IZ_SAVE_BACKUP_ERROR;
     return commit_import_publication(source, slot, root, prefix, proof.name, proof.digest);
+}
+
+static bool find_prepared_import(const char *source, const char *slot, const char *root, const char *prefix,
+                                 const char (*users)[33], size_t count, char stage[PATH_SIZE], SavePublication *proof) {
+    uint64_t remaining;
+    DIR *dir = iz_open_save_directory(root, &remaining);
+    if (!dir) return false;
+    bool complete = true, found = false;
+    while (complete) {
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &complete);
+        if (!entry) break;
+        const char *name = entry->d_name;
+        if (!numbered_stage_name(name, prefix) || !join(stage, root, name) ||
+            !read_save_publication(&import_publication, prefix, stage, source, slot, proof) ||
+            strcmp(proof->name, name) || !verify_import_publication(source, stage, slot, prefix, users, count, proof))
+            continue;
+        found = true;
+        break;
+    }
+    return !closedir(dir) && found;
+}
+
+static bool seal_import(const char *stage, const char *source, const char *slot, const char *digest) {
+    const SavePublicationFormat sealing = {".brerun-import-sealing", import_publication.header};
+    char partial[PATH_SIZE], receipt[PATH_SIZE];
+    // Expose the receipt only after the writer has finished flushing it.
+    // An import with a published receipt must not be modified by its creator.
+    return join(partial, stage, sealing.file) && join(receipt, stage, import_publication.file) &&
+        write_save_publication(&sealing, stage, source, slot, stage, digest) &&
+        publish_new_entry(partial, receipt, false);
+}
+
+static IzSaveBackupResult publish_prepared_import(const char *source, const char *slot, const char *root,
+                                                  const char *prefix, const char *stage, const char *digest) {
+    const char *name = strrchr(stage, '/') + 1;
+    SavePublication current;
+    if (!sync_prepared_save(stage, root) ||
+        !read_save_publication(&import_publication, prefix, stage, source, slot, &current) ||
+        strcmp(current.name, name) || strcmp(current.digest, digest) ||
+        !publish_new_directory(stage, slot)) return IZ_SAVE_BACKUP_ERROR;
+    return commit_import_publication(source, slot, root, prefix, name, digest);
 }
 
 IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count) {
@@ -691,16 +739,29 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
     if (!S_ISDIR(st.st_mode) || !lstat(slot, &st) || errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
 
     char root[PATH_SIZE], prefix[32], stage[PATH_SIZE], digest[65];
-    if (!import_paths(slot, root, prefix) || !create_staging_directory(stage, root, prefix))
+    SavePublication proof;
+    if (!import_paths(slot, root, prefix)) return IZ_SAVE_BACKUP_ERROR;
+    if (find_prepared_import(source, slot, root, prefix, users, count, stage, &proof)) {
+#ifndef __SWITCH__
+        // A v161 writer could leave a readable receipt before its file flush.
+        // Re-flush it before relying on the directory entry on a POSIX host.
+        char receipt[PATH_SIZE];
+        FILE *file = join(receipt, stage, import_publication.file) ? snapshot_open_read(receipt) : NULL;
+        if (!file) return IZ_SAVE_BACKUP_ERROR;
+        const bool synced = !fsync(fileno(file));
+        if (fclose(file) || !synced) return IZ_SAVE_BACKUP_ERROR;
+#endif
+        return publish_prepared_import(source, slot, root, prefix, stage, proof.digest);
+    }
+    if (!lstat(slot, &st) || errno != ENOENT || !create_staging_directory(stage, root, prefix))
         return IZ_SAVE_BACKUP_ERROR;
-    // Old .import-pending folders have no ownership record. Leave them in
-    // place and let each retry prepare its own copy next to the destination.
+    // Unverified attempts stay in place. A fresh copy uses its own directory.
     const IzSaveBackupResult copied = copy_direct_save(source, stage, users, count);
-    if (copied == IZ_SAVE_BACKUP_DONE && save_tree_digest(stage, digest, false) &&
-        write_save_publication(&import_publication, stage, source, slot, stage, digest) &&
-        sync_prepared_save(stage, root) && publish_new_directory(stage, slot))
-        return commit_import_publication(source, slot, root, prefix, strrchr(stage, '/') + 1, digest);
-    clear_save_stage(stage);
+    if (copied == IZ_SAVE_BACKUP_DONE && save_tree_digest(stage, digest, false) && seal_import(stage, source, slot, digest))
+        return publish_prepared_import(source, slot, root, prefix, stage, digest);
+    char receipt[PATH_SIZE];
+    if (!join(receipt, stage, import_publication.file) || (lstat(receipt, &st) && errno == ENOENT))
+        clear_save_stage(stage);
     return copied == IZ_SAVE_BACKUP_EMPTY ? copied : IZ_SAVE_BACKUP_ERROR;
 }
 

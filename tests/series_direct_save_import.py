@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import selectors
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -16,6 +17,7 @@ runner = r'''
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -23,7 +25,21 @@ runner = r'''
 
 static const char *fault, *destination;
 static char parent[PATH_MAX];
-static bool triggered, confirmation;
+static bool triggered, confirmation, block_payload_writes;
+
+int __real_open(const char *, int, ...);
+int __wrap_open(const char *path, int flags, ...) {
+    if (block_payload_writes && (flags & O_ACCMODE) != O_RDONLY && strstr(path, "/.import-save-lfs-")) {
+        errno = ENOSPC;
+        return -1;
+    }
+    if (!(flags & O_CREAT)) return __real_open(path, flags);
+    va_list args;
+    va_start(args, flags);
+    const int mode = va_arg(args, int);
+    va_end(args);
+    return __real_open(path, flags, mode);
+}
 
 struct dirent *__real_readdir(DIR *);
 struct dirent *__wrap_readdir(DIR *folder) {
@@ -40,11 +56,17 @@ int __real_renameat2(int, const char *, int, const char *, unsigned);
 int __wrap_renameat2(int from, const char *old, int to, const char *path, unsigned flags) {
     const bool publishing = !strcmp(path, destination);
     if (publishing) assert(!confirmation);
+    if (publishing && !strcmp(fault, "cut-prepublish")) _exit(86);
+    if (publishing && !strcmp(fault, "pause-prepublish")) {
+        triggered = true;
+        puts("Ready to publish");
+        assert(!fflush(stdout) && getchar() == '\n');
+    }
     if (publishing && !strcmp(fault, "race")) {
         triggered = true;
         assert(!mkdir(path, 0700));
     }
-    if (publishing && !strcmp(fault, "race-identical")) {
+    if (publishing && (!strcmp(fault, "race-identical") || !strcmp(fault, "no-copy-race"))) {
         char incoming[PATH_MAX];
         const int length = snprintf(incoming, sizeof incoming, "%s.incoming", destination);
         assert(length > 0 && (size_t)length < sizeof incoming);
@@ -74,14 +96,18 @@ int __wrap_fsync(int fd) {
             assert(!__real_fsync(fd));
             _exit(86);
         }
-        if (!strcmp(fault, "proof-flush")) {
+        if (!strcmp(fault, "proof-flush") || !strcmp(fault, "cut-sealing")) {
             char handle[64], path[PATH_MAX];
             snprintf(handle, sizeof handle, "/proc/self/fd/%d", fd);
             const ssize_t length = readlink(handle, path, sizeof path - 1);
             assert(length >= 0);
             path[length] = 0;
             const char *leaf = strrchr(path, '/');
-            if (leaf && !strcmp(leaf, "/.brerun-import-publication")) {
+            if (leaf && !strcmp(leaf, "/.brerun-import-sealing")) {
+                if (!strcmp(fault, "cut-sealing")) {
+                    assert(!__real_fsync(fd));
+                    _exit(86);
+                }
                 triggered = true;
                 errno = EIO;
                 return -1;
@@ -120,9 +146,10 @@ int main(int argc, char **argv) {
         return 0;
     }
     confirmation = !strcmp(fault, "confirm") || !strcmp(fault, "confirm-commit");
+    block_payload_writes = !strcmp(fault, "no-copy") || !strcmp(fault, "no-copy-race");
     const IzSaveBackupResult result = confirmation ? iz_confirm_import_save(argv[2], destination, users, count) :
                                                     iz_import_save_slot(argv[2], destination, users, count);
-    if (strcmp(fault, "normal") && strcmp(fault, "confirm")) assert(triggered);
+    if (strcmp(fault, "normal") && strcmp(fault, "confirm") && strcmp(fault, "no-copy")) assert(triggered);
     switch (result) {
         case IZ_SAVE_BACKUP_DONE: puts("done"); break;
         case IZ_SAVE_BACKUP_EMPTY: puts("empty"); break;
@@ -163,6 +190,20 @@ def fat32_card_roundtrip(card, layout, work, destination):
     return True
 
 
+def import_command(check, card, fault, source, slot, profiles):
+    return [check, fault, source.relative_to(card), slot.relative_to(card), *profiles]
+
+
+def run_import(check, card, fault, source, slot, profiles=uids, from_card=None):
+    result = subprocess.run(import_command(check, card, fault, source, slot, profiles),
+                            cwd=card if from_card is None else from_card, capture_output=True, text=True, timeout=5)
+    if fault in ("cut", "cut-publish", "cut-prepublish", "cut-sealing"):
+        assert result.returncode == 86, result
+        return None
+    assert result.returncode == 0, result
+    return result.stdout.strip()
+
+
 def exercise(check, card, layout):
     root = card / "sdmc:" / layout / "nup-0400000000010000"
     root.mkdir(parents=True)
@@ -183,16 +224,16 @@ def exercise(check, card, layout):
 
     def run(fault, number, original=source, profiles=uids, from_card=card):
         destination = root / f"save-lfs-{number}"
-        result = subprocess.run([check, fault, original.relative_to(card), destination.relative_to(card), *profiles],
-                                cwd=from_card, capture_output=True, text=True, timeout=5)
-        if fault in ("cut", "cut-publish"):
-            assert result.returncode == 86, result
-            return None
-        assert result.returncode == 0, result
-        return result.stdout.strip()
+        return run_import(check, card, fault, original, destination, profiles, from_card)
+
+    def retain_prepared(number):
+        stage, = root.glob(f".import-save-lfs-{number}-*")
+        assert set(p.name for p in stage.iterdir()) == {*uids, proof_name}
+        assert all(tree(stage / uid) == expected for uid in uids)
+        parked[stage] = tree(stage)
 
     target = root / "save-lfs-2"
-    for fault in ("omit", "corrupt", "full", "pre-commit", "proof-flush"):
+    for fault in ("omit", "corrupt", "full", "proof-flush"):
         assert run(fault, 2) == "error"
         assert not target.exists() and not list(root.glob(".import-save-lfs-2-*")), fault
         assert tree(source) == expected
@@ -212,6 +253,7 @@ def exercise(check, card, layout):
     assert raced.is_dir() and not tree(raced)
     assert run("normal", 3) == "error"
     assert run("pending", 3) == "clear" and run("confirm", 3) == "error"
+    retain_prepared(3)
 
     uncertain = root / "save-lfs-4"
     assert run("post-commit", 4) == "unconfirmed"
@@ -305,6 +347,7 @@ def exercise(check, card, layout):
     assert not incoming.exists() and tree(foreign) == identical
     assert run("pending", 7) == "clear" and run("confirm", 7) == "error"
     assert tree(foreign) == identical and profile_identity(foreign) == identities
+    retain_prepared(7)
 
     disappeared = root / "save-lfs-8"
     assert run("post-commit", 8) == "unconfirmed" and run("pending", 8) == "pending"
@@ -321,6 +364,151 @@ def exercise(check, card, layout):
     assert {entry: tree(entry) for entry in root.glob(".import-*")} == parked
 
 
+def prepared_reuse(check, card, layout):
+    root = card / "sdmc:" / layout / "nup-0400000000020000"
+    source = root / "save"
+    (source / "chapter" / "empty").mkdir(parents=True)
+    (source / "chapter" / "進行.dat").write_bytes(b"progress fixture" * 8000)
+    source_file = source / "meta.dat"
+    source_file.write_bytes(b"original progress")
+    expected = tree(source)
+
+    def slot(number):
+        return root / f"save-lfs-{number}"
+
+    def run(fault, number, original=source, profiles=uids):
+        return run_import(check, card, fault, original, slot(number), profiles)
+
+    def stage_for(number):
+        stage, = root.glob(f".import-save-lfs-{number}-*")
+        assert not slot(number).exists()
+        assert set(p.name for p in stage.iterdir()) == {*uids, proof_name}
+        assert all(tree(stage / uid) == expected for uid in uids)
+        return stage
+
+    def prepare(number):
+        run("cut-prepublish", number)
+        return stage_for(number)
+
+    def check_reused(number, stage, before, from_card=card):
+        target = from_card / slot(number).relative_to(card)
+        inode, profiles = before
+        assert not stage.exists() and not list(target.parent.glob(f".import-save-lfs-{number}-*"))
+        assert target.stat().st_ino == inode and profile_identity(target) == profiles
+        assert set(p.name for p in target.iterdir()) == set(uids)
+        assert all(tree(target / uid) == expected for uid in uids)
+
+    stage = prepare(1)
+    before = stage.stat().st_ino, profile_identity(stage)
+    with TemporaryDirectory(prefix="brerun-staged-import-fat32-") as temp:
+        work = Path(temp)
+        extracted = work / "extracted"
+        if fat32_card_roundtrip(card, layout, work, extracted):
+            copied_source = extracted / source.relative_to(card)
+            copied_stage = extracted / stage.relative_to(card)
+            assert tree(copied_source) == expected and tree(copied_stage) == tree(stage)
+            copied_before = copied_stage.stat().st_ino, profile_identity(copied_stage)
+            assert run_import(check, card, "no-copy", source, slot(1), from_card=extracted) == "done"
+            check_reused(1, copied_stage, copied_before, from_card=extracted)
+            assert tree(copied_source) == expected
+            print(f"FAT32 {layout} round trip reused a prepared import without writing payload files.")
+    assert run("pending", 1) == "clear"
+    assert run("no-copy", 1, profiles=uids[::-1]) == "done"
+    check_reused(1, stage, before)
+
+    stage = prepare(2)
+    original = source_file.read_bytes()
+    changed = bytes([original[0] ^ 1]) + original[1:]
+    staged_files = [stage / uid / source_file.name for uid in uids]
+    staged_files[1].write_bytes(changed)
+    tampered = tree(stage)
+    assert run("no-copy", 2) == "error" and not slot(2).exists() and tree(stage) == tampered
+    staged_files[1].write_bytes(original)
+    intact = tree(stage)
+    source_file.write_bytes(changed)
+    changed_source = tree(source)
+    assert run("no-copy", 2) == "error" and not slot(2).exists() and tree(stage) == intact
+    for path in staged_files:
+        path.write_bytes(changed)
+    tampered = tree(stage)
+    assert run("no-copy", 2) == "error" and not slot(2).exists() and tree(stage) == tampered
+    assert tree(source) == changed_source
+    for path in (source_file, *staged_files):
+        path.write_bytes(original)
+    before = stage.stat().st_ino, profile_identity(stage)
+    assert run("no-copy", 2) == "done"
+    check_reused(2, stage, before)
+
+    stage = prepare(3)
+    intact = tree(stage)
+    identical_source = root / "another-source"
+    shutil.copytree(source, identical_source)
+    assert run("no-copy", 3, original=identical_source) == "error"
+    assert run("no-copy", 3, profiles=uids[:1]) == "error"
+    replacement = (uids[0], "11111111111111111111111111111111")
+    assert run("no-copy", 3, profiles=replacement) == "error"
+    assert not slot(3).exists() and tree(stage) == intact
+    assert run("normal", 3, profiles=replacement) == "done"
+    assert set(p.name for p in slot(3).iterdir()) == set(replacement)
+    assert all(tree(slot(3) / uid) == expected for uid in replacement)
+    assert tree(stage) == intact and tree(identical_source) == expected
+
+    stage = prepare(4)
+    (stage / proof_name).unlink()  # A complete tree alone does not establish ownership.
+    intact = tree(stage)
+    assert run("no-copy", 4) == "error" and not slot(4).exists() and tree(stage) == intact
+    assert run("normal", 4) == "done" and tree(stage) == intact
+    assert all(tree(slot(4) / uid) == expected for uid in uids)
+
+    stage = prepare(5)
+    intact = tree(stage)
+    incoming = root / "save-lfs-5.incoming"
+    for uid in uids:
+        shutil.copytree(source, incoming / uid)
+    foreign, foreign_identity = tree(incoming), profile_identity(incoming)
+    assert run("no-copy-race", 5) == "error"
+    assert not incoming.exists() and tree(slot(5)) == foreign and profile_identity(slot(5)) == foreign_identity
+    assert run("pending", 5) == "clear" and tree(stage) == intact
+    aside = root / "foreign-slot-5"
+    slot(5).rename(aside)
+    before = stage.stat().st_ino, profile_identity(stage)
+    assert run("no-copy", 5) == "done"
+    check_reused(5, stage, before)
+    assert tree(aside) == foreign and profile_identity(aside) == foreign_identity
+
+    with subprocess.Popen(import_command(check, card, "pause-prepublish", source, slot(6), uids),
+                          cwd=card, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as publisher:
+        try:
+            with selectors.DefaultSelector() as events:
+                events.register(publisher.stdout, selectors.EVENT_READ)
+                assert events.select(5) and publisher.stdout.readline().strip() == "Ready to publish"
+            stage = stage_for(6)
+            before = stage.stat().st_ino, profile_identity(stage)
+            assert run("no-copy", 6) == "done"
+            released, _ = publisher.communicate("\n", timeout=5)
+            assert publisher.returncode == 0 and released.strip() in ("done", "error")
+            check_reused(6, stage, before)
+        finally:
+            if publisher.poll() is None:
+                publisher.kill()
+
+    assert run("pre-commit", 7) == "error"
+    stage = stage_for(7)
+    before = stage.stat().st_ino, profile_identity(stage)
+    assert run("no-copy", 7) == "done"
+    check_reused(7, stage, before)
+
+    run("cut-sealing", 8)
+    private, = root.glob(".import-save-lfs-8-*")
+    assert set(p.name for p in private.iterdir()) == {*uids, ".brerun-import-sealing"}
+    assert all(tree(private / uid) == expected for uid in uids)
+    intact = tree(private)
+    assert run("no-copy", 8) == "error" and not slot(8).exists() and tree(private) == intact
+    assert run("normal", 8) == "done" and tree(private) == intact
+    assert all(tree(slot(8) / uid) == expected for uid in uids)
+    assert tree(source) == expected
+
+
 with TemporaryDirectory(prefix="brerun-direct-save-import-") as temp:
     work = Path(temp)
     (work / "runner.c").write_text(runner)
@@ -328,10 +516,13 @@ with TemporaryDirectory(prefix="brerun-direct-save-import-") as temp:
     subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",
                     "-ffunction-sections", "-fdata-sections", "-Isrc", str(work / "runner.c"),
                     "src/save_backup.c", "-Wl,--gc-sections", "-Wl,--wrap=readdir",
-                    "-Wl,--wrap=fsync", "-Wl,--wrap=renameat2", "-o", str(check), "-lcrypto"], check=True, cwd=repo)
+                    "-Wl,--wrap=fsync", "-Wl,--wrap=renameat2", "-Wl,--wrap=open", "-o", str(check), "-lcrypto"],
+                   check=True, cwd=repo)
     for layout in ("switch/nx2-brerun", "iz2s/modules/nx2-brerun"):
         exercise(check, work, layout)
+        prepared_reuse(check, work, layout)
 
 print("Direct-loader save import preserved Unicode files, both account copies, the source and working slots in both layouts.")
 print("Omitted entries, corruption, full card, process cuts, retry, a competing destination and proof/pre/post-commit faults passed.")
 print("Confirmed a published import after repeated commit failures or a process cut without republishing, and refused changed or foreign data.")
+print("Reused intact prepared imports with payload writes blocked; preserved unverified work and concurrent winners.")
