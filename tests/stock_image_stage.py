@@ -91,8 +91,9 @@ int __wrap_lstat(const char *path, struct stat *info) {
     }
     return __real_lstat(path, info);
 }
-static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, SaveRecoveryMode mode, unsigned version) {
-    if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !version) abort();
+static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, SaveRecoveryMode mode,
+                             unsigned version, unsigned started) {
+    if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !version || started) abort();
     if (mode == SAVE_LEGACY_EXPORT) {
         char exported[512];
         if (snprintf(exported, sizeof exported, "%s/guest-export", slot) >= (int)sizeof exported) abort();
@@ -117,7 +118,7 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     src += function(CORE,'static int put_back_at(')
     src += function(CORE,'static int put_back(')
     src += section(CORE,'static int state_left(void)', '\n// nx2-flow')
-    for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(',
+    for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(','static bool record_swap_phase(',
                         'static int move_back(','static int flow_clear_state(','static bool flow_home_ready(',
                         'static int flow_restore_files(','static void flow_record_recovery(','static int flow_recover(','static int flow_put_back(','static int stage_error('):
         src += function(RUN,declaration)

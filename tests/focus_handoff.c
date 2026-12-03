@@ -53,10 +53,10 @@ typedef struct { char cache_dir[512]; LayeredWork layered_work; } Browser;
 typedef struct { char message[512]; } Session;
 typedef struct { int saves; } FlowState;
 typedef unsigned Result;
-static int state_write(const FlowState *s) {
+static bool commit_swap_phase(const FlowState *s) {
     assert(s->saves == 1 && !observation_reads && !save_promotions);
     ++save_promotions;
-    return request == SAVE_JOURNAL_ERROR;
+    return request != SAVE_JOURNAL_ERROR;
 }
 static void flow_put_back(bool rollback) {
     assert(rollback && request == SAVE_JOURNAL_ERROR && save_promotions == 1);

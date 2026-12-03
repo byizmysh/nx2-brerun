@@ -65,7 +65,9 @@ static unsigned account_count;
 static unsigned char buf[128];
 static int copy_errors;
 static const char *fault;
-static bool expect_sd_commit, sd_committed;
+static bool expect_sd_commit, sd_committed, staging_saves;
+static unsigned committed_started;
+static char second_game_save[352];
 static LfsGame game;
 static const LfsGame *G = &game;
 static char why[300];
@@ -133,6 +135,15 @@ int __wrap_rename(const char *from, const char *to) {
     if (!result && scenario("cut-after-previous") &&
         ends_with(to, "/00000000000000000000000000000001.prev")) _exit(84);
     return result;
+}
+
+int __real_remove(const char *path);
+int __wrap_remove(const char *path) {
+    if (staging_saves && sd_committed && scenario("previous-retained") && !strcmp(path, FLOW_STATE ".previous")) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_remove(path);
 }
 
 int __real_fsync(int fd);
@@ -209,6 +220,8 @@ static Result mount_save(FsFileSystem *fs, FsSaveDataSpaceId space, const FsSave
         *fs = (FsFileSystem){.allocation=current->save_data_id, .writable=writable};
         char path[48];
         filesystem_path(path, fs->allocation);
+        if (staging_saves && writable && fs->allocation == 200 && scenario("donor-changed-before-staging"))
+            assert(write_bytes(path, "new donor progress"));
         return !read_bytes(path, fs->pending);
     }
     return 1;
@@ -227,7 +240,9 @@ static inline void fsFsClose(FsFileSystem *fs) { memset(fs, 0, sizeof *fs); }
 static Result fsFsCleanDirectoryRecursively(FsFileSystem *fs, const char *path) {
     assert(fs->writable && !strcmp(path, "/"));
     assert(!expect_sd_commit || sd_committed);
+    assert(!staging_saves || (sd_committed && committed_started == fs->allocation / 100));
     assert(fs->allocation != 100 || !scenario("never-write-first"));
+    assert(fs->allocation != 200 || !scenario("never-write-second"));
     fs->pending[0] = '\0';
     return 0;
 }
@@ -243,26 +258,38 @@ static Result fsFsCommit(FsFileSystem *fs) {
 }
 
 static Result fsdevCommitDevice(const char *device) {
-    assert(expect_sd_commit && !strcmp(device, "sdmc"));
+    assert((expect_sd_commit || staging_saves) && !strcmp(device, "sdmc"));
     FILE *journal = fopen(FLOW_STATE, "r");
     assert(journal);
-    bool prepared = false;
-    for (char line[512]; fgets(line, sizeof line, journal);)
-        if (!strcmp(line, "saves\t3\n")) prepared = true;
-    assert(prepared && !fclose(journal));
+    unsigned phase = 0, started = 0;
+    for (char line[512]; fgets(line, sizeof line, journal);) {
+        if (sscanf(line, "saves\t%u", &phase) == 1) continue;
+        sscanf(line, "save_started\t%u", &started);
+    }
+    assert(!fclose(journal));
+    if (staging_saves) {
+        assert((phase == 2 && started >= committed_started) || (phase == 1 && started == account_count));
+        if (started == 1 && scenario("prepare-sd-commit-error")) return 1;
+        if (started == 1 && scenario("cut-before-prepare-commit")) _exit(84);
+    } else assert(phase == 3 || (phase == 2 && started));
     if (scenario("sd-commit-error")) return 1;
     if (scenario("cut-before-sd-commit")) _exit(84);
     if (sd_committed && scenario("return-sd-commit-error")) return 1;
+    committed_started = started;
     sd_committed = true;
+    if (staging_saves && started == 1 && scenario("cut-after-prepare-commit")) _exit(84);
     return 0;
 }
 
 static Result fsFsOpenDirectory(FsFileSystem *fs, const char *path, unsigned mode, FsDir *dir) {
     assert(mode == (FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles));
     assert(!strcmp(path, "/") || !strcmp(path, "/empty"));
-    *dir = (FsDir){.save=fs, .empty=!strcmp(path, "/empty") ||
-                  (fs->allocation == 200 && !fs->pending[0] && scenario("empty-guest"))};
+    *dir = (FsDir){.save=fs, .empty=!strcmp(path, "/empty") || !fs->pending[0]};
     return 0;
+}
+
+static bool unicode_original(const FsFileSystem *fs) {
+    return fs->allocation == 200 && !strcmp(fs->pending, "original-2") && scenario("unicode-original");
 }
 
 static Result fsDirRead(FsDir *dir, s64 *count, s64 capacity, FsDirectoryEntry *entries) {
@@ -270,7 +297,7 @@ static Result fsDirRead(FsDir *dir, s64 *count, s64 capacity, FsDirectoryEntry *
     *count = 0;
     if (dir->done || dir->empty || (dir->save->allocation == 200 && scenario("short-native-list"))) return 0;
     dir->done = true;
-    if (dir->save->allocation == 200 && !dir->save->writable && scenario("unicode-original")) {
+    if (unicode_original(dir->save)) {
         entries[(*count)++] = (FsDirectoryEntry){.name="進行.dat", .type=FsDirEntryType_File};
         entries[(*count)++] = (FsDirectoryEntry){.name="empty", .type=FsDirEntryType_Dir};
     } else entries[(*count)++] = (FsDirectoryEntry){.name="progress", .type=FsDirEntryType_File};
@@ -278,8 +305,7 @@ static Result fsDirRead(FsDir *dir, s64 *count, s64 capacity, FsDirectoryEntry *
 }
 
 static Result fsDirGetEntryCount(FsDir *dir, s64 *count) {
-    *count = dir->empty ? 0 :
-        dir->save->allocation == 200 && !dir->save->writable && scenario("unicode-original") ? 2 : 1;
+    *count = dir->empty ? 0 : unicode_original(dir->save) ? 2 : 1;
     return 0;
 }
 
@@ -294,6 +320,8 @@ static Result fsFsCreateFile(FsFileSystem *fs, const char *path, s64 size, unsig
     assert(fs->writable && path[0] == '/' && size >= 0 && (size_t)size < sizeof fs->pending && !flags);
     if (scenario("backup-changed-during-copy") && fs->allocation == 200 && !strcmp(path, "/progress"))
         assert(write_bytes(second_backup, "corrupt--2"));
+    if (staging_saves && fs->allocation == 200 && scenario("slot-changed-during-copy"))
+        assert(write_bytes(second_game_save, "newer-play-2!"));
     memset(fs->pending, 0, sizeof fs->pending);
     return 0;
 }
@@ -355,25 +383,34 @@ int main(int argc, char **argv) {
     if (scenario("missing")) account_count = 1;
     if (scenario("changed-index")) accounts[1].save_data_index = 1;
     if (scenario("changed-program")) accounts[1].application_id++;
+    if (scenario("reordered")) {
+        FsSaveDataInfo first = accounts[0];
+        accounts[0] = accounts[1];
+        accounts[1] = first;
+    }
     if (!strcmp(action, "stage")) {
         game.data = data;
         FlowState s = {.folder=donor, .donor=donor, .content_restored=1};
         strcpy(s.home, "sdmc:/game");
         assert(snprintf(s.slot, sizeof s.slot, "%s/save-lfs-1", data) < (int)sizeof s.slot);
+        assert(snprintf(second_game_save, sizeof second_game_save, "%s/00000000000000000000000000000002/progress", s.slot) <
+               (int)sizeof second_game_save);
+        staging_saves = true;
         if (swap_in(donor, s.slot, &s) < 0) {
             fprintf(stderr, "%s\n", why);
             return 1;
         }
         s.saves = 1;
-        assert(!state_write(&s));
+        assert(commit_swap_phase(&s));
         return 0;
     }
     assert(!strcmp(action, "recover"));
     FlowState s;
     if (state_read(&s) != 1) return 1;
-    expect_sd_commit = s.save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && (s.saves == 1 || s.saves == FLOW_SAVE_EXPORTS_READY);
+    expect_sd_commit = (s.save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && (s.saves == 1 || s.saves == FLOW_SAVE_EXPORTS_READY)) ||
+                       (s.save_roster >= SAVE_ROSTER_VERIFIED_PREPARATION && s.saves == 2 && s.save_started);
     const char *step = "";
     const int result = flow_restore_files(&s, &step);
-    assert(!result || strstr(step, "donor saves") || strstr(step, "changed after export"));
+    assert(!result || strstr(step, "donor saves") || strstr(step, "A system save changed"));
     return result != 0 || flow_clear_state() != 0;
 }

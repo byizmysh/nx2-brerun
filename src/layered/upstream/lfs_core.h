@@ -475,9 +475,11 @@ static bool sync_close(FILE *file) {
 }
 
 enum { SAVE_DIGEST_SIZE = 32,
+    SAVE_PROFILE_LIMIT = 16,
     SAVE_ROSTER_WITH_DIGESTS = 3,
     SAVE_ROSTER_VERIFIED_EXPORTS = 4,
     SAVE_ROSTER_RETURN_RECEIPTS = 5,
+    SAVE_ROSTER_VERIFIED_PREPARATION = 6,
     SAVE_RESTORE_CHANGED = -2
 };
 typedef enum {
@@ -596,6 +598,14 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
     }
     fsDirClose(&d);
     if (R_FAILED(result) || n < 0 || remaining) copy_errors++;
+}
+
+static int native_save_tree_digest(FsFileSystem *fs, unsigned char digest[SAVE_DIGEST_SIZE]) {
+    SaveContents contents = {0};
+    copy_errors = 0;
+    copy_dir(fs, "/", NULL, 0, &contents);
+    save_contents_finish(&contents, digest);
+    return copy_errors;
 }
 
 // ---------------------------------------------------------------- the game's saves, kept on the card (EXPERIMENTAL)
@@ -803,12 +813,13 @@ typedef struct {
 typedef struct {
     char magic[8];
     u64 count;
-    SaveAllocation users[16];
-    unsigned char digests[16][SAVE_DIGEST_SIZE];
+    SaveAllocation users[SAVE_PROFILE_LIMIT];
+    unsigned char digests[SAVE_PROFILE_LIMIT][SAVE_DIGEST_SIZE];
+    unsigned char prepared[SAVE_PROFILE_LIMIT][SAVE_DIGEST_SIZE];
 } SaveRoster;
 
 _Static_assert(sizeof(LegacySaveRoster) == 272 && sizeof(SaveAllocation) == 40 &&
-               offsetof(SaveRoster, digests) == 656 && sizeof(SaveRoster) == 1168,
+               offsetof(SaveRoster, digests) == 656 && offsetof(SaveRoster, prepared) == 1168 && sizeof(SaveRoster) == 1680,
                "On-card save roster sizes");
 
 static bool save_roster_write(const char *directory, const SaveRoster *roster) {
@@ -827,15 +838,16 @@ static bool save_roster_read(const char *directory, SaveRoster *roster, unsigned
     // A genuinely old swap has no roster file. The missing journal field
     // cannot downgrade an exchange whose roster is present.
     if (lstat(path, &status)) return !version && errno == ENOENT;
-    if (!version || version > SAVE_ROSTER_RETURN_RECEIPTS || !S_ISREG(status.st_mode)) return false;
+    if (!version || version > SAVE_ROSTER_VERIFIED_PREPARATION || !S_ISREG(status.st_mode)) return false;
     FILE *file = fopen(path, "rb");
     if (!file) return false;
     bool ok;
     if (version >= 2) {
-        const bool has_digests = version >= SAVE_ROSTER_WITH_DIGESTS;
-        const size_t size = has_digests ? sizeof *roster : offsetof(SaveRoster, digests);
-        static const char magic[][8] = {"BRSAVE2", "BRSAVE3", "BRSAVE4", "BRSAVE5"};
-        ok = fread(roster, size, 1, file) == 1 && !memcmp(roster->magic, magic[version - 2], 8) && roster->count <= 16;
+        const size_t size = version >= SAVE_ROSTER_VERIFIED_PREPARATION ? sizeof *roster :
+            version >= SAVE_ROSTER_WITH_DIGESTS ? offsetof(SaveRoster, prepared) : offsetof(SaveRoster, digests);
+        static const char magic[][8] = {"BRSAVE2", "BRSAVE3", "BRSAVE4", "BRSAVE5", "BRSAVE6"};
+        ok = fread(roster, size, 1, file) == 1 && !memcmp(roster->magic, magic[version - 2], 8) &&
+             roster->count <= SAVE_PROFILE_LIMIT;
     } else {
         LegacySaveRoster legacy;
         ok = fread(&legacy, sizeof legacy, 1, file) == 1 && !memcmp(legacy.magic, "BRSAVE1", 8) && legacy.count <= 16;
@@ -1013,8 +1025,8 @@ static bool restore_account_contents(FsFileSystem *fs, const char *backup, bool 
     return copy_errors == 0;
 }
 
-static int restore_exported_donor(const FsSaveDataInfo *user, const char *profile, const char *backup,
-                                  const unsigned char *original, const unsigned char guest[SAVE_DIGEST_SIZE],
+static int restore_verified_donor(const FsSaveDataInfo *user, const char *profile, const char *backup,
+                                  const unsigned char *original, const unsigned char displaced[SAVE_DIGEST_SIZE],
                                   bool keep_receipt) {
     char marker[272];
     snprintf(marker, sizeof marker, "%s.returned", backup);
@@ -1040,21 +1052,15 @@ static int restore_exported_donor(const FsSaveDataInfo *user, const char *profil
         say("saves: could not reopen the recorded donor allocation; recovery remains pending\n");
         return -1;
     }
-    SaveContents contents = {0};
     unsigned char live[SAVE_DIGEST_SIZE];
-    copy_errors = 0;
-    copy_dir(&fs, "/", NULL, 0, &contents);
-    save_contents_finish(&contents, live);
     int status = 0;
-    if (copy_errors) {
+    if (native_save_tree_digest(&fs, live)) {
         say("saves: could not verify the current system save; recovery remains pending\n");
         status = -1;
     } else if (memcmp(live, expected, sizeof live)) {
         // A crash between commits can leave either known tree. Preserve any third state.
-        if (memcmp(live, guest, sizeof live)) {
-            say("saves: a system save changed after export; the system save and the SD copy were kept\n");
-            status = SAVE_RESTORE_CHANGED;
-        } else if (!restore_account_contents(&fs, backup, original != NULL, original)) status = -1;
+        if (memcmp(live, displaced, sizeof live)) status = SAVE_RESTORE_CHANGED;
+        else if (!restore_account_contents(&fs, backup, original != NULL, original)) status = -1;
     }
     fsFsClose(&fs);
     if (status || !keep_receipt) return status;
@@ -1069,9 +1075,10 @@ static int restore_exported_donor(const FsSaveDataInfo *user, const char *profil
 }
 
 // (nx2-flow: the same, with the slot's folder given whole. root holds .donor-saves/)
-static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *root, SaveRecoveryMode mode, unsigned roster_version) {
-    static FsSaveDataInfo users[16];
-    const int n = donor_saves(donor_folder, users, 16);
+static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *root, SaveRecoveryMode mode,
+                             unsigned roster_version, unsigned started) {
+    static FsSaveDataInfo users[SAVE_PROFILE_LIMIT];
+    const int n = donor_saves(donor_folder, users, SAVE_PROFILE_LIMIT);
     if (n < 0) {
         say("saves: the system's list of saves can't be read: the swap stays, to be undone on the next start\n");
         return -1;
@@ -1080,6 +1087,8 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
     snprintf(cur, sizeof cur, "%s/.donor-saves/%016llx/current", root, (unsigned long long)folder_of(donor_folder));
     const bool exact = roster_version >= 2;
     const bool capture = mode != SAVE_RESTORE_DONOR;
+    const bool verified_preparation = roster_version >= SAVE_ROSTER_VERIFIED_PREPARATION;
+    const bool verified_rollback = verified_preparation && !capture;
     SaveRoster roster = {0};
     const int backup_directory = save_directory(cur);
     if (backup_directory < 0 || (roster_version && !backup_directory) ||
@@ -1087,19 +1096,24 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         say("saves: the backup user list couldn't be read; saves were left in place\n");
         return -1;
     }
+    if (verified_preparation && (started > roster.count || (capture && started != roster.count))) {
+        say("saves: the preparation record does not match the donor backup; recovery remains pending\n");
+        return -1;
+    }
     if (roster_version && !roster_present(&roster, users, n, exact)) {
         say(exact ? "saves: an original donor account allocation is missing or changed; recovery remains pending\n" :
                     "saves: could not match every backed-up account to a current donor save; recovery remains pending\n");
         return -1;
     }
-    bool restore[16];
-    const unsigned char *expected[16] = {0};
+    bool restore[SAVE_PROFILE_LIMIT];
+    const unsigned char *expected[SAVE_PROFILE_LIMIT] = {0}, *prepared[SAVE_PROFILE_LIMIT] = {0};
     for (int k = 0; k < n; k++) {
         bool original = !roster_version;
         for (unsigned i = 0; i < roster.count; i++) {
             if (!memcmp(&roster.users[i].uid, &users[k].uid, sizeof(AccountUid))) {
                 original = true;
                 if (roster_version >= SAVE_ROSTER_WITH_DIGESTS) expected[k] = roster.digests[i];
+                if (verified_rollback && i < started) prepared[k] = roster.prepared[i];
                 break;
             }
         }
@@ -1118,10 +1132,10 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
             say("saves: the donor backup does not match the recorded contents at %s; recovery remains pending\n", was);
             return -1;
         }
-        restore[k] = original;
+        restore[k] = verified_rollback ? prepared[k] != NULL : original;
     }
     mkdir(home, 0777);
-    unsigned char guest_digests[16][SAVE_DIGEST_SIZE];
+    unsigned char guest_digests[SAVE_PROFILE_LIMIT][SAVE_DIGEST_SIZE];
     if (mode == SAVE_PREPARE_EXPORTS || mode == SAVE_RESTORE_AFTER_EXPORTS) {
         for (int k = 0; k < n; k++) {
             char to[256], was[256];
@@ -1133,13 +1147,11 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
             }
         }
         if (mode == SAVE_PREPARE_EXPORTS) return 0;
-        // The global journal now prohibits a new capture even if a receipt
-        // disappears. Commit that phase and the published trees on microSD
-        // before restoring any profile in the separate system save store.
-        if (R_FAILED(fsdevCommitDevice("sdmc"))) {
-            say("saves: could not flush the game save exports to microSD; system saves were left in place\n");
-            return -1;
-        }
+    }
+    // Keep the rollback or export phase durable before altering the separate system save store.
+    if ((mode == SAVE_RESTORE_AFTER_EXPORTS || (verified_rollback && started)) && R_FAILED(fsdevCommitDevice("sdmc"))) {
+        say("saves: could not flush the save recovery to microSD; system saves were left in place\n");
+        return -1;
     }
     int bad = 0;
     for (int k = 0; k < n; k++) {
@@ -1147,9 +1159,13 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         char to[256], was[256];
         user_dir(to, sizeof to, home, &users[k]);
         user_dir(was, sizeof was, cur, &users[k]);
-        if (mode == SAVE_RESTORE_AFTER_EXPORTS) {
-            const int restored = restore_exported_donor(&users[k], to, was, expected[k], guest_digests[k],
-                                                        roster_version >= SAVE_ROSTER_RETURN_RECEIPTS);
+        if (mode == SAVE_RESTORE_AFTER_EXPORTS || verified_rollback) {
+            const unsigned char *displaced = verified_rollback ? prepared[k] : guest_digests[k];
+            const int restored = restore_verified_donor(&users[k], to, was, expected[k], displaced,
+                                                         roster_version >= SAVE_ROSTER_RETURN_RECEIPTS);
+            if (restored == SAVE_RESTORE_CHANGED)
+                say("saves: a system save changed %s; the system save and the SD copy were kept\n",
+                    verified_rollback ? "during preparation" : "after export");
             if (restored < 0) return restored;
             continue;
         }
@@ -1178,5 +1194,5 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
 }
 
 static int swap_out_dir(u64 donor_folder, const char *home, const char *root) {
-    return swap_out_dir_mode(donor_folder, home, root, SAVE_LEGACY_EXPORT, 0);
+    return swap_out_dir_mode(donor_folder, home, root, SAVE_LEGACY_EXPORT, 0, 0);
 }

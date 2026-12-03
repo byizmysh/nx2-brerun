@@ -23,6 +23,9 @@ def compile_harness(temp):
     source += CORE[CORE.index('// the donor\'s account saves (one per user)'):]
     for name in ('state_write', 'state_read', 'move_back', 'flow_clear_state', 'flow_restore_files', 'stage_error', 'swap_in'):
         source += function(RUN, f'static int {name}(')
+        if name == 'state_read':
+            for helper in ('record_swap_phase', 'commit_swap_phase'):
+                source += function(RUN, f'static bool {helper}(')
         if name == 'flow_clear_state':
             source += function(RUN, 'static bool flow_home_ready(')
     (temp/'donor_save_identity.inc').write_text(source)
@@ -31,7 +34,7 @@ def compile_harness(temp):
                     '-ffunction-sections', '-fdata-sections',
                     '-Wno-unused-function', '-Wno-format-truncation', '-Isrc', '-I'+str(temp),
                     'tests/donor_save_identity.c', 'src/save_backup.c', 'src/settings.c',
-                    '-Wl,--gc-sections,--wrap=readdir,--wrap=fopen,--wrap=fsync,--wrap=rename',
+                    '-Wl,--gc-sections,--wrap=readdir,--wrap=fopen,--wrap=fsync,--wrap=rename,--wrap=remove',
                     '-lcrypto', '-o', executable], cwd=ROOT, check=True)
     return executable
 
@@ -44,7 +47,12 @@ def check(exe, temp, layout):
     backups = card/'sdmc:/nx2/.donor-saves/0100000000001000/current'
     roster = backups/'users'
     native = card/'native'
-    current_roster = b'save_roster\t5\n'
+    current_roster = b'save_roster\t6\n'
+    all_started = b'save_started\t2 14\n'
+
+    def older_journal(history, version):
+        legacy = f'save_roster\t{version}\n'.encode() if version else b''
+        return history.replace(current_roster, legacy).replace(all_started, b'')
 
     def write(path, value):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,9 +120,11 @@ def check(exe, temp, layout):
     after_play()
     pending = journal.read_bytes()
     identities = roster.read_bytes()
-    assert current_roster in pending and identities[:8] == b'BRSAVE5\0' and len(identities) == 1168
-    legacy_verified = b'BRSAVE4\0' + identities[8:]
-    legacy_checked = b'BRSAVE3\0' + identities[8:]
+    assert current_roster in pending and all_started in pending
+    assert identities[:8] == b'BRSAVE6\0' and len(identities) == 1680
+    legacy_returned = b'BRSAVE5\0' + identities[8:1168]
+    legacy_verified = b'BRSAVE4\0' + identities[8:1168]
+    legacy_checked = b'BRSAVE3\0' + identities[8:1168]
     stable = save_signatures()
     for changed in ('recreated', 'missing', 'changed-index', 'changed-program', 'metadata-error'):
         assert 'recovery remains pending' in run('recover', changed, status=1)
@@ -122,16 +132,16 @@ def check(exe, temp, layout):
 
     legacy = struct.pack('<8s32QI4x', b'BRSAVE1\0', 1, 0, 2, 0, *[0]*28, 2)
     legacy_exact = b'BRSAVE2\0' + identities[8:656]
-    for wrong_roster in (legacy, legacy_exact, legacy_checked, legacy_verified, identities[:-1], identities + b'extra bytes'):
+    for wrong_roster in (legacy, legacy_exact, legacy_checked, legacy_verified, legacy_returned, identities[:-1], identities + b'extra bytes'):
         write(roster, wrong_roster)
         assert 'backup user list' in run('recover', status=1)
         assert journal.read_bytes() == pending and (native/'200').read_bytes() == b'after-play-2'
     write(roster, identities)
     write(journal, pending + b'save_roster\t1\n')
     run('recover', status=1)
-    write(journal, pending.replace(current_roster, b'save_roster\t2\n'))
+    write(journal, older_journal(pending, 2))
     assert 'backup user list' in run('recover', status=1)
-    unversioned = pending.replace(current_roster, b'')
+    unversioned = older_journal(pending, 0)
     write(journal, unversioned)
     assert 'backup user list' in run('recover', 'recreated', status=1)
     assert journal.read_bytes() == unversioned
@@ -189,8 +199,78 @@ def check(exe, temp, layout):
     assert profile(slot, 3).read_bytes() == b'game-created profile'
 
     reset_saves()
+    run('stage', 'cut-after-native-commit', status=84)
+    partial = journal.read_bytes()
+    first_started = b'save_started\t1 15\n'
+    assert b'saves\t2\n' in partial and first_started in partial
+    assert (native/'100').read_bytes() == b'before-play-1' and (native/'200').read_bytes() == b'original-2'
+    write(native/'200', b'new progress in an untouched donor profile')
+    untouched = save_signatures()
+    for wrong in (b'', b'save_started\t0 15\n', b'save_started\t3 13\n', first_started * 2):
+        write(journal, partial.replace(first_started, wrong))
+        run('recover', status=1)
+        assert save_signatures() == untouched
+    write(journal, partial)
+    run('recover', 'reordered')
+    assert not journal.exists() and (native/'100').read_bytes() == b'original-1'
+    assert (native/'200').read_bytes() == b'new progress in an untouched donor profile'
+    assert not received(1).exists() and not returned(2).exists()
+    assert profile(slot, 1).read_bytes() == b'before-play-1' and profile(slot, 2).read_bytes() == b'before-play-2'
+
+    for failed in ('prepare-sd-commit-error', 'cut-before-prepare-commit', 'cut-after-prepare-commit', 'previous-retained'):
+        reset_saves()
+        run('stage', failed, status=84 if failed.startswith('cut-') else 1)
+        assert first_started in journal.read_bytes()
+        assert (native/'100').read_bytes() == b'original-1' and (native/'200').read_bytes() == b'original-2'
+        if failed == 'previous-retained':
+            assert b'save_started\t0 16\n' in journal.with_name('.layered.previous').read_bytes()
+        run('recover', 'never-write-first')
+        assert not journal.exists() and not journal.with_name('.layered.previous').exists()
+
+    reset_saves()
+    assert 'donor profile changed' in run('stage', 'donor-changed-before-staging', status=1)
+    assert first_started in journal.read_bytes()
+    run('recover', 'never-write-second')
+    assert not journal.exists() and (native/'100').read_bytes() == b'original-1'
+    assert (native/'200').read_bytes() == b'new donor progress'
+
+    reset_saves()
+    assert 'Could not prepare the donor save' in run('stage', 'slot-changed-during-copy', status=1)
+    assert b'saves\t2\n' in journal.read_bytes() and all_started in journal.read_bytes()
+    assert (native/'100').read_bytes() == b'before-play-1' and (native/'200').read_bytes() == b'original-2'
+    assert profile(slot, 2).read_bytes() == b'newer-play-2!'
+    run('recover', 'never-write-second')
+    assert not journal.exists() and (native/'100').read_bytes() == b'original-1'
+    assert profile(slot, 2).read_bytes() == b'newer-play-2!'
+
+    reset_saves()
+    run('stage', 'commit-error', status=1)
+    assert b'saves\t2\n' in journal.read_bytes() and all_started in journal.read_bytes()
+    write(native/'200', b'new progress in a possibly displaced profile')
+    assert 'system save changed during preparation' in run('recover', status=1)
+    assert returned(1).is_file() and not returned(2).exists() and journal.exists()
+    assert (native/'100').read_bytes() == b'original-1'
+    assert (native/'200').read_bytes() == b'new progress in a possibly displaced profile'
+    write(native/'100', b'progress made after rollback of the first profile')
+    write(native/'200', b'original-2')
+    run('recover', 'never-write-first')
+    assert not journal.exists() and (native/'100').read_bytes() == b'progress made after rollback of the first profile'
+
+    reset_saves()
+    missing_profile = profile(slot, 2)
+    missing_profile.unlink()
+    missing_profile.parent.rmdir()
+    run('stage')
+    assert (native/'200').read_bytes() == b''
+    write(journal, journal.read_bytes().replace(b'saves\t1\n', b'saves\t2\n'))
+    write(profile(slot, 1), b'updated slot after preparation')
+    run('recover')
+    assert not journal.exists() and (native/'100').read_bytes() == b'original-1' and (native/'200').read_bytes() == b'original-2'
+    assert profile(slot, 1).read_bytes() == b'updated slot after preparation' and not missing_profile.parent.exists()
+
+    reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t1\n'))
+    write(journal, older_journal(journal.read_bytes(), 1))
     write(roster, legacy)
     run('recover', 'missing', status=1)
     assert journal.exists() and profile(slot, 1).read_bytes() == b'before-play-1'
@@ -201,7 +281,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t2\n'))
+    write(journal, older_journal(journal.read_bytes(), 2))
     write(roster, legacy_exact)
     assert 'recovery remains pending' in run('recover', 'recreated', status=1)
     run('recover')
@@ -209,7 +289,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(current_roster, b''))
+    write(journal, older_journal(journal.read_bytes(), 0))
     roster.unlink()
     run('recover')
     assert not journal.exists()
@@ -218,7 +298,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t3\n'))
+    write(journal, older_journal(journal.read_bytes(), 3))
     write(roster, legacy_checked)
     run('recover', 'commit-error', status=1)
     assert received(1).read_bytes() == b'' and (native/'100').read_bytes() == b'original-1'
@@ -229,7 +309,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t4\n'))
+    write(journal, older_journal(journal.read_bytes(), 4))
     write(roster, legacy_verified)
     run('recover', 'cut-after-native-commit', status=84)
     assert (native/'100').read_bytes() == b'original-1' and not returned(1).exists()
@@ -237,6 +317,17 @@ def check(exe, temp, layout):
     run('recover', 'never-write-first')
     assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
     assert not returned(1).exists() and not returned(2).exists()
+
+    reset_saves()
+    after_play()
+    write(journal, older_journal(journal.read_bytes(), 5))
+    write(roster, legacy_returned)
+    run('recover', 'commit-error', status=1)
+    assert returned(1).exists() and not returned(2).exists()
+    write(native/'100', b'new progress with an older return receipt')
+    run('recover', 'never-write-first')
+    assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
+    assert (native/'100').read_bytes() == b'new progress with an older return receipt'
 
     reset_saves()
     assert run('lookup').strip() == str(data)
@@ -298,11 +389,10 @@ def check(exe, temp, layout):
 
     reset_saves()
     hidden = unicode_profile(slot, 2)
-    assert 'Could not prepare the donor save' in run('stage', 'short-card-list', status=1)
-    assert b'saves\t2\n' in journal.read_bytes() and (native/'200').read_bytes() == b'original-2'
+    assert 'Could not verify the profile' in run('stage', 'short-card-list', status=1)
+    assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
     assert hidden.read_bytes() == b'before-play-2'
-    run('recover')
-    assert not journal.exists() and (native/'100').read_bytes() == b'original-1'
+    assert (native/'100').read_bytes() == b'original-1'
     assert hidden.read_bytes() == b'before-play-2' and unrelated.read_bytes() == b'other installation progress'
     hidden.rename(profile(slot, 2))
 
@@ -419,4 +509,4 @@ with tempfile.TemporaryDirectory(prefix='brerun-native-saves-') as name:
     layouts = sys.argv[1:] or ['switch/nx2-brerun', 'iz2s/modules/nx2-brerun']
     for layout in layouts:
         check(executable, temp, layout)
-print('Donor save exchange: verified exports, durable profile returns, interrupted commits, and legacy journals passed in both layouts.')
+print('Donor save exchange: partial preparation, verified exports and returns, interrupted commits, and legacy journals passed in both layouts.')

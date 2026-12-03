@@ -127,6 +127,7 @@ typedef struct {
     u64 folder, donor, ini_fingerprint, save_audit_attempt;
     u64 report_game, report_attempt, report_nonce, report_donor, report_program;
     int kept, saves, sdsaves, stock_standin, romfs_dir, locale_sdk, content_restored, save_roster, romfs_replace;
+    unsigned save_started;
     IzNativeResourceEdit native_edit;
 } FlowState;
 
@@ -162,6 +163,8 @@ static int state_write(const FlowState *s) {
     } else if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
     if (s->content_restored) fputs("content_restored\t1\n", f);
     if (s->save_roster) fprintf(f, "save_roster\t%d\n", s->save_roster);
+    if (s->save_roster >= SAVE_ROSTER_VERIFIED_PREPARATION)
+        fprintf(f, "save_started\t%u %u\n", s->save_started, SAVE_PROFILE_LIMIT - s->save_started);
     if (s->sdsaves) fputs("sdsaves\t1\n", f);
     if (s->stock_standin) fputs("stock_standin\t1\n", f);
     if (s->report_nonce) fprintf(f, "report_v1\t%016llx %016llx %016llx %016llx %016llx\n",
@@ -192,7 +195,7 @@ static int state_read(FlowState *s) {
     if (!f) return errno == ENOENT ? 0 : -1;
     char line[600];
     int got = 0;
-    bool report_seen = false;
+    bool report_seen = false, started_seen = false;
     bool valid = true, loan_guard = false, loan_origin = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -232,8 +235,15 @@ static int state_read(FlowState *s) {
             valid = valid && s->romfs_replace;
         }
         else if (!strcmp(line, "save_roster")) {
-            valid = valid && !s->save_roster && v[0] >= '1' && v[0] <= '0' + SAVE_ROSTER_RETURN_RECEIPTS && !v[1];
+            valid = valid && !s->save_roster && v[0] >= '1' && v[0] <= '0' + SAVE_ROSTER_VERIFIED_PREPARATION && !v[1];
             if (valid) s->save_roster = v[0] - '0';
+        }
+        else if (!strcmp(line, "save_started")) {
+            unsigned check;
+            char tail;
+            valid = valid && !started_seen && strlen(v) <= 5 && sscanf(v, "%u %u%c", &s->save_started, &check, &tail) == 2 &&
+                    s->save_started <= SAVE_PROFILE_LIMIT && check == SAVE_PROFILE_LIMIT - s->save_started;
+            started_seen = true;
         }
         else if (!strcmp(line, "sdsaves")) {
             s->sdsaves = !strcmp(v, "1");
@@ -300,8 +310,21 @@ static int state_read(FlowState *s) {
         !(s->native_edit.mode && s->content_restored) && !(s->sdsaves && s->saves) &&
         (!s->stock_standin || s->sdsaves) &&
         (!s->save_audit_attempt || (s->sdsaves && s->donor && s->slot[0])) &&
+        (started_seen == (s->save_roster >= SAVE_ROSTER_VERIFIED_PREPARATION)) &&
         (s->saves != FLOW_SAVE_EXPORTS_READY || (s->save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && s->content_restored)) &&
         (!s->saves || (s->donor && s->slot[0])) && valid && complete ? 1 : -1;
+}
+
+static bool record_swap_phase(const FlowState *s) {
+    FlowState recorded;
+    return !state_write(s) && state_read(&recorded) == 1 && recorded.saves == s->saves &&
+        recorded.save_roster == s->save_roster && recorded.save_started == s->save_started &&
+        recorded.folder == s->folder && recorded.donor == s->donor && !strcmp(recorded.slot, s->slot);
+}
+
+static bool commit_swap_phase(const FlowState *s) {
+    // A previous record must never roll back the count once a native write can begin.
+    return record_swap_phase(s) && listed_path(FLOW_STATE_PREVIOUS) == 0 && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
 }
 
 // Copy only RomFS data from flat sets. Atmosphere-style sets supply their romfs/ root.
@@ -585,21 +608,20 @@ static int flow_restore_files(FlowState *s, const char **step) {
         }
         say("Exporting game saves and restoring the donor's saves\n");
         if (s->saves == 1 && s->save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS) {
-            if (swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, SAVE_PREPARE_EXPORTS, s->save_roster) < 0)
+            if (swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, SAVE_PREPARE_EXPORTS, s->save_roster, s->save_started) < 0)
                 return -1;
             s->saves = FLOW_SAVE_EXPORTS_READY;
-            FlowState recorded;
-            if (state_write(s) || state_read(&recorded) != 1 || recorded.saves != s->saves ||
-                recorded.save_roster != s->save_roster || recorded.donor != s->donor || strcmp(recorded.slot, s->slot)) {
+            if (!record_swap_phase(s)) {
                 say("saves: could not record the published game saves; system saves were left in place\n");
                 return -1;
             }
         }
         const SaveRecoveryMode mode = s->saves == FLOW_SAVE_EXPORTS_READY ? SAVE_RESTORE_AFTER_EXPORTS :
                                       s->saves == 1 ? SAVE_LEGACY_EXPORT : SAVE_RESTORE_DONOR;
-        const int restored = swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, mode, s->save_roster);
+        const int restored = swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, mode, s->save_roster, s->save_started);
         if (restored == SAVE_RESTORE_CHANGED)
-            *step = "A system save changed after export. Its progress and the SD copy were kept.";
+            *step = mode == SAVE_RESTORE_DONOR ? "A system save changed during preparation. Its progress and the SD copy were kept." :
+                                               "A system save changed after export. Its progress and the SD copy were kept.";
         if (restored < 0) return -1;
         s->saves = 0;
         if (state_write(s)) return -1;
@@ -632,6 +654,7 @@ static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
     }
     const char *step = "Checking the original donor folder and the staged game files.";
     recovery_save_warning[0] = 0;
+    rollback = rollback || s.saves == 2;
     if (!rollback && s.saves == 1) {
         // The per-game receipt can survive a cut before saves=2 made it to the global journal.
         rollback = iz_launch_rollback_recorded(s.slot, s.report_game, s.report_attempt, s.report_nonce,
@@ -642,7 +665,7 @@ static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
         // No game was launched. Persist donor-only rollback before touching saves
         // so a later recovery cannot export a partially restored donor profile.
         s.saves = 2;
-        if (state_write(&s)) {
+        if (!record_swap_phase(&s)) {
             say("Could not record donor-only rollback; files and saves were left in place.\n");
             flow_record_recovery(&s, IZ_RECOVERY_ROLLBACK_INCOMPLETE, "Recording donor-only rollback before restoring saves.");
             return -1;
@@ -1287,8 +1310,8 @@ static void back_up_saves(u64 donor) {
     mkdir(SAVES_ROOT, 0777);
     mkdir(SAVES_ROOT "/.donor-saves", 0777);
     mkdir(top, 0777);
-    static FsSaveDataInfo users[16];
-    const int n = donor_saves(donor, users, 16);
+    static FsSaveDataInfo users[SAVE_PROFILE_LIMIT];
+    const int n = donor_saves(donor, users, SAVE_PROFILE_LIMIT);
     if (n < 0) {
         say("the system's list of saves can't be read: the donor's saves are NOT copied\n");
         return;
@@ -1325,7 +1348,11 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     if (n < 0) {
         return stage_error("Could not read the donor's list of user saves.");
     }
-    char cur[256], to[256];
+    const int slot_exists = save_directory(slot);
+    if (slot_exists < 0) return stage_error("Could not read the save slot: %s", slot);
+    if (!slot_exists && mkdir(slot, 0777))
+        return stage_error("Could not create the save slot (%s): %s", strerror(errno), slot);
+    char cur[256], to[256], from[300];
     mkdir(SAVES_ROOT, 0777);
     mkdir(SAVES_ROOT "/.donor-saves", 0777);
     snprintf(to, sizeof to, SAVES_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
@@ -1335,7 +1362,9 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     if (mkdir(cur, 0777)) {
         return stage_error("Could not create the donor backup folder (%s): %s", strerror(errno), cur);
     }
-    SaveRoster roster = {.magic = "BRSAVE5", .count = (unsigned)n};
+    unsigned char empty[SAVE_DIGEST_SIZE];
+    save_contents_finish(&(SaveContents){0}, empty);
+    SaveRoster roster = {.magic = "BRSAVE6", .count = (unsigned)n};
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
         SaveContents contents = {0};
@@ -1351,38 +1380,49 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
             return stage_error("Could not verify the backed-up donor profile in %s.", to);
         }
         roster.users[k] = (SaveAllocation){users[k].uid, users[k].application_id, users[k].save_data_id, users[k].save_data_index};
+        user_dir(from, sizeof from, slot, &users[k]);
+        const int source = save_directory(from);
+        if (source < 0 || (source && save_tree_digest(NULL, from, roster.prepared[k])))
+            return stage_error("Could not verify the profile in the game's save slot: %s", from);
+        if (!source) memcpy(roster.prepared[k], empty, sizeof empty);
     }
     if (!save_roster_write(cur, &roster)) {
         return stage_error("Could not write the list of donor profiles in %s.", cur);
     }
-    state->save_roster = SAVE_ROSTER_RETURN_RECEIPTS;
+    state->save_roster = SAVE_ROSTER_VERIFIED_PREPARATION;
     state->saves = 2;  // Until preparation finishes, restore only the donor's backup.
-    if (state_write(state)) return stage_error("Could not write the save recovery journal.");
-    const int slot_exists = save_directory(slot);
-    if (slot_exists < 0) return stage_error("Could not read the save slot: %s", slot);
-    if (!slot_exists && mkdir(slot, 0777))
-        return stage_error("Could not create the save slot (%s): %s", strerror(errno), slot);
+    state->save_started = 0;
+    if (!commit_swap_phase(state)) return stage_error("Could not commit the save recovery journal to microSD.");
     say("saves: %s\n", slot);
     int given = 0;
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
-        char from[300];
         user_dir(from, sizeof from, slot, &users[k]);
         const int source = save_directory(from);
-        if (source < 0) {
-            return stage_error("Could not read the profile in the game's save slot: %s", from);
-        }
+        if (source < 0 || (!source && memcmp(roster.prepared[k], empty, sizeof empty)))
+            return stage_error("The profile in the game's save slot changed during preparation: %s", from);
         if (!open_verified_account_save(&users[k], true, &fs)) {
             return stage_error("The donor save allocation changed or could not be opened for the profile in %s.", from);
         }
+        unsigned char live[SAVE_DIGEST_SIZE];
+        if (native_save_tree_digest(&fs, live) || memcmp(live, roster.digests[k], sizeof live)) {
+            fsFsClose(&fs);
+            return stage_error("The donor profile changed or could not be checked during preparation: %s", from);
+        }
+        state->save_started = (unsigned)k + 1;
+        if (!commit_swap_phase(state)) {
+            fsFsClose(&fs);
+            return stage_error("Could not record which donor profiles preparation reached.");
+        }
         copy_errors = 0;
         if (R_FAILED(fsFsCleanDirectoryRecursively(&fs, "/"))) copy_errors++;
-        if (!copy_errors && source == 1) copy_in(&fs, from, "/", 0, NULL), given++;
+        if (!copy_errors && source == 1) copy_errors = copy_verified_save(&fs, from, roster.prepared[k]);
         if (!copy_errors && R_FAILED(fsFsCommit(&fs))) copy_errors++;
         fsFsClose(&fs);
         if (copy_errors) {
             return stage_error("Could not prepare the donor save (%d errors) for the profile in %s.", copy_errors, from);
         }
+        given += source == 1;
     }
     say("saves: %d user(s) of the donor's; their saves copied to %s, and %d given the game's from the card (the rest start anew)\n", n, cur, given);
     return 1;
@@ -2123,7 +2163,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (s.saves == 2) {
         // The slot may be exported only once everything is ready to hand over.
         s.saves = 1;
-        if (state_write(&s)) {
+        if (!commit_swap_phase(&s)) {
             if (g->handoff) g->handoff(g->handoff_context, LFS_HANDOFF_DECLINED);
             flow_put_back(true);
             reached_launch = false;
