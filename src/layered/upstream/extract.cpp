@@ -214,8 +214,10 @@ bool WriteSmall(const std::string& path, const void* data, std::size_t n) {
     if (!f) {
         return false;
     }
-    const bool ok = std::fwrite(data, 1, n, f) == n;
-    return std::fclose(f) == 0 && ok;
+    const bool written = std::fwrite(data, 1, n, f) == n;
+    const bool synced = written && !std::fflush(f) && !fsync(fileno(f));
+    const bool closed = std::fclose(f) == 0;
+    return synced && closed;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -738,17 +740,22 @@ bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error
     if (bits32) {
         std::fprintf(f, "aspace=%d\n", aspace);
     }
-    const bool ok = std::fclose(f) == 0;
-    if (!facts.icon.empty()) {
-        WriteSmall(folder + "/icon.jpg", facts.icon.data(), facts.icon.size());
-    }
-    if (!facts.nacp.empty()) {
-        WriteSmall(folder + "/control.nacp", facts.nacp.data(), facts.nacp.size());
-    }
+    const bool written = !std::ferror(f) && !std::fflush(f) && !fsync(fileno(f));
+    const bool closed = std::fclose(f) == 0;
+    const bool ok = written && closed;
     if (!ok) {
         error = "info.txt couldn't be written";
+        return false;
     }
-    return ok;
+    if (!facts.icon.empty() && !WriteSmall(folder + "/icon.jpg", facts.icon.data(), facts.icon.size())) {
+        error = "icon.jpg couldn't be written";
+        return false;
+    }
+    if (!facts.nacp.empty() && !WriteSmall(folder + "/control.nacp", facts.nacp.data(), facts.nacp.size())) {
+        error = "control.nacp couldn't be written";
+        return false;
+    }
+    return true;
 }
 
 /// An empty <name>.stub for each module name the game hasn't: the title it runs in place of keeps none of its own.
@@ -1076,11 +1083,22 @@ bool WriteNupIntent(const std::string& work, const std::string& source, const st
     return saved;
 }
 
-bool PublishExtract(const std::string& work, const std::string& into, std::string& error) {
+bool PublishExtract(std::string& work, const std::string& into, std::string& error) {
     struct stat st{};
-    if (!g_cancel && lstat(into.c_str(), &st) && errno == ENOENT && !rename(work.c_str(), into.c_str())) return true;
-    error = "The finished game folder could not be published. Existing files were kept.";
-    return false;
+    if (R_FAILED(fsdevCommitDevice("sdmc"))) {
+        error = "The finished files could not be confirmed on the SD card. The source was kept.";
+        return false;
+    }
+    if (g_cancel || !lstat(into.c_str(), &st) || errno != ENOENT || rename(work.c_str(), into.c_str())) {
+        error = "The finished game folder could not be published. Existing files were kept.";
+        return false;
+    }
+    work.clear(); // Never delete the published folder if its final commit is uncertain.
+    if (R_FAILED(fsdevCommitDevice("sdmc")) || lstat(into.c_str(), &st) || !S_ISDIR(st.st_mode)) {
+        error = "The game folder was published, but its SD card commit could not be confirmed. Inspect it before retrying.";
+        return false;
+    }
+    return true;
 }
 
 void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, u64 expected_title) {
@@ -1118,7 +1136,8 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
         }
         Stage("The game's program: " + name);
         Out out;
-        ok = out.Open(work + "/exefs/" + name) && CopyNupFile(r, toc.File(k), out, error, "exefs/" + name) && out.Close();
+        ok = out.Open(work + "/exefs/" + name) && CopyNupFile(r, toc.File(k), out, error, "exefs/" + name) &&
+             out.Sync() && out.Close();
         if (!ok && error.empty()) {
             error = "exefs/" + name + " couldn't be written (is the card full?)";
         }
@@ -1144,7 +1163,7 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
             ok = ok && CopyNupFile(r, f, out, error, toc.Name(f.name_off, f.name_len));
             at = piece.offset + piece.size;
         }
-        ok = ok && out.Write(plan.layout.tail.data(), plan.layout.tail.size()) && out.Close();
+        ok = ok && out.Write(plan.layout.tail.data(), plan.layout.tail.size()) && out.Sync() && out.Close();
         if (ok && out.written != plan.layout.size) {
             error = "romfs.bin came out " + std::to_string(out.written) + " bytes for " + std::to_string(plan.layout.size);
             ok = false;
@@ -2007,7 +2026,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         std::vector<u8> bytes(static_cast<std::size_t>(e.size));
         Out out;
         ok = program->Read(*exefs, e.offset, bytes.data(), bytes.size()) && out.Open(work + "/exefs/" + name) &&
-             out.Write(bytes.data(), bytes.size()) && out.Close();
+             out.Write(bytes.data(), bytes.size()) && out.Sync() && out.Close();
         if (!ok) {
             error = "exefs/" + name + " couldn't be read or written";
         }

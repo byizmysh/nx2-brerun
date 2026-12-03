@@ -337,7 +337,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. The release build writes `nx2-brerun-v0.9.0-117.nro` and `nx2-brerun-v0.9.0-117.zip` into `dist/`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
+Use a clean output directory. The release build writes versioned `.nro` and `.zip` files into `dist/`; the version is set in `build.sh`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
 
 To build the IZA package for the IZ2S app library, run `./build.sh` without `--release` and set `IZ2S_PLATFORM_SOURCE` to the IZ2S 0.5.0 or newer source directory. The IZA installs `launcher.nro`, the matching save module and license notices together.
 

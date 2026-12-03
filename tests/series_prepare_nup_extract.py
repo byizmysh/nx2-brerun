@@ -62,6 +62,7 @@ switch = r'''
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <openssl/sha.h>
 using s64 = int64_t;
@@ -78,7 +79,11 @@ static inline FsFileSystem* fsdevGetDeviceFileSystem(const char*) { return nullp
 static inline Result fsFsCreateFile(FsFileSystem*, const char*, s64, int) { return -1; }
 static inline Result fsFsDeleteFile(FsFileSystem*, const char*) { return -1; }
 static inline Result fsFsGetFreeSpace(FsFileSystem*, const char*, s64*) { return -1; }
-static inline Result fsdevCommitDevice(const char*) { return 0; }
+static inline Result fsdevCommitDevice(const char*) {
+    static int calls = 0;
+    const char* fail = getenv("BRERUN_TEST_COMMIT_FAIL_AT");
+    return fail && atoi(fail) == ++calls ? -1 : 0;
+}
 static inline uint64_t armGetSystemTick() { return static_cast<uint64_t>(getpid()); }
 static inline void sha256ContextCreate(Sha256Context* s) { SHA256_Init(&s->ctx); }
 static inline void sha256ContextUpdate(Sha256Context* s, const void* p, size_t n) { SHA256_Update(&s->ctx, p, n); }
@@ -94,8 +99,10 @@ static inline void aes128XtsDecrypt(Aes128XtsContext*, void*, const void*, size_
 
 runner = r'''
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -103,6 +110,13 @@ runner = r'''
 #include "layered/upstream/extract.h"
 extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
 extern "C" int lfs_in_place(void) { return 0; }
+extern "C" int __real_fsync(int);
+extern "C" int __wrap_fsync(int fd) {
+    static int calls = 0;
+    const char* fail = std::getenv("BRERUN_TEST_FSYNC_FAIL_AT");
+    if (fail && std::atoi(fail) == ++calls) { errno = EIO; return -1; }
+    return __real_fsync(fd);
+}
 int main(int argc, char** argv) {
     assert(argc == 4);
     const uint64_t title = 0x0400000000010000ULL;
@@ -144,8 +158,12 @@ int main(int argc, char** argv) {
             action_done = true;
         }
         if (progress.finished) {
-            if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail")) {
-                assert(*progress.error && action_done);
+            if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail") ||
+                !std::strcmp(argv[3], "commit-fail") || !std::strcmp(argv[3], "sync-fail")) {
+                assert(*progress.error);
+                if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail")) assert(action_done);
+                if (!std::strcmp(argv[3], "sync-fail") || !std::strcmp(argv[3], "commit-fail"))
+                    std::puts(progress.error);
             } else {
                 assert(!*progress.error && progress.done <= progress.total);
             }
@@ -177,7 +195,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         "-fdata-sections", "-I" + str(root), "-Isrc", "-I" + str(stb),
         str(root / "runner.cpp"), "src/layered/bridge.cpp", "src/layered/upstream/extract.cpp",
         "src/layered/upstream/nup.cpp", *c_objects, "-Wl,--gc-sections", "-lzstd", "-lcrypto", "-pthread",
-        "-o", str(executable),
+        "-Wl,--wrap=fsync", "-o", str(executable),
     ], check=True, cwd=repo)
     work = root / "card"
     (work / "Games").mkdir(parents=True)
@@ -197,6 +215,27 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         assert (folder / "exefs/main").read_bytes()[:4] == b"NSO0"
         assert b"hello from NUP" in (folder / "romfs.bin").read_bytes()
         assert f"title_id={TITLE:016x}" in (folder / "info.txt").read_text()
+    for fail_at, target, published, reason in ((2, "pre-commit-fail", False, "could not be confirmed"),
+                                               (3, "post-commit-fail", True, "was published")):
+        env = dict(os.environ, BRERUN_TEST_COMMIT_FAIL_AT=str(fail_at))
+        result = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "commit-fail"],
+                                check=True, cwd=work, env=env, capture_output=True, text=True)
+        assert reason in result.stdout, result.stdout
+        assert (work / "prepared" / target).exists() == published
+        if published:
+            assert (work / "prepared" / target / "exefs/main").read_bytes()[:4] == b"NSO0"
+            assert f"title_id={TITLE:016x}" in (work / "prepared" / target / "info.txt").read_text()
+        assert original.read_bytes() == payload
+        assert not list((work / "prepared").glob(".unpacking-*"))
+    for fail_at, target, reason in ((2, "sync-main-fail", "exefs/main"),
+                                    (16, "sync-info-fail", "info.txt")):
+        env = dict(os.environ, BRERUN_TEST_FSYNC_FAIL_AT=str(fail_at))
+        result = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "sync-fail"],
+                                check=True, cwd=work, env=env, capture_output=True, text=True)
+        assert reason in result.stdout, result.stdout
+        assert not (work / "prepared" / target).exists()
+        assert original.read_bytes() == payload
+        assert not list((work / "prepared").glob(".unpacking-*"))
     existing = work / "prepared/existing"
     existing.mkdir()
     (existing / "marker").write_text("keep")
@@ -239,4 +278,4 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     assert abandoned[0].exists()  # unrelated unverified work remains untouched
     subprocess.run([str(executable), "Games/game.nup", "prepared/cut2", "normal"], check=True, cwd=work)
     assert original.read_bytes() == payload and (work / "prepared/cut2/info.txt").exists()
-    print("Production StartNup/RunNup: whole, split, existing target, damaged payload, cancel and process cut OK")
+    print("Production StartNup/RunNup: whole, split, existing target, damaged payload, cancel, process cut, sync and commit failures OK")

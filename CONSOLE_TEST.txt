@@ -1,4 +1,4 @@
-NX2 BreRun 0.9.0-117 — Checking account saves on microSD
+NX2 BreRun — Checking account saves on microSD
 
 1. Select a Switch 1 game in the library and press A. On the first launch,
    choose a donor manually. BreRun remembers this choice for the game.
@@ -7,9 +7,9 @@ NX2 BreRun 0.9.0-117 — Checking account saves on microSD
    game itself. Check Saves on the card and the slot number. Press X to save
    your settings.
 3. Launch the game, make recognizable progress and wait for it to save.
-   Close it and restart the console. Open BreRun, wait for the library and
+   Close it with HOME → X. Open BreRun, wait for the library and
    launch the same game with the same profile and slot. Check that the most
-   recent progress loads.
+   recent progress loads. A console reboot is not needed for this check.
 
 After you reopen BreRun, the direct-save donor comparison is recorded in
 /nx2-flow/layered-restore.txt. The nx2-flow module writes no BreRun log while
