@@ -5,6 +5,7 @@
 #include "save_slot.h"
 #include "../boot.h"
 #include "../save_backup.h"
+#include "../save_history.h"
 #include "../settings.h"
 #include "../switch_archive.h"
 #include <switch.h>
@@ -811,6 +812,19 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
         snprintf(l->message, sizeof(l->message), "Choose an unused slot. Slot %u already exists.", slot);
         return;
     }
+    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+    size_t root_count = 0;
+    unsigned free_slots = 0;
+    if (!iz_save_history_roots(app, l->id, l->nsz, roots, &root_count) ||
+        !root_count || strcmp(roots[0], l->data) ||
+        !iz_save_free_slots(roots, root_count, &free_slots)) {
+        snprintf(l->message, sizeof(l->message), "Could not check the save slot across both installations.");
+        return;
+    }
+    if (!(free_slots & (1u << slot))) {
+        snprintf(l->message, sizeof(l->message), "Choose an unused slot. Slot %u already exists.", slot);
+        return;
+    }
     AccountUid users[8];
     s32 count = 0;
     Result rc = accountInitialize(AccountServiceType_Application);
@@ -828,8 +842,10 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
                  (unsigned long long)users[i].uid[1], (unsigned long long)users[i].uid[0]);
     const IzSaveBackupResult copied = iz_import_save_slot(source, target, names, count);
     const char *message = copied == IZ_SAVE_BACKUP_DONE ? "Direct-loader save copied to the selected LayeredFS slot." :
+        copied == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED ?
+        "The save slot was published, but the SD card could not confirm its final write. Check the slot before use." :
         copied == IZ_SAVE_BACKUP_EMPTY ? "There is no direct-loader save to copy." :
         "The save could not be copied. Check that the card is writable and the slot is unused.";
     snprintf(l->message, sizeof(l->message), "%s", message);
-    if (copied == IZ_SAVE_BACKUP_DONE) iz_layered_preview(l);
+    if (copied == IZ_SAVE_BACKUP_DONE || copied == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) iz_layered_preview(l);
 }

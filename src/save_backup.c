@@ -147,27 +147,6 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
     return IZ_SAVE_BACKUP_ERROR;
 }
 
-IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count) {
-    struct stat st;
-    if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
-    if (!count || !S_ISDIR(st.st_mode) || !lstat(slot, &st) || errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
-    char stage[PATH_SIZE];
-    const int n = snprintf(stage, sizeof(stage), "%s.import-pending", slot);
-    if (n < 0 || n >= (int)sizeof(stage) || mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
-    unsigned char *buffer = malloc(BUFFER_SIZE);
-    bool copied = buffer != NULL, has_files = false;
-    for (size_t i = 0; copied && i < count; ++i) {
-        char user[PATH_SIZE];
-        copied = join(user, stage, users[i]) && !mkdir(user, 0777) &&
-                 walk(source, user, buffer, MAX_DEPTH, &has_files);
-    }
-    free(buffer);
-    if (copied && has_files && lstat(slot, &st) && errno == ENOENT && !rename(stage, slot))
-        return IZ_SAVE_BACKUP_DONE;
-    if (walk(stage, NULL, NULL, MAX_DEPTH, NULL)) rmdir(stage);
-    return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
-}
-
 /* Direct-SD saves are mutable during the game. Keep an immutable, verified
  * pre-launch generation beside the slot before exposing it to the process.
  * This is a previous-session recovery point, not an in-game commit journal. */
@@ -537,6 +516,68 @@ static bool sync_save_tree(const char *path, unsigned depth) {
 }
 #endif
 
+static bool sync_prepared_save(const char *tree, const char *parent) {
+#ifdef __SWITCH__
+    (void)tree;
+#else
+    // Files were flushed while copying. Commit directory entries child first.
+    if (!sync_save_tree(tree, MAX_DEPTH + 1)) return false;
+#endif
+    return sync_save_directory(parent);
+}
+
+static IzSaveBackupResult copy_direct_save(const char *source, const char *stage, const char (*users)[33],
+                                           size_t count) {
+    unsigned char *buffers = malloc(2 * BUFFER_SIZE);
+    if (!buffers) return IZ_SAVE_BACKUP_ERROR;
+    bool ok = true, copied_files = false, verified_files = false;
+    for (size_t i = 0; ok && i < count; ++i) {
+        char user[PATH_SIZE];
+        ok = join(user, stage, users[i]) && !mkdir(user, 0777) &&
+             snapshot_tree(source, user, buffers, buffers + BUFFER_SIZE, MAX_DEPTH, true, &copied_files);
+    }
+    uint64_t profiles;
+    if (ok) ok = expected_entry_count(stage, &profiles) && profiles == count;
+    for (size_t i = 0; ok && i < count; ++i) {
+        char user[PATH_SIZE];
+        ok = join(user, stage, users[i]) &&
+             snapshot_tree(source, user, buffers, buffers + BUFFER_SIZE, MAX_DEPTH, false, &verified_files);
+    }
+    free(buffers);
+    if (!ok || copied_files != verified_files) return IZ_SAVE_BACKUP_ERROR;
+    return verified_files ? IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_EMPTY;
+}
+
+IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count) {
+    struct stat st;
+    if (!source || !*source || !slot || !*slot || !users || !count || count > 8) return IZ_SAVE_BACKUP_ERROR;
+    if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+    if (!S_ISDIR(st.st_mode) || !lstat(slot, &st) || errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
+    for (size_t i = 0; i < count; ++i)
+        if (users[i][32] || !snapshot_uid(users[i])) return IZ_SAVE_BACKUP_ERROR;
+
+    char root[PATH_SIZE] = ".", prefix[32], stage[PATH_SIZE];
+    const char *last_slash = strrchr(slot, '/');
+    const char *name = last_slash ? last_slash + 1 : slot;
+    if (last_slash) {
+        const size_t n = last_slash == slot ? 1 : (size_t)(last_slash - slot);
+        if (n >= sizeof root) return IZ_SAVE_BACKUP_ERROR;
+        memcpy(root, slot, n);
+        root[n] = 0;
+    }
+    if (!*name) return IZ_SAVE_BACKUP_ERROR;
+    const int n = snprintf(prefix, sizeof prefix, ".import-%s-", name);
+    if (n < 0 || (size_t)n >= sizeof prefix || !create_staging_directory(stage, root, prefix))
+        return IZ_SAVE_BACKUP_ERROR;
+    // Old .import-pending folders have no ownership record. Leave them in
+    // place and let each retry prepare its own copy next to the destination.
+    const IzSaveBackupResult copied = copy_direct_save(source, stage, users, count);
+    if (copied == IZ_SAVE_BACKUP_DONE && sync_prepared_save(stage, root) && publish_new_directory(stage, slot))
+        return sync_save_directory(root) ? IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+    clear_save_stage(stage);
+    return copied == IZ_SAVE_BACKUP_EMPTY ? copied : IZ_SAVE_BACKUP_ERROR;
+}
+
 static bool sync_restore_parents(const char *attempt, const char *root) {
 #ifdef __SWITCH__
     (void)attempt;
@@ -560,14 +601,9 @@ static IzSaveBackupResult restore_accounts(const char *source, const char *stage
     if ((result == IZ_SAVE_BACKUP_DONE || result == IZ_SAVE_BACKUP_EMPTY) &&
         !restored_snapshot_matches_seal(stage, digest)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     if (result != IZ_SAVE_BACKUP_DONE) return result;
-#ifndef __SWITCH__
-    if (!sync_save_tree(stage, MAX_DEPTH + 1)) return IZ_SAVE_BACKUP_ERROR;
-#endif
-    // On the console this saves the entire prepared tree. On the host the
-    // scan above flushes child directory entries before their parents.
     // A ready tree is immutable. No copying process has open output files
     // once the no-replace rename makes it visible to another attempt.
-    if (!sync_save_directory(attempt) || !publish_new_directory(stage, ready)) return IZ_SAVE_BACKUP_ERROR;
+    if (!sync_prepared_save(stage, attempt) || !publish_new_directory(stage, ready)) return IZ_SAVE_BACKUP_ERROR;
     *prepared = true;
     return publish_prepared_restore(ready, target, attempt, root);
 }
