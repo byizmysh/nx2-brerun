@@ -26,6 +26,8 @@ replace("nx2.h", '#ifdef __SWITCH2__\n#define NX2_TOOL "nx2-relink"\n#else\n#def
 replace("nx2.h", "extern const Nx2Image nx2_images[];", "extern Nx2Image nx2_images[];")
 replace("nx2.h", "extern const int nx2_whole;", "extern int nx2_whole;")
 replace("nx2.h", "extern const unsigned nx2_module_count;", "extern unsigned nx2_module_count;")
+replace("nx2.h", "  // 1: every line is on the card before nx2_log returns",
+        "  // 1: wait briefly for the card after each line when log I/O is healthy")
 replace("whole.c", '#include "nx2.h"', '#include "nso.h"')
 replace("whole.c", "    const u64 page = 0x1000, shift = page;",
         "    const u64 page = IZ_NSO_PAGE, shift = page;")
@@ -103,6 +105,46 @@ replace("main.c", "            nx2_heap_live(heap_at, heap_host, most);",
                 nx2_log("[memory] Direct launch: reporting %u MiB of available heap at startup; actual heap ceiling %u MiB\\n",
                         (u64)iz_direct_reported_mib, most >> 20);""")
 replace("main.c", '            nx2_log("[nx2] the game is told of %u MB', '            if (!iz_direct_reported_mib) nx2_log("[nx2] the game is told of %u MB')
+replace("log.c", "#include <stdarg.h>", "#include <fcntl.h>\n#include <stdarg.h>")
+replace("log.c", "static volatile u64 flushed;   // bytes on the card (the writer's)",
+        """static u64 flushed;  // furthest synced log byte, with any dropped span marked
+static int log_io_unavailable;
+
+static bool log_waits_for(u64 offset) {
+    return !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&flushed, __ATOMIC_ACQUIRE) < offset;
+}""")
+replace("log.c",
+        """    // With the game running, the line is on the card before its caller goes on: a fault ends the program at once on a Switch 2, and
+    // the lines of the 50 ms before it were lost with it. (Only system calls here: the writer thread does the writing.)""",
+        """    // Give the writer a chance to sync the line before a sudden game exit.
+    // Only the writer uses the C library or talks to the file system.""")
+replace("log.c", "flushed < at + (u64)n", "log_waits_for(at + (u64)n)")
+replace("log.c", "flushed < upto", "log_waits_for(upto)")
+replace("log.c", "svcSleepThread(waiting ? 500000 : 50000000);",
+        "svcSleepThread(waiting && !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) ? 500000 : 50000000);")
+replace("log.c", """static Mutex flush_lock;
+static void flush(void) {
+    mutexLock(&flush_lock);
+    const u64 in = __atomic_load_n(&ring_in, __ATOMIC_SEQ_CST);
+    if (in - ring_out > RING) ring_out = in - RING;
+    FILE *f = in == ring_out ? NULL : fopen(NX2_F("log.txt"), "a");
+    if (!f) {
+        mutexUnlock(&flush_lock);
+        return;
+    }
+    while (ring_out < in) {
+        const u32 at = (u32)(ring_out & (RING - 1));
+        const u64 len = in - ring_out < RING - at ? in - ring_out : RING - at;
+        fwrite(ring + at, 1, len, f);
+        ring_out += len;
+    }
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    flushed = ring_out;
+    mutexUnlock(&flush_lock);
+}""", '#include "log_writer.inc"')
 replace("log.c", '    mkdir("sdmc:/" NX2_TOOL, 0777);\n    mkdir("sdmc:" NX2_HOME, 0777);\n', "")
 replace("log.c", "void nx2_log_start(void) {", '#include "log_rotation.inc"\n\nvoid nx2_log_start(void) {')
 replace("log.c", '    remove(NX2_F("log.prev.txt"));\n    rename(NX2_F("log.txt"), NX2_F("log.prev.txt"));',
