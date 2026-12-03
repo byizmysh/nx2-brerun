@@ -474,7 +474,10 @@ static bool sync_close(FILE *file) {
     return !fclose(file) && ok;
 }
 
-enum { SAVE_DIGEST_SIZE = 32, SAVE_ROSTER_WITH_DIGESTS = 3 };
+enum { SAVE_DIGEST_SIZE = 32, SAVE_ROSTER_WITH_DIGESTS = 3, SAVE_ROSTER_VERIFIED_EXPORTS = 4 };
+typedef enum {
+    SAVE_RESTORE_DONOR, SAVE_LEGACY_EXPORT, SAVE_PREPARE_EXPORTS, SAVE_RESTORE_AFTER_EXPORTS
+} SaveRecoveryMode;
 
 typedef struct {
     size_t count, capacity;
@@ -530,10 +533,21 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
         copy_errors++;
         return;
     }
+    s64 remaining = 0;
+    if (contents && (R_FAILED(fsDirGetEntryCount(&d, &remaining)) || remaining < 0)) {
+        fsDirClose(&d);
+        copy_errors++;
+        return;
+    }
     FsDirectoryEntry entries[8];
     s64 n;
     Result result;
     while (R_SUCCEEDED(result = fsDirRead(&d, &n, 8, entries)) && n > 0) {
+        if (n > 8 || (contents && n > remaining)) {
+            copy_errors++;
+            break;
+        }
+        if (contents) remaining -= n;
         for (s64 k = 0; k < n && !copy_errors; k++) {
             const FsDirectoryEntry *entry = &entries[k];
             char src[FS_MAX_PATH], dst[FS_MAX_PATH];
@@ -562,7 +576,7 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
             while (out && at < size) {
                 u64 got = 0;
                 const u64 take = (u64)(size - at) < sizeof buf ? (u64)(size - at) : sizeof buf;
-                if (R_FAILED(fsFileRead(&f, at, buf, take, FsReadOption_None, &got)) || !got) break;
+                if (R_FAILED(fsFileRead(&f, at, buf, take, FsReadOption_None, &got)) || !got || got > take) break;
                 if (fwrite(buf, 1, got, out) != got) break;
                 if (contents) sha256ContextUpdate(&sha, buf, got);
                 at += (s64)got;
@@ -575,7 +589,7 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
         if (copy_errors) break;
     }
     fsDirClose(&d);
-    if (R_FAILED(result)) copy_errors++;
+    if (R_FAILED(result) || n < 0 || remaining) copy_errors++;
 }
 
 // ---------------------------------------------------------------- the game's saves, kept on the card (EXPERIMENTAL)
@@ -673,15 +687,20 @@ static void copy_in(FsFileSystem *fs, const char *from, const char *to, int dept
     if (closedir(d) || !complete) copy_errors++;
 }
 
-// A target receives the same byte stream that is verified, prior to commit.
-static int copy_verified_save(FsFileSystem *target, const char *path, const unsigned char expected[SAVE_DIGEST_SIZE]) {
+static int save_tree_digest(FsFileSystem *target, const char *path, unsigned char digest[SAVE_DIGEST_SIZE]) {
     SaveContents contents = {0};
-    unsigned char digest[SAVE_DIGEST_SIZE];
     copy_errors = 0;
     if (save_directory(path) == 1) copy_in(target, path, "/", 0, &contents);
     else copy_errors++;
     save_contents_finish(&contents, digest);
-    return copy_errors ? copy_errors : memcmp(digest, expected, sizeof digest) != 0;
+    return copy_errors;
+}
+
+// A target receives the same byte stream that is verified, prior to commit.
+static int copy_verified_save(FsFileSystem *target, const char *path, const unsigned char expected[SAVE_DIGEST_SIZE]) {
+    unsigned char digest[SAVE_DIGEST_SIZE];
+    const int errors = save_tree_digest(target, path, digest);
+    return errors ? errors : memcmp(digest, expected, sizeof digest) != 0;
 }
 // the donor's account saves (one per user), or how many there are
 static int donor_saves(u64 donor_folder, FsSaveDataInfo *out, int max) {
@@ -807,9 +826,10 @@ static bool save_roster_read(const char *directory, SaveRoster *roster, unsigned
     if (!file) return false;
     bool ok;
     if (version >= 2) {
-        const bool has_digests = version == SAVE_ROSTER_WITH_DIGESTS;
+        const bool has_digests = version >= SAVE_ROSTER_WITH_DIGESTS;
         const size_t size = has_digests ? sizeof *roster : offsetof(SaveRoster, digests);
-        const char *magic = has_digests ? "BRSAVE3" : "BRSAVE2";
+        const char *magic = version == SAVE_ROSTER_VERIFIED_EXPORTS ? "BRSAVE4" :
+                            has_digests ? "BRSAVE3" : "BRSAVE2";
         ok = fread(roster, size, 1, file) == 1 && !memcmp(roster->magic, magic, 8) && roster->count <= 16;
     } else {
         LegacySaveRoster legacy;
@@ -888,8 +908,89 @@ static bool capture_swapped_save(const FsSaveDataInfo *user, const char *to, con
     return mark && sync_close(mark);
 }
 
+typedef struct {
+    char magic[8], profile[256];
+    SaveAllocation account;
+    unsigned char digest[SAVE_DIGEST_SIZE];
+} GuestSaveReceipt;
+
+_Static_assert(sizeof(GuestSaveReceipt) == 336, "On-card guest save receipt size");
+
+/* 1: a verified receipt, 0: absent, -1: unreadable or unrelated. */
+static int read_guest_receipt(const char *path, const char *profile, const FsSaveDataInfo *user, GuestSaveReceipt *receipt) {
+    struct stat status;
+    if (lstat(path, &status)) return errno == ENOENT && listed_path(path) == 0 ? 0 : -1;
+    if (!S_ISREG(status.st_mode) || strlen(profile) >= sizeof receipt->profile) return -1;
+    FILE *file = fopen(path, "rb");
+    if (!file) return -1;
+    const bool ok = fread(receipt, sizeof *receipt, 1, file) == 1 && fgetc(file) == EOF && !ferror(file);
+    if (fclose(file) || !ok || memcmp(receipt->magic, "BREXPT1", 8) ||
+        memcmp(receipt->profile, profile, strlen(profile) + 1) ||
+        memcmp(&receipt->account.uid, &user->uid, sizeof user->uid) ||
+        receipt->account.application != user->application_id || receipt->account.allocation != user->save_data_id ||
+        receipt->account.index != user->save_data_index)
+        return -1;
+    return 1;
+}
+
+static bool write_guest_receipt(const char *path, const GuestSaveReceipt *receipt) {
+    char pending[280];
+    const int size = snprintf(pending, sizeof pending, "%s.tmp", path);
+    if (size < 0 || size >= (int)sizeof pending) return false;
+    struct stat status;
+    if (lstat(pending, &status) ? errno != ENOENT : (!S_ISREG(status.st_mode) || unlink(pending))) return false;
+    FILE *file = fopen(pending, "wx");
+    if (!file) return false;
+    const bool wrote = fwrite(receipt, sizeof *receipt, 1, file) == 1;
+    if (sync_close(file) && wrote && !rename(pending, path)) return true;
+    unlink(pending);
+    return false;
+}
+
+static bool capture_guest_tree(const FsSaveDataInfo *user, const char *profile, const char *fresh,
+                               const char *marker, GuestSaveReceipt *receipt) {
+    if (!remove_generated_dir(fresh)) return false;
+    FsFileSystem source;
+    if (!open_verified_account_save(user, false, &source)) return false;
+    SaveContents contents = {0};
+    copy_errors = 0;
+    copy_dir(&source, "/", fresh, 0, &contents);
+    fsFsClose(&source);
+    *receipt = (GuestSaveReceipt){.magic = "BREXPT1",
+        .account = {user->uid, user->application_id, user->save_data_id, user->save_data_index}};
+    strcpy(receipt->profile, profile);
+    save_contents_finish(&contents, receipt->digest);
+    return !copy_errors && !copy_verified_save(NULL, fresh, receipt->digest) && write_guest_receipt(marker, receipt);
+}
+
+static bool verified_guest_export(const FsSaveDataInfo *user, const char *to, const char *was, bool prepare) {
+    char fresh[272], previous[272], marker[272];
+    snprintf(fresh, sizeof fresh, "%s.new", to);
+    snprintf(previous, sizeof previous, "%s.prev", to);
+    snprintf(marker, sizeof marker, "%s.captured", was);
+    GuestSaveReceipt receipt;
+    const int marked = read_guest_receipt(marker, to, user, &receipt);
+    if (!prepare) return marked == 1 && !copy_verified_save(NULL, to, receipt.digest);
+    if (marked < 0 || (!marked && !capture_guest_tree(user, to, fresh, marker, &receipt))) return false;
+
+    // The receipt precedes both renames. A matching live tree was already
+    // published, so a retry must not rotate the previous generation again.
+    const int active = save_directory(to);
+    if (active < 0) return false;
+    if (active) {
+        unsigned char digest[SAVE_DIGEST_SIZE];
+        if (save_tree_digest(NULL, to, digest)) return false;
+        if (!memcmp(digest, receipt.digest, sizeof digest)) return remove_generated_dir(fresh);
+    }
+    if ((marked && copy_verified_save(NULL, fresh, receipt.digest)) ||
+        (active && (!remove_generated_dir(previous) || rename(to, previous))) ||
+        rename(fresh, to))
+        return false;
+    return !copy_verified_save(NULL, to, receipt.digest);
+}
+
 // (nx2-flow: the same, with the slot's folder given whole. root holds .donor-saves/)
-static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *root, bool capture, unsigned roster_version) {
+static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *root, SaveRecoveryMode mode, unsigned roster_version) {
     static FsSaveDataInfo users[16];
     const int n = donor_saves(donor_folder, users, 16);
     if (n < 0) {
@@ -899,6 +1000,7 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
     char cur[256];
     snprintf(cur, sizeof cur, "%s/.donor-saves/%016llx/current", root, (unsigned long long)folder_of(donor_folder));
     const bool exact = roster_version >= 2;
+    const bool capture = mode != SAVE_RESTORE_DONOR;
     SaveRoster roster = {0};
     const int backup_directory = save_directory(cur);
     if (backup_directory < 0 || (roster_version && !backup_directory) ||
@@ -918,7 +1020,7 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         for (unsigned i = 0; i < roster.count; i++) {
             if (!memcmp(&roster.users[i].uid, &users[k].uid, sizeof(AccountUid))) {
                 original = true;
-                if (roster_version == SAVE_ROSTER_WITH_DIGESTS) expected[k] = roster.digests[i];
+                if (roster_version >= SAVE_ROSTER_WITH_DIGESTS) expected[k] = roster.digests[i];
                 break;
             }
         }
@@ -940,6 +1042,25 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         restore[k] = original;
     }
     mkdir(home, 0777);
+    if (mode == SAVE_PREPARE_EXPORTS || mode == SAVE_RESTORE_AFTER_EXPORTS) {
+        for (int k = 0; k < n; k++) {
+            char to[256], was[256];
+            user_dir(to, sizeof to, home, &users[k]);
+            user_dir(was, sizeof was, cur, &users[k]);
+            if (!verified_guest_export(&users[k], to, was, mode == SAVE_PREPARE_EXPORTS)) {
+                say("saves: the game save export at %s could not be verified; system saves were left in place\n", to);
+                return -1;
+            }
+        }
+        if (mode == SAVE_PREPARE_EXPORTS) return 0;
+        // The global journal now prohibits a new capture even if a receipt
+        // disappears. Commit that phase and the published trees on microSD
+        // before restoring any profile in the separate system save store.
+        if (R_FAILED(fsdevCommitDevice("sdmc"))) {
+            say("saves: could not flush the game save exports to microSD; system saves were left in place\n");
+            return -1;
+        }
+    }
     int bad = 0;
     for (int k = 0; k < n; k++) {
         if (!capture && !restore[k]) continue;
@@ -947,12 +1068,12 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         user_dir(to, sizeof to, home, &users[k]);
         user_dir(was, sizeof was, cur, &users[k]);
         FsFileSystem fs;
-        // Use the same verified handle to export the game save and restore the donor's files.
+        // Legacy exports use the same verified handle for capture and restore.
         if (exact && !open_verified_account_save(&users[k], true, &fs)) {
             say("saves: could not reopen the recorded donor allocation; recovery remains pending\n");
             return -1;
         }
-        if (capture && !capture_swapped_save(&users[k], to, was, exact ? &fs : NULL)) {
+        if (mode == SAVE_LEGACY_EXPORT && !capture_swapped_save(&users[k], to, was, exact ? &fs : NULL)) {
             if (exact) fsFsClose(&fs);
             bad = 1;
             continue;
@@ -978,5 +1099,5 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
 }
 
 static int swap_out_dir(u64 donor_folder, const char *home, const char *root) {
-    return swap_out_dir_mode(donor_folder, home, root, true, 0);
+    return swap_out_dir_mode(donor_folder, home, root, SAVE_LEGACY_EXPORT, 0);
 }

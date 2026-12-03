@@ -65,6 +65,7 @@ static unsigned account_count;
 static unsigned char buf[128];
 static int copy_errors;
 static const char *fault;
+static bool expect_sd_commit, sd_committed;
 static LfsGame game;
 static const LfsGame *G = &game;
 static char why[300];
@@ -72,6 +73,10 @@ static void *lfs_progress_context;
 static void (*lfs_copied)(void *, const char *);
 
 static bool scenario(const char *name) { return fault && !strcmp(fault, name); }
+static bool ends_with(const char *path, const char *suffix) {
+    size_t n = strlen(path), tail = strlen(suffix);
+    return n >= tail && !strcmp(path + n - tail, suffix);
+}
 struct dirent *__real_readdir(DIR *dir);
 struct dirent *__wrap_readdir(DIR *dir) {
     for (struct dirent *entry; (entry = __real_readdir(dir));)
@@ -118,6 +123,44 @@ FILE *__wrap_fopen(const char *path, const char *mode) {
         assert(write_bytes(second_backup, "corrupt--2"));
     }
     return __real_fopen(path, mode);
+}
+
+int __real_rename(const char *from, const char *to);
+int __wrap_rename(const char *from, const char *to) {
+    int result = __real_rename(from, to);
+    if (!result && scenario("cut-after-publication") &&
+        ends_with(from, "/00000000000000000000000000000001.new")) _exit(84);
+    if (!result && scenario("cut-after-previous") &&
+        ends_with(to, "/00000000000000000000000000000001.prev")) _exit(84);
+    return result;
+}
+
+int __real_fsync(int fd);
+int __wrap_fsync(int fd) {
+    char link[64], path[1024];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    assert(n >= 0);
+    path[n] = '\0';
+    const bool receipt = ends_with(path, "/00000000000000000000000000000002.captured.tmp");
+    const bool fresh = ends_with(path, "/00000000000000000000000000000002.new/progress");
+    const bool phase = ends_with(path, "/nx2-flow/.layered.tmp");
+    if (receipt && scenario("cut-before-marker-fsync")) _exit(84);
+    if ((receipt && scenario("marker-fsync-error")) ||
+        (fresh && scenario("file-fsync-error")) ||
+        (phase && scenario("phase-fsync-error"))) {
+        errno = EIO;
+        return -1;
+    }
+    if (fresh && scenario("corrupt-export")) assert(pwrite(fd, "!", 1, 0) == 1);
+    if (phase && scenario("corrupt-phase")) {
+        char data[512] = {0};
+        FILE *file = __real_fopen(path, "r");
+        assert(file && fread(data, 1, sizeof data - 1, file) > 0 && !fclose(file));
+        const char *entry = strstr(data, "saves\t3\n");
+        assert(entry && pwrite(fd, "1", 1, entry - data + sizeof("saves\t") - 1) == 1);
+    }
+    return __real_fsync(fd);
 }
 
 static inline Result fsOpenSaveDataInfoReader(FsSaveDataInfoReader *out, FsSaveDataSpaceId space) {
@@ -180,6 +223,7 @@ static inline void fsFsClose(FsFileSystem *fs) { memset(fs, 0, sizeof *fs); }
 
 static Result fsFsCleanDirectoryRecursively(FsFileSystem *fs, const char *path) {
     assert(fs->writable && !strcmp(path, "/"));
+    assert(!expect_sd_commit || sd_committed);
     fs->pending[0] = '\0';
     return 0;
 }
@@ -189,25 +233,48 @@ static Result fsFsCommit(FsFileSystem *fs) {
     if (scenario("commit-error") && fs->allocation == 200) return 1;
     char path[48];
     filesystem_path(path, fs->allocation);
-    return !write_bytes(path, fs->pending);
+    const bool written = write_bytes(path, fs->pending);
+    if (written && fs->allocation == 100 && scenario("cut-after-native-commit")) _exit(84);
+    return !written;
+}
+
+static Result fsdevCommitDevice(const char *device) {
+    assert(expect_sd_commit && !strcmp(device, "sdmc"));
+    FILE *journal = fopen(FLOW_STATE, "r");
+    assert(journal);
+    bool prepared = false;
+    for (char line[512]; fgets(line, sizeof line, journal);)
+        if (!strcmp(line, "saves\t3\n")) prepared = true;
+    assert(prepared && !fclose(journal));
+    if (scenario("sd-commit-error")) return 1;
+    if (scenario("cut-before-sd-commit")) _exit(84);
+    sd_committed = true;
+    return 0;
 }
 
 static Result fsFsOpenDirectory(FsFileSystem *fs, const char *path, unsigned mode, FsDir *dir) {
     assert(mode == (FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles));
     assert(!strcmp(path, "/") || !strcmp(path, "/empty"));
-    *dir = (FsDir){.save=fs, .empty=!strcmp(path, "/empty")};
+    *dir = (FsDir){.save=fs, .empty=!strcmp(path, "/empty") ||
+                  (fs->allocation == 200 && !fs->pending[0] && scenario("empty-guest"))};
     return 0;
 }
 
 static Result fsDirRead(FsDir *dir, s64 *count, s64 capacity, FsDirectoryEntry *entries) {
     assert(capacity >= 2);
     *count = 0;
-    if (dir->done || dir->empty) return 0;
+    if (dir->done || dir->empty || (dir->save->allocation == 200 && scenario("short-native-list"))) return 0;
     dir->done = true;
     if (dir->save->allocation == 200 && !dir->save->writable && scenario("unicode-original")) {
         entries[(*count)++] = (FsDirectoryEntry){.name="進行.dat", .type=FsDirEntryType_File};
         entries[(*count)++] = (FsDirectoryEntry){.name="empty", .type=FsDirEntryType_Dir};
     } else entries[(*count)++] = (FsDirectoryEntry){.name="progress", .type=FsDirEntryType_File};
+    return 0;
+}
+
+static Result fsDirGetEntryCount(FsDir *dir, s64 *count) {
+    *count = dir->empty ? 0 :
+        dir->save->allocation == 200 && !dir->save->writable && scenario("unicode-original") ? 2 : 1;
     return 0;
 }
 
@@ -239,6 +306,7 @@ static Result fsFileGetSize(FsFile *file, s64 *size) {
 
 static Result fsFileRead(FsFile *file, s64 offset, void *bytes, u64 size, unsigned flags, u64 *read) {
     assert(offset >= 0 && (u64)offset + size <= strlen((*file)->pending) && flags == FsReadOption_None);
+    if ((*file)->allocation == 200 && scenario("native-read-error")) return 1;
     memcpy(bytes, (*file)->pending + offset, (size_t)size);
     *read = size;
     return 0;
@@ -297,6 +365,7 @@ int main(int argc, char **argv) {
     assert(!strcmp(action, "recover"));
     FlowState s;
     if (state_read(&s) != 1) return 1;
+    expect_sd_commit = s.save_roster == SAVE_ROSTER_VERIFIED_EXPORTS && (s.saves == 1 || s.saves == FLOW_SAVE_EXPORTS_READY);
     const char *step = "";
     const int result = flow_restore_files(&s, &step);
     assert(!result || strstr(step, "donor saves"));

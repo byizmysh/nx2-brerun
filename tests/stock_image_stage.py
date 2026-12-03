@@ -9,6 +9,7 @@ def compile_stock_harness(tmp, cc):
     # Keep real journal, movement and owned image operations. Simulate the
     # console save service so the guest export and donor restore are distinguishable.
     src = HARNESS[:HARNESS.index('static int flow_put_back(')]
+    src += section(CORE, 'enum { SAVE_DIGEST_SIZE', '\ntypedef struct {')
     src += r'''
 #include "layered/launch_observation.h"
 #include "layered/return_snapshot.h"
@@ -21,9 +22,9 @@ def compile_stock_harness(tmp, cc):
 #define card_saves_for(...) (getenv("DIRECT") != NULL)
 static char recovery_save_warning[300];
 #define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
-static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, bool capture, bool has_roster) {
-    if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !has_roster) abort();
-    if (capture) {
+static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, SaveRecoveryMode mode, unsigned version) {
+    if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !version) abort();
+    if (mode == SAVE_LEGACY_EXPORT) {
         char exported[512];
         if (snprintf(exported, sizeof exported, "%s/guest-export", slot) >= (int)sizeof exported) abort();
         FILE *file = fopen(exported, "wb");
