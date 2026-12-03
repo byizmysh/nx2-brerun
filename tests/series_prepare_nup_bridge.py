@@ -103,7 +103,38 @@ int main() {
     started = false;
     assert(!iz_layered_plan_nup("Games/parts", "Games/parts/new", chosen, &bytes, error, sizeof error));
     assert(!started && access("Games/parts/00", F_OK) == 0);
-    puts("NUP bridge: title, space, existing target, unchanged source, whole and split source OK");
+    assert(mkdir("prepared/size-gate", 0777) == 0);
+    assert(mkdir("prepared/size-gate/exefs", 0777) == 0);
+    put("prepared/size-gate/exefs/main", "program", 7);
+    put("prepared/size-gate/romfs.bin", "1234567", 7);
+    IzLayeredMetadata metadata{};
+    const char* legacy_info = "title_id=0100000000001000\nkind=1\nborrow_romfs=0\ntitle=Example\n";
+    put("prepared/size-gate/info.txt", legacy_info, std::strlen(legacy_info));
+    assert(iz_layered_switch_folder("prepared/size-gate", nullptr, &metadata) && metadata.bytes == 7);
+    const char* sized_info = "title_id=0100000000001000\nkind=1\nborrow_romfs=0\nromfs_size=7\ntitle=Example\n";
+    put("prepared/size-gate/info.txt", sized_info, std::strlen(sized_info));
+    assert(iz_layered_switch_folder("prepared/size-gate", nullptr, &metadata) && metadata.bytes == 7);
+    const char* wrong_info = "title_id=0100000000001000\nkind=1\nborrow_romfs=0\nromfs_size=8\ntitle=Example\n";
+    put("prepared/size-gate/info.txt", wrong_info, std::strlen(wrong_info));
+    assert(!iz_layered_switch_folder("prepared/size-gate", nullptr, &metadata));
+    put("prepared/size-gate/info.txt", sized_info, std::strlen(sized_info));
+    assert(unlink("prepared/size-gate/romfs.bin") == 0);
+    assert(mkdir("prepared/size-gate/romfs.bin", 0777) == 0);
+    put("prepared/size-gate/romfs.bin/00", "12345", 5);
+    put("prepared/size-gate/romfs.bin/01", "67", 2);
+    assert(iz_layered_switch_folder("prepared/size-gate", nullptr, &metadata) && metadata.bytes == 7);
+    assert(unlink("prepared/size-gate/romfs.bin/01") == 0);
+    assert(!iz_layered_switch_folder("prepared/size-gate", nullptr, &metadata));
+    assert(mkdir("prepared/borrow-gate", 0777) == 0);
+    assert(mkdir("prepared/borrow-gate/exefs", 0777) == 0);
+    put("prepared/borrow-gate/exefs/main", "program", 7);
+    const char* borrowed_info = "title_id=0100000000001000\nkind=1\nborrow_romfs=1\nromfs_size=7\ntitle=Example\n";
+    put("prepared/borrow-gate/info.txt", borrowed_info, std::strlen(borrowed_info));
+    put("Games/shared.bin", "1234567", 7);
+    assert(iz_layered_switch_folder("prepared/borrow-gate", "Games/shared.bin", &metadata) && metadata.bytes == 7);
+    put("Games/shared.bin", "123456", 6);
+    assert(!iz_layered_switch_folder("prepared/borrow-gate", "Games/shared.bin", &metadata));
+    puts("NUP bridge: title, space, existing target, image size, missing split tail and shared image OK");
 }
 '''
 
@@ -113,7 +144,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-bridge-") as temp:
     executable = root / "test"
     subprocess.run([
         "g++", "-std=gnu++20", "-O2", "-ffunction-sections", "-fdata-sections", "-Isrc", "-I" + str(stb),
-        str(root / "test.cpp"), "src/layered/bridge.cpp", "src/layered/upstream/nup.cpp",
+        str(root / "test.cpp"), "src/layered/bridge.cpp", "src/layered/direct_metadata.c",
+        "src/layered/upstream/nup.cpp",
         "-Wl,--gc-sections", "-lcrypto", "-o", str(executable),
     ], check=True, cwd=repo)
     subprocess.run([str(executable)], check=True, cwd=root)

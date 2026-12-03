@@ -193,7 +193,7 @@ static bool same_modules(Check *c, const char *imported, const char *prepared) {
     return main && npdm;
 }
 
-static bool read_info(const char *file, uint64_t title, bool *borrowed) {
+static bool read_info(const char *file, uint64_t title, bool *borrowed, uint64_t *image_size) {
     FILE *f = regular(file);
     if (!f)
         return false;
@@ -226,6 +226,18 @@ static bool read_info(const char *file, uint64_t title, bool *borrowed) {
     else
         return false;
     p += 15;
+    *image_size = 0; // Older prepared copies have no recorded image size.
+    if (!strncmp(p, "romfs_size=", 11)) {
+        p += 11;
+        size_t n = strspn(p, "0123456789");
+        if (!n || n > 20 || p[n] != '\n') return false;
+        errno = 0;
+        char *end = NULL;
+        unsigned long long parsed = strtoull(p, &end, 10);
+        if (errno || end != p + n || !parsed) return false;
+        *image_size = (uint64_t)parsed;
+        p += n + 1;
+    }
     return !strncmp(p, "title=", 6) && p[strcspn(p, "\r\n")] == '\n' && !p[strcspn(p, "\r\n") + 1];
 }
 
@@ -319,7 +331,7 @@ static bool image_read(Image *s, unsigned char *out, size_t *got) {
     return true;
 }
 
-static bool check_images(Check *c, const char *imported, const char *prepared, bool borrowed) {
+static bool check_images(Check *c, const char *imported, const char *prepared, bool borrowed, uint64_t expected_size) {
     Image from = {0}, to = {0};
     if (!image_open(&from, imported, true))
         return false;
@@ -333,12 +345,15 @@ static bool check_images(Check *c, const char *imported, const char *prepared, b
     } else if (!image_open(&to, prepared, false))
         return false;
     bool ok = true;
+    uint64_t image_bytes = 0;
     for (;;) {
         size_t n = 0, m = 0;
         ok = image_read(&from, c->buffers, &n) &&
              (borrowed ||
               (image_read(&to, c->buffers + CHUNK, &m) && n == m && !memcmp(c->buffers, c->buffers + CHUNK, n))) &&
+             (!expected_size || n <= expected_size - image_bytes) &&
              advance(c, n);
+        if (ok) image_bytes += n;
         if (!ok || !n)
             break;
     }
@@ -346,16 +361,17 @@ static bool check_images(Check *c, const char *imported, const char *prepared, b
         ok = false;
     if (to.file && fclose(to.file))
         ok = false;
-    return ok;
+    return ok && (!expected_size || image_bytes == expected_size);
 }
 
 static void verify_contents(const char *imported, const char *prepared, uint64_t title, bool staged,
                             IzStorageProgress progress, void *context, IzKitCheck *r) {
     *r = (IzKitCheck){0};
     char info[PATH_CAP];
+    uint64_t expected_image = 0;
     if (!title || !imported[0] || !prepared[0] ||
         !dir_path(imported) || !dir_path(prepared) || !child(info, prepared, "info.txt") ||
-        !read_info(info, title, &r->borrowed)) {
+        !read_info(info, title, &r->borrowed, &expected_image)) {
         strcpy(r->message, "The selected import or its prepared metadata is unavailable or invalid.");
         return;
     }
@@ -394,7 +410,7 @@ static void verify_contents(const char *imported, const char *prepared, uint64_t
         strcpy(r->message, "Unexpected or changed files in the prepared folder.");
     if (ok && !(ok = same_modules(&c, imported, prepared)) && !r->message[0])
         strcpy(r->message, "Prepared program files differ from the import, or contain extra files.");
-    if (ok && !(ok = check_images(&c, imported, prepared, r->borrowed)) && !r->message[0])
+    if (ok && !(ok = check_images(&c, imported, prepared, r->borrowed, expected_image)) && !r->message[0])
         strcpy(r->message, "Game data is unreadable, incomplete or differs from the import.");
     free(c.buffers);
     r->verified = ok;

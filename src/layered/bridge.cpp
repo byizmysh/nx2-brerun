@@ -378,6 +378,8 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
     result->aspace = -1;
     if (!read_image(image, result) || (!result->bytes && !directory_exists(root + "/romfs"))) return false;
     bool borrowed = false;
+    bool has_expected_image = false, invalid_expected_image = false;
+    uint64_t expected_image = 0;
     if (FILE* info = std::fopen((root + "/info.txt").c_str(), "r")) {
         char line[512];
         while (std::fgets(line, sizeof(line), info)) {
@@ -393,9 +395,18 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
             else if (!std::strcmp(line, "title")) std::snprintf(result->name, sizeof(result->name), "%s", value);
             else if (!std::strcmp(line, "version")) std::snprintf(result->version, sizeof(result->version), "%s", value);
             else if (!std::strcmp(line, "borrow_romfs")) borrowed = !std::strcmp(value, "1");
+            else if (!std::strcmp(line, "romfs_size")) {
+                errno = 0;
+                char* end = nullptr;
+                const unsigned long long parsed = std::strtoull(value, &end, 10);
+                if (has_expected_image || !*value || std::strspn(value, "0123456789") != std::strlen(value) ||
+                    errno || !end || *end || !parsed) invalid_expected_image = true;
+                else { has_expected_image = true; expected_image = parsed; }
+            }
         }
         std::fclose(info);
     }
+    if (invalid_expected_image || (has_expected_image && expected_image != result->bytes)) return false;
     if (borrowed != (romfs_source != nullptr)) return false;
     if (borrowed) {
         struct stat st;

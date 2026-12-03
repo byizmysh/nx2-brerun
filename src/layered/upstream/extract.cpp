@@ -946,9 +946,10 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         char info[384];
         const bool arm32 = npdm.size() >= 0x80 && !(npdm[0x0c] & 1);
         const int kind = arm32 ? 4 : 1;
-        const int n = std::snprintf(info, sizeof info, "title_id=%016llx\nkind=%d\nsave=%llu\njournal=%llu\nborrow_romfs=%d\ntitle=%.127s\n",
+        const int n = std::snprintf(info, sizeof info, "title_id=%016llx\nkind=%d\nsave=%llu\njournal=%llu\nborrow_romfs=%d\nromfs_size=%llu\ntitle=%.127s\n",
                                     static_cast<unsigned long long>(title), kind, static_cast<unsigned long long>(save),
-                                    static_cast<unsigned long long>(journal), borrow ? 1 : 0, name.c_str());
+                                    static_cast<unsigned long long>(journal), borrow ? 1 : 0,
+                                    static_cast<unsigned long long>(romfs_size), name.c_str());
         ok = ok && npdm.size() >= 0x80 && !std::memcmp(npdm.data(), "META", 4) && title >> 56 == 1 &&
             (NpdmProgramId(npdm) & ~0xfffull) == title;
         if (!ok) error = "The staged NPDM did not match the selected Switch game.";

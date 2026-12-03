@@ -110,6 +110,14 @@ int main(void) {
     check(false);
     assert(!unlink(COPY "/" IZ_PREPARE_READY_NAME));
     check(true);
+    file(COPY "/info.txt", INFO "borrow_romfs=0\nromfs_size=7\ntitle=Example\n");
+    check(true);
+    file(COPY "/info.txt", INFO "borrow_romfs=0\nromfs_size=8\ntitle=Example\n");
+    check(false);
+    file(COPY "/info.txt", INFO "borrow_romfs=0\nromfs_size=abc\ntitle=Example\n");
+    check(false);
+    file(COPY "/info.txt", INFO "borrow_romfs=0\nromfs_size=7\ntitle=Example\n");
+    check(true);
     IzKitCheck other;
     iz_storage_verify_kit(SRC, COPY, TID + 0x1000, NULL, NULL, &other);
     assert(!other.verified);
