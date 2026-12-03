@@ -251,6 +251,7 @@ static void run_layered_work(void *argument) {
 #include "history_targets.inc"
         case LAYERED_RETURN_FILES:
         case LAYERED_RESTORE:
+        case LAYERED_RETURN_SNAPSHOT:
             assert(!pthread_equal(pthread_self(), controller));
             break;
         default: assert(false);
@@ -570,7 +571,7 @@ static void check_history_work(Browser *b, const char *self) {
 }
 
 static void check_return_sleep(Browser *b, const char *self) {
-    const LayeredAction actions[] = {LAYERED_RESTORE, LAYERED_RESTORE, LAYERED_RETURN_FILES};
+    const LayeredAction actions[] = {LAYERED_RESTORE, LAYERED_RESTORE, LAYERED_RETURN_FILES, LAYERED_RETURN_SNAPSHOT};
     for (unsigned i = 0; i < sizeof actions / sizeof *actions; ++i) {
         return_pending = i == 1;
         const bool keep_awake = i != 0;
@@ -579,6 +580,18 @@ static void check_return_sleep(Browser *b, const char *self) {
         assert(b->layered_work.active && b->layered_work.restore_sleep == keep_awake && sleep_disabled == keep_awake);
         join_layered_work(&b->layered_work);
         assert(!sleep_disabled && disables == before_disables + keep_awake && enables == before_enables + keep_awake);
+    }
+    for (unsigned fail = 0; fail < 2; ++fail) {
+        b->dialog = DIALOG_RETURN_SNAPSHOT;
+        b->return_snapshot_message[0] = 0;
+        const unsigned before_disables = disables, before_enables = enables;
+        fail_create = fail == 0;
+        fail_start = fail == 1;
+        start_layered_work(b, self, LAYERED_RETURN_SNAPSHOT);
+        fail_create = fail_start = false;
+        assert(!b->layered_work.active && !sleep_disabled);
+        assert(b->dialog == DIALOG_RETURN_SNAPSHOT && strstr(b->return_snapshot_message, "retry"));
+        assert(disables == before_disables + fail && enables == before_enables + fail);
     }
 }
 

@@ -199,6 +199,11 @@ bool snapshot(const std::string &root, bool source, Work &work, Files &files) {
     std::set<std::string> entries;
     if (!list(root, entries))
         return false;
+    if (!source) {
+        for (const auto &n : entries)
+            if (n != "exefs" && n != "romfs.bin" && n != "control.nacp" && n != "info.txt")
+                return work.fail("The prepared folder contains unrecognized files. Its contents were kept.");
+    }
     for (const auto &entry : entries) {
         const std::string &n = entry;
         if (n == "exefs" || (n == "romfs.bin" && directory(root + "/" + n))) {
@@ -362,9 +367,6 @@ bool cleanup(const std::string &imported, const std::string &target, Work &w, bo
     const auto txn = target + ".reclaim", copy = txn + "/copy", pending = txn + "/prepared",
                committed = txn + "/committed";
     Files sources, plan, current;
-    if (!snapshot(imported, true, w, sources))
-        return w.fail("The original import could not be read completely.");
-    const auto source = digest(entries_text(sources));
     const bool new_txn = missing(txn);
     if (new_txn && undo)
         return w.fail("No parked copy is available for restoration.");
@@ -382,6 +384,11 @@ bool cleanup(const std::string &imported, const std::string &target, Work &w, bo
             return w.fail("No parked copy is available for restoration.");
         if (names.count("copy") || !safe_directory(target) || !snapshot(target, false, w, plan))
             return w.fail("The prepared folder contains unrecognized or unreadable files.");
+    }
+    if (!snapshot(imported, true, w, sources))
+        return w.fail("The original import could not be read completely.");
+    const auto source = digest(entries_text(sources));
+    if (!have_plan && !in_progress) {
         IzKitCheck check;
         iz_storage_verify_kit(imported.c_str(), target.c_str(), w.title, verify_progress, &w, &check);
         w.result->checked += check.checked;

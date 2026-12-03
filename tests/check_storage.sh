@@ -25,7 +25,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" -c "$project/tests/s
 c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$project/src" -I"$project/tests/save_audit_host" \
     "$project/src/layered/storage_cleanup.cpp" "$d/verify.o" "$d/harness.o" "$d/prepared-exefs.o" \
     -Wl,--wrap=rename,--wrap=unlink,--wrap=fsync -lcrypto -o "$d/cleanup"
-for scenario in split borrowed pin session foreign links source space intent parked undo partial changed_receipt changed_source changed_copy parked_foreign newkit automatic; do
+for scenario in split borrowed pin session foreign modern_record links source space intent parked undo partial changed_receipt changed_source changed_copy parked_foreign newkit automatic; do
     mkdir "$d/$scenario"
     (cd "$d/$scenario" && "$d/cleanup" "$scenario")
 done

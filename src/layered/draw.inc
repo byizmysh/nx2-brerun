@@ -696,6 +696,11 @@ static void draw_layered(const Browser *b) {
                 else if (seconds >= 60) snprintf(estimate, sizeof estimate, "About %u min %02u s left", seconds / 60, seconds % 60);
                 else snprintf(estimate, sizeof estimate, "About %u s left", seconds);
                 text(x + width - text_width(estimate, FOOTER_TEXT), 429, estimate, MUTED, PANEL, FOOTER_TEXT, width);
+            } else if (l->extraction.done) {
+                char amount[64], checked[128];
+                bytes_label(amount, sizeof amount, l->extraction.done);
+                snprintf(checked, sizeof checked, ui_label("Checked: %s"), amount);
+                text(x, 400, checked, TEAL, PANEL, BODY_TEXT, width);
             }
         } else if (layered_donor_confirmation(l->screen) && !l->preview_ready) {
             layered_text(330, launch ? "Launch settings changed. Press A to check the donor again." :

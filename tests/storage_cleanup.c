@@ -162,6 +162,14 @@ int main(int argc, char **argv) {
         run(false, false);
         content(COPY "/save-lfs-1/profile", "mine");
         assert(!unlink(COPY "/save-lfs-1/profile") && !rmdir(COPY "/save-lfs-1"));
+    } else if (!strcmp(scenario, "modern_record")) {
+        put(COPY "/.brerun-ready-v2", "publication record");
+        IzKitCheck result = run(false, false);
+        assert(result.checked == 0 && access(TX, F_OK));
+        content(COPY "/.brerun-ready-v2", "publication record");
+        content(COPY "/exefs/main", "program");
+        content(SRC "/exefs/main", "program");
+        assert(!unlink(COPY "/.brerun-ready-v2"));
     } else if (!strcmp(scenario, "links")) {
         assert(!rename(COPY "/exefs/main", COPY "/hold"));
         assert(!symlink(SAVE_KAI, COPY "/exefs/main"));

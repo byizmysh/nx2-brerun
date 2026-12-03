@@ -877,8 +877,16 @@ bool SwitchCopyFiles(const std::string& imported, u64 romfs_size, std::vector<Nu
     return true;
 }
 
-static bool ContinueSwitchCleanup(void*, std::uint64_t) {
+static bool ContinueSwitchCleanup(void*, std::uint64_t checked) {
+    g_done.store(checked, std::memory_order_relaxed);
     return !g_cancel.load(std::memory_order_relaxed);
+}
+
+static void SwitchCheckStage(const char *text, u64 total) {
+    std::lock_guard lock{g_mutex};
+    g_done = 0;
+    g_progress.total = total;
+    g_progress.stage = text;
 }
 
 bool CreateExtractWork(const std::string& into, std::string& work, std::string& error,
@@ -1075,7 +1083,8 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         else {
             ok = n > 0 && n < static_cast<int>(sizeof info) && WriteSmall(work + "/info.txt", info, n);
             if (ok) {
-                Stage("Verifying the new prepared copy");
+                SwitchCheckStage("Verifying the new prepared copy", total + (borrow ? romfs_size : 0) +
+                                 (control.size() >= 0x4000 ? 0x4000 : 0));
                 IzKitCheck check{};
                 iz_storage_verify_staged(imported.c_str(), work.c_str(), title, ContinueSwitchCleanup, nullptr, &check);
                 ok = check.verified;
@@ -1097,8 +1106,11 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     bool cleanup_pending = false;
     if (ok && !replace.empty()) {
         if (g_cancel) ok = false;
-        else cleanup_pending = lfs_in_place() ||
-            !RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr);
+        else {
+            SwitchCheckStage("Checking the previous copy before cleanup", 0);
+            cleanup_pending = lfs_in_place() ||
+                !RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr);
+        }
     }
     std::lock_guard lock{g_mutex};
     g_progress.running = false;

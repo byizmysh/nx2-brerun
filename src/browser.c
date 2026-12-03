@@ -343,7 +343,7 @@ typedef struct {
 #ifndef IZ_PREVIEW
     IzReturnSnapshot return_snapshot;
     Dialog return_snapshot_parent;
-    bool return_snapshot_finished;
+    bool return_snapshot_finished, return_snapshot_automatic;
     char return_snapshot_name[192], return_snapshot_message[512];
     CardWorker card;
     CoverWorker cover_worker;
@@ -3991,6 +3991,7 @@ static bool diagnostic_image_path(const Browser *b, const Entry *game, char path
 static void open_return_snapshot(Browser *b) {
     b->return_snapshot_parent = b->dialog;
     b->return_snapshot_finished = false;
+    b->return_snapshot_automatic = false;
     b->return_snapshot_message[0] = 0;
     const Entry *game = NULL;
     if (b->options_game.name[0] && b->options_game.title_id == b->return_snapshot.game) {

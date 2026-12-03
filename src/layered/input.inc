@@ -464,6 +464,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     if (R_SUCCEEDED(rc)) {
         const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_HOME_CHANGE ||
                                 action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
+                                action == LAYERED_RETURN_SNAPSHOT ||
                                 action == LAYERED_RETURN_FILES || (action == LAYERED_RESTORE && iz_return_pending());
         bool sleep_disabled;
         work->restore_sleep = keep_awake && R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) &&
@@ -588,7 +589,7 @@ static void layered_request_start(Browser *b, const char *self) {
                     break;
                 }
             }
-            l->replace_previous = true;
+            l->replace_previous = false;
             review_preparation_space(b, self, IZ_LFS_CONFIRM_COPY);
         } else review_preparation_space(b, self, IZ_LFS_EXTRACT);
     } else if (!l->folder[0]) {
@@ -784,6 +785,11 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_RETURN_SNAPSHOT:
             b->return_snapshot_finished = work->result == IZ_SAVE_BACKUP_DONE || work->result == IZ_SAVE_BACKUP_EMPTY;
             b->dialog = DIALOG_RETURN_SNAPSHOT;
+            if (b->return_snapshot_automatic && b->return_snapshot_finished) {
+                b->dialog = b->return_snapshot_parent;
+                b->return_snapshot = (IzReturnSnapshot){0};
+                b->return_snapshot_automatic = false;
+            }
             break;
         case LAYERED_IMPORT_SAVE:
             iz_layered_back(l);
@@ -892,8 +898,11 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
                 b->diagnostic_ok = true;
                 b->diagnostic_status = ui_label("Donor recovery finished.");
             }
-            if (work->result >= 0 && iz_take_return_snapshot_offer(&b->return_snapshot))
+            if (work->result >= 0 && iz_take_return_snapshot_offer(&b->return_snapshot)) {
                 open_return_snapshot(b);
+                b->return_snapshot_automatic = true;
+                start_layered_work(b, self, LAYERED_RETURN_SNAPSHOT);
+            }
             break;
         case LAYERED_OPEN:
             if (!l->settings_only) layered_request_start(b, self);
