@@ -433,6 +433,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"The estimated extra files may exceed the available space.", "Свободного места может не хватить для всех файлов."},
     {"The game folder was published, but its ready record could not be confirmed. Inspect it before retrying.", "Папка игры опубликована, но не удалось подтвердить её готовность. Проверьте её перед повтором."},
     {"The game folder was published, but its ready record could not be created. Inspect it before retrying.", "Папка игры опубликована, но запись о готовности не создана. Проверьте её перед повтором."},
+    {"The game's prepared files changed since selection. Reopen the game in BreRun and inspect its files.", "Файлы подготовленной игры изменились после выбора. Откройте игру в BreRun заново и проверьте её файлы."},
     {"The host limits actual memory allocations.", "Лимит фактической памяти задаёт хост."},
     {"The installed revision changed or could not be verified. Select it again.", "Установленная версия изменилась или недоступна для проверки. Выберите её ещё раз."},
     {"The interrupted NUP folder changed. Its files were kept.", "Незавершённая папка NUP изменилась. Файлы сохранены."},

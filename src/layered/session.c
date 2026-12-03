@@ -384,6 +384,7 @@ static LfsGame make_request(IzLayeredSession *l) {
     snprintf(l->mods, sizeof(l->mods), "%.*s/mods", 198, l->data);
     struct stat st;
     return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
+        .content_bytes = l->metadata.bytes, .content_parts = l->metadata.romfs_parts,
         .confirmed_paths = live.confirmed_paths, .paths_grant = &l->paths_grant,
         .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
         .data = l->data, .saves = l->slot, .fallback_donor = l->fallback_donor,

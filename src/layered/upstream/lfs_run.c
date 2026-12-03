@@ -29,6 +29,7 @@
 #include "../launch_observation.h"
 #include "../launch_recovery.h"
 #include "../return_snapshot.h"
+#include "../bridge.h"
 
 #include <fcntl.h>
 #include <strings.h>
@@ -2040,6 +2041,17 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
     return result;
 }
 
+static bool game_content_still_matches(const LfsGame *g, char *msg, size_t size) {
+    IzLayeredMetadata current = {0};
+    if (!iz_layered_switch_folder(g->home, g->romfs_source, &current) ||
+        current.title != g->title || current.bytes != g->content_bytes ||
+        current.romfs_parts != g->content_parts) {
+        snprintf(msg, size, "The game's prepared files changed since selection. Reopen the game in BreRun and inspect its files.");
+        return false;
+    }
+    return true;
+}
+
 int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     G = g;
     char mod_request[IZ_MOD_REPORT_CAP];
@@ -2084,6 +2096,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         }
     }
     if (!iz_layered_language_restore(msg, size)) goto end;
+    if (!game_content_still_matches(g, msg, size)) goto end;
     report_step = "Checking the SD save module";
     if (!sd_preflight(g, preview->save_reason, sizeof preview->save_reason)) {
         snprintf(msg, size, "%s", preview->save_reason);

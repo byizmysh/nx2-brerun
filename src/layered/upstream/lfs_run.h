@@ -53,6 +53,8 @@ typedef struct {
     LfsHandoffObserver handoff;
     void *handoff_context;
     const char* home;       // the game's own folder: exefs/ (or exefs.nsp) and romfs.bin (or romfs/), as the C library takes it
+    uint64_t content_bytes; // RomFS size observed when the game was selected; rechecked after recovery at launch
+    unsigned content_parts; // Number of split RomFS files observed with that size
     int standard_whole;     // active host reports a known standard whole-image protocol
     int confirmed_paths;    // enable external RomFS paths only for an explicitly confirmed host
     IzPathHost *paths_grant; // transient launcher consent, checked before publishing external paths
