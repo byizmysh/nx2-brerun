@@ -51,6 +51,7 @@ bool iz_delete_switch_archive(const char *, uint64_t size, bool incomplete, unsi
 bool iz_decode_path(const char *, char *, unsigned);
 bool iz_queue_game(const char *, const char *, uint64_t, const uint64_t profile[2], IzLaunchError *);
 bool iz_confirm_launch_profile(const uint64_t profile[2]);
+bool iz_cached_launch_profile(uint64_t profile[2]);
 bool iz_switch1_source(const char *path);
 bool iz_switch1_import_flags(const char *path, char folder[512], uint64_t *title, unsigned char *flags);
 bool iz_switch1_import(const char *path, char folder[512], uint64_t *title);

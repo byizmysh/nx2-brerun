@@ -18,6 +18,14 @@ bool iz_confirm_launch_profile(const uint64_t profile_uid[2]) {
     return confirmed;
 }
 
+bool iz_cached_launch_profile(uint64_t profile[2]) {
+    profile[0] = profile[1] = 0;
+    const AccountUid *selection = envGetUserIdStorage();
+    if (!selection || !iz_confirm_launch_profile(selection->uid)) return false;
+    memcpy(profile, selection->uid, sizeof selection->uid);
+    return true;
+}
+
 static void capture_preselected_user(void) {
     nx2_preselected_reset(1);
     if (iz_requested_profile[0] || iz_requested_profile[1]) {
@@ -25,7 +33,7 @@ static void capture_preselected_user(void) {
         memset(iz_requested_profile, 0, sizeof iz_requested_profile);
         return;
     }
-    const AccountUid *selection = envGetUserIdStorage();
-    if (selection && iz_confirm_launch_profile(selection->uid))
-        nx2_preselected_set(selection->uid[0], selection->uid[1]);
+    uint64_t selection[2];
+    if (iz_cached_launch_profile(selection))
+        nx2_preselected_set(selection[0], selection[1]);
 }

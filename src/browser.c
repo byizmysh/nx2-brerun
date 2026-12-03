@@ -4327,6 +4327,7 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
         if (b->scanning && !saves) invalidate_library_scan(scan->coordinator);
         if (entry->nup) return !queue_direct(b, self, path, entry->title_id, NULL);
         open_layered(b, self, path, entry, false);
+        return !b->exit_requested;
     } else if (entry->needs_exefs || entry->incomplete) {
         IzLaunchError *error = &b->launch_error;
         *error = (IzLaunchError){.title = entry->title_id};
@@ -4520,12 +4521,6 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         if (poll_archives_scan(&b, &scan, first_frame, library_idle, keys)) dirty = true;
         if (b.dialog != DIALOG_NONE) {
             if (update_dialog(&b, &scan, &network, self, keys)) dirty = true;
-            if (b.profile_picker_returned) {
-                b.profile_picker_returned = false;
-                controls_ready = false;
-                repeat = (NavigationRepeat){0};
-            }
-            if (b.exit_requested) break;
         } else if ((keys & HidNpadButton_StickL) && b.view == VIEW_LIBRARY) {
             open_archives(&b);
             dirty = true;
@@ -4552,6 +4547,12 @@ int iz_browser(const char *self, const IzLaunchError *error) {
                 if (!moving || b.selected != previous) dirty = true;
             }
         }
+        if (b.profile_picker_returned) {
+            b.profile_picker_returned = false;
+            controls_ready = false;
+            repeat = (NavigationRepeat){0};
+        }
+        if (b.exit_requested) break;
         if ((b.slot_reader || b.switch_saves_loading) && poll_save_slots(&b)) dirty = true;
         if (poll_modfiles_reader(&b.mod_files)) dirty = true;
         if (update_grid_scroll(&b, now)) dirty = true;

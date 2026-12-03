@@ -44,6 +44,7 @@ functions = [
     function(browser, 'static bool update_grid_scroll('),
     function(worker, 'static void apply_library_scan('),
     function(layered, 'static bool queue_direct('),
+    function(layered, 'static void open_layered(Browser *b, const char *self, const char *path,'),
     function(browser, 'static bool open_entry('),
     function(browser, 'static bool browse('),
 ]

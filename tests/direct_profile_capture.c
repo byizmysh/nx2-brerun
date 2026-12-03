@@ -93,5 +93,12 @@ int main(void) {
     assert(!iz_requested_profile[0] && !iz_requested_profile[1]);
     capture_preselected_user();
     assert(!nx2_preselected_has() && profile_calls == 3);
+    uint64_t forwarded[2] = {9, 3};
+    assert(!iz_cached_launch_profile(forwarded) && !forwarded[0] && !forwarded[1]);
+    context = &verified;
+    assert(iz_cached_launch_profile(forwarded));
+    assert(forwarded[0] == verified.uid[0] && forwarded[1] == verified.uid[1] && !open_sessions);
+    deny_profile = 1;
+    assert(!iz_cached_launch_profile(forwarded) && !forwarded[0] && !forwarded[1] && !open_sessions);
     puts("Passed confirmed profile, absent cache, failed service/init/profile, and closed sessions");
 }

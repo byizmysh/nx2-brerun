@@ -5,6 +5,24 @@ static bool queue_direct(Browser *b, const char *self, const char *path, uint64_
         show_switch2_host_required(b, leaf ? leaf + 1 : path);
         return false;
     }
+    uint64_t selected[2];
+    if (!profile) {
+        if (!iz_cached_launch_profile(selected)) {
+            PselUiSettings picker;
+            AccountUid user = {0};
+            Result result = pselUiCreate(&picker, PselUiMode_UserSelector);
+            if (R_SUCCEEDED(result)) {
+                result = pselUiShow(&picker, &user);
+                b->profile_picker_returned = true;
+            }
+            if (R_FAILED(result) || !accountUidIsValid(&user)) {
+                notice(b, "Profile selection canceled or unavailable.");
+                return false;
+            }
+            memcpy(selected, user.uid, sizeof selected);
+        }
+        profile = selected;
+    }
     IzLaunchError *error = &b->launch_error;
     *error = (IzLaunchError){.title = title};
     snprintf(error->path, sizeof(error->path), "%s", path);

@@ -2,6 +2,7 @@
 #include "library_cache.h"
 #include "archive_inventory.h"
 #include "settings.h"
+#include "layered/session.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +14,7 @@
 typedef IzLibraryEntry Entry;
 typedef uint64_t u64;
 enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES };
-enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES };
+enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES, DIALOG_LAYERED_WAIT, DIALOG_LAYERED };
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
        HidNpadButton_Minus=16, HidNpadButton_L=32, HidNpadButton_R=64, HidNpadButton_Left=128,
        HidNpadButton_Right=256, HidNpadButton_StickLLeft=512, HidNpadButton_StickLRight=1024,
@@ -34,19 +35,73 @@ typedef struct {
     size_t *archive_indices, archive_count, archive_cursor, archive_excluded_count;
     IzArchiveExcluded *archive_excluded;
     bool archive_return;
+    bool profile_picker_returned;
+    int layered_parent;
+    Entry layered_entry;
+    IzLayeredSession layered;
+    struct { bool refresh_donors; } layered_options;
+    struct { Entry entry; bool settings_only; char path[512]; } layered_work;
 } Browser;
 typedef struct { void *coordinator; } Scan;
 static const char sd_root[] = "sdmc:/";
 static bool launch_accepted;
+static unsigned picker_calls, queue_calls, donor_opens, picker_mode, chosen_profiles;
+static bool cached_profile = true;
+typedef struct { uint64_t uid[2]; } AccountUid;
+typedef struct { unsigned mode; } PselUiSettings;
+typedef int Result;
+enum { PselUiMode_UserSelector, LAYERED_OPEN = 10 };
+#define R_SUCCEEDED(rc) (!(rc))
+#define R_FAILED(rc) ((rc) != 0)
+static bool accountUidIsValid(const AccountUid *user) { return user->uid[0] || user->uid[1]; }
+static Result pselUiCreate(PselUiSettings *picker, unsigned mode) {
+    picker->mode = mode;
+    return picker_mode == 3;
+}
+static Result pselUiShow(PselUiSettings *picker, AccountUid *user) {
+    assert(picker->mode == PselUiMode_UserSelector);
+    ++picker_calls;
+    if (picker_mode == 1) return 1;
+    if (picker_mode != 2) *user = (AccountUid){{7, 42}};
+    return 0;
+}
+bool iz_cached_launch_profile(uint64_t profile[2]) {
+    profile[0] = cached_profile ? 7 : 0;
+    profile[1] = cached_profile ? 42 : 0;
+    return cached_profile;
+}
 static char scheduled[512];
 bool iz_queue_game(const char *self, const char *path, uint64_t title, const uint64_t profile[2], IzLaunchError *error) {
-    assert(self && title && error && !profile);
+    assert(self && title && error);
+    ++queue_calls;
+    if (profile) {
+        assert(profile[0] == 7 && profile[1] == 42);
+        ++chosen_profiles;
+    }
     snprintf(scheduled, sizeof scheduled, "%s", path);
     return launch_accepted;
 }
 void iz_log_launch_error(const char *self, IzLaunchError *error) { assert(self && error && !launch_accepted); }
 static void show_switch2_host_required(Browser *b, const char *name) { (void)b; (void)name; abort(); }
-#define open_layered(...) abort()
+static const char *display_name(const Entry *entry);
+static bool game_is_switch2(const Entry *entry);
+static bool queue_direct(Browser *, const char *, const char *, uint64_t, const uint64_t[2]);
+static void open_layered(Browser *, const char *, const char *, const Entry *, bool);
+void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
+                     uint64_t id, bool archive, bool direct, bool nsz) {
+    (void)app; (void)name;
+    assert(!archive && direct && !nsz);
+    *l = (IzLayeredSession){.id=id, .direct=true};
+    snprintf(l->path, sizeof l->path, "%s", path);
+}
+static void start_layered_work(Browser *b, const char *app, int action) {
+    assert(app && action == LAYERED_OPEN && b->layered_work.entry.switch1);
+    ++donor_opens;
+    b->dialog = DIALOG_LAYERED_WAIT;
+}
+void iz_layered_preview(IzLayeredSession *l) { (void)l; abort(); }
+static void open_selected_layered_section(Browser *b, const char *app) { (void)b; (void)app; abort(); }
+static void layered_request_start(Browser *b, const char *app) { (void)b; (void)app; abort(); }
 #define back(...) abort()
 #define switch_view(...) abort()
 #define open_game_options(...) abort()
@@ -240,5 +295,50 @@ int main(int argc, char **argv) {
     publish(&b, catalog(20, true, "AAAA"));
     expect_selection(&b, twin);
     free(b.items);
+    assert(chosen_profiles == queue_calls && !picker_calls);
+
+    // Execute the actual RomFS open -> direct queue -> library return path.
+    // Before the fix it kept browsing with exit_requested and next-load armed.
+    Entry games[2] = {
+        {.loose=true, .title_id=UINT64_C(0x0400000000010000)},
+        {.switch1=true, .title_id=UINT64_C(0x010013c00e930000)}
+    };
+    strcpy(games[0].name, "Games/Original/RomFS");
+    strcpy(games[1].name, "Games/Switch1/game.nsz");
+    for (unsigned kind = 0; kind < 2; ++kind) {
+        games[0].nup = kind;
+        games[0].loose = !kind;
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            b = (Browser){.view=VIEW_LIBRARY, .host_platform=IZ_HOST_SWITCH2,
+                          .count=2, .items=games, .self=self};
+            strcpy(b.cache_dir, cache);
+            cached_profile = false;
+            picker_mode = mode;
+            unsigned before_queue = queue_calls, before_donor = donor_opens;
+            bool keep_browsing = browse(&b, &scan, self, HidNpadButton_A);
+            if (!mode) {
+                assert(!keep_browsing && b.exit_requested && queue_calls == before_queue + 1);
+                assert(donor_opens == before_donor);
+                assert(!strcmp(scheduled, "sdmc:/Games/Original/RomFS"));
+            } else {
+                assert(keep_browsing && !b.exit_requested && queue_calls == before_queue);
+                assert(b.profile_picker_returned == (mode != 3));
+                b.selected = 1;
+                assert(browse(&b, &scan, self, HidNpadButton_A));
+                assert(b.dialog == DIALOG_LAYERED_WAIT && !b.exit_requested);
+                assert(donor_opens == before_donor + 1 && queue_calls == before_queue);
+                assert(!strcmp(b.layered_work.path, "sdmc:/Games/Switch1/game.nsz"));
+            }
+        }
+    }
+    // A cached profile keeps ordinary launch free of another selection dialog.
+    b = (Browser){.view=VIEW_LIBRARY, .host_platform=IZ_HOST_SWITCH2, .count=2, .items=games};
+    strcpy(b.cache_dir, cache);
+    games[0].nup = false; games[0].loose = true;
+    cached_profile = true;
+    unsigned picks_before = picker_calls;
+    assert(!browse(&b, &scan, self, HidNpadButton_A) && b.exit_requested);
+    assert(picker_calls == picks_before);
+    puts("Direct RomFS/NUP exit immediately; absent profile selects before queue; cancel leaves Switch 1 donor opening independent.");
     return 0;
 }
