@@ -34,6 +34,11 @@ static int fd_path(int fd, char path[2048]) {
 static int ends(const char *path,const char *suffix) {
     size_t n=strlen(path),k=strlen(suffix); return n>=k && !strcmp(path+n-k,suffix);
 }
+char *__wrap_mkdtemp(char *path) {
+    (void)path;
+    errno=ENOSYS;
+    return NULL;
+}
 int __real_renameat2(int,const char*,int,const char*,unsigned);
 int __wrap_renameat2(int a,const char *old,int b,const char *path,unsigned flags) {
     int result=__real_renameat2(a,old,b,path,flags);
@@ -43,7 +48,14 @@ int __wrap_renameat2(int a,const char *old,int b,const char *path,unsigned flags
 }
 int __real_mkdir(const char*,mode_t);
 int __wrap_mkdir(const char *path,mode_t mode) {
+    static int reserved;
     int rc=__real_mkdir(path,mode);
+    if (!rc && trigger("claim-collision") && !reserved && strstr(path,"/.return-claim-")) {
+        // A different session reserved this name first.
+        reserved=1;
+        errno=EEXIST;
+        return -1;
+    }
     if (!rc && trigger("sealed") && ends(path,"/.brerun-return-verified")) _exit(84);
     return rc;
 }
@@ -107,10 +119,10 @@ def exercise(tmp):
     src, exe = tmp/'test.c', tmp/'snapshot'
     src.write_text(HARNESS)
     subprocess.run([*cc, src, 'src/save_backup.c', '-lcrypto', '-Wl,--wrap=fsync', '-Wl,--wrap=write',
-                    '-Wl,--wrap=mkdir', '-Wl,--wrap=renameat2', '-o', exe],cwd=ROOT,check=True)
+                    '-Wl,--wrap=mkdir', '-Wl,--wrap=renameat2', '-Wl,--wrap=mkdtemp', '-o', exe],cwd=ROOT,check=True)
     for scenario in ('ordinary','unsealed-claim','claim','partial','data','sealed','published','full','dir-full',
                      'foreign-target','foreign-stage','extra','mutated','missing','truncated-seal','altered-stage',
-                     'changed-source','symlink','copied','empty','concurrent'):
+                     'changed-source','symlink','copied','empty','concurrent','claim-collision'):
         card=tmp/scenario
         source=card/SLOT/UID/'nested/progress.sav'
         source.parent.mkdir(parents=True)
@@ -161,6 +173,10 @@ def exercise(tmp):
             foreign.write_bytes(b'foreign')
             assert run()=='error' and foreign.read_bytes()==b'foreign' and source.read_bytes()==PAYLOAD
             continue
+        elif scenario=='claim-collision':
+            assert run(fault=scenario)==done
+            claim, = (card/FOLDER).glob('.return-claim-*')
+            assert claim.is_dir() and not list(claim.iterdir())
         elif scenario=='concurrent':
             children=[subprocess.Popen([exe,'save',str(SLOT),'222'],cwd=card,stdout=subprocess.PIPE,text=True) for _ in range(3)]
             for child in children:
@@ -204,7 +220,7 @@ def exercise(tmp):
             run('restore')
             assert sorted(p.name for p in (card/'restored').iterdir())==[UID]
             assert (card/'restored'/UID/'nested/progress.sav').read_bytes()==PAYLOAD
-    print('21 returned-slot scenarios passed, including 6 process cuts, ENOSPC, immutable replay and History restore.')
+    print('22 returned-slot scenarios passed, including a claim collision, 6 process cuts, ENOSPC and History restore without mkdtemp.')
 
 
 if __name__=='__main__':

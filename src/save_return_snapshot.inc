@@ -202,7 +202,7 @@ static bool return_write_all(int fd, const void *bytes, size_t n, bool *full) {
  * fixed staging directory or a second visible snapshot. */
 static bool return_claim(const ReturnPaths *p, const char *digest, bool *full) {
     char claim[PATH_SIZE], seal[PATH_SIZE], data[SEAL_CAPACITY];
-    if (!join(claim, p->folder, ".return-claim-XXXXXX") || !mkdtemp(claim)) {
+    if (!create_staging_directory(claim, p->folder, ".return-claim-")) {
         return_space(full);
         return false;
     }

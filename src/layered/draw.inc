@@ -107,21 +107,22 @@ static const char *const layered_actions[] = {
 
 static void draw_return_snapshot(const Browser *b) {
     const int x = 440, width = 1040;
+    const bool attempted = b->return_snapshot_message[0] != 0;
+    const char *title = "Back up this session";
+    if (attempted) title = b->return_snapshot_finished ? "Session snapshot result" : "Snapshot failed";
     rounded_panel(x - 60, 218, width + 120, 582, 24, PANEL, 0x111a2a);
-    text(x, 265, ui_label("Back up this session"), TEXT, PANEL, TITLE_TEXT, width);
+    text(x, 265, ui_label(title), TEXT, PANEL, TITLE_TEXT, width);
     char slot[128];
     snprintf(slot, sizeof slot, "%016llX   /   %s %u", (unsigned long long)b->return_snapshot.game,
              ui_label("Slot"), b->return_snapshot.slot);
     if (b->return_snapshot_name[0]) text(x, 345, b->return_snapshot_name, TEXT, PANEL, BODY_TEXT, width);
     text(x, 397, slot, TEAL, PANEL, BODY_TEXT, width);
     rect(x, 461, width, 1, OUTLINE);
-    if (!b->return_snapshot_finished) {
-        wrapped_title(x, 490, ui_label("Confirm you played this session and then closed the game with X in HOME."), BODY_TEXT, width);
+    if (!attempted) {
+        wrapped_title(x, 490, ui_label("Confirm you played this session and the game is closed."), BODY_TEXT, width);
         wrapped_title(x, 575, ui_label("Continue if this slot still holds that session's progress. BreRun will copy and verify it."), BODY_TEXT, width);
     }
-    if (b->return_snapshot_message[0])
-        wrapped_title(x, b->return_snapshot_finished ? 502 : 670,
-                      ui_label(b->return_snapshot_message), BODY_TEXT, width);
+    if (attempted) wrapped_title(x, 502, ui_label(b->return_snapshot_message), BODY_TEXT, width);
 }
 
 static void draw_layered_wait(const LayeredWork *work) {

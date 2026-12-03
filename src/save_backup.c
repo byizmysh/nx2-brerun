@@ -27,6 +27,28 @@ static bool join(char out[PATH_SIZE], const char *parent, const char *name) {
     return n > 0 && n < PATH_SIZE;
 }
 
+static bool create_staging_directory(char out[PATH_SIZE], const char *parent, const char *prefix) {
+    // The Switch SDK's newlib returns ENOSYS from mkdtemp. mkdir itself
+    // reserves the name exclusively, including when a previous run left it in use.
+#ifdef __SWITCH__
+    const uint64_t ticks = armGetSystemTick();
+#else
+    const uint64_t ticks = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 16);
+#endif
+    const unsigned start = (unsigned)(ticks ^ (ticks >> 24));
+    for (unsigned i = 0; i < 128; ++i) {
+        char name[48];
+        const int n = snprintf(name, sizeof name, "%s%06x", prefix, (start + i) & 0xffffffu);
+        if (n <= 0 || n >= (int)sizeof name || !join(out, parent, name)) {
+            errno = ENAMETOOLONG;
+            return false;
+        }
+        if (!mkdir(out, 0700)) return true;
+        if (errno != EEXIST) return false;
+    }
+    return false;
+}
+
 static bool copy_file(const char *source, const char *target, unsigned char *buffer) {
     FILE *in = fopen(source, "rb");
     if (!in) return false;
@@ -589,7 +611,7 @@ IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *roo
     IzSaveBackupResult result = IZ_SAVE_BACKUP_ERROR;
     if (resume_restore(source, root, leaf, target, &result) || !allow_copy) return result;
     if (!new_save_destination(source, root, leaf, target) ||
-        !join(attempt, root, RESTORE_STAGE_PREFIX "XXXXXX") || !mkdtemp(attempt)) return IZ_SAVE_BACKUP_ERROR;
+        !create_staging_directory(attempt, root, RESTORE_STAGE_PREFIX)) return IZ_SAVE_BACKUP_ERROR;
     // The receipt stays outside the account tree. A retry owns a fresh path,
     // and publication never replaces a slot another attempt already created.
     bool named = join(marker, attempt, RESTORE_STAGE_RECEIPT) && write_restore_receipt(marker, leaf);

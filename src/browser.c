@@ -928,7 +928,7 @@ static void draw_footer(const Browser *b) {
         if (b->return_snapshot_finished) shortcut(64, "A / B", "Back");
         else {
             const int next = shortcut(64, "A", b->return_snapshot_message[0] ? "Retry snapshot" : "Game closed, back up");
-            shortcut(next, "B", "Back");
+            shortcut(next, "B", "Skip snapshot");
         }
         return;
     }
