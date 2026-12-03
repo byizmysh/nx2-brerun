@@ -877,6 +877,10 @@ static bool ContinueSwitchCleanup(void*, std::uint64_t) {
     return !g_cancel.load(std::memory_order_relaxed);
 }
 
+bool CreateExtractWork(const std::string& into, std::string& work, std::string& error,
+                       const std::string& prefix = ".unpacking-");
+bool PublishExtract(std::string& work, const std::string& into, std::string& error);
+
 void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size,
                std::string name, std::string replace, u64 /*reclaim*/) {
     std::vector<Nup::Part> parts, modules;
@@ -902,10 +906,7 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     }
     std::string work;
     if (ok) {
-        const std::string pending = Parent(into) + "/.nsz-preparing-" + std::to_string(armGetSystemTick());
-        if (mkdir(pending.c_str(), 0777) == 0) work = pending;
-        ok = !work.empty() && mkdir((work + "/exefs").c_str(), 0777) == 0;
-        if (!ok) error = "Could not create the LayeredFS staging folder: " + std::string(std::strerror(errno));
+        ok = CreateExtractWork(into, work, error, ".nsz-preparing-");
     }
     std::vector<u8> buffer(ok ? kBlock : 0);
     if (ok) Stage("Copying the game's ExeFS");
@@ -948,36 +949,28 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         const int n = std::snprintf(info, sizeof info, "title_id=%016llx\nkind=%d\nsave=%llu\njournal=%llu\nborrow_romfs=%d\ntitle=%.127s\n",
                                     static_cast<unsigned long long>(title), kind, static_cast<unsigned long long>(save),
                                     static_cast<unsigned long long>(journal), borrow ? 1 : 0, name.c_str());
-        struct stat before{};
         ok = ok && npdm.size() >= 0x80 && !std::memcmp(npdm.data(), "META", 4) && title >> 56 == 1 &&
             (NpdmProgramId(npdm) & ~0xfffull) == title;
         if (!ok) error = "The staged NPDM did not match the selected Switch game.";
         else {
             ok = n > 0 && n < static_cast<int>(sizeof info) && WriteSmall(work + "/info.txt", info, n);
-            if (ok && !replace.empty()) {
+            if (ok) {
                 Stage("Verifying the new prepared copy");
                 IzKitCheck check{};
                 iz_storage_verify_staged(imported.c_str(), work.c_str(), title, ContinueSwitchCleanup, nullptr, &check);
                 ok = check.verified;
                 if (!ok) error = check.message;
             }
-            ok = ok && !g_cancel && lstat(into.c_str(), &before) && errno == ENOENT &&
-                 PublishNew(work, into, true);
-            if (!ok && error.empty()) error = "Could not publish the completed LayeredFS copy.";
+            if (ok) ok = PublishExtract(work, into, error);
         }
     }
     if (!ok && !work.empty()) RemoveTree(work);
-    // Commit the verified new directory before reclaiming any allocation of the old one.
+    // PublishExtract has committed the verified directory and ready record before any old allocation is reclaimed.
     bool cleanup_pending = false;
     if (ok && !replace.empty()) {
         if (g_cancel) ok = false;
-        else if (R_FAILED(fsdevCommitDevice("sdmc"))) {
-            ok = false;
-            error = "Could not confirm the new copy on the SD card. The previous copy was kept.";
-        } else {
-            cleanup_pending = lfs_in_place() ||
-                !RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr);
-        }
+        else cleanup_pending = lfs_in_place() ||
+            !RemoveSwitchCopy(Parent(into), replace, ContinueSwitchCleanup, nullptr);
     }
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
@@ -1065,7 +1058,7 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
 // Only clean up a directory created by this attempt. Older or externally created
 // paths are never used as scratch space, even if their names match a failed import.
 bool CreateExtractWork(const std::string& into, std::string& work, std::string& error,
-                       const std::string& prefix = ".unpacking-") {
+                       const std::string& prefix) {
     struct stat st{};
     if (!lstat(into.c_str(), &st) || errno != ENOENT) {
         error = "The game folder already exists or could not be checked. Its contents were kept.";

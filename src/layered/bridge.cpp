@@ -40,21 +40,36 @@ bool directory_exists(const std::string& path) {
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-bool published_preparation(const std::string& root) {
-    struct stat status{};
-    const std::string intent = root + "/" IZ_PREPARE_INTENT_NAME;
-    if (lstat(intent.c_str(), &status)) return errno == ENOENT; // Pre-v2 folders remain readable.
-    if (!S_ISREG(status.st_mode)) return false;
-    const std::string ready = root + "/" IZ_PREPARE_READY_NAME;
-    if (lstat(ready.c_str(), &status) || !S_ISREG(status.st_mode) ||
-        status.st_size != static_cast<off_t>(sizeof(IZ_PREPARE_RECORD) - 1)) return false;
-    FILE* file = std::fopen(ready.c_str(), "rb");
-    if (!file) return false;
+bool preparation_record_matches(const std::string& path) {
+    struct stat before{}, after{};
+    if (lstat(path.c_str(), &before) || !S_ISREG(before.st_mode) ||
+        before.st_size != static_cast<off_t>(sizeof(IZ_PREPARE_RECORD) - 1)) return false;
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return false;
+    if (fstat(fd, &after) || after.st_dev != before.st_dev || after.st_ino != before.st_ino ||
+        !S_ISREG(after.st_mode) || after.st_size != before.st_size) {
+        close(fd);
+        return false;
+    }
+    FILE* file = fdopen(fd, "rb");
+    if (!file) { close(fd); return false; }
     char record[sizeof(IZ_PREPARE_RECORD)]{};
     const bool match = std::fread(record, 1, sizeof(record) - 1, file) == sizeof(record) - 1 &&
         !std::memcmp(record, IZ_PREPARE_RECORD, sizeof(record) - 1) &&
         std::fgetc(file) == EOF && !std::ferror(file);
     return !std::fclose(file) && match;
+}
+
+bool published_preparation(const std::string& root) {
+    struct stat status{};
+    const std::string intent = root + "/" IZ_PREPARE_INTENT_NAME;
+    const std::string ready = root + "/" IZ_PREPARE_READY_NAME;
+    if (lstat(intent.c_str(), &status)) {
+        if (errno != ENOENT) return false;
+        return lstat(ready.c_str(), &status) && errno == ENOENT; // Pre-v2 folders remain readable.
+    }
+    if (!preparation_record_matches(intent)) return false;
+    return preparation_record_matches(ready);
 }
 
 // A FAT32 concatenation file may appear as a regular file or as a physical

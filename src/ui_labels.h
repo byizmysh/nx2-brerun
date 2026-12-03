@@ -441,6 +441,7 @@ static const struct { const char *english, *russian; } ui_dictionary[] = {
     {"The original files stay in place.", "Исходные файлы останутся на месте."},
     {"The partial cache contains unrecognized files. Review the cache directory.", "В папке незавершённой сборки найдены неизвестные файлы. Проверьте папку кэша."},
     {"The prepared LayeredFS folder changed. Inspect it in Files.", "Папка LayeredFS изменилась. Проверьте её в «Файлах»."},
+    {"The prepared copy has an incomplete or invalid publication record.", "Копия игры ещё не готова или её отметка повреждена."},
     {"The prepared folder could not be verified.", "Не удалось проверить готовую папку."},
     {"The prepared image would require more than 64 FAT32 parts.", "Для образа потребуется более 64 частей FAT32."},
     {"The preserved folder changed after moving. Inspect its path.", "Сохранённая папка изменилась после переноса. Проверьте её путь."},

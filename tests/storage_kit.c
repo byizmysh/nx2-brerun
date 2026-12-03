@@ -1,4 +1,5 @@
 #include "storage_verify.h"
+#include "layered/prepared_state.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -94,9 +95,24 @@ int main(void) {
     check(true);
     file(COPY "/info.txt", INFO "borrow_romfs=0\ntitle=Example\n");
     file(COPY "/romfs.bin","0123456"); check(true);
+    file(COPY "/" IZ_PREPARE_INTENT_NAME, IZ_PREPARE_RECORD);
+    check(false);
+    file(COPY "/" IZ_PREPARE_READY_NAME, IZ_PREPARE_RECORD);
+    check(true);
+    file(COPY "/" IZ_PREPARE_INTENT_NAME, "incomplete");
+    check(false);
+    file(COPY "/" IZ_PREPARE_INTENT_NAME, IZ_PREPARE_RECORD);
+    file(COPY "/" IZ_PREPARE_READY_NAME, "incomplete");
+    check(false);
+    file(COPY "/" IZ_PREPARE_READY_NAME, IZ_PREPARE_RECORD);
+    check(true);
+    assert(!unlink(COPY "/" IZ_PREPARE_INTENT_NAME));
+    check(false);
+    assert(!unlink(COPY "/" IZ_PREPARE_READY_NAME));
+    check(true);
     IzKitCheck other;
     iz_storage_verify_kit(SRC, COPY, TID + 0x1000, NULL, NULL, &other);
     assert(!other.verified);
-    puts("Prepared kit: whole, split and shared data, wrong title, corruption, unmanaged files and cancellation "
+    puts("Prepared kit: whole, split and shared data, publication records, wrong title, corruption, unmanaged files and cancellation "
          "passed.");
 }

@@ -270,7 +270,15 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     ready_record.write_bytes(original_record)
     assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
                           check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "ready"
-    (folder / ".brerun-prepare-v2").unlink()
+    intent_record = folder / ".brerun-prepare-v2"
+    original_intent = intent_record.read_bytes()
+    intent_record.write_bytes(original_intent[:-1])
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
+    intent_record.write_bytes(original_intent)
+    intent_record.unlink()
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
     ready_record.unlink()
     assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
                           check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "ready"

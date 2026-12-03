@@ -1,5 +1,7 @@
 #include "extract.h"
 #include "storage_cleanup.h"
+#include "storage_verify.h"
+#include "layered/prepared_state.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -28,7 +30,12 @@ enum { FsCreateOption_BigFile = 1 };
 static FsFileSystem *fsdevGetDeviceFileSystem(const char *) { return nullptr; }
 static int fsFsCreateFile(FsFileSystem *, const char *, s64, int) { return -1; }
 static int fsFsDeleteFile(FsFileSystem *, const char *) { return -1; }
-static int fsdevCommitDevice(const char *) { return getenv("COMMIT_FAIL") ? -1 : 0; }
+static int fsdevCommitDevice(const char *) {
+    static int call;
+    ++call;
+    const char *fail = getenv("COMMIT_FAIL_AT");
+    return fail && call == std::atoi(fail) ? -1 : 0;
+}
 static uint64_t armGetSystemTick() { return 1; }
 static bool iz_switch_save_allocation_read(const char *, uint64_t *, uint64_t *) { return false; }
 static bool iz_layered_split_image(const char *, uint64_t *) { return false; }
@@ -57,9 +64,18 @@ int main(int argc, char **argv) {
         simulated_import(std::strtoull(std::getenv("AVAILABLE"), nullptr, 10));
         return 0;
     }
+    if (cmd == "verify") {
+        IzKitCheck check{};
+        iz_storage_verify_kit("sdmc:/Games/new.nsz.nxbrerun/game",
+                              "sdmc:/nx2-brerun/native-switch/0100000000002000-0011223344556677",
+                              UINT64_C(0x0100000000002000), nullptr, nullptr, &check);
+        std::printf("%d %s\n", check.verified, check.message);
+        return 0;
+    }
     Extract::RunSwitch("sdmc:/Games/new.nsz.nxbrerun/game",
                        "sdmc:/nx2-brerun/native-switch/0100000000002000-0011223344556677",
-                       UINT64_C(0x0100000000002000), 7, "New", "0100000000001000-0011223344556677",
+                       UINT64_C(0x0100000000002000), 7, "New",
+                       cmd == "first" ? "" : "0100000000001000-0011223344556677",
                        UINT64_C(10000000));
     std::printf("staging folder=%s error=%s\n", Extract::g_progress.folder.c_str(),
                 Extract::g_progress.error.c_str());

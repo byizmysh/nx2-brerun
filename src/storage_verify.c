@@ -1,5 +1,6 @@
 #include "storage_verify.h"
 #include "layered/bridge.h"
+#include "layered/prepared_state.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -55,6 +56,26 @@ static FILE *regular(const char *p) {
     if (!f)
         close(fd);
     return f;
+}
+
+static bool preparation_record(const char *root, const char *name, bool *exists) {
+    char path[PATH_CAP];
+    struct stat st;
+    if (!child(path, root, name)) return false;
+    if (lstat(path, &st)) {
+        *exists = false;
+        return errno == ENOENT;
+    }
+    *exists = true;
+    if (!S_ISREG(st.st_mode) || st.st_size != (off_t)(sizeof(IZ_PREPARE_RECORD) - 1)) return false;
+    FILE *f = regular(path);
+    if (!f) return false;
+    char data[sizeof IZ_PREPARE_RECORD] = {0};
+    bool ok = fread(data, 1, sizeof(data) - 1, f) == sizeof(data) - 1 &&
+              !memcmp(data, IZ_PREPARE_RECORD, sizeof(data) - 1) &&
+              fgetc(f) == EOF && !ferror(f);
+    if (fclose(f)) ok = false;
+    return ok;
 }
 
 static bool advance(Check *c, size_t n) {
@@ -328,14 +349,21 @@ static bool check_images(Check *c, const char *imported, const char *prepared, b
     return ok;
 }
 
-static void verify_contents(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
-                           void *context, IzKitCheck *r) {
+static void verify_contents(const char *imported, const char *prepared, uint64_t title, bool staged,
+                            IzStorageProgress progress, void *context, IzKitCheck *r) {
     *r = (IzKitCheck){0};
     char info[PATH_CAP];
     if (!title || !imported[0] || !prepared[0] ||
         !dir_path(imported) || !dir_path(prepared) || !child(info, prepared, "info.txt") ||
         !read_info(info, title, &r->borrowed)) {
         strcpy(r->message, "The selected import or its prepared metadata is unavailable or invalid.");
+        return;
+    }
+    bool intent = false, ready = false;
+    if (!preparation_record(prepared, IZ_PREPARE_INTENT_NAME, &intent) ||
+        !preparation_record(prepared, IZ_PREPARE_READY_NAME, &ready) ||
+        (staged ? !intent || ready : intent != ready)) {
+        strcpy(r->message, "The prepared copy has an incomplete or invalid publication record.");
         return;
     }
     Check c = {r, progress, context, malloc(2 * CHUNK)};
@@ -353,7 +381,8 @@ static void verify_contents(const char *imported, const char *prepared, uint64_t
             break;
         }
         const char *name = e->d_name;
-        if (dot(name) || !strcmp(name, "info.txt") || !strcmp(name, "exefs") || !strcmp(name, "romfs.bin"))
+        if (dot(name) || !strcmp(name, "info.txt") || !strcmp(name, "exefs") || !strcmp(name, "romfs.bin") ||
+            !strcmp(name, IZ_PREPARE_INTENT_NAME) || !strcmp(name, IZ_PREPARE_READY_NAME))
             continue;
         char a[PATH_CAP], b[PATH_CAP];
         ok = !strcmp(name, "control.nacp") && child(a, imported, name) && child(b, prepared, name) &&
@@ -381,7 +410,7 @@ void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t 
     const size_t n = strlen(prefix);
     const bool valid = !strncmp(prepared, prefix, n) && strlen(prepared + n) == 16 &&
                        strspn(prepared + n, "0123456789abcdef") == 16;
-    verify_contents(imported, valid ? prepared : "", title, progress, context, result);
+    verify_contents(imported, valid ? prepared : "", title, false, progress, context, result);
 }
 
 void iz_storage_verify_staged(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
@@ -390,5 +419,5 @@ void iz_storage_verify_staged(const char *imported, const char *prepared, uint64
     const size_t n = sizeof prefix - 1;
     const bool valid = !strncmp(prepared, prefix, n) && prepared[n] &&
                        prepared[n + strspn(prepared + n, "0123456789")] == 0;
-    verify_contents(imported, valid ? prepared : "", title, progress, context, result);
+    verify_contents(imported, valid ? prepared : "", title, true, progress, context, result);
 }

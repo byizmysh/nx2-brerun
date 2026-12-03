@@ -26,6 +26,8 @@ def build(tmp):
     copy = section(src, 'using u8 = ', 'struct RomFile {')
     copy += section(src, 'u64 NpdmProgramId(', 'struct Facts {')
     copy += section(src, 'bool WriteStubs(', '// A NUP container')
+    copy += src[src.rindex('bool CreateExtractWork('):src.index('bool WriteNupIntent(')]
+    copy += src[src.rindex('bool PublishExtract('):src.index('void RunNup(')]
     copy += section(src, 'bool RemoveSwitchCopy(', 'bool StartNup(')
     (tmp/'prepared_copy.inc').write_text(copy)
     objects = []
@@ -148,12 +150,14 @@ def auto(tmp, path, scenario, capacity, fault=''):
     kept = protected(path)
     original = contents(path/old)
     arguments = {'AVAILABLE': str(capacity), 'FAULT': fault}
-    if scenario == 'commit-fail':
-        arguments['COMMIT_FAIL'] = '1'
-    output = invoke(tmp, path, 'import' if scenario.startswith('import') else 'stage',
+    if scenario.startswith('commit-'):
+        arguments['COMMIT_FAIL_AT'] = scenario.removeprefix('commit-')
+    output = invoke(tmp, path, 'import' if scenario.startswith('import') else
+                    'first' if scenario == 'first' else 'stage',
                     86 if fault == 'cut-new' else 0, **arguments)
     old_expected = scenario != 'exact'
-    new_expected = scenario in ('exact', 'commit-fail', 'cut-new', 'race-empty', 'race-nonempty')
+    new_expected = scenario in ('exact', 'first', 'commit-3', 'commit-4', 'cut-new',
+                                'race-empty', 'race-nonempty')
     assert (path/old).exists() == old_expected and (path/new).exists() == new_expected, (scenario, output)
     if old_expected:
         assert contents(path/old) == original
@@ -162,17 +166,24 @@ def auto(tmp, path, scenario, capacity, fault=''):
             assert (path/new).is_dir() and not (path/new/'exefs/main').exists()
             if scenario == 'race-nonempty': assert (path/new/'foreign').read_bytes() == b'FOREIGN'
             else: assert not list((path/new).iterdir())
-            assert 'Could not publish the completed LayeredFS copy' in output
+            assert 'finished game folder could not be published' in output
             assert not list((path/new.parent).glob('.nsz-preparing-*'))
         else:
             assert (path/new/'exefs/main').read_bytes() == (path/source/'exefs/main').read_bytes()
+            assert (path/new/'.brerun-prepare-v2').exists()
+            if scenario in ('cut-new', 'commit-3'):
+                assert not (path/new/'.brerun-ready-v2').exists()
+            else:
+                assert (path/new/'.brerun-ready-v2').exists()
+        verified = invoke(tmp, path, 'verify').startswith('1 ')
+        assert verified == (scenario not in ('cut-new', 'commit-3', 'race-empty', 'race-nonempty'))
     if scenario in ('import-low', 'stage-low'):
         delta = (4096 if scenario == 'import-low' else 4352) - capacity
         assert f'{delta} more bytes' in output
     if scenario == 'import-fail':
         assert 'calls=1' in output
-    if scenario == 'commit-fail':
-        assert 'staging folder= error=Could not confirm the new copy' in output, output
+    if scenario.startswith('commit-'):
+        assert 'staging folder= error=' in output and 'confirm' in output, output
     assert protected(path) == kept
 
 
@@ -184,8 +195,9 @@ def run():
             manual(tmp, tmp/f'manual{i}', layout, ['pause-park','cut-park','cut-commit'])
         manual(tmp, tmp/'purge', layouts[0], ['cut-purge'])
         for scenario, capacity, fault in [('import-low',100,''), ('stage-low',100,''),
-                ('import-fail',4096,''), ('bad',4352,''), ('exact',4352,''),
-                ('commit-fail',4352,''), ('bad-readback',4352,'bad-readback'),
+                ('import-fail',4096,''), ('bad',4352,''), ('exact',4352,''), ('first',4352,''),
+                ('commit-1',4352,''), ('commit-2',4352,''), ('commit-3',4352,''), ('commit-4',4352,''),
+                ('bad-readback',4352,'bad-readback'),
                 ('cancel',4352,'cancel-write'), ('cut-new',4352,'cut-new'),
                 ('race-empty',4352,'race-new-empty'), ('race-nonempty',4352,'race-new-nonempty')]:
             auto(tmp, tmp/scenario, scenario, capacity, fault)
