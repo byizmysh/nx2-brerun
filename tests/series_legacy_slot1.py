@@ -195,25 +195,36 @@ with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
                     *objects, "-lstdc++", "-lcrypto", "-Wl,--gc-sections,--wrap=lstat,--wrap=fsync", "-o", exe], cwd=repo, check=True)
     roots = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
     for layout, root in enumerate(roots):
-        card = temp / str(layout)
-        data = Path("sdmc:") / root / "nsz-0100000000001000-layeredfs"
-        fallback = Path("sdmc:") / roots[1-layout] / "nsz-0100000000001000"
-        def put(path, content):
-            path = card / path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
-        saves = {data / "save-lfs" / ("a"*32) / "file": b"first",
-                 data / "save-lfs" / ("b"*32) / "file": b"second",
-                 fallback / "save-lfs" / ("c"*32) / "file": b"earlier root"}
-        for path, contents in saves.items():
-            put(path, contents)
-        before = {path: ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) for path in saves}
-        put(data / "modsets.enabled", b"/slot=1\n")
-        if layout:
-            put(Path("sdmc:/iz2s/iz2sciv-sd-manifest.json"), b'{"format":"iz2sciv.sd.v1"}')
-        subprocess.run([exe, data.parent / "launcher.nro", data], cwd=card, check=True)
-        for path, contents in saves.items():
-            assert (card/path).read_bytes() == contents
-            assert ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) == before[path]
-        assert not (card/data/"save-lfs-1").exists()
-print("Both SD layouts passed legacy-slot choice, unchanged profiles and launch retry after an immutable donor audit.")
+        name = "launcher.nro" if layout else "nx2-brerun.nro"
+        entries = (f"sdmc:/{root}/{name}", name, f"/{root}/{name}", f"{root}/{name}", "")
+        for variant, entry in enumerate(entries):
+            card = temp / f"{layout}-{variant}"
+            # The canonical fixture has two saved copies. Alias fixtures
+            # put the only live slot across the marker's preferred layout.
+            live = roots[1-layout] if variant else root
+            other = root if variant else roots[1-layout]
+            data = Path("sdmc:") / live / "nsz-0100000000001000-layeredfs"
+            fallback = Path("sdmc:") / other / "nsz-0100000000001000"
+            def put(path, content):
+                path = card / path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            saves = {data / "save-lfs" / ("a"*32) / "file": b"first",
+                     data / "save-lfs" / ("b"*32) / "file": b"second"}
+            if not variant:
+                saves[fallback / "save-lfs" / ("c"*32) / "file"] = b"earlier root"
+            else:
+                put(fallback / "layered-log.txt", b"diagnostics without a save")
+            for path, contents in saves.items():
+                put(path, contents)
+            before = {path: ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) for path in saves}
+            put(data / "modsets.enabled", b"/slot=1\n")
+            if layout:
+                put(Path("sdmc:/iz2s/iz2sciv-sd-manifest.json"), b'{"format":"iz2sciv.sd.v1"}')
+            subprocess.run([exe, entry, data], cwd=card, check=True)
+            for path, contents in saves.items():
+                assert (card/path).read_bytes() == contents
+                assert ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) == before[path]
+            assert not (card/data/"save-lfs-1").exists()
+            assert (card/fallback/"save-lfs").exists() == (variant == 0)
+print("Both SD layouts passed entry path variants, legacy-slot choice, unchanged profiles and launch retry after an immutable donor audit.")

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -66,12 +67,15 @@ static bool app_root(const char *self, char *out, size_t capacity, bool *standar
     (void)self;
     *standard = true;
 #else
-    *standard = !self;
-    if (self) {
+    // Both menus may omit the SD prefix or pass only the packaged filename.
+    *standard = !self || !*self || !strcasecmp(self, "launcher.nro") || !strcasecmp(self, IZ_INSTALL_FOLDER ".nro");
+    if (!*standard) {
         if (!iz_sibling_path(self, "", out, capacity)) return false;
         const size_t n = strlen(out);
-        if (n > 1 && (n != 6 || strncmp(out, "sdmc:/", 6))) out[n - 1] = 0;
-        *standard = !strcmp(out, IZ2S_APP_ROOT) || !strcmp(out, KAIHEN_APP_ROOT);
+        const bool sdmc = !strncasecmp(out, "sdmc:/", 6);
+        if (n > 1 && (n != 6 || !sdmc)) out[n - 1] = 0;
+        const char *relative = sdmc ? out + 6 : out + (*out == '/');
+        *standard = !strcasecmp(relative, IZ2S_APP_ROOT + 6) || !strcasecmp(relative, KAIHEN_APP_ROOT + 6);
         if (!*standard) return true;
     }
 #endif

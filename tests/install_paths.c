@@ -89,6 +89,7 @@ int main(void) {
     assert(!strcmp(iz_install_root(), IZ));
     expect_path(iz_app_data_path(NULL, "standin.nso", path, sizeof path), IZ "/standin.nso");
     expect_path(iz_app_data_path(KH "/nx2-brerun.nro", "", path, sizeof path), IZ);
+    expect_path(iz_app_data_path("SDMC:/SWITCH/NX2-BRERUN/NX2-BRERUN.NRO", "menu.cfg", path, sizeof path), IZ "/menu.cfg");
     expect_path(iz_sibling_path(KH "/nx2-brerun.nro", "nx2-brerun.nro", path, sizeof path), KH "/nx2-brerun.nro");
     expect_path(iz_app_data_path("sdmc:/custom/build.nro", "menu.cfg", path, sizeof path), "sdmc:/custom/menu.cfg");
     expect_path(iz_app_data_path("sdmc:/build.nro", "menu.cfg", path, sizeof path), "sdmc:/menu.cfg");
@@ -110,9 +111,11 @@ int main(void) {
     // Both installations contain slots: selected root wins deterministically.
     write_file(IZ "/nsz-0100cd801ce5e000-layeredfs/save-lfs-2/uid/file", "other slot");
     expect_path(iz_title_data_path(KH "/nx2-brerun.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), IZ "/nsz-0100cd801ce5e000-layeredfs");
+    expect_path(iz_title_data_path("launcher.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), IZ "/nsz-0100cd801ce5e000-layeredfs");
     check_shadowed_slot(IZ, KH, UINT64_C(0x0100000000002000));
     assert(!unlink(MARKER));
     expect_path(iz_title_data_path(IZ "/launcher.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), KH "/nsz-0100cd801ce5e000");
+    expect_path(iz_title_data_path("launcher.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), KH "/nsz-0100cd801ce5e000");
     check_shadowed_slot(KH, IZ, UINT64_C(0x0100000000003000));
     expect_path(iz_title_data_path("sdmc:/custom/build.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), "sdmc:/custom/nsz-0100cd801ce5e000-layeredfs");
 
