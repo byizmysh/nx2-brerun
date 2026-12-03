@@ -1,0 +1,160 @@
+"""Exercise the actual legacy-swap journal and recovery against mock account saves."""
+from pathlib import Path
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+from layered_stage_errors import ROOT, RUN, CORE, function, section
+
+
+def compile_harness(temp):
+    source = section(RUN, 'enum { FLOW_ROMFS_SOURCE_CAPACITY', 'static bool switch_romfs_source(')
+    for name in ('exists', 'is_dir', 'listed_in', 'listed_path'):
+        source += function(CORE, f'static int {name}(')
+    for name in ('save_directory', 'sync_close', 'clear_state', 'rm_tree', 'remove_generated_dir'):
+        source += function(CORE, f'static {"int" if name == "save_directory" else "bool"} {name}(')
+    source += function(CORE, 'static void slot_dir_at(')
+    source += CORE[CORE.index('// the donor\'s account saves (one per user)'):]
+    for name in ('state_write', 'state_read', 'move_back', 'flow_clear_state', 'flow_restore_files', 'stage_error', 'swap_in'):
+        source += function(RUN, f'static int {name}(')
+        if name == 'flow_clear_state':
+            source += function(RUN, 'static bool flow_home_ready(')
+    (temp/'donor_save_identity.inc').write_text(source)
+    executable = temp/'identity'
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
+                    '-Wno-unused-function', '-Wno-format-truncation', '-Isrc', '-I'+str(temp),
+                    'tests/donor_save_identity.c', '-o', executable], cwd=ROOT, check=True)
+    return executable
+
+
+def check(exe, temp, layout):
+    card = temp/layout.replace('/', '-')
+    data = Path('sdmc:')/layout/'nsz-0100000000101000-layeredfs'
+    slot = card/data/'save-lfs-1'
+    journal = card/'sdmc:/nx2-flow/.layered'
+    backups = card/'sdmc:/nx2/.donor-saves/0100000000001000/current'
+    roster = backups/'users'
+    native = card/'native'
+
+    def write(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value)
+
+    def run(action, fault='none', status=0):
+        p = subprocess.run([exe, action, data, fault], cwd=card, capture_output=True, text=True)
+        assert p.returncode == status, (layout, action, fault, p.returncode, p.stdout, p.stderr)
+        return p.stdout
+
+    def account(index):
+        return f'{index:032x}'
+
+    def profile(root, index):
+        return root/account(index)/'progress'
+
+    def reset_saves():
+        assert not journal.exists()
+        for index in (1, 2):
+            write(native/str(index * 100), f'original-{index}'.encode())
+            write(profile(slot, index), f'before-play-{index}'.encode())
+
+    def after_play():
+        run('stage')
+        for index in (1, 2):
+            assert profile(backups, index).read_bytes() == f'original-{index}'.encode()
+            assert (native/str(index * 100)).read_bytes() == f'before-play-{index}'.encode()
+            write(native/str(index * 100), f'after-play-{index}'.encode())
+
+    def save_signatures():
+        return {p.relative_to(card): p.read_bytes() for root in (slot, backups, native)
+                for p in root.rglob('*') if p.is_file()}
+
+    write(card/'sdmc:/game/exefs/main', b'game code')
+    write(card/'sdmc:/game/romfs.bin', b'game data')
+    write(native/'101', b'new allocation during mount')
+    write(native/'201', b'newly created account save')
+    reset_saves()
+    run('stage', 'change-on-read-open', status=1)
+    assert not journal.exists()
+    assert (native/'100').read_bytes() == b'original-1'
+    assert not profile(backups, 1).exists()
+    after_play()
+    pending = journal.read_bytes()
+    identities = roster.read_bytes()
+    assert b'save_roster\t2\n' in pending and identities[:8] == b'BRSAVE2\0'
+    stable = save_signatures()
+    for changed in ('recreated', 'missing', 'changed-index', 'changed-program', 'metadata-error', 'change-on-write-open'):
+        assert 'recovery remains pending' in run('recover', changed, status=1)
+        assert journal.read_bytes() == pending and save_signatures() == stable
+
+    legacy = struct.pack('<8s32QI4x', b'BRSAVE1\0', 1, 0, 2, 0, *[0]*28, 2)
+    for wrong_roster in (legacy, identities[:-1], identities + b'extra bytes'):
+        write(roster, wrong_roster)
+        assert 'backup user list' in run('recover', status=1)
+        assert journal.read_bytes() == pending and (native/'200').read_bytes() == b'after-play-2'
+    write(roster, identities)
+    write(journal, pending + b'save_roster\t1\n')
+    run('recover', status=1)
+    unversioned = pending.replace(b'save_roster\t2\n', b'')
+    write(journal, unversioned)
+    assert 'backup user list' in run('recover', 'recreated', status=1)
+    assert journal.read_bytes() == unversioned
+    write(journal, pending)
+    assert save_signatures() == stable
+
+    run('recover', 'commit-error', status=1)
+    assert journal.read_bytes() == pending
+    assert (native/'100').read_bytes() == b'original-1'
+    assert (native/'200').read_bytes() == b'after-play-2'
+    assert profile(slot, 1).read_bytes() == b'after-play-1'
+    assert profile(slot, 2).read_bytes() == b'after-play-2'
+    write(native/'300', b'game-created profile')
+    run('recover', 'new-account')
+    assert not journal.exists()
+    for index in (1, 2):
+        assert (native/str(index * 100)).read_bytes() == f'original-{index}'.encode()
+        assert profile(slot, index).read_bytes() == f'after-play-{index}'.encode()
+    assert (native/'300').read_bytes() == b''
+    assert profile(slot, 3).read_bytes() == b'game-created profile'
+    assert (native/'101').read_bytes() == b'new allocation during mount'
+    assert (native/'201').read_bytes() == b'newly created account save'
+
+    reset_saves()
+    run('stage', 'change-on-write-open', status=1)
+    assert b'saves\t2\n' in journal.read_bytes()
+    assert (native/'100').read_bytes() == b'original-1'
+    assert (native/'101').read_bytes() == b'new allocation during mount'
+    run('recover', 'new-account')
+    assert not journal.exists()
+    assert profile(slot, 1).read_bytes() == b'before-play-1'
+    assert profile(slot, 3).read_bytes() == b'game-created profile'
+
+    reset_saves()
+    after_play()
+    write(journal, journal.read_bytes().replace(b'save_roster\t2\n', b'save_roster\t1\n'))
+    write(roster, legacy)
+    run('recover', 'missing', status=1)
+    assert journal.exists() and profile(slot, 1).read_bytes() == b'before-play-1'
+    run('recover', 'metadata-error')
+    assert not journal.exists()
+    assert (native/'200').read_bytes() == b'original-2'
+    assert profile(slot, 2).read_bytes() == b'after-play-2'
+
+    reset_saves()
+    after_play()
+    write(journal, journal.read_bytes().replace(b'save_roster\t2\n', b''))
+    roster.unlink()
+    run('recover')
+    assert not journal.exists()
+    assert (native/'200').read_bytes() == b'original-2'
+    assert profile(slot, 2).read_bytes() == b'after-play-2'
+
+
+with tempfile.TemporaryDirectory(prefix='brerun-native-saves-') as name:
+    temp = Path(name)
+    executable = compile_harness(temp)
+    layouts = sys.argv[1:] or ['switch/nx2-brerun', 'iz2s/modules/nx2-brerun']
+    for layout in layouts:
+        check(executable, temp, layout)
+print('Donor save identities: replacement, mount race, malformed or missing roster version, rollback, commit retry, new UID and legacy records passed in both layouts.')

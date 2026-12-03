@@ -161,7 +161,7 @@ static int state_write(const FlowState *s) {
         if (s->romfs_source[0]) fprintf(f,"loan_origin\t%s\n",s->romfs_source);
     } else if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
     if (s->content_restored) fputs("content_restored\t1\n", f);
-    if (s->save_roster) fputs("save_roster\t1\n", f);
+    if (s->save_roster) fprintf(f, "save_roster\t%d\n", s->save_roster);
     if (s->sdsaves) fputs("sdsaves\t1\n", f);
     if (s->stock_standin) fputs("stock_standin\t1\n", f);
     if (s->report_nonce) fprintf(f, "report_v1\t%016llx %016llx %016llx %016llx %016llx\n",
@@ -232,8 +232,8 @@ static int state_read(FlowState *s) {
             valid = valid && s->romfs_replace;
         }
         else if (!strcmp(line, "save_roster")) {
-            s->save_roster = !strcmp(v, "1");
-            valid = valid && s->save_roster;
+            valid = valid && !s->save_roster && (!strcmp(v, "1") || !strcmp(v, "2"));
+            if (valid) s->save_roster = v[0] - '0';
         }
         else if (!strcmp(line, "sdsaves")) {
             s->sdsaves = !strcmp(v, "1");
@@ -1309,7 +1309,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
         FsFileSystem fs;
         user_dir(to, sizeof to, cur, &users[k]);
         copy_errors = 0;
-        if (R_FAILED(open_save(&users[k], 0, &fs))) copy_errors++;
+        if (!open_verified_account_save(&users[k], false, &fs)) copy_errors++;
         else copy_dir(&fs, "/", to, 0), fsFsClose(&fs);
         if (copy_errors) {
             return stage_error("Could not back up a donor profile (%d errors): %s", copy_errors, to);
@@ -1318,7 +1318,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     if (!save_roster_write(cur, users, (unsigned)n)) {
         return stage_error("Could not write the list of donor profiles in %s.", cur);
     }
-    state->save_roster = 1;
+    state->save_roster = 2;
     state->saves = 2;  // Until preparation finishes, restore only the donor's backup.
     if (state_write(state)) return stage_error("Could not write the save recovery journal.");
     const int slot_exists = save_directory(slot);
@@ -1335,8 +1335,8 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
         if (source < 0) {
             return stage_error("Could not read the profile in the game's save slot: %s", from);
         }
-        if (R_FAILED(open_save(&users[k], 1, &fs))) {
-            return stage_error("Could not open the donor save for the profile in %s.", from);
+        if (!open_verified_account_save(&users[k], true, &fs)) {
+            return stage_error("The donor save allocation changed or could not be opened for the profile in %s.", from);
         }
         copy_errors = 0;
         if (R_FAILED(fsFsCleanDirectoryRecursively(&fs, "/"))) copy_errors++;

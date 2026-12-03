@@ -627,7 +627,7 @@ static int donor_saves(u64 donor_folder, FsSaveDataInfo *out, int max) {
     bool ok = true;
     for (;;) {
         s64 n = 0;
-        if (R_FAILED(fsSaveDataInfoReaderRead(&reader, info, 32, &n))) {
+        if (R_FAILED(fsSaveDataInfoReaderRead(&reader, info, 32, &n)) || n < 0 || n > 32) {
             ok = false;
             break;
         }
@@ -645,12 +645,48 @@ static int donor_saves(u64 donor_folder, FsSaveDataInfo *out, int max) {
     fsSaveDataInfoReaderClose(&reader);
     return ok ? found : -1;
 }
+static FsSaveDataAttribute account_save_attributes(const FsSaveDataInfo *i) {
+    return (FsSaveDataAttribute){.application_id=i->application_id, .uid=i->uid, .save_data_type=FsSaveDataType_Account,
+                                 .save_data_rank=FsSaveDataRank_Primary, .save_data_index=i->save_data_index};
+}
+
 static Result open_save(const FsSaveDataInfo *i, int writable, FsFileSystem *fs) {
-    FsSaveDataAttribute attr = {0};
-    attr.application_id = i->application_id, attr.uid = i->uid, attr.save_data_type = FsSaveDataType_Account;
-    attr.save_data_rank = FsSaveDataRank_Primary, attr.save_data_index = i->save_data_index;
+    const FsSaveDataAttribute attr = account_save_attributes(i);
     return writable ? fsOpenSaveDataFileSystem(fs, FsSaveDataSpaceId_User, &attr) : fsOpenReadOnlySaveDataFileSystem(fs, FsSaveDataSpaceId_User, &attr);
 }
+
+static bool supported_account_save(const FsSaveDataInfo *i) {
+    return i->save_data_id && i->application_id && (i->uid.uid[0] || i->uid.uid[1]) &&
+        i->save_data_space_id == FsSaveDataSpaceId_User && i->save_data_type == FsSaveDataType_Account &&
+        i->save_data_rank == FsSaveDataRank_Primary && !i->system_save_data_id;
+}
+
+static bool account_save_current(const FsSaveDataInfo *i) {
+    if (!supported_account_save(i)) return false;
+    const FsSaveDataFilter filter = {.filter_by_application_id=true, .filter_by_save_data_type=true,
+        .filter_by_user_id=true, .filter_by_index=true, .save_data_rank=FsSaveDataRank_Primary,
+        .attr=account_save_attributes(i)};
+    FsSaveDataInfoReader reader;
+    if (R_FAILED(fsOpenSaveDataInfoReaderWithFilter(&reader, FsSaveDataSpaceId_User, &filter))) return false;
+    FsSaveDataInfo current, extra;
+    s64 count = 0, remaining = 0;
+    const bool match = !R_FAILED(fsSaveDataInfoReaderRead(&reader, &current, 1, &count)) && count == 1 &&
+        supported_account_save(&current) && current.save_data_id == i->save_data_id &&
+        current.application_id == i->application_id && current.save_data_index == i->save_data_index &&
+        !memcmp(&current.uid, &i->uid, sizeof i->uid) &&
+        !R_FAILED(fsSaveDataInfoReaderRead(&reader, &extra, 1, &remaining)) && remaining == 0;
+    fsSaveDataInfoReaderClose(&reader);
+    return match;
+}
+
+static bool open_verified_account_save(const FsSaveDataInfo *i, bool writable, FsFileSystem *fs) {
+    // Account save handles open by attributes. Verify the allocation ID both sides of that open.
+    if (!account_save_current(i) || R_FAILED(open_save(i, writable, fs))) return false;
+    if (account_save_current(i)) return true;
+    fsFsClose(fs);
+    return false;
+}
+
 static void user_dir(char *out, size_t size, const char *base, const FsSaveDataInfo *i) {
     snprintf(out, size, "%s/%016llx%016llx", base, (unsigned long long)i->uid.uid[1], (unsigned long long)i->uid.uid[0]);
 }
@@ -667,44 +703,129 @@ typedef struct {
     char magic[8];
     AccountUid users[16];
     unsigned count;
+} LegacySaveRoster;
+
+typedef struct {
+    AccountUid uid;
+    u64 application, allocation, index;
+} SaveAllocation;
+
+typedef struct {
+    char magic[8];
+    u64 count;
+    SaveAllocation users[16];
 } SaveRoster;
 
+_Static_assert(sizeof(LegacySaveRoster) == 272 && sizeof(SaveAllocation) == 40 && sizeof(SaveRoster) == 656,
+               "On-card save roster sizes");
+
 static bool save_roster_write(const char *directory, const FsSaveDataInfo *users, unsigned count) {
-    SaveRoster roster = {.magic = "BRSAVE1", .count = count};
-    for (unsigned i = 0; i < count; ++i) roster.users[i] = users[i].uid;
+    if (count > 16) return false;
+    SaveRoster roster = {.magic = "BRSAVE2", .count = count};
+    for (unsigned i = 0; i < count; ++i) {
+        if (!supported_account_save(&users[i])) return false;
+        roster.users[i] = (SaveAllocation){users[i].uid, users[i].application_id, users[i].save_data_id, users[i].save_data_index};
+    }
     char path[272];
     snprintf(path, sizeof path, "%s/users", directory);
-    FILE *file = fopen(path, "wb");
+    FILE *file = fopen(path, "wx");
     if (!file) return false;
     const bool written = fwrite(&roster, sizeof roster, 1, file) == 1;
     return sync_close(file) && written;
 }
 
-static bool save_roster_read(const char *directory, SaveRoster *roster) {
+static bool save_roster_read(const char *directory, SaveRoster *roster, unsigned version) {
     char path[272];
     snprintf(path, sizeof path, "%s/users", directory);
+    struct stat status;
+    // A genuinely old swap has no roster file. The missing journal field
+    // cannot downgrade an exchange whose roster is present.
+    if (lstat(path, &status)) return !version && errno == ENOENT;
+    if (!version || !S_ISREG(status.st_mode)) return false;
     FILE *file = fopen(path, "rb");
     if (!file) return false;
-    const bool ok = fread(roster, sizeof *roster, 1, file) == 1 &&
-        !memcmp(roster->magic, "BRSAVE1", 8) && roster->count <= 16 && fgetc(file) == EOF && !ferror(file);
-    fclose(file);
-    return ok;
+    bool ok;
+    if (version == 2) {
+        ok = fread(roster, sizeof *roster, 1, file) == 1 && !memcmp(roster->magic, "BRSAVE2", 8) && roster->count <= 16;
+    } else {
+        LegacySaveRoster legacy;
+        ok = fread(&legacy, sizeof legacy, 1, file) == 1 && !memcmp(legacy.magic, "BRSAVE1", 8) && legacy.count <= 16;
+        if (ok) {
+            *roster = (SaveRoster){.count=legacy.count};
+            for (unsigned i = 0; i < legacy.count; ++i) roster->users[i].uid = legacy.users[i];
+        }
+    }
+    ok = ok && fgetc(file) == EOF && !ferror(file);
+    return !fclose(file) && ok;
 }
 
-// A temporarily missing account must not disappear from an unfinished transaction.
-static bool roster_present(const SaveRoster *roster, const FsSaveDataInfo *users, int count) {
+// Every original account must still match. V1 had no saved allocation ID.
+static bool roster_present(const SaveRoster *roster, const FsSaveDataInfo *users, int count, bool exact) {
     for (unsigned i = 0; i < roster->count; ++i) {
+        const SaveAllocation *saved = &roster->users[i];
         for (unsigned j = 0; j < i; ++j)
-            if (!memcmp(&roster->users[i], &roster->users[j], sizeof(AccountUid))) return false;
+            if (!memcmp(&saved->uid, &roster->users[j].uid, sizeof saved->uid) ||
+                (exact && saved->allocation == roster->users[j].allocation)) return false;
         int j = 0;
-        while (j < count && memcmp(&roster->users[i], &users[j].uid, sizeof(AccountUid))) ++j;
+        while (j < count && memcmp(&saved->uid, &users[j].uid, sizeof saved->uid)) ++j;
         if (j == count) return false;
+        if (exact && (saved->application != users[j].application_id || saved->allocation != users[j].save_data_id ||
+                      saved->index != users[j].save_data_index)) return false;
     }
     return true;
 }
 
+static bool capture_swapped_save(const FsSaveDataInfo *user, const char *to, const char *was, FsFileSystem *verified) {
+    char fresh[272], captured[272];
+    snprintf(fresh, sizeof fresh, "%s.new", to);
+    snprintf(captured, sizeof captured, "%s.captured", was);
+    struct stat marker;
+    const int marked = lstat(captured, &marker);
+    if ((!marked && !S_ISREG(marker.st_mode)) || (marked && errno != ENOENT)) {
+        say("saves: could not verify the export marker at %s\n", captured);
+        return false;
+    }
+    if (!marked) {
+        if (save_directory(to) == 1) return true;
+        say("saves: the previously exported game save couldn't be verified at %s\n", to);
+        return false;
+    }
+    if (!remove_generated_dir(fresh)) {
+        say("saves: could not clear the unfinished export at %s; retaining the live save\n", fresh);
+        return false;
+    }
+    copy_errors = 0;
+    FsFileSystem read_only;
+    if (verified) copy_dir(verified, "/", fresh, 0);
+    else if (R_FAILED(open_save(user, 0, &read_only))) copy_errors++;
+    else copy_dir(&read_only, "/", fresh, 0), fsFsClose(&read_only);
+    if (copy_errors) {
+        say("saves: the game's save of a user couldn't be copied out whole: kept in the donor's for now\n");
+        rm_tree(fresh);
+        return false;
+    }
+    // Keep the previous game save until its replacement is complete.
+    char prev[280];
+    snprintf(prev, sizeof prev, "%s.prev", to);
+    const int old = save_directory(to);
+    if (old == 1) rm_tree(prev);
+    if (old < 0 || (old == 1 && rename(to, prev))) {
+        say("saves: %s couldn't be set aside as %s\n", to, prev);
+        rm_tree(fresh);
+        return false;
+    }
+    if (rename(fresh, to)) {
+        say("saves: %s couldn't take the place of %s\n", fresh, to);
+        if (exists(prev)) rename(prev, to);
+        rm_tree(fresh);
+        return false;
+    }
+    FILE *mark = fopen(captured, "wb");
+    return mark && sync_close(mark);
+}
+
 // (nx2-flow: the same, with the slot's folder given whole. root holds .donor-saves/)
-static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *root, bool capture, bool has_roster) {
+static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *root, bool capture, unsigned roster_version) {
     static FsSaveDataInfo users[16];
     const int n = donor_saves(donor_folder, users, 16);
     if (n < 0) {
@@ -713,20 +834,24 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
     }
     char cur[256];
     snprintf(cur, sizeof cur, "%s/.donor-saves/%016llx/current", root, (unsigned long long)folder_of(donor_folder));
+    const bool exact = roster_version == 2;
     SaveRoster roster;
-    if (has_roster && !save_roster_read(cur, &roster)) {
+    const int backup_directory = save_directory(cur);
+    if (backup_directory < 0 || (roster_version && !backup_directory) ||
+        !save_roster_read(cur, &roster, roster_version)) {
         say("saves: the backup user list couldn't be read; saves were left in place\n");
         return -1;
     }
-    if (has_roster && !roster_present(&roster, users, n)) {
-        say("saves: could not match every backed-up account to a current donor save; recovery remains pending\n");
+    if (roster_version && !roster_present(&roster, users, n, exact)) {
+        say(exact ? "saves: an original donor account allocation is missing or changed; recovery remains pending\n" :
+                    "saves: could not match every backed-up account to a current donor save; recovery remains pending\n");
         return -1;
     }
     bool restore[16];
     for (int k = 0; k < n; k++) {
-        bool original = !has_roster;
-        for (unsigned i = 0; has_roster && i < roster.count; i++)
-            if (!memcmp(&roster.users[i], &users[k].uid, sizeof(AccountUid))) original = true;
+        bool original = !roster_version;
+        for (unsigned i = 0; roster_version && i < roster.count; i++)
+            if (!memcmp(&roster.users[i].uid, &users[k].uid, sizeof(AccountUid))) original = true;
         char was[256];
         user_dir(was, sizeof was, cur, &users[k]);
         const int backup = save_directory(was);
@@ -734,71 +859,32 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
             say("saves: the expected donor backup couldn't be verified at %s; saves were left in place\n", was);
             return -1;
         }
+        if (exact && (capture || original) && !account_save_current(&users[k])) {
+            say("saves: a donor account allocation changed or could not be verified; recovery remains pending\n");
+            return -1;
+        }
         restore[k] = original;
     }
     mkdir(home, 0777);
     int bad = 0;
     for (int k = 0; k < n; k++) {
-        char to[256], fresh[272], was[256];
+        if (!capture && !restore[k]) continue;
+        char to[256], was[256];
         user_dir(to, sizeof to, home, &users[k]);
-        snprintf(fresh, sizeof fresh, "%s.new", to);
         user_dir(was, sizeof was, cur, &users[k]);
         FsFileSystem fs;
-        char captured[272];
-        snprintf(captured, sizeof captured, "%s.captured", was);
-        if (!capture && !restore[k]) continue;
-        struct stat marker;
-        const int marked = capture ? lstat(captured, &marker) : 0;
-        if (capture && ((!marked && !S_ISREG(marker.st_mode)) || (marked && errno != ENOENT))) {
-            say("saves: could not verify the export marker at %s\n", captured);
+        // Use the same verified handle to export the game save and restore the donor's files.
+        if (exact && !open_verified_account_save(&users[k], true, &fs)) {
+            say("saves: could not reopen the recorded donor allocation; recovery remains pending\n");
+            return -1;
+        }
+        if (capture && !capture_swapped_save(&users[k], to, was, exact ? &fs : NULL)) {
+            if (exact) fsFsClose(&fs);
             bad = 1;
             continue;
         }
-        if (capture && !marked && save_directory(to) != 1) {
-            say("saves: the previously exported game save couldn't be verified at %s\n", to);
-            bad = 1;
-            continue;
-        }
-        if (capture && marked) {
-            if (!remove_generated_dir(fresh)) {
-                say("saves: could not clear the unfinished export at %s; retaining the live save\n", fresh);
-                bad = 1;
-                continue;
-            }
-            copy_errors = 0;
-            if (R_FAILED(open_save(&users[k], 0, &fs))) copy_errors++;
-            else copy_dir(&fs, "/", fresh, 0), fsFsClose(&fs);
-            if (copy_errors) {
-                say("saves: the game's save of a user couldn't be copied out whole: kept in the donor's for now\n");
-                rm_tree(fresh);
-                bad = 1;
-                continue;
-            }
-            // (the save the card had before is kept one more time, <user>.prev: a run that went wrong doesn't take the last good one)
-            char prev[280];
-            snprintf(prev, sizeof prev, "%s.prev", to);
-            const int old = save_directory(to);
-            if (old == 1) rm_tree(prev);
-            if (old < 0 || (old == 1 && rename(to, prev))) {
-                say("saves: %s couldn't be set aside as %s\n", to, prev);
-                rm_tree(fresh);
-                bad = 1;
-                continue;
-            }
-            if (rename(fresh, to)) {
-                say("saves: %s couldn't take the place of %s\n", fresh, to);
-                if (exists(prev)) rename(prev, to);
-                bad = 1;
-                continue;
-            }
-            FILE *mark = fopen(captured, "wb");
-            if (!mark || !sync_close(mark)) {
-                bad = 1;
-                continue;
-            }
-        }
-        // the donor's own back (empty if the user had none before: the game made it)
-        if (R_FAILED(open_save(&users[k], 1, &fs))) {
+        // A profile created by the launched game had no original donor save.
+        if (!exact && R_FAILED(open_save(&users[k], 1, &fs))) {
             say("saves: the donor's save of a user can't be opened to write: its own isn't put back yet\n");
             bad = 1;
             continue;
@@ -815,5 +901,5 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
 }
 
 static int swap_out_dir(u64 donor_folder, const char *home, const char *root) {
-    return swap_out_dir_mode(donor_folder, home, root, true, false);
+    return swap_out_dir_mode(donor_folder, home, root, true, 0);
 }
