@@ -11,6 +11,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#define OPENSSL_SUPPRESS_DEPRECATED
+#include <openssl/sha.h>
 
 typedef uint64_t u64;
 typedef int64_t s64;
@@ -38,9 +40,20 @@ typedef struct {
 typedef struct { unsigned cursor; bool filtered; FsSaveDataAttribute expected; } FsSaveDataInfoReader;
 typedef struct { u64 allocation; bool writable; char pending[128]; } FsFileSystem;
 typedef FsFileSystem *FsFile;
-enum { FsOpenMode_Write, FsWriteOption_None };
+typedef struct { FsFileSystem *save; bool done, empty; } FsDir;
+typedef struct { char name[32]; unsigned type; } FsDirectoryEntry;
+enum { FsDirEntryType_Dir, FsDirEntryType_File };
+enum { FsOpenMode_Read, FsOpenMode_Write };
+enum { FsDirOpenMode_ReadDirs = 1, FsDirOpenMode_ReadFiles = 2 };
+enum { FsReadOption_None, FsWriteOption_None };
+
+typedef SHA256_CTX Sha256Context;
+static void sha256ContextCreate(Sha256Context *sha) { assert(SHA256_Init(sha)); }
+static void sha256ContextUpdate(Sha256Context *sha, const void *data, size_t size) { assert(SHA256_Update(sha, data, size)); }
+static void sha256ContextGetHash(Sha256Context *sha, unsigned char *digest) { assert(SHA256_Final(digest, sha)); }
 
 #define R_FAILED(rc) ((rc) != 0)
+#define R_SUCCEEDED(rc) ((rc) == 0)
 #define CONTENTS "sdmc:/kaihen/contents"
 #define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"
 #define SAVES_ROOT "sdmc:/nx2"
@@ -91,6 +104,20 @@ static bool write_bytes(const char *path, const char *bytes) {
     if (!f) return false;
     const bool ok = fputs(bytes, f) >= 0;
     return !fclose(f) && ok;
+}
+
+static const char second_backup[] = SAVES_ROOT "/.donor-saves/0100000000001000/current/00000000000000000000000000000002/progress";
+
+FILE *__real_fopen(const char *path, const char *mode);
+FILE *__wrap_fopen(const char *path, const char *mode) {
+    if (scenario("card-full") && !strcmp(mode, "wb") && strstr(path, "/00000000000000000000000000000002.new/")) {
+        errno = ENOSPC;
+        return NULL;
+    }
+    if (scenario("bad-staged-backup") && !strcmp(mode, "rb") && !strcmp(path, second_backup)) {
+        assert(write_bytes(second_backup, "corrupt--2"));
+    }
+    return __real_fopen(path, mode);
 }
 
 static inline Result fsOpenSaveDataInfoReader(FsSaveDataInfoReader *out, FsSaveDataSpaceId space) {
@@ -165,15 +192,26 @@ static Result fsFsCommit(FsFileSystem *fs) {
     return !write_bytes(path, fs->pending);
 }
 
-static void copy_dir(FsFileSystem *fs, const char *at, const char *to, int depth) {
-    assert(!strcmp(at, "/") && !depth);
-    char path[300];
-    snprintf(path, sizeof path, "%s/progress", to);
-    if (fs->writable && fs->allocation == 200 && scenario("card-full")) {
-        errno = ENOSPC;
-        ++copy_errors;
-    } else if ((mkdir(to, 0777) && errno != EEXIST) || !write_bytes(path, fs->pending)) ++copy_errors;
+static Result fsFsOpenDirectory(FsFileSystem *fs, const char *path, unsigned mode, FsDir *dir) {
+    assert(mode == (FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles));
+    assert(!strcmp(path, "/") || !strcmp(path, "/empty"));
+    *dir = (FsDir){.save=fs, .empty=!strcmp(path, "/empty")};
+    return 0;
 }
+
+static Result fsDirRead(FsDir *dir, s64 *count, s64 capacity, FsDirectoryEntry *entries) {
+    assert(capacity >= 2);
+    *count = 0;
+    if (dir->done || dir->empty) return 0;
+    dir->done = true;
+    if (dir->save->allocation == 200 && !dir->save->writable && scenario("unicode-original")) {
+        entries[(*count)++] = (FsDirectoryEntry){.name="進行.dat", .type=FsDirEntryType_File};
+        entries[(*count)++] = (FsDirectoryEntry){.name="empty", .type=FsDirEntryType_Dir};
+    } else entries[(*count)++] = (FsDirectoryEntry){.name="progress", .type=FsDirEntryType_File};
+    return 0;
+}
+
+static void fsDirClose(FsDir *dir) { dir->done = true; }
 
 static Result fsFsCreateDirectory(FsFileSystem *fs, const char *path) {
     assert(fs->writable && path[0] == '/');
@@ -182,13 +220,27 @@ static Result fsFsCreateDirectory(FsFileSystem *fs, const char *path) {
 
 static Result fsFsCreateFile(FsFileSystem *fs, const char *path, s64 size, unsigned flags) {
     assert(fs->writable && path[0] == '/' && size >= 0 && (size_t)size < sizeof fs->pending && !flags);
+    if (scenario("backup-changed-during-copy") && fs->allocation == 200 && !strcmp(path, "/progress"))
+        assert(write_bytes(second_backup, "corrupt--2"));
     memset(fs->pending, 0, sizeof fs->pending);
     return 0;
 }
 
 static Result fsFsOpenFile(FsFileSystem *fs, const char *path, unsigned mode, FsFile *file) {
-    assert(fs->writable && path[0] == '/' && mode == FsOpenMode_Write);
+    assert(path[0] == '/' && (mode == FsOpenMode_Read || (fs->writable && mode == FsOpenMode_Write)));
     *file = fs;
+    return 0;
+}
+
+static Result fsFileGetSize(FsFile *file, s64 *size) {
+    *size = (s64)strlen((*file)->pending);
+    return 0;
+}
+
+static Result fsFileRead(FsFile *file, s64 offset, void *bytes, u64 size, unsigned flags, u64 *read) {
+    assert(offset >= 0 && (u64)offset + size <= strlen((*file)->pending) && flags == FsReadOption_None);
+    memcpy(bytes, (*file)->pending + offset, (size_t)size);
+    *read = size;
     return 0;
 }
 

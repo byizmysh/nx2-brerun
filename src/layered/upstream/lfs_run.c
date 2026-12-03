@@ -232,7 +232,7 @@ static int state_read(FlowState *s) {
             valid = valid && s->romfs_replace;
         }
         else if (!strcmp(line, "save_roster")) {
-            valid = valid && !s->save_roster && (!strcmp(v, "1") || !strcmp(v, "2"));
+            valid = valid && !s->save_roster && (!strcmp(v, "1") || !strcmp(v, "2") || !strcmp(v, "3"));
             if (valid) s->save_roster = v[0] - '0';
         }
         else if (!strcmp(line, "sdsaves")) {
@@ -1274,7 +1274,7 @@ static void back_up_saves(u64 donor) {
         char to[192];
         user_dir(to, sizeof to, top, &users[k]);
         copy_errors = 0;
-        copy_dir(&fs, "/", to, 0);
+        copy_dir(&fs, "/", to, 0, NULL);
         fsFsClose(&fs);
     }
     say("the donor's saves copied, read-only, to %s: %d\n", top, n);
@@ -1310,20 +1310,27 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     if (mkdir(cur, 0777)) {
         return stage_error("Could not create the donor backup folder (%s): %s", strerror(errno), cur);
     }
+    SaveRoster roster = {.magic = "BRSAVE3", .count = (unsigned)n};
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
+        SaveContents contents = {0};
         user_dir(to, sizeof to, cur, &users[k]);
         copy_errors = 0;
         if (!open_verified_account_save(&users[k], false, &fs)) copy_errors++;
-        else copy_dir(&fs, "/", to, 0), fsFsClose(&fs);
+        else copy_dir(&fs, "/", to, 0, &contents), fsFsClose(&fs);
+        save_contents_finish(&contents, roster.digests[k]);
         if (copy_errors) {
             return stage_error("Could not back up a donor profile (%d errors): %s", copy_errors, to);
         }
+        if (copy_verified_save(NULL, to, roster.digests[k])) {
+            return stage_error("Could not verify the backed-up donor profile in %s.", to);
+        }
+        roster.users[k] = (SaveAllocation){users[k].uid, users[k].application_id, users[k].save_data_id, users[k].save_data_index};
     }
-    if (!save_roster_write(cur, users, (unsigned)n)) {
+    if (!save_roster_write(cur, &roster)) {
         return stage_error("Could not write the list of donor profiles in %s.", cur);
     }
-    state->save_roster = 2;
+    state->save_roster = SAVE_ROSTER_WITH_DIGESTS;
     state->saves = 2;  // Until preparation finishes, restore only the donor's backup.
     if (state_write(state)) return stage_error("Could not write the save recovery journal.");
     const int slot_exists = save_directory(slot);
@@ -1345,7 +1352,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
         }
         copy_errors = 0;
         if (R_FAILED(fsFsCleanDirectoryRecursively(&fs, "/"))) copy_errors++;
-        if (!copy_errors && source == 1) copy_in(&fs, from, "/", 0), given++;
+        if (!copy_errors && source == 1) copy_in(&fs, from, "/", 0, NULL), given++;
         if (!copy_errors && R_FAILED(fsFsCommit(&fs))) copy_errors++;
         fsFsClose(&fs);
         if (copy_errors) {
@@ -1674,7 +1681,7 @@ int lfs_enlarge(const LfsPreview *preview, const char *data, char *msg, size_t s
         FsFileSystem fs;
         copy_errors = 0;
         if (R_FAILED(open_save(&users[k], 0, &fs))) copy_errors++;
-        else copy_dir(&fs, "/", copy, 0), fsFsClose(&fs);
+        else copy_dir(&fs, "/", copy, 0, NULL), fsFsClose(&fs);
         if (copy_errors) {
             say("enlarge: a user's save couldn't be copied whole first: left as it is\n"), bad++;
             continue;

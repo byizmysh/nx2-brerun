@@ -10,6 +10,7 @@
 // shows them on screen).
 #pragma once
 #pragma GCC diagnostic ignored "-Wunused-function"  // (each program uses some of these)
+#include <stddef.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -473,7 +474,53 @@ static bool sync_close(FILE *file) {
     return !fclose(file) && ok;
 }
 
-static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int depth) {
+enum { SAVE_DIGEST_SIZE = 32, SAVE_ROSTER_WITH_DIGESTS = 3 };
+
+typedef struct {
+    size_t count, capacity;
+    unsigned char (*entries)[SAVE_DIGEST_SIZE];
+} SaveContents;
+
+static bool save_contents_add(SaveContents *contents, const char *path, Sha256Context *file) {
+    if (contents->count == contents->capacity) {
+        if (contents->capacity > SIZE_MAX / 2 / sizeof *contents->entries) return false;
+        const size_t capacity = contents->capacity ? contents->capacity * 2 : 32;
+        void *entries = realloc(contents->entries, capacity * sizeof *contents->entries);
+        if (!entries) return false;
+        contents->entries = entries;
+        contents->capacity = capacity;
+    }
+    const unsigned char kind = file != NULL;
+    Sha256Context sha;
+    sha256ContextCreate(&sha);
+    sha256ContextUpdate(&sha, &kind, sizeof kind);
+    sha256ContextUpdate(&sha, path, strlen(path) + 1);
+    if (file) {
+        unsigned char digest[SAVE_DIGEST_SIZE];
+        sha256ContextGetHash(file, digest);
+        sha256ContextUpdate(&sha, digest, sizeof digest);
+    }
+    sha256ContextGetHash(&sha, contents->entries[contents->count++]);
+    return true;
+}
+
+static int save_entry_compare(const void *a, const void *b) {
+    return memcmp(a, b, SAVE_DIGEST_SIZE);
+}
+
+static void save_contents_finish(SaveContents *contents, unsigned char digest[SAVE_DIGEST_SIZE]) {
+    // The native save and the SD card can list the same entries in different orders.
+    if (contents->count > 1)
+        qsort(contents->entries, contents->count, sizeof *contents->entries, save_entry_compare);
+    Sha256Context sha;
+    sha256ContextCreate(&sha);
+    if (contents->count)
+        sha256ContextUpdate(&sha, contents->entries, contents->count * sizeof *contents->entries);
+    sha256ContextGetHash(&sha, digest);
+    free(contents->entries);
+}
+
+static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int depth, SaveContents *contents) {
     if (depth > 16 || (mkdir(to, 0777) && (errno != EEXIST || !is_dir(to)))) {
         copy_errors++;
         return;
@@ -497,7 +544,8 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
                 break;
             }
             if (entry->type == FsDirEntryType_Dir) {
-                copy_dir(fs, src, dst, depth + 1);
+                if (contents && !save_contents_add(contents, src, NULL)) copy_errors++;
+                if (!copy_errors) copy_dir(fs, src, dst, depth + 1, contents);
                 continue;
             }
             if (lfs_copied) lfs_copied(lfs_progress_context, src);
@@ -508,16 +556,20 @@ static void copy_dir(FsFileSystem *fs, const char *from, const char *to, int dep
             }
             FILE *out = fopen(dst, "wb");
             s64 size = 0, at = 0;
+            Sha256Context sha;
+            if (contents) sha256ContextCreate(&sha);
             if (R_FAILED(fsFileGetSize(&f, &size))) copy_errors++;
             while (out && at < size) {
                 u64 got = 0;
                 const u64 take = (u64)(size - at) < sizeof buf ? (u64)(size - at) : sizeof buf;
                 if (R_FAILED(fsFileRead(&f, at, buf, take, FsReadOption_None, &got)) || !got) break;
                 if (fwrite(buf, 1, got, out) != got) break;
+                if (contents) sha256ContextUpdate(&sha, buf, got);
                 at += (s64)got;
             }
             if (!out || at != size) copy_errors++;
             if (out && !sync_close(out)) copy_errors++;
+            if (!copy_errors && contents && !save_contents_add(contents, src, &sha)) copy_errors++;
             fsFileClose(&f);
         }
         if (copy_errors) break;
@@ -563,7 +615,7 @@ static bool remove_generated_dir(const char *path) {
     if (!present) return true;
     return present > 0 && save_directory(path) == 1 && rm_tree(path) && listed_path(path) == 0;
 }
-static void copy_in(FsFileSystem *fs, const char *from, const char *to, int depth) {
+static void copy_in(FsFileSystem *fs, const char *from, const char *to, int depth, SaveContents *contents) {
     if (depth > 16) {
         copy_errors++;
         return;
@@ -587,33 +639,49 @@ static void copy_in(FsFileSystem *fs, const char *from, const char *to, int dept
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
-            if (R_FAILED(fsFsCreateDirectory(fs, dst))) copy_errors++;
-            else copy_in(fs, src, dst, depth + 1);
+            if (contents && !save_contents_add(contents, dst, NULL)) copy_errors++;
+            if (fs && R_FAILED(fsFsCreateDirectory(fs, dst))) copy_errors++;
+            if (!copy_errors) copy_in(fs, src, dst, depth + 1, contents);
             continue;
         }
-        if (lfs_copied) lfs_copied(lfs_progress_context, src);
+        if (fs && lfs_copied) lfs_copied(lfs_progress_context, src);
         FILE *in = S_ISREG(st.st_mode) ? fopen(src, "rb") : NULL;
-        FsFile f;
-        if (!in || R_FAILED(fsFsCreateFile(fs, dst, st.st_size, 0)) ||
-            R_FAILED(fsFsOpenFile(fs, dst, FsOpenMode_Write, &f))) {
+        FsFile f = {0};
+        if (!in || (fs && (R_FAILED(fsFsCreateFile(fs, dst, st.st_size, 0)) ||
+                           R_FAILED(fsFsOpenFile(fs, dst, FsOpenMode_Write, &f))))) {
             copy_errors++;
             if (in) fclose(in);
             continue;
         }
         s64 at = 0;
         size_t n;
+        Sha256Context sha;
+        if (contents) sha256ContextCreate(&sha);
         while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
-            if (R_FAILED(fsFileWrite(&f, at, buf, n, FsWriteOption_None))) {
+            if (fs && R_FAILED(fsFileWrite(&f, at, buf, n, FsWriteOption_None))) {
                 copy_errors++;
                 break;
             }
+            if (contents) sha256ContextUpdate(&sha, buf, n);
             at += (s64)n;
         }
         if (at != st.st_size || ferror(in)) copy_errors++;
-        fsFileClose(&f);
+        if (fs) fsFileClose(&f);
         if (fclose(in)) copy_errors++;
+        if (!copy_errors && contents && !save_contents_add(contents, dst, &sha)) copy_errors++;
     }
     if (closedir(d) || !complete) copy_errors++;
+}
+
+// A target receives the same byte stream that is verified, prior to commit.
+static int copy_verified_save(FsFileSystem *target, const char *path, const unsigned char expected[SAVE_DIGEST_SIZE]) {
+    SaveContents contents = {0};
+    unsigned char digest[SAVE_DIGEST_SIZE];
+    copy_errors = 0;
+    if (save_directory(path) == 1) copy_in(target, path, "/", 0, &contents);
+    else copy_errors++;
+    save_contents_finish(&contents, digest);
+    return copy_errors ? copy_errors : memcmp(digest, expected, sizeof digest) != 0;
 }
 // the donor's account saves (one per user), or how many there are
 static int donor_saves(u64 donor_folder, FsSaveDataInfo *out, int max) {
@@ -711,23 +779,19 @@ typedef struct {
     char magic[8];
     u64 count;
     SaveAllocation users[16];
+    unsigned char digests[16][SAVE_DIGEST_SIZE];
 } SaveRoster;
 
-_Static_assert(sizeof(LegacySaveRoster) == 272 && sizeof(SaveAllocation) == 40 && sizeof(SaveRoster) == 656,
+_Static_assert(sizeof(LegacySaveRoster) == 272 && sizeof(SaveAllocation) == 40 &&
+               offsetof(SaveRoster, digests) == 656 && sizeof(SaveRoster) == 1168,
                "On-card save roster sizes");
 
-static bool save_roster_write(const char *directory, const FsSaveDataInfo *users, unsigned count) {
-    if (count > 16) return false;
-    SaveRoster roster = {.magic = "BRSAVE2", .count = count};
-    for (unsigned i = 0; i < count; ++i) {
-        if (!supported_account_save(&users[i])) return false;
-        roster.users[i] = (SaveAllocation){users[i].uid, users[i].application_id, users[i].save_data_id, users[i].save_data_index};
-    }
+static bool save_roster_write(const char *directory, const SaveRoster *roster) {
     char path[272];
     snprintf(path, sizeof path, "%s/users", directory);
     FILE *file = fopen(path, "wx");
     if (!file) return false;
-    const bool written = fwrite(&roster, sizeof roster, 1, file) == 1;
+    const bool written = fwrite(roster, sizeof *roster, 1, file) == 1;
     return sync_close(file) && written;
 }
 
@@ -742,8 +806,11 @@ static bool save_roster_read(const char *directory, SaveRoster *roster, unsigned
     FILE *file = fopen(path, "rb");
     if (!file) return false;
     bool ok;
-    if (version == 2) {
-        ok = fread(roster, sizeof *roster, 1, file) == 1 && !memcmp(roster->magic, "BRSAVE2", 8) && roster->count <= 16;
+    if (version >= 2) {
+        const bool has_digests = version == SAVE_ROSTER_WITH_DIGESTS;
+        const size_t size = has_digests ? sizeof *roster : offsetof(SaveRoster, digests);
+        const char *magic = has_digests ? "BRSAVE3" : "BRSAVE2";
+        ok = fread(roster, size, 1, file) == 1 && !memcmp(roster->magic, magic, 8) && roster->count <= 16;
     } else {
         LegacySaveRoster legacy;
         ok = fread(&legacy, sizeof legacy, 1, file) == 1 && !memcmp(legacy.magic, "BRSAVE1", 8) && legacy.count <= 16;
@@ -793,9 +860,9 @@ static bool capture_swapped_save(const FsSaveDataInfo *user, const char *to, con
     }
     copy_errors = 0;
     FsFileSystem read_only;
-    if (verified) copy_dir(verified, "/", fresh, 0);
+    if (verified) copy_dir(verified, "/", fresh, 0, NULL);
     else if (R_FAILED(open_save(user, 0, &read_only))) copy_errors++;
-    else copy_dir(&read_only, "/", fresh, 0), fsFsClose(&read_only);
+    else copy_dir(&read_only, "/", fresh, 0, NULL), fsFsClose(&read_only);
     if (copy_errors) {
         say("saves: the game's save of a user couldn't be copied out whole: kept in the donor's for now\n");
         rm_tree(fresh);
@@ -831,8 +898,8 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
     }
     char cur[256];
     snprintf(cur, sizeof cur, "%s/.donor-saves/%016llx/current", root, (unsigned long long)folder_of(donor_folder));
-    const bool exact = roster_version == 2;
-    SaveRoster roster;
+    const bool exact = roster_version >= 2;
+    SaveRoster roster = {0};
     const int backup_directory = save_directory(cur);
     if (backup_directory < 0 || (roster_version && !backup_directory) ||
         !save_roster_read(cur, &roster, roster_version)) {
@@ -845,10 +912,16 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         return -1;
     }
     bool restore[16];
+    const unsigned char *expected[16] = {0};
     for (int k = 0; k < n; k++) {
         bool original = !roster_version;
-        for (unsigned i = 0; roster_version && i < roster.count; i++)
-            if (!memcmp(&roster.users[i].uid, &users[k].uid, sizeof(AccountUid))) original = true;
+        for (unsigned i = 0; i < roster.count; i++) {
+            if (!memcmp(&roster.users[i].uid, &users[k].uid, sizeof(AccountUid))) {
+                original = true;
+                if (roster_version == SAVE_ROSTER_WITH_DIGESTS) expected[k] = roster.digests[i];
+                break;
+            }
+        }
         char was[256];
         user_dir(was, sizeof was, cur, &users[k]);
         const int backup = save_directory(was);
@@ -858,6 +931,10 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         }
         if (exact && (capture || original) && !account_save_current(&users[k])) {
             say("saves: a donor account allocation changed or could not be verified; recovery remains pending\n");
+            return -1;
+        }
+        if (expected[k] && copy_verified_save(NULL, was, expected[k])) {
+            say("saves: the donor backup does not match the recorded contents at %s; recovery remains pending\n", was);
             return -1;
         }
         restore[k] = original;
@@ -888,7 +965,10 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         }
         copy_errors = 0;
         if (R_FAILED(fsFsCleanDirectoryRecursively(&fs, "/"))) copy_errors++;
-        if (!copy_errors && restore[k]) copy_in(&fs, was, "/", 0);
+        if (!copy_errors && restore[k]) {
+            if (expected[k]) copy_errors = copy_verified_save(&fs, was, expected[k]);
+            else copy_in(&fs, was, "/", 0, NULL);
+        }
         if (!copy_errors && R_FAILED(fsFsCommit(&fs))) copy_errors++;
         fsFsClose(&fs);
         if (copy_errors) say("saves: the donor's own save of a user went back with %d errors (its copy is in %s)\n", copy_errors, was), bad = 1;
