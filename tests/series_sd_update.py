@@ -82,6 +82,38 @@ class UpdateTest(unittest.TestCase):
         updater.rollback(self.card)
         self.assert_payload(self.original)
 
+    def test_pending_game_recovery_keeps_the_current_launcher_and_allows_its_repair(self):
+        self.write(f'{KAI}/nx2-brerun.nro', b'previous kaiHEN')
+        updater.install(self.archive, self.card)
+        pointer = self.card/updater.CONTROL/'current.json'
+        active = pointer.read_bytes()
+        for name in ('nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
+                     'nx2/.layered', 'nx2-relink/.layered', 'nx2-brerun/.layered-language'):
+            with self.subTest(journal=name):
+                journal = self.card/name
+                journal.parent.mkdir(parents=True, exist_ok=True)
+                journal.write_bytes(b'pending recovery')
+                with self.assertRaisesRegex(ValueError, 'finish recovery') as error:
+                    updater.rollback(self.card)
+                self.assertIn(name, str(error.exception))
+                self.assert_payload(self.files)
+                self.assertEqual(pointer.read_bytes(), active)
+                self.assertEqual(journal.read_bytes(), b'pending recovery')
+                journal.unlink()
+
+        journal = self.card/'nx2-flow/.layered'
+        journal.write_bytes(b'save_roster\t2\n')
+        (self.card/f'{IZ}/launcher.nro').unlink()
+        (self.card/f'{KAI}/nx2-brerun.nro').unlink()
+        self.assertIn('restored', updater.install(self.archive, self.card))
+        self.assert_payload(self.files)
+        self.assertEqual(pointer.read_bytes(), active)
+        self.assertEqual(journal.read_bytes(), b'save_roster\t2\n')
+
+        journal.unlink()
+        updater.rollback(self.card)
+        self.assert_payload(self.original)
+
     def test_update_and_rollback_preserve_the_old_license_layout(self):
         old = self.root/'old.zip'
         earlier = release_files(schema=package.LEGACY_SCHEMA)

@@ -19,6 +19,10 @@ from release_manifest import read_manifest, validate_manifest, verify_payload
 CONTROL = '.nx2-brerun-update'
 OWNER = b'NX2 BreRun offline updater v1\n'
 BUFFER = 1024 * 1024
+GAME_RECOVERY_JOURNALS = (
+    'nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
+    'nx2/.layered', 'nx2-relink/.layered', 'nx2-brerun/.layered-language',
+)
 
 
 def digest(path):
@@ -200,6 +204,16 @@ def sync_restored_directories(root, names):
         sync_dir(path)
 
 
+def require_game_recovery_clear(root):
+    for name in GAME_RECOVERY_JOURNALS:
+        try:
+            (root/name).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        raise ValueError(f'Game recovery is pending ({name}). Reopen the current BreRun on the console, '
+                         'finish recovery and then retry the rollback.')
+
+
 def apply(root, base, txn, record, restore, *, finalized=False):
     """Apply a transaction, or verify and fill missing files for a completed one."""
     entries = record['manifest']['files']
@@ -231,6 +245,8 @@ def apply(root, base, txn, record, restore, *, finalized=False):
     if finalized and not changed and not restore:
         return
     if restore:
+        if changed and not finalized:
+            require_game_recovery_clear(root)
         # A previous update or repair can still occupy space with staged files.
         discard_staged(txn)
     if not finalized:
