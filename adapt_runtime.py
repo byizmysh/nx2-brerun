@@ -114,6 +114,28 @@ static bool log_waits_for(u64 offset) {
     return !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) &&
            __atomic_load_n(&flushed, __ATOMIC_ACQUIRE) < offset;
 }""")
+replace("log.c", "void nx2_log(const char *fmt, ...) {\n    char line[512];\n    int n = 0;\n    va_list ap;\n    va_start(ap, fmt);",
+        "static void nx2_log_v(bool allow_wait, const char *fmt, va_list ap) {\n    char line[512];\n    int n = 0;")
+replace("log.c", "    va_end(ap);\n    const u64 at =", "    const u64 at =")
+replace("log.c", "    if (waiting)\n        for (int k = 0;", "    if (allow_wait && waiting)\n        for (int k = 0;")
+replace("log.c", "void nx2_log_wait(int on) { waiting = on; }",
+        """void nx2_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    nx2_log_v(true, fmt, ap);
+    va_end(ap);
+}
+
+#ifdef __SWITCH2__
+static void log_from_writer(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    nx2_log_v(false, fmt, ap);
+    va_end(ap);
+}
+#endif
+
+void nx2_log_wait(int on) { waiting = on; }""")
 replace("log.c",
         """    // With the game running, the line is on the card before its caller goes on: a fault ends the program at once on a Switch 2, and
     // the lines of the 50 ms before it were lost with it. (Only system calls here: the writer thread does the writing.)""",
@@ -123,6 +145,7 @@ replace("log.c", "flushed < at + (u64)n", "log_waits_for(at + (u64)n)")
 replace("log.c", "flushed < upto", "log_waits_for(upto)")
 replace("log.c", "svcSleepThread(waiting ? 500000 : 50000000);",
         "svcSleepThread(waiting && !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) ? 500000 : 50000000);")
+replace("log.c", '    nx2_log("[nx2] the console is %s;', '    log_from_writer("[nx2] the console is %s;')
 replace("log.c", """static Mutex flush_lock;
 static void flush(void) {
     mutexLock(&flush_lock);
