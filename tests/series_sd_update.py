@@ -85,6 +85,9 @@ class UpdateTest(unittest.TestCase):
     def test_pending_game_recovery_keeps_the_current_launcher_and_allows_its_repair(self):
         self.write(f'{KAI}/nx2-brerun.nro', b'previous kaiHEN')
         updater.install(self.archive, self.card)
+        older = self.root/'older.zip'
+        files = {name: b'older '+data if name.endswith('.nro') else data for name, data in self.files.items()}
+        older.write_bytes(seal(files)[0])
         pointer = self.card/updater.CONTROL/'current.json'
         active = pointer.read_bytes()
         for name in ('nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
@@ -95,6 +98,9 @@ class UpdateTest(unittest.TestCase):
                 journal.write_bytes(b'pending recovery')
                 with self.assertRaisesRegex(ValueError, 'finish recovery') as error:
                     updater.rollback(self.card)
+                self.assertIn(name, str(error.exception))
+                with self.assertRaisesRegex(ValueError, 'retry the installation') as error:
+                    updater.install(older, self.card)
                 self.assertIn(name, str(error.exception))
                 self.assert_payload(self.files)
                 self.assertEqual(pointer.read_bytes(), active)
@@ -113,6 +119,55 @@ class UpdateTest(unittest.TestCase):
         journal.unlink()
         updater.rollback(self.card)
         self.assert_payload(self.original)
+
+    def test_journal_appearing_during_staging_blocks_launcher_replacement(self):
+        updater.install(self.archive, self.card)
+        other = self.root/'other.zip'
+        files = {name: b'other '+data if name.endswith('.nro') else data for name, data in self.files.items()}
+        other.write_bytes(seal(files)[0])
+        base = self.card/updater.CONTROL
+        pointer = (base/'current.json').read_bytes()
+        transactions = set(base.glob('txn-*'))
+        journal = self.card/'nx2-flow/.layered'
+        journal.parent.mkdir()
+        stage = updater.stage
+
+        def finish_with_pending_recovery(*args):
+            record = stage(*args)
+            journal.write_bytes(b'pending recovery')
+            return record
+
+        with patch.object(updater, 'stage', finish_with_pending_recovery):
+            with self.assertRaisesRegex(ValueError, 'retry the installation'):
+                updater.install(other, self.card)
+        self.assert_payload(self.files)
+        self.assertEqual((base/'current.json').read_bytes(), pointer)
+        self.assertEqual(set(base.glob('txn-*')), transactions)
+        self.assertEqual(journal.read_bytes(), b'pending recovery')
+        journal.unlink()
+        updater.install(other, self.card)
+        self.assert_payload(files)
+
+    def test_repair_from_original_zip_after_manual_install_with_pending_recovery(self):
+        for letter, name in (('iz', f'{IZ}/launcher.nro'), ('kai', f'{KAI}/nx2-brerun.nro')):
+            with self.subTest(layout=letter):
+                card = self.root/letter
+                launcher = card/name
+                launcher.parent.mkdir(parents=True)
+                launcher.write_bytes(self.files[name])
+                journal = card/'nx2-flow/.layered.previous'
+                journal.parent.mkdir()
+                journal.write_bytes(b'pending recovery')
+                companion = launcher.with_name('standin.nso')
+                companion.write_bytes(b'different module')
+                with self.assertRaisesRegex(ValueError, 'retry the installation'):
+                    updater.install(self.archive, card)
+                self.assertEqual(companion.read_bytes(), b'different module')
+                companion.unlink()
+                updater.install(self.archive, card)
+                self.assertEqual(journal.read_bytes(), b'pending recovery')
+                for path, data in self.files.items():
+                    self.assertEqual((card/path).read_bytes(), data, path)
 
     def test_update_and_rollback_preserve_the_old_license_layout(self):
         old = self.root/'old.zip'

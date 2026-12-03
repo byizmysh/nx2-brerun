@@ -204,14 +204,32 @@ def sync_restored_directories(root, names):
         sync_dir(path)
 
 
-def require_game_recovery_clear(root):
+def matches_installed_launcher(root, files):
+    # A card installed by unzipping can still be repaired from the same ZIP.
+    matched_nro = False
+    for name, metadata in files.items():
+        if not name.endswith(('.nro', '.nso')):
+            continue
+        installed = digest(card_path(root, name))
+        if installed is None:
+            continue
+        if installed != metadata['sha256']:
+            return False
+        if name.endswith('.nro'):
+            matched_nro = True
+    return matched_nro
+
+
+def require_game_recovery_clear(root, operation, repair_files=None):
     for name in GAME_RECOVERY_JOURNALS:
         try:
             (root/name).lstat()
         except (FileNotFoundError, NotADirectoryError):
             continue
+        if repair_files is not None and matches_installed_launcher(root, repair_files):
+            return
         raise ValueError(f'Game recovery is pending ({name}). Reopen the current BreRun on the console, '
-                         'finish recovery and then retry the rollback.')
+                         f'finish recovery and then retry the {operation}.')
 
 
 def apply(root, base, txn, record, restore, *, finalized=False):
@@ -244,9 +262,10 @@ def apply(root, base, txn, record, restore, *, finalized=False):
         desired[name] = src, expect, allowed, needs_source
     if finalized and not changed and not restore:
         return
+    if changed and not finalized:
+        require_game_recovery_clear(root, 'rollback' if restore else 'installation',
+                                    None if restore else entries)
     if restore:
-        if changed and not finalized:
-            require_game_recovery_clear(root)
         # A previous update or repair can still occupy space with staged files.
         discard_staged(txn)
     if not finalized:
@@ -444,6 +463,7 @@ def install(archive, root):
                     collect(base, previous.name)
                     return ('Missing package files restored. Installation verified.' if repaired else
                             'This release is already installed and verified.')
+            require_game_recovery_clear(root, 'installation', manifest['files'])
             collect(base, state['id'] if state else None)
             txn = base / ('txn-' + uuid.uuid4().hex)
             pointer = base/'preparing.json'
