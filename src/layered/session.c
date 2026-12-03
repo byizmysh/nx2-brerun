@@ -504,7 +504,6 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
         }
         l->keep_prepared = iz_layered_switch_pinned(l->id);
     }
-    if (!nsz) iz_layered_preview(l);
 }
 
 bool iz_layered_save_game_settings(IzLayeredSession *l) {

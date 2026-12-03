@@ -59,6 +59,8 @@ enum { HISTORY_NO_ACTION, LAYERED_OPEN, LAYERED_DONORS };
 static const char sd_root[] = "sdmc:/";
 static const char app[] = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
 static unsigned open_calls, donor_refreshes, mod_calls, old_runtime, erase_image, erase_saves;
+static unsigned launch_method, direct_calls, preview_calls;
+static bool direct_error;
 
 IzArchiveKind iz_archive_kind(const char *path, size_t *length) {
     const char *part = strstr(path, ".nsz");
@@ -94,9 +96,27 @@ void iz_layered_open(IzLayeredSession *l, const char *self, const char *path, co
                      uint64_t title, bool archive, bool allow_direct, bool from_nsz) {
     assert(!strcmp(self, app) && !strncmp(path, sd_root, strlen(sd_root)));
     assert(*name && title && !from_nsz);
-    (void)allow_direct;
     ++open_calls;
-    *l = (IzLayeredSession){.id = title, .screen = IZ_LFS_SETTINGS, .archive = archive};
+    *l = (IzLayeredSession){
+        .id = title, .screen = IZ_LFS_SETTINGS, .archive = archive, .direct = allow_direct,
+        .settings = {.method = launch_method, .ask = true}, .support = {.usable = true}
+    };
+    strcpy(l->folder, path);
+    strcpy(l->path, path);
+}
+
+void iz_layered_preview(IzLayeredSession *l) {
+    ++preview_calls;
+    l->preview_ready = true;
+}
+
+static bool queue_direct(Browser *b, const char *self, const char *path, uint64_t title) {
+    assert(!strcmp(self, app) && !strcmp(path, "sdmc:/Games/loose") && title == b->layered.id);
+    assert(b->dialog == DIALOG_NONE && !b->layered.preview_ready);
+    ++direct_calls;
+    if (direct_error) b->dialog = DIALOG_LAUNCH_ERROR;
+    else b->exit_requested = true;
+    return !direct_error;
 }
 
 static void layered_request_start(Browser *b, const char *self) {
@@ -201,6 +221,7 @@ static void reset_draw(void) {
 }
 '''
 code += portion(browser, 'static const char *view_path(', 'static bool library_game(')
+code += portion(browser, 'static bool game_is_switch2(', 'static bool host_blocks_game(')
 code += portion(browser, 'static bool game_option_available(', '#ifndef IZ_PREVIEW\nstatic void show_game_options_page(')
 code += portion(browser, 'static void show_game_options_page(', 'static bool layered_donor_confirmation(')
 code += portion(browser, 'static const char *display_name(', '#ifndef IZ_PREVIEW')
@@ -480,12 +501,58 @@ static void russian(void) {
     assert(input(&b, HidNpadButton_B) && old_runtime == 1);
 }
 
+static void check_romfs_launch_routes(void) {
+    const char *path = "sdmc:/Games/loose";
+    Entry game = loose;
+    game.title_id = UINT64_C(0x0400486024dec000);
+    Browser b = {0};
+    const unsigned previews_before = preview_calls;
+    open_layered(&b, app, path, &game, false);
+    assert(direct_calls == 1 && preview_calls == previews_before);
+    assert(b.exit_requested && b.dialog == DIALOG_NONE);
+
+    b = (Browser){0};
+    launch_method = IZ_LAYERED_DIRECT;
+    direct_error = true;
+    open_layered(&b, app, path, &game, false);
+    assert(direct_calls == 2 && preview_calls == previews_before);
+    assert(!b.exit_requested && b.dialog == DIALOG_LAUNCH_ERROR);
+    direct_error = false;
+
+    b = (Browser){0};
+    launch_method = IZ_LAYERED_ENABLED;
+    open_layered(&b, app, path, &game, false);
+    assert(direct_calls == 2 && !b.exit_requested && b.dialog == DIALOG_LAYERED);
+    assert(b.layered.preview_ready && preview_calls == previews_before + 1);
+
+    b = (Browser){0};
+    launch_method = IZ_LAYERED_AUTO;
+    game.layered_only = true;
+    open_layered(&b, app, path, &game, false);
+    assert(!b.layered.direct && direct_calls == 2 && b.dialog == DIALOG_LAYERED);
+
+    b = (Browser){0};
+    game.layered_only = false;
+    game.title_id = UINT64_C(0x0100486024dec000);
+    open_layered(&b, app, path, &game, false);
+    assert(b.layered.direct && direct_calls == 2 && b.dialog == DIALOG_LAYERED);
+
+    b = (Browser){.dialog = DIALOG_OPTIONS, .game_option = GAME_OPTION_LAUNCH};
+    game.switch2_edition = true;
+    open_layered(&b, app, path, &game, true);
+    assert(b.layered.settings_only && direct_calls == 2 && b.dialog == DIALOG_LAYERED);
+    b = (Browser){0};
+    open_layered(&b, app, path, &game, false);
+    assert(direct_calls == 3 && b.exit_requested && b.dialog == DIALOG_NONE);
+}
+
 int main(void) {
     page_matrix();
     actions();
     layered_return();
     held_and_confirmation();
     russian();
+    check_romfs_launch_routes();
 }
 '''
 with tempfile.TemporaryDirectory() as work:
@@ -495,3 +562,4 @@ with tempfile.TemporaryDirectory() as work:
                    cwd=repo, check=True)
     subprocess.run([exe], check=True)
 print('Game Options: both pages, supported formats, Russian labels, held inputs, LayeredFS return and confirmation boundaries passed.')
+print('Switch 2 RomFS: Automatic and Direct skip LayeredFS preview, explicit LayeredFS and settings entry remain available.')

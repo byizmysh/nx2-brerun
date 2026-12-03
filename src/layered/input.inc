@@ -550,6 +550,12 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
     iz_layered_open(l, self, path, display_name(entry), entry->title_id,
                     entry->archive, !entry->layered_only && !entry->needs_exefs, false);
     l->settings_only = settings_only;
+    if (!settings_only && entry->loose && game_is_switch2(entry) && l->direct &&
+        l->settings.method != IZ_LAYERED_ENABLED) {
+        queue_direct(b, self, l->path, l->id);
+        return;
+    }
+    iz_layered_preview(l);
     b->dialog = DIALOG_LAYERED;
     if (settings_only) open_selected_layered_section(b, self);
     if (!settings_only && (!l->settings.ask || l->settings.method == IZ_LAYERED_DIRECT ||
