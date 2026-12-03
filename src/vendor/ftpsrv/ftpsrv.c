@@ -742,6 +742,11 @@ static void ftp_data_transfer_progress(struct FtpSession* session) {
 
 // USER <SP> <username> <CRLF> | 230, 530, 500, 501, 421, 331, 332
 static void ftp_cmd_USER(struct FtpSession* session, const char* data) {
+    if (g_ftp.cfg.no_login) {
+        session->auth_mode = FTP_AUTH_MODE_VALID;
+        ftp_client_msg(session, 230, "Service ready.");
+        return;
+    }
     char username[128] = {0};
     int rc = snprintf(username, sizeof(username), "%s", data);
 
@@ -764,6 +769,11 @@ static void ftp_cmd_USER(struct FtpSession* session, const char* data) {
 
 // PASS <SP> <password> <CRLF> | 230, 202, 530, 500, 501, 503, 421, 332
 static void ftp_cmd_PASS(struct FtpSession* session, const char* data) {
+    if (g_ftp.cfg.no_login) {
+        session->auth_mode = FTP_AUTH_MODE_VALID;
+        ftp_client_msg(session, 230, "Service ready.");
+        return;
+    }
     char password[128] = {0};
     int rc = snprintf(password, sizeof(password), "%s", data);
 
@@ -1443,6 +1453,7 @@ static int ftp_session_init(struct FtpSession* session) {
             return rc;
         } else {
             session->state = FTP_SESSION_STATE_POLLIN;
+            if (g_ftp.cfg.no_login) session->auth_mode = FTP_AUTH_MODE_VALID;
             ftp_update_session_time(session);
             strcpy(session->pwd.s, "/");
             g_ftp.session_count++;

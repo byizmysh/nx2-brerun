@@ -21,6 +21,15 @@ with tempfile.TemporaryDirectory() as work:
  def stop(p):p.communicate('\n',timeout=5);assert p.returncode==0
  p,port=start();f=connect(port)
  try:
+  # The mod endpoint works immediately, with no USER/PASS exchange.
+  raw=ftplib.FTP();raw.connect('127.0.0.1',port,timeout=4)
+  assert raw.pwd()=='/'
+  raw.storbinary('STOR /modsets.inbox/no-login.zip',io.BytesIO(b'public'))
+  assert (data/'modsets.inbox/no-login.zip').read_bytes()==b'public'
+  # Clients that still send their own USER/PASS also connect without credentials.
+  assert raw.sendcmd('USER client-default').startswith('230')
+  assert raw.sendcmd('PASS unused').startswith('230')
+  raw.delete('/modsets.inbox/no-login.zip');raw.quit()
   assert {x.strip('/') for x in f.nlst('/')}=={'modsets','modsets.inbox','atmosphere'}
   assert list(f.mlsd('/atmosphere'))==[]
   f.mkd('/modsets/Russian');f.mkd('/modsets/Russian/romfs')
@@ -60,4 +69,4 @@ with tempfile.TemporaryDirectory() as work:
  finally:
   f.close()
   if p.poll() is None:stop(p)
-print('FTP: real transfers, listing, overwrite, collision, restricted roots, symlinks, interrupted upload, stop and restart recovery passed.')
+print('FTP: no-login access and legacy client commands, real transfers, listing, overwrite, collision, restricted roots, symlinks, interrupted upload, stop and restart recovery passed.')

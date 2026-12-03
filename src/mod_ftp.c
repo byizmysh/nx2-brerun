@@ -38,7 +38,7 @@ void iz_network_release(void) {
 }
 bool iz_mod_ftp_open(const char *data, const char *atmosphere, uint32_t ipv4, uint16_t port) {
     if (atomic_load(&running) || !iz_mod_ftp_vfs_open(data, atmosphere)) return false;
-    struct FtpSrvConfig cfg = {.anon=true, .port=port, .bind_ipv4=ipv4, .timeout=120, .max_sessions=4};
+    struct FtpSrvConfig cfg = {.anon=true, .no_login=true, .port=port, .bind_ipv4=ipv4, .timeout=120, .max_sessions=4};
     if (ftpsrv_init(&cfg)) { ftpsrv_exit(); return false; }
     atomic_store(&stopping,false); atomic_store(&finished,false); atomic_store(&running,true);
     atomic_store(&transferring,false); atomic_store(&clients,0); atomic_store(&received,0);

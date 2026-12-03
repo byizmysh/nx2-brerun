@@ -1,1 +1,4 @@
 99253bdd62fac99f251f1bf25043afdf3f4b38e7
+
+BreRun adds an opt-in no_login configuration for its public, per-game mod endpoint.
+USER/PASS remain accepted for FTP client compatibility; the ordinary authentication default is unchanged.

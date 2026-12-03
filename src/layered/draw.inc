@@ -254,28 +254,38 @@ static void draw_layered_space(const IzLayeredSession *l, int y) {
 static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
+    if (l->screen == IZ_LFS_MOD_UPLOAD) {
+        draw_transfer_frame("Mod transfers", "Connect an FTP app on the same network.",
+                            l->ftp_open ? l->ftp_address : ui_label("FTP unavailable"));
+        text(524, 522, l->name, TEAL, PANEL, BODY_TEXT, 872);
+        if (!l->ftp_open) {
+            layered_text(590, ui_label(l->message), GOLD);
+            return;
+        }
+        const char *status = l->ftp_closing ? "Stopping FTP..." : l->ftp_status.transferring ? "Receiving files" :
+            l->ftp_status.clients ? "Ready to receive" : "Waiting for connection";
+        text(524, 576, ui_label(status), TEXT, PANEL, BODY_TEXT, 872);
+        char stats[160];
+        snprintf(stats, sizeof stats, ui_label("Clients: %u  |  Received: %.1f MiB"), l->ftp_status.clients,
+            (double)l->ftp_status.received / (1024.0 * 1024.0));
+        text(524, 618, stats, MUTED, PANEL, FOOTER_TEXT, 872);
+        rect(524, 658, 872, 1, OUTLINE);
+        const char *const paths[] = {"modsets/<pack>/romfs/", "modsets.inbox/", "atmosphere/"};
+        const char *const labels[] = {"Mod packs", "ZIP archives", "Loose RomFS files"};
+        for (int i = 0; i < 3; ++i) {
+            text(524, 674 + 31*i, paths[i], TEXT, PANEL, FOOTER_TEXT, 440);
+            text(984, 674 + 31*i, ui_label(labels[i]), MUTED, PANEL, FOOTER_TEXT, 412);
+        }
+        text(524, 783, ui_label(l->ftp_status.transferring ? "Leaving cancels the unfinished file." :
+             "Stop FTP to refresh your mods."), MUTED, PANEL, FOOTER_TEXT, 872);
+        return;
+    }
     const bool cards = l->screen == IZ_LFS_MODSETS;
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
     rounded_panel(cards ? 64 : 464, 73, cards ? 1792 : 992, 878, 24, PANEL, 0x111a2a);
     text(x, 100, l->home_catalog ? ui_label("Installed game mods") : iz_layered_mod_screen(l->screen) ? ui_label("Mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
          TEXT, PANEL, TITLE_TEXT, width);
     text(x, 172, l->screen == IZ_LFS_HOME_TITLES ? ui_label("Console library") : l->name, MUTED, PANEL, BODY_TEXT, width);
-    if (l->screen == IZ_LFS_MOD_UPLOAD) {
-        text(x, 227, ui_label("Upload via FTP"), TEAL, PANEL, BODY_TEXT, width);
-        if (!l->ftp_open) { layered_text(340, ui_label(l->message), GOLD); return; }
-        layered_text(300, l->ftp_address, TEAL);
-        layered_text(365, ui_label("Connect from your computer or phone. Login: anonymous, no password."), TEXT);
-        layered_text(485, ui_label("modsets/<pack>/romfs/ - separate mod packs"), TEXT);
-        layered_text(565, ui_label("modsets.inbox/ - ZIP packs to review and install"), TEXT);
-        layered_text(645, ui_label("atmosphere/ - this game's loose RomFS resources"), TEXT);
-        char stats[160];
-        snprintf(stats, sizeof stats, ui_label("Clients: %u  |  Received: %.1f MiB"), l->ftp_status.clients,
-            (double)l->ftp_status.received / (1024.0 * 1024.0));
-        layered_text(747, stats, TEAL);
-        layered_text(827, ui_label(l->ftp_closing ? "Stopping FTP..." : l->ftp_status.transferring ?
-            "Upload in progress. Leaving cancels the unfinished file." : "Leave this screen to stop FTP and refresh your mods."), MUTED);
-        return;
-    }
     if (l->screen == IZ_LFS_RETURN_SELECT || l->screen == IZ_LFS_RETURN_CONFIRM) {
         char label[144];
         snprintf(label, sizeof label, "Return the game files left in donor %016llx", (unsigned long long)l->return_donor);

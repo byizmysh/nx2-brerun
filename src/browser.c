@@ -945,6 +945,7 @@ static void draw_footer(const Browser *b) {
         const IzLayeredScreen screen = b->layered.screen;
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
+                            screen == IZ_LFS_MOD_UPLOAD && b->layered.ftp_open ? "Stop & back" :
                             screen == IZ_LFS_MODSETS && b->layered.mods_loaded && iz_modsets_dirty() ? "Save & back" : "Back");
         if (screen == IZ_LFS_MOD_UPLOAD) {
             if (b->layered.ftp_closing) return;
@@ -1179,6 +1180,14 @@ static const char *transfer_label(IzTransferStatus status) {
         case IZ_TRANSFER_RESUME_ERROR: return "Saved transfer could not be verified.";
         default: return "The network disconnected.";
     }
+}
+
+static void draw_transfer_frame(const char *title, const char *hint, const char *address) {
+    rounded_panel(464, 251, 992, 580, 24, PANEL, 0x111a2a);
+    rect(524, 367, 872, 1, OUTLINE);
+    text(524, 294, ui_label(title), TEXT, PANEL, TITLE_TEXT, 872);
+    text(524, 394, ui_label(hint), MUTED, PANEL, BODY_TEXT, 872);
+    text(524, 445, address, TEXT, PANEL, TITLE_TEXT, 872);
 }
 
 static void game_menu_row(int y, const char *label, const char *detail, bool active, bool danger) {
@@ -1698,8 +1707,12 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         for (unsigned i = 0; i <= GAME_SETTING_RESET; ++i)
             if (game_setting_visible(current, i)) height += 63;
     }
-    rounded_panel(464, 251, 992, height, 24, PANEL, 0x111a2a);
-    rect(524, 367, 872, 1, OUTLINE);
+    if (b->dialog == DIALOG_TRANSFER)
+        draw_transfer_frame("Transfers", "Open in a web browser on the same network.", b->address);
+    else {
+        rounded_panel(464, 251, 992, height, 24, PANEL, 0x111a2a);
+        rect(524, 367, 872, 1, OUTLINE);
+    }
     if (b->dialog == DIALOG_CONFIRM_COMPATIBILITY) {
         text(524, 294, ui_label("Experimental launch?"), GOLD, PANEL, TITLE_TEXT, 808);
         draw_experiment_marker(294);
@@ -1795,9 +1808,7 @@ static void draw_dialog(const Browser *b, const Entry *current) {
     } else {
         char code[28];
         snprintf(code, sizeof(code), "Code  %s", b->code);
-        text(524, 294, "Transfers", TEXT, PANEL, TITLE_TEXT, 872);
-        text(524, 394, "Open in a web browser on the same network.", MUTED, PANEL, BODY_TEXT, 872);
-        text(524, 445, b->address, TEXT, PANEL, TITLE_TEXT, 872);
+
         text(524, 522, code, TEAL, PANEL, BODY_TEXT, 872);
         if (b->transfer_name[0]) text(524, 576, b->transfer_name, TEXT, PANEL, BODY_TEXT, 872);
         text(524, 618, transfer_label(b->transfer_status), TEXT, PANEL, BODY_TEXT, 872);

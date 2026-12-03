@@ -45,6 +45,8 @@ struct FtpSrvConfig {
 
     // if set, anon access is allowed.
     bool anon;
+    // BreRun: open the restricted mod endpoint without a login exchange.
+    bool no_login;
     // if set, file uploads are not allowed.
     bool read_only;
     // if set, an account is required for storing files.
