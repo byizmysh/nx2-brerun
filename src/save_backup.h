@@ -22,12 +22,14 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
 
 /* Reuse a verified, complete restore or prepare a new copy if allow_copy is set.
  * Returned snapshots require a match to the digest recorded at publication.
- * PUBLISHED_UNCONFIRMED leaves the new slot in place when the final flush fails. */
-IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy);
+ * PUBLISHED_UNCONFIRMED leaves the new slot in place when the final flush fails.
+ * The optional retry name is set only for a verified copy left for a free slot. */
+enum { IZ_RESTORE_NAME_SIZE = 16 };
+IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy,
+                                            char retry_name[IZ_RESTORE_NAME_SIZE]);
 typedef struct {
-    char name[16];
+    char name[IZ_RESTORE_NAME_SIZE];
     unsigned slot;
-    bool ready;
 } IzSaveRestoreWork;
 /* Find a recognized stage for the selected slot, or the first stage left for this game. */
 bool iz_save_restore_work_left(const char *root, unsigned slot, IzSaveRestoreWork *out);

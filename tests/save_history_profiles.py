@@ -82,7 +82,8 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
             assert action(card, app, another_snapshot, 6) == 'Verified copy restored to slot 6.'
             assert inventory(working_stage) == working_files
             output, _ = work.communicate('\n', timeout=5)
-            assert work.returncode == 0 and f'Prepared copy {working_stage.name}' in output
+            assert work.returncode == 0
+            assert output.strip() == f'Restore stopped. Check {working_stage.name} for slot 6 on a PC.'
         finally:
             if work.poll() is None:
                 work.kill()
@@ -181,14 +182,33 @@ def prepared_restores(card, iz):
     ready = attempt/'ready'
     assert inventory(ready) == source_files and not (attempt/'tmp').exists()
     inode = ready.stat().st_ino
+    inspect = f'Restore stopped. Check {attempt.name} for slot 3 on a PC.'
+    retry = f'Prepared copy {attempt.name}. Retry its snapshot for slot 3.'
+
+    assert action(card, app, active) == 'Snapshot created and verified.'
+    another_snapshot, = (entry for entry in active.with_suffix('.backups').iterdir() if entry.is_dir())
+    assert inventory(another_snapshot) != source_files
+    assert action(card, app, another_snapshot, 3, 'low-space') == inspect
+    assert not target.exists() and inventory(ready) == source_files
+
     changed = next(path for path in ready.rglob('*') if path.is_file() and path.stat().st_size)
     original = changed.read_bytes()
-    changed.write_bytes(original + b'changed')
-    assert 'slot 3' in action(card, app, source, 3, 'low-space')
-    assert not target.exists() and changed.read_bytes() == original + b'changed'
+    tampered = bytes([original[0] ^ 1]) + original[1:]
+    changed.write_bytes(tampered)
+    assert action(card, app, source, 3, 'low-space') == inspect
+    assert not target.exists() and changed.read_bytes() == tampered
     changed.write_bytes(original)
+    assert action(card, app, source, 3, 'low-space-publish') == retry
+    assert not target.exists() and inventory(ready) == source_files
     assert action(card, app, source, 3, 'low-space') == 'Verified copy restored to slot 3.'
     assert target.stat().st_ino == inode and inventory(target) == source_files and not attempt.exists()
+
+    failed = action(card, app, source, 7, 'publish-ready')
+    fresh, = set(root.glob('.restore-*')) - set(foreign)
+    assert failed == f'Prepared copy {fresh.name}. Retry its snapshot for slot 7.'
+    assert not (root/'save-lfs-7').exists() and inventory(fresh/'ready') == source_files
+    assert action(card, app, source, 7, 'low-space') == 'Verified copy restored to slot 7.'
+    assert not fresh.exists() and inventory(root/'save-lfs-7') == source_files
 
     # At the publication boundary the other process owns no writers in the
     # prepared tree. The resumed attempt wins without creating a second copy.
@@ -300,4 +320,5 @@ print('Both History UIs restored two complete profiles from active and legacy so
 print('Both History UIs recovered after real process cuts at the receipt and file flush, preserved old staging, and kept the winner of concurrent restores.')
 print('Both History UIs retried after a failed nested-directory flush and kept complete slot data after an unconfirmed publication.')
 print('Both History UIs resumed sealed copies with no free payload space, rejected changed and foreign data, and preserved a no-replace winner.')
+print('Only a matching prepared copy for a free slot gets the retry message, including after a fresh publication failure.')
 print('Both History UIs checked returned-slot digests on new and resumed restores, refused missing and altered files and receipts, and restored the complete snapshot on retry.')

@@ -171,6 +171,7 @@ static void history_run_job(Browser *b, const char *self) {
     }
     if (job == HISTORY_RESTORE) {
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], leaf[20];
+        char retry_name[IZ_RESTORE_NAME_SIZE] = {0};
         unsigned free_slots;
         size_t count;
         const unsigned target = b->history_target;
@@ -185,19 +186,22 @@ static void history_run_job(Browser *b, const char *self) {
         IzSaveBackupResult restored = IZ_SAVE_BACKUP_ERROR;
         const bool may_copy = space_checked && enough;
         if (!may_copy || !mkdir(roots[0], 0777) || errno == EEXIST)
-            restored = iz_copy_save_accounts_new(path, roots[0], leaf, may_copy);
+            restored = iz_copy_save_accounts_new(path, roots[0], leaf, may_copy, retry_name);
         if (restored == IZ_SAVE_BACKUP_INVALID_SNAPSHOT) {
             strcpy(b->history_message, ui_label("Session snapshot failed verification."));
             return;
         }
         if (restored != IZ_SAVE_BACKUP_DONE && restored != IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
+            if (retry_name[0]) {
+                snprintf(b->history_message, sizeof b->history_message,
+                         ui_label("Prepared copy %s. Retry its snapshot for slot %u."), retry_name, target);
+                return;
+            }
             for (size_t i = 0; i < count; ++i) {
                 IzSaveRestoreWork work;
                 if (!iz_save_restore_work_left(roots[i], target, &work)) continue;
-                const char *message = work.ready && !i && work.slot == target ?
-                    "Prepared copy %s. Retry its snapshot for slot %u." :
-                    "Restore stopped. Check %s for slot %u on a PC.";
-                snprintf(b->history_message, sizeof b->history_message, ui_label(message), work.name, work.slot);
+                snprintf(b->history_message, sizeof b->history_message,
+                         ui_label("Restore stopped. Check %s for slot %u on a PC."), work.name, work.slot);
                 return;
             }
             strcpy(b->history_message, "Restore failed. Check free space and the SD card.");

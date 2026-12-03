@@ -124,7 +124,7 @@ static void *restore_second_slot(void *ignored){
     const char *root=KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs";
     const char *slot=KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-1";
     char snapshot[512];assert(iz_snapshot_layered_saves(slot,"manual-selector",snapshot,sizeof snapshot)==IZ_SAVE_BACKUP_DONE);
-    assert(iz_copy_save_accounts_new(snapshot,root,"save-lfs-2",true)==IZ_SAVE_BACKUP_DONE);
+    assert(iz_copy_save_accounts_new(snapshot,root,"save-lfs-2",true,NULL)==IZ_SAVE_BACKUP_DONE);
     return NULL;
 }
 static void return_after_restore(Browser *b){

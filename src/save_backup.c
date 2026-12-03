@@ -490,8 +490,7 @@ bool iz_save_restore_work_left(const char *root, unsigned slot, IzSaveRestoreWor
         if (state == RESTORE_UNRECOGNIZED || (out->slot == slot && state != RESTORE_PREPARED)) continue;
         strcpy(out->name, name);
         out->slot = destination;
-        out->ready = state == RESTORE_PREPARED;
-        if (destination == slot && out->ready) break;
+        if (destination == slot && state == RESTORE_PREPARED) break;
     }
     return !closedir(dir) && out->slot;
 }
@@ -617,8 +616,17 @@ static void finish_restore_stage(const char *attempt, const char *ready, const c
     }
 }
 
+static void report_restore_retry(const char *attempt, const char *ready, const char *target,
+                                 char retry_name[IZ_RESTORE_NAME_SIZE]) {
+    struct stat st;
+    const char *leaf = strrchr(attempt, '/');
+    if (retry_name && leaf && strlen(leaf + 1) < IZ_RESTORE_NAME_SIZE &&
+        lstat(target, &st) && errno == ENOENT && !lstat(ready, &st) && S_ISDIR(st.st_mode))
+        snprintf(retry_name, IZ_RESTORE_NAME_SIZE, "%s", leaf + 1);
+}
+
 static bool resume_restore(const char *source, const char *root, const char *leaf, const char *target,
-                           const char *digest, IzSaveBackupResult *result) {
+                           const char *digest, IzSaveBackupResult *result, char retry_name[IZ_RESTORE_NAME_SIZE]) {
     if (strncmp(leaf, "save-lfs-", 9) || leaf[9] < '1' || leaf[9] > '9' || leaf[10]) return false;
     DIR *dir = opendir(root);
     if (!dir) return false;
@@ -643,20 +651,23 @@ static bool resume_restore(const char *source, const char *root, const char *lea
         }
         found = true;
         *result = publish_prepared_restore(ready, target, attempt, root);
-        if (*result != IZ_SAVE_BACKUP_ERROR) finish_restore_stage(attempt, ready, marker);
+        if (*result == IZ_SAVE_BACKUP_ERROR) report_restore_retry(attempt, ready, target, retry_name);
+        else finish_restore_stage(attempt, ready, marker);
         break;
     }
     closedir(dir);
     return found || *result == IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
 }
 
-IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy) {
+IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy,
+                                            char retry_name[IZ_RESTORE_NAME_SIZE]) {
     char target[PATH_SIZE], attempt[PATH_SIZE], stage[PATH_SIZE], ready[PATH_SIZE], marker[PATH_SIZE];
+    if (retry_name) retry_name[0] = 0;
     if (!new_save_destination(source, root, leaf, target)) return IZ_SAVE_BACKUP_ERROR;
     char digest[65];
     if (!read_restore_snapshot_seal(source, digest)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     IzSaveBackupResult result = IZ_SAVE_BACKUP_ERROR;
-    if (resume_restore(source, root, leaf, target, digest, &result) || !allow_copy) return result;
+    if (resume_restore(source, root, leaf, target, digest, &result, retry_name) || !allow_copy) return result;
     if (!new_save_destination(source, root, leaf, target) ||
         !create_staging_directory(attempt, root, RESTORE_STAGE_PREFIX)) return IZ_SAVE_BACKUP_ERROR;
     // The receipt stays outside the account tree. A retry owns a fresh path,
@@ -670,7 +681,8 @@ IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *roo
         }
         // After the ready rename only the successful publisher removes the
         // receipt. A competing attempt may have taken responsibility by now.
-        if (!prepared || result != IZ_SAVE_BACKUP_ERROR) finish_restore_stage(attempt, ready, marker);
+        if (prepared && result == IZ_SAVE_BACKUP_ERROR) report_restore_retry(attempt, ready, target, retry_name);
+        else finish_restore_stage(attempt, ready, marker);
     } else {
         if (named) unlink(marker);
         rmdir(attempt);

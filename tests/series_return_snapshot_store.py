@@ -103,7 +103,7 @@ int main(int argc,char **argv) {
     }
     if(!strcmp(argv[1],"restore")) {
         snprintf(path,sizeof path,"%s.backups/return-0000000000000111-%016llx-000",slot,(unsigned long long)nonce);
-        return iz_copy_save_accounts_new(path,".","restored",true)!=IZ_SAVE_BACKUP_DONE;
+        return iz_copy_save_accounts_new(path,".","restored",true,NULL)!=IZ_SAVE_BACKUP_DONE;
     }
     errno=ENOSPC;
     IzSaveBackupResult rc=iz_snapshot_returned_slot(slot,attempt,nonce,path,sizeof path);
