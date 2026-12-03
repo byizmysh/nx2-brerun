@@ -73,7 +73,7 @@ def test(tmp):
                     '-DIZ_ROMFS_TEST','-ffunction-sections','-fdata-sections',
                     'tests/romfs_cache.cpp','tests/resource_faults.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
                     'src/layered/modimport.cpp',*objects,'-Wl,--gc-sections','-lminizip','-lz','-lzstd',
-                    '-Wl,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64,--wrap=rename,--wrap=remove',
+                    '-Wl,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64,--wrap=rename,--wrap=remove,--wrap=lstat',
                     '-lcrypto','-o',exe],cwd=ROOT,check=True)
 
     check_stock_launch(tmp,exe,synthetic,read_image)

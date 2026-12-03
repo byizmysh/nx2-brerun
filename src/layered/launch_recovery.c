@@ -132,6 +132,61 @@ static bool read_header(const char *path, Identity *id) {
     return ok && identity(data, id);
 }
 
+/* Report replacement can leave its previous name or a temporary file. That
+ * is an unfinished update, so it cannot make a different report eligible. */
+static int report_presence(const char *path, uint64_t game) {
+    struct stat status;
+    if (!lstat(path, &status)) {
+        char data[DIR_CAP];
+        return S_ISREG(status.st_mode) && data_dir(path, game, IZ_LAST_LAUNCH_LOG, data) ? 1 : -1;
+    }
+    if (errno != ENOENT) return -1;
+    char pending[DIR_CAP + 48];
+    static const char *const suffixes[] = {".previous", ".tmp"};
+    for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; ++i) {
+        const int length = snprintf(pending, sizeof pending, "%s%s", path, suffixes[i]);
+        if (length < 0 || (size_t)length >= sizeof pending || !lstat(pending, &status) || errno != ENOENT) return -1;
+    }
+    return 0;
+}
+
+bool iz_locate_last_launch_report(const IzTitleDataCandidates *folders, uint64_t game,
+                                  char *path, size_t capacity, const char **error) {
+    const int preferred = report_presence(path, game);
+    if (preferred == 1) return true;
+    *error = "Could not open the log on the SD card.";
+    if (preferred < 0) return false;
+
+    char chosen[DIR_CAP + 48] = {0};
+    for (size_t i = 0; i < folders->count; ++i) {
+        char candidate[DIR_CAP + 48];
+        const int length = snprintf(candidate, sizeof candidate, "%s/" IZ_LAST_LAUNCH_LOG, folders->paths[i]);
+        if (length < 0 || length >= (int)sizeof candidate || (size_t)length >= capacity) return false;
+        if (!strcmp(candidate, path)) continue;
+        const int present = report_presence(candidate, game);
+        if (present < 0) return false;
+        if (!present) continue;
+        if (*chosen) {
+            *error = "More than one LayeredFS launch report was found in the other data folders.";
+            return false;
+        }
+        strcpy(chosen, candidate);
+    }
+    if (!*chosen) {
+        *error = "This log has not been created yet.";
+        return false;
+    }
+    char data[DIR_CAP];
+    Identity id;
+    if (!data_dir(chosen, game, IZ_LAST_LAUNCH_LOG, data) || !read_header(chosen, &id) ||
+        id.game != game || strcmp(data, id.data)) {
+        *error = "Could not match this launch report to its game and folder.";
+        return false;
+    }
+    strcpy(path, chosen);
+    return true;
+}
+
 // The receipt repeats the actual donor/program even if power was lost before
 // the initial (unresolved) report was replaced by the resolved launch report.
 static IzRecoveryPhase receipt(const Identity *id, char *detail, size_t room, unsigned *verified_slot) {

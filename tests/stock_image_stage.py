@@ -15,6 +15,7 @@ def compile_stock_harness(tmp, cc):
 #include "layered/return_snapshot.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
+#include "settings.h"
 #define FLOW_STATE "sdmc:/nx2-flow/test-state"
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
 #define SAVES_ROOT "saves"
@@ -81,6 +82,15 @@ int __wrap_remove(const char *path) {
     return result;
 }
 #define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
+int __real_lstat(const char *path, struct stat *info);
+int __wrap_lstat(const char *path, struct stat *info) {
+    const char *unreadable = getenv("REPORT_ACCESS_ERROR");
+    if (unreadable && !strcmp(path, unreadable)) {
+        errno = EACCES;
+        return -1;
+    }
+    return __real_lstat(path, info);
+}
 static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, SaveRecoveryMode mode, unsigned version) {
     if (!getenv("SAVE_EXCHANGE") || donor != 0x1000 || strcmp(root, SAVES_ROOT) || !version) abort();
     if (mode == SAVE_LEGACY_EXPORT) {
@@ -151,6 +161,24 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
     if (!strcmp(action,"receipt")) {
         char path[512], raw[4096], detail[320];
         snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,data);
+        if (getenv("LOOKUP")) {
+            IzTitleDataCandidates folders;
+            char selected[256];
+            const bool nup = getenv("NUP") != NULL;
+            const char *prefix = nup ? "nup-" : "nsz-", *suffix = nup ? "" : "-layeredfs";
+            if (!iz_title_data_candidates(NULL,game.title,prefix,suffix,!nup,&folders) ||
+                !iz_title_data_path(NULL,game.title,prefix,suffix,!nup,selected,sizeof selected)) return 1;
+            snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,selected);
+            const char *error=NULL;
+            IzDiagnosticLog view={0};
+            if (!iz_locate_last_launch_report(&folders,game.title,path,sizeof path,&error) ||
+                !iz_read_last_launch_log(path,&view,&error)) {
+                printf("View error: %s\n",error);
+                return 0;
+            }
+            printf("Report %s\n",path);
+            free(view.text);
+        }
         if (getenv("OFFER")) {
             IzReturnSnapshot offer={0};
             bool available=iz_return_snapshot_offer(path,game.title,&offer);

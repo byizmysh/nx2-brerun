@@ -5,15 +5,19 @@ import subprocess
 
 
 def check_return_snapshot_offer(tmp, exe, synthetic):
-    game='nsz-0100000000010000-layeredfs'
-    kaihen=Path('sdmc:/switch/nx2-brerun-test')/game
-    iz2s=Path('sdmc:/iz2s/modules/nx2-brerun')/game
     modes=('kaihen','iz2s','ten','declined','nondirect','rollback','warning','wrong','old','copied','empty','retry',
-           'bare-kaihen','bare-iz2s')
+           'bare-kaihen','bare-iz2s','mixed-kaihen','mixed-iz2s','mixed-nup-kaihen','mixed-nup-iz2s')
     for mode in modes:
+        nup=mode.startswith('mixed-nup-')
+        game='nup-0100000000010000' if nup else 'nsz-0100000000010000-layeredfs'
+        kaihen=Path('sdmc:/switch/nx2-brerun-test')/game
+        iz2s=Path('sdmc:/iz2s/modules/nx2-brerun')/game
         card=tmp/('post-'+mode)
         card.mkdir()
         data,other=(iz2s,kaihen) if mode in ('iz2s','copied','bare-iz2s') else (kaihen,iz2s)
+        if mode.startswith('mixed-'):
+            standard=Path('sdmc:/switch/nx2-brerun')/game
+            data,other=(standard,iz2s) if mode.endswith('kaihen') else (iz2s,standard)
         slot='9' if mode=='kaihen' else '10' if mode=='ten' else '1'
         bare=mode.startswith('bare-')
         leaf='save-lfs' if bare else 'save-lfs-'+slot
@@ -28,6 +32,7 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
             if bare: context['BARE_SLOT']='1'
             if mode!='nondirect': context['DIRECT']='1'
             if mode!='declined': context['HANDOFF']='1'
+            if nup: context['NUP']='1'
             proc=subprocess.run([exe,action,str(home),str(root)],cwd=card,capture_output=True,text=True,
                                 env={**os.environ,**context,**env})
             assert not proc.returncode,(mode,action,proc.stderr)
@@ -66,6 +71,54 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
             put(other/report.name,(card/report).read_bytes())
             put(other/receipt.name,(card/receipt).read_bytes())
             assert 'offer 0' in run('receipt',other,OFFER='1',CONFIRM='1') and not dirs()
+            continue
+        if mode.startswith('mixed-'):
+            marker=Path('sdmc:/iz2s/iz2sciv-sd-manifest.json')
+            other_report=other/report.name
+            old_report=(card/report).read_bytes()
+            put(other/'save-lfs-1'/uid/'progress',b'progress in the other layout')
+            def marker_enabled(enabled):
+                if enabled: put(marker,b'{"format":"iz2sciv.sd.v1"}')
+                else: (card/marker).unlink(missing_ok=True)
+            def lookup(**env):
+                return run('receipt',OFFER='1',LOOKUP='1',**env)
+            marker_enabled(mode.endswith('iz2s'))
+            assert f'Report {report}\noffer 1 slot 1' in lookup()
+            marker_enabled(mode.endswith('kaihen'))
+            assert f'Report {report}\noffer 1 slot 1' in lookup()
+            assert 'no longer matches' in lookup(CONFIRM='1',WRONG_SLOT='1') and not dirs()
+
+            run('report',other,NONCE='abcd',SLOT='2')
+            assert f'Report {other_report}\noffer 0' in lookup()
+            assert 'View error: Could not open the log' in lookup(REPORT_ACCESS_ERROR=str(other_report))
+            put(other_report,b'invalid report contents')
+            assert f'Report {other_report}\noffer 0' in lookup()
+            put(other_report,b'')
+            assert 'View error: This log is empty.' in lookup()
+            (card/other_report).unlink()
+            (card/other_report).symlink_to(card/report)
+            assert 'View error: Could not open the log' in lookup()
+            (card/other_report).unlink()
+            (card/other_report).mkdir()
+            assert 'View error: Could not open the log' in lookup()
+            (card/other_report).rmdir()
+            interrupted=other_report.with_name(other_report.name+'.previous')
+            put(interrupted,b'interrupted report update')
+            assert 'View error: Could not open the log' in lookup()
+            (card/interrupted).unlink()
+
+            if not nup:
+                other_legacy=other.with_name(game.removesuffix('-layeredfs'))
+                (card/other_legacy).mkdir()
+                run('report',other_legacy,NONCE='abcd')
+                assert 'More than one LayeredFS launch report' in lookup()
+                (card/other_legacy/report.name).unlink()
+            put(report,old_report.replace(str(data).encode(),str(other).encode()))
+            assert 'Could not match this launch report to its game and folder.' in lookup()
+            put(report,old_report)
+            assert 'verified copy' in lookup(CONFIRM='1') and len(dirs())==1
+            assert (dirs()[0]/uid/'progress').read_bytes()==b'after playing'
+            assert not (card/other/'save-lfs-1.backups').exists()
             continue
         if bare:
             original=(card/report).read_bytes()

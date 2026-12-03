@@ -22,6 +22,11 @@ typedef enum {
 IzRecoveryPhase iz_read_recovery(const char *report_path, const char *report, uint64_t game, char *detail,
                                  size_t room);
 const char *iz_recovery_description(IzRecoveryPhase phase);
+struct IzTitleDataCandidates;
+/* Keep the selected folder's report if present. A fallback must have one
+ * unambiguous original report for this title in the other data folders. */
+bool iz_locate_last_launch_report(const struct IzTitleDataCandidates *folders, uint64_t game,
+                                  char *path, size_t capacity, const char **error);
 void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce, uint64_t donor,
                         uint64_t program, bool direct, IzRecoveryPhase phase, const char *detail);
 // Match the journal's original slot directory and attempt, even after the displayed report changes.

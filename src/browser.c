@@ -3565,12 +3565,17 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
         else if (game->switch1) found = iz_switch1_data_location(self, game->title_id, path, room);
         else found = iz_game_data_path(self, game->title_id, path, room);
         if (found) strcat(path, filename);
+        if (found && b->diagnostic == DIAG_LAST_GAME) {
+            IzTitleDataCandidates folders;
+            found = iz_layered_data_candidates(self, game->title_id, game->switch1, &folders) &&
+                iz_locate_last_launch_report(&folders, game->title_id, path, sizeof b->log_path, &error);
+        }
     }
     const bool opened = found && (b->diagnostic == DIAG_LAST_GAME
         ? iz_read_last_launch_log(path, &b->log, &error)
         : iz_read_diagnostic_log(path, &b->log, &error));
     if (!opened) {
-        b->diagnostic_status = error;
+        b->diagnostic_status = ui_label(error);
         b->diagnostic_ok = false;
         return;
     }
