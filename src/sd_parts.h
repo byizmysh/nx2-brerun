@@ -13,7 +13,7 @@ extern "C" {
 typedef enum {
     IZ_SD_PARTS_OK, IZ_SD_PARTS_INVALID, IZ_SD_PARTS_EXISTS,
     IZ_SD_PARTS_NO_SPACE, IZ_SD_PARTS_INTERRUPTED, IZ_SD_PARTS_CHANGED,
-    IZ_SD_PARTS_IO_ERROR
+    IZ_SD_PARTS_IO_ERROR, IZ_SD_PARTS_LARGE_CONFIRM
 } IzSdPartsStatus;
 
 typedef bool (*IzSdPartsProgress)(void *user, uint64_t copied, uint64_t total);
@@ -31,9 +31,13 @@ typedef struct {
 void iz_sd_parts_split(const char *source, const char *output_directory, uint64_t part_size,
                        IzSdPartsProgress progress, void *user, IzSdPartsResult *result);
 
-/* The output file must not exist. All numbered parts remain in place. */
+/* The output file must not exist. All numbered parts remain in place.
+ * A result larger than FAT32's single-file limit needs an explicit second
+ * call through _ex. The mounted SD format is not exposed by libnx. */
 void iz_sd_parts_join(const char *first_part, const char *output_file,
                       IzSdPartsProgress progress, void *user, IzSdPartsResult *result);
+void iz_sd_parts_join_ex(const char *first_part, const char *output_file, bool allow_large,
+                         IzSdPartsProgress progress, void *user, IzSdPartsResult *result);
 
 #ifdef __cplusplus
 }

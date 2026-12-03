@@ -347,8 +347,8 @@ void iz_sd_parts_split(const char *source, const char *output_directory, uint64_
     r->status = IZ_SD_PARTS_OK;
 }
 
-void iz_sd_parts_join(const char *first_part, const char *output_file,
-                      IzSdPartsProgress progress, void *user, IzSdPartsResult *r) {
+void iz_sd_parts_join_ex(const char *first_part, const char *output_file, bool allow_large,
+                         IzSdPartsProgress progress, void *user, IzSdPartsResult *r) {
     *r = (IzSdPartsResult){.status = IZ_SD_PARTS_INVALID};
     if (!path_ok(first_part) || !path_ok(output_file) || !iz_archive_first(first_part)) return;
     IzSwitchArchive input;
@@ -357,6 +357,20 @@ void iz_sd_parts_join(const char *first_part, const char *output_file,
     r->parts = input.parts.count;
     if (r->parts <= 1 || !r->bytes || snprintf(r->pending, sizeof r->pending, "%s.brerun-pending", output_file) >=
                                      (int)sizeof r->pending) { iz_archive_close(&input); return; }
+    /* libnx reports free space but not whether sdmc is FAT32 or exFAT.
+       Do not create a pending file until the user explicitly accepts the
+       possibility that a >4 GiB single file cannot be written here. */
+    if (r->bytes > UINT32_MAX && !allow_large) {
+        char parent[PATH_CAP];
+        if (!path_ok(output_file) || !parent_dir(output_file, parent))
+            r->status = IZ_SD_PARTS_INVALID;
+        else if (present(output_file) || present(r->pending))
+            r->status = IZ_SD_PARTS_EXISTS;
+        else
+            r->status = IZ_SD_PARTS_LARGE_CONFIRM;
+        iz_archive_close(&input);
+        return;
+    }
     r->status = check_output(first_part, output_file, r->pending, r->bytes + 4096, r);
     if (r->status != IZ_SD_PARTS_OK) { iz_archive_close(&input); return; }
     if (progress && !progress(user, 0, r->bytes)) {
@@ -414,4 +428,9 @@ void iz_sd_parts_join(const char *first_part, const char *output_file,
         return;
     }
     r->status = IZ_SD_PARTS_OK;
+}
+
+void iz_sd_parts_join(const char *first_part, const char *output_file,
+                      IzSdPartsProgress progress, void *user, IzSdPartsResult *r) {
+    iz_sd_parts_join_ex(first_part, output_file, false, progress, user, r);
 }

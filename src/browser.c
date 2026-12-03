@@ -265,7 +265,7 @@ typedef struct {
     enum { STORAGE_VERIFY, STORAGE_CLEAN, STORAGE_UNDO } storage_action;
     uint64_t storage_shown;
     IzKitCheck storage_check;
-    bool parts_join, parts_running, parts_finished, parts_pending_exists;
+    bool parts_join, parts_running, parts_finished, parts_pending_exists, parts_allow_large;
     unsigned parts_size_index, parts_name_index;
     uint64_t parts_shown, parts_total;
     char parts_source[512], parts_target[512];
@@ -835,6 +835,8 @@ static void draw_footer(const Browser *b) {
         if (b->parts_running) shortcut(64, "B", "Cancel");
         else if (b->parts_finished) {
             int next = shortcut(64, "B", "Back");
+            if (b->parts_result.status == IZ_SD_PARTS_LARGE_CONFIRM)
+                next = shortcut(next, "A", "Try one file on exFAT");
             if (b->parts_result.status != IZ_SD_PARTS_OK) next = shortcut(next, "Y", "Choose a new name");
             if (b->parts_pending_exists) shortcut(next, "X", "Inspect unfinished work");
         } else {

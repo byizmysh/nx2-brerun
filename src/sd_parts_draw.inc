@@ -34,6 +34,8 @@ static void draw_sd_parts(const Browser *b) {
             status = "Output or unfinished work exists. Choose a new name.";
         else if (b->parts_result.status == IZ_SD_PARTS_NO_SPACE)
             status = "Not enough free space for the new copy.";
+        else if (b->parts_result.status == IZ_SD_PARTS_LARGE_CONFIRM)
+            status = "Over 4 GiB: FAT32 cannot hold one file. On exFAT, press A to try. The original parts stay in place.";
         else if (b->parts_result.status == IZ_SD_PARTS_INTERRUPTED)
             status = "Stopped. Unfinished work remains on microSD.";
         else if (b->parts_result.status == IZ_SD_PARTS_CHANGED)

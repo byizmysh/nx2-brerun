@@ -29,7 +29,7 @@ static void open_sd_parts(Browser *b) {
         snprintf(b->parts_source, sizeof b->parts_source, "%s", b->layered.path);
     else if (!join_path(b->parts_source, view_path(b), b->options_game.name)) b->parts_source[0] = 0;
     b->parts_join = b->options_game.split;
-    b->parts_running = b->parts_finished = b->parts_pending_exists = false;
+    b->parts_running = b->parts_finished = b->parts_pending_exists = b->parts_allow_large = false;
     b->parts_name_index = 0;
     b->parts_size_index = 2;
     b->parts_shown = b->parts_total = 0;
@@ -59,7 +59,8 @@ static bool sd_parts_progress(void *user, uint64_t bytes, uint64_t total) {
 static void sd_parts_worker(void *user) {
     Browser *b = user;
     if (b->parts_join)
-        iz_sd_parts_join(b->parts_source, b->parts_target, sd_parts_progress, b, &b->parts_result);
+        iz_sd_parts_join_ex(b->parts_source, b->parts_target, b->parts_allow_large,
+                            sd_parts_progress, b, &b->parts_result);
     else
         iz_sd_parts_split(b->parts_source, b->parts_target, sd_part_sizes[b->parts_size_index],
                           sd_parts_progress, b, &b->parts_result);
@@ -113,6 +114,11 @@ static bool update_sd_parts(Browser *b, Scan *scan, u64 keys) {
     }
     if (keys & HidNpadButton_B) { b->dialog = DIALOG_OPTIONS; return true; }
     if (b->parts_finished) {
+        if ((keys & HidNpadButton_A) && b->parts_result.status == IZ_SD_PARTS_LARGE_CONFIRM) {
+            b->parts_allow_large = true;
+            sd_parts_begin(b);
+            return true;
+        }
         if ((keys & HidNpadButton_X) && b->parts_pending_exists) {
             char folder[512];
             snprintf(folder, sizeof folder, "%s", b->parts_result.pending);
@@ -134,6 +140,7 @@ static bool update_sd_parts(Browser *b, Scan *scan, u64 keys) {
             if (!sd_parts_name(b)) b->parts_target[0] = 0;
             b->parts_finished = false;
             b->parts_pending_exists = false;
+            b->parts_allow_large = false;
             return true;
         }
         return false;
