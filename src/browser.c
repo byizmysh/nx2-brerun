@@ -946,6 +946,12 @@ static void draw_footer(const Browser *b) {
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
                             screen == IZ_LFS_MODSETS && b->layered.mods_loaded && iz_modsets_dirty() ? "Save & back" : "Back");
+        if (screen == IZ_LFS_MOD_UPLOAD) {
+            if (b->layered.ftp_closing) return;
+            if (b->layered.ftp_open) shortcut(next, "A", "Done & review ZIPs");
+            else shortcut(next, "X", "Retry");
+            return;
+        }
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
             next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
             next = shortcut(next, "X", "Refresh");
@@ -971,7 +977,8 @@ static void draw_footer(const Browser *b) {
         if (screen == IZ_LFS_HOME_CONFIRM) { shortcut(next, "A", "Confirm HOME change"); return; }
         if (screen == IZ_LFS_MODZIP || screen == IZ_LFS_MODZIP_CONFIRM) {
             if (screen == IZ_LFS_MODZIP_CONFIRM || iz_modarchives_count())
-                shortcut(next, "A", screen == IZ_LFS_MODZIP ? "Inspect archive" : "Install resources");
+                next = shortcut(next, "A", screen == IZ_LFS_MODZIP ? "Inspect archive" : "Install resources");
+            if (screen == IZ_LFS_MODZIP) shortcut(next, "Y", "Upload via FTP");
             return;
         }
         if (screen == IZ_LFS_PREPARE_IMAGE) { shortcut(next,"A","Save and prepare"); return; }
@@ -1004,7 +1011,7 @@ static void draw_footer(const Browser *b) {
                 if (b->layered.atmosphere.program)
                     next = shortcut(next, "A", b->layered.atmosphere.enabled ? "Disable" : "Enable");
                 next = shortcut(next, "X", "Details");
-            } else next = shortcut(next, "A", "Import ZIP");
+            } else next = shortcut(next, "A", "Upload via FTP");
             next = shortcut(next, "Y", "More");
             if (row < count && count > 1) shortcut(next, "L/R", "Priority");
             return;
@@ -3116,16 +3123,13 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
         b->dialog = DIALOG_TRANSFER;
         return true;
     }
-    SocketInitConfig sockets = *socketGetDefaultInitConfig();
-    sockets.tcp_rx_buf_size = 256 * 1024;
-    sockets.tcp_rx_buf_max_size = 1024 * 1024;
-    if (R_FAILED(socketInitialize(&sockets)) && R_FAILED(socketInitializeDefault())) return false;
+    if (!iz_network_acquire()) return false;
     const struct in_addr local = {.s_addr = (uint32_t)gethostid()};
     char ip[INET_ADDRSTRLEN];
     if (local.s_addr == INADDR_NONE || !inet_ntop(AF_INET, &local, ip, sizeof(ip)) ||
         !iz_transfer_open(&network->receiver, "sdmc:/Games", local.s_addr, IZ_TRANSFER_PORT,
                           iz_transfer_split(self), randomGet64())) {
-        socketExit();
+        iz_network_release();
         return false;
     }
     network->receiver.logo = iz_brand;
@@ -3138,7 +3142,7 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
     }
     if (R_FAILED(result)) {
         iz_transfer_close(&network->receiver);
-        socketExit();
+        iz_network_release();
         return false;
     }
     bool sleep_disabled;
@@ -3161,7 +3165,7 @@ static void stop_transfer(NetworkTransfer *network) {
     threadWaitForExit(&network->worker);
     threadClose(&network->worker);
     iz_transfer_close(&network->receiver);
-    socketExit();
+    iz_network_release();
     if (network->restore_sleep) appletSetAutoSleepDisabled(false);
     network->active = false;
 }
@@ -4739,6 +4743,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         iz_layered_stop();
         appletSetAutoSleepDisabled(false);
     }
+    iz_mod_ftp_close();
     stop_transfer(&network);
     scan_stop(&scan);
     free(scan.parked_library);

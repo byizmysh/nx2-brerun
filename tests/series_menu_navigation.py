@@ -75,6 +75,7 @@ static bool open_entry(Browser *b, Scan *scan,const char *self) {(void)b;(void)s
 #define start_layered_work(...) (++actions)
 #define save_mod_edits(...) true
 #define open_mod_inbox(...) (++actions)
+#define open_mod_upload(...) (++actions)
 #define iz_modsets_count() 12
 #define iz_modsets_save() (++saves)
 #define iz_modset_toggle(...) (++toggles)

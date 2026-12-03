@@ -237,7 +237,7 @@ bool iz_title_data_candidates(const char *self, uint64_t title, const char *pref
             const size_t room = sizeof out->paths[0];
             const int n = snprintf(candidate, room, "%s%s%s%016llx%s", roots[r],
                                    roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/", prefix,
-                                   (unsigned long long)title, layout ? "" : suffix);
+                                   (unsigned long long)title, layered_compat ? (layout ? suffix : "") : suffix);
             if (n < 0 || (size_t)n >= room) return false;
             ++out->count;
         }

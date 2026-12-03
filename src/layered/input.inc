@@ -331,6 +331,7 @@ static void run_layered_work(void *argument) {
         case LAYERED_MOD_INBOX:
             l->message[0] = 0;
             work->result = iz_modarchives_list(l->data, l->message, sizeof l->message);
+            iz_atmosphere_inspect(l->data, &l->atmosphere);
             break;
         case LAYERED_HOME_PACKS:
             work->result = prepare_home_packs(l, work->self, &l->home_revision);
@@ -1088,6 +1089,47 @@ static void open_home_catalog(Browser *b, const char *self) {
     start_layered_work(b, self, LAYERED_HOME_TITLES);
 }
 
+static void open_mod_upload(Browser *b) {
+    IzLayeredSession *l = &b->layered;
+    if (!save_mod_edits(l)) return;
+    char resources[512];
+    const int n = snprintf(resources, sizeof resources, "%s/romfs", l->atmosphere.root);
+    if (l->screen != IZ_LFS_MOD_UPLOAD) iz_layered_show(l, IZ_LFS_MOD_UPLOAD);
+    l->ftp_address[0] = l->message[0] = 0;
+    l->ftp_closing = l->ftp_inbox = false;
+    l->ftp_open = l->atmosphere.program && l->atmosphere.root[0] && n > 0 && (size_t)n < sizeof resources &&
+        iz_mod_ftp_start(l->data, resources, l->ftp_address, sizeof l->ftp_address);
+    l->ftp_status = (IzModFtpStatus){0};
+    if (!l->ftp_open) snprintf(l->message, sizeof l->message,
+        "Could not start FTP. Check Wi-Fi, available storage and the game's folders, then retry.");
+}
+
+static bool update_mod_upload(Browser *b, const char *self, u64 keys) {
+    IzLayeredSession *l = &b->layered;
+    const IzModFtpStatus previous = l->ftp_status;
+    if (l->ftp_open) l->ftp_status = iz_mod_ftp_status();
+    if (l->ftp_open && !l->ftp_closing && l->ftp_status.finished) {
+        iz_mod_ftp_close(); l->ftp_open = false;
+        snprintf(l->message, sizeof l->message, "FTP stopped. Check Wi-Fi and retry.");
+    }
+    if (l->ftp_closing) {
+        if (!l->ftp_status.finished) return true;
+        iz_mod_ftp_close(); l->ftp_open = l->ftp_closing = false;
+        iz_layered_back(l);
+        start_layered_work(b, self, l->ftp_inbox || l->screen == IZ_LFS_MODZIP ? LAYERED_MOD_INBOX : LAYERED_MOD_SETS);
+        return true;
+    }
+    if ((keys & HidNpadButton_B) || (l->ftp_open && (keys & HidNpadButton_A))) {
+        if (!l->ftp_open) { layered_back(b); return true; }
+        // B is an explicit cancel: partial uploads are discarded before leaving.
+        l->ftp_inbox = (keys & HidNpadButton_A) != 0;
+        l->ftp_closing = true; iz_mod_ftp_stop_request(); return true;
+    }
+    if (!l->ftp_open && (keys & HidNpadButton_X)) { open_mod_upload(b); return true; }
+    return keys || previous.received != l->ftp_status.received || previous.clients != l->ftp_status.clients ||
+        previous.transferring != l->ftp_status.transferring;
+}
+
 static void open_mod_inbox(Browser *b, const char *self) {
     start_layered_work(b, self, LAYERED_MOD_INBOX);
 }
@@ -1126,6 +1168,8 @@ static bool layered_recovery_action(Browser *b, const char *self, u64 keys) {
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
+    if (l->screen == IZ_LFS_MOD_UPLOAD) return update_mod_upload(b, self, keys);
+    if (l->screen == IZ_LFS_MODZIP && (keys & HidNpadButton_Y)) { open_mod_upload(b); return true; }
     if (l->screen == IZ_LFS_EXTRACTING) {
         if (keys & HidNpadButton_B) l->cancel_unpack = true;
         const bool dirty = iz_layered_update_unpack(l, self, l->cancel_unpack);
@@ -1462,8 +1506,8 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             else if (accept && l->cursor == iz_modsets_count()) {
                 if (l->atmosphere.program)
                     start_layered_work(b, self, LAYERED_ATMOSPHERE_CHANGE);
-            } else if (accept && l->cursor == iz_modsets_count() + 1 && save_mod_edits(l)) {
-                open_mod_inbox(b, self);
+            } else if (accept && l->cursor == iz_modsets_count() + 1) {
+                open_mod_upload(b);
             }
             break;
         case IZ_LFS_DUPLICATES:

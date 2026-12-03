@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as work:
         'history_targets': case(ui, 'LAYERED_HISTORY_TARGETS'),
         'complete_worker': section(ui, '    lfs_hooks(NULL, NULL, NULL);', '\n}\n\nstatic void start_layered_work('),
         'schedule': section(ui, 'static void start_layered_work(', 'static void layered_prepare(') +
-                    section(ui, 'static void open_mod_inbox(', 'static bool layered_recovery_action('),
+                    section(ui, 'static void open_mod_upload(', 'static bool layered_recovery_action('),
         'poll': section(update, '    if ((keys & HidNpadButton_B)', '    switch (work->action)'),
         'show_lists': section(update, lists_start, lists_end),
         'show_install': section(update, install_start, install_end),

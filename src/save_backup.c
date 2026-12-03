@@ -1356,7 +1356,7 @@ bool iz_switch1_legacy_location(uint64_t title, char *out, size_t capacity) {
 }
 
 bool iz_switch1_layered_location(const char *self, uint64_t title, char *out, size_t capacity) {
-    return iz_title_data_path(self, title, "nsz-", "-layeredfs", false, out, capacity);
+    return iz_title_data_path(self, title, "nsz-", "-layeredfs", true, out, capacity);
 }
 
 bool iz_switch1_save_source(const char *self, uint64_t title, char *out, size_t capacity) {

@@ -10,6 +10,7 @@
 #include "patch_catalog.h"
 #include "file_return.h"
 #include "preparation_space.h"
+#include "../mod_ftp.h"
 
 enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HISTORY = 12 };
 #define IZ_LAYERED_STATUS_LOG "layered-status.txt"
@@ -28,14 +29,14 @@ typedef enum {
     IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
     IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_GAME_ERROR, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM, IZ_LFS_MODFILES,
     IZ_LFS_MODPROFILES, IZ_LFS_MODPROFILE_REPLACE, IZ_LFS_MODPROFILE_DELETE, IZ_LFS_CLEAN_CONFIRM, IZ_LFS_MODZIP, IZ_LFS_MODZIP_CONFIRM, IZ_LFS_HOME_TITLES, IZ_LFS_HOME_VERSIONS, IZ_LFS_HOME_PACKS, IZ_LFS_HOME_CONFIRM, IZ_LFS_PATCHES, IZ_LFS_PATCH_DETAIL, IZ_LFS_PATCH_CONFIRM, IZ_LFS_PREPARE_IMAGE, IZ_LFS_PATCH_SOURCE, IZ_LFS_ARCHIVE_RECOVERY,
-    IZ_LFS_ATMOSPHERE, IZ_LFS_MODS_MENU
+    IZ_LFS_ATMOSPHERE, IZ_LFS_MODS_MENU, IZ_LFS_MOD_UPLOAD
 } IzLayeredScreen;
 
 enum { IZ_MODS_IMPORT, IZ_MODS_PROFILES, IZ_MODS_CLEAN, IZ_MODS_PATCHES,
        IZ_MODS_PREPARE, IZ_MODS_HOME, IZ_MODS_ATMOSPHERE, IZ_MODS_SETS, IZ_MODS_MENU_COUNT };
 static inline bool iz_layered_mod_screen(IzLayeredScreen screen) {
     switch (screen) {
-        case IZ_LFS_MODS_MENU: case IZ_LFS_MODSETS: case IZ_LFS_ATMOSPHERE:
+        case IZ_LFS_MOD_UPLOAD: case IZ_LFS_MODS_MENU: case IZ_LFS_MODSETS: case IZ_LFS_ATMOSPHERE:
         case IZ_LFS_MODPROFILES: case IZ_LFS_MODPROFILE_REPLACE: case IZ_LFS_MODPROFILE_DELETE:
         case IZ_LFS_MODFILES: case IZ_LFS_MODZIP: case IZ_LFS_MODZIP_CONFIRM:
         case IZ_LFS_PREPARE_IMAGE: case IZ_LFS_CLEAN_CONFIRM: return true;
@@ -86,6 +87,9 @@ typedef struct {
     int cursor, donor_count, archive_count, source_record;
     int profile_slot, edit_profile_slot, mod_focus;
     bool mods_loaded;
+    char ftp_address[80];
+    IzModFtpStatus ftp_status;
+    bool ftp_open, ftp_closing, ftp_inbox;
     bool clean_once, clean_was_settings;
     IzModArchive mod_archive;
     IzAtmosphereMods atmosphere;

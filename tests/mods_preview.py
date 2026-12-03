@@ -27,7 +27,7 @@ helper=part(draw,'static void layered_text(', '/* Source notes may contain')
 header=part(draw,'static void draw_layered(const Browser *b) {','    if (l->screen == IZ_LFS_RETURN_SELECT')
 header=header.replace('draw_layered(const Browser *b)','draw_mods(const ModFixture *b)')
 body=part(draw,'    if (l->screen == IZ_LFS_MODS_MENU)', '    if (l->screen == IZ_LFS_DUPLICATES)')
-foot=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
+foot=part(browser,'        if (screen == IZ_LFS_MOD_UPLOAD)', '        if (screen == IZ_LFS_HOME_TITLES')+part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
 code='''#define main unused_preview_main
 #include "browser.c"
 #undef main
@@ -63,17 +63,19 @@ int main(int argc,char **argv){
  for(int ru=0;ru<2;++ru){ui_set_console_language(ru?0x7572:0);b.dialog=DIALOG_OPTIONS;b.options_game=rows[0];b.game_option=GAME_OPTION_LAUNCH;draw(&b);save_image(argv[1],"game-options",ru);
  b.content_options=true;b.game_option=GAME_OPTION_MODS;b.dialog=DIALOG_OPTIONS;draw(&b);save_image(argv[1],"game-content",ru);b.content_options=false;b.dialog=DIALOG_ARCHIVES;
  b.content_catalog=false;draw(&b);save_image(argv[1],"source-archives",ru);
- ModFixture m={0};m.layered.nsz=true;m.layered.settings_only=true;strcpy(m.layered.name,rows[0].title);strcpy(m.layered.data,"sdmc:/iz2s/modules/nx2-brerun-test/nsz-0100000000010000-layeredfs");
+ ModFixture m={0};m.layered.nsz=true;m.layered.settings_only=true;strcpy(m.layered.name,rows[0].title);strcpy(m.layered.data,"sdmc:/iz2s/modules/nx2-brerun-test/nsz-0100000000010000");
  m.layered.mods_loaded=true;m.layered.atmosphere=(IzAtmosphereMods){.program=rows[0].title_id,.enabled=true,.romfs=true};
  for(int n=0;n<7;++n){m.layered.screen=n==6?IZ_LFS_MODS_MENU:IZ_LFS_MODSETS;packs=n==0?0:n==4?7:3;dirty=n==3;m.layered.cursor=n==2?3:n==4?6:n==6?IZ_MODS_PATCHES:0;m.layered.mods_loaded=n!=5;
  draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-atmosphere-only","mod-sets","mods-source","mods-unsaved","mods-page2","mods-unavailable","mods-more"}[n],ru);}
 
+ m.layered.screen=IZ_LFS_MOD_UPLOAD;m.layered.ftp_open=true;strcpy(m.layered.ftp_address,"ftp://10.42.0.20:1425");m.layered.ftp_status=(IzModFtpStatus){.clients=1,.received=12345678,.transferring=true};
+ draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"mods-upload",ru);
  b.dialog=DIALOG_SWITCH_CONTENT;b.switch_update_toggle=true;b.switch_update_enabled=false;strcpy(b.switch_update_name,"Odyssey.nsz.update.nsz");b.switch_update_bytes=1048576;draw(&b);save_image(argv[1],"game-update",ru);
  }free(pixels);return 0;}
 '''
 (out/'preview.c').write_text(code)
 stb=Path(os.environ.get('IZ2S_STB_INCLUDE',repo.parents[1]/'modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor'))
-subprocess.run(['cc','-std=gnu11','-O2','-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun Test"','-DIZ_NUP_VERSION="0.9.0-184"','-I'+str(repo/'src'),'-I'+str(out),'-isystem',str(stb),'-ffunction-sections','-fdata-sections',out/'preview.c',*[repo/'src'/n for n in ['archive_inventory.c','library_cache.c','cover.c','settings.c','launch_error.c','switch_archive.c','nup_parts.c','nup.c','nup_lz4b.c','font_atlas.s']],'-Wa,-I'+str(out),'-Wl,--gc-sections','-lzstd','-lm','-o',out/'preview'],check=True)
+subprocess.run(['cc','-std=gnu11','-O2','-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun Test"','-DIZ_NUP_VERSION="0.9.0-185"','-I'+str(repo/'src'),'-I'+str(out),'-isystem',str(stb),'-ffunction-sections','-fdata-sections',out/'preview.c',*[repo/'src'/n for n in ['archive_inventory.c','library_cache.c','cover.c','settings.c','launch_error.c','switch_archive.c','nup_parts.c','nup.c','nup_lz4b.c','font_atlas.s']],'-Wa,-I'+str(out),'-Wl,--gc-sections','-lzstd','-lm','-o',out/'preview'],check=True)
 subprocess.run([out/'preview',out],check=True)
 from PIL import Image
 for p in out.glob('*.ppm'):
