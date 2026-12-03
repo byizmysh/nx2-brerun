@@ -274,7 +274,7 @@ typedef struct {
     uint64_t nup_needed, nup_free, nup_shown;
     IzNupOrphan nup_orphan;
     IzLayeredProgress nup_progress;
-    bool nup_free_known, nup_ready, nup_running, nup_finished, nup_success, nup_existing;
+    bool nup_free_known, nup_ready, nup_running, nup_finished, nup_success, nup_existing, nup_unready, nup_retirable;
     bool nup_checking, nup_starting, nup_retiring, nup_retired, nup_back_requested, nup_cancel_requested;
 #ifndef IZ_PREVIEW
     Thread storage_thread;

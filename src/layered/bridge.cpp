@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "direct_metadata.h"
 #include "nup_work.h"
+#include "prepared_state.h"
 #include "switch_archive.h"
 #include "upstream/extract.h"
 
@@ -37,6 +38,23 @@ bool file_exists(const std::string& path) {
 bool directory_exists(const std::string& path) {
     struct stat st;
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool published_preparation(const std::string& root) {
+    struct stat status{};
+    const std::string intent = root + "/" IZ_PREPARE_INTENT_NAME;
+    if (lstat(intent.c_str(), &status)) return errno == ENOENT; // Pre-v2 folders remain readable.
+    if (!S_ISREG(status.st_mode)) return false;
+    const std::string ready = root + "/" IZ_PREPARE_READY_NAME;
+    if (lstat(ready.c_str(), &status) || !S_ISREG(status.st_mode) ||
+        status.st_size != static_cast<off_t>(sizeof(IZ_PREPARE_RECORD) - 1)) return false;
+    FILE* file = std::fopen(ready.c_str(), "rb");
+    if (!file) return false;
+    char record[sizeof(IZ_PREPARE_RECORD)]{};
+    const bool match = std::fread(record, 1, sizeof(record) - 1, file) == sizeof(record) - 1 &&
+        !std::memcmp(record, IZ_PREPARE_RECORD, sizeof(record) - 1) &&
+        std::fgetc(file) == EOF && !std::ferror(file);
+    return !std::fclose(file) && match;
 }
 
 // A FAT32 concatenation file may appear as a regular file or as a physical
@@ -337,6 +355,7 @@ extern "C" bool iz_layered_split_image(const char* path, uint64_t* size) {
 
 extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_source, IzLayeredMetadata* result) {
     const std::string root(path);
+    if (!published_preparation(root)) return false;
     const std::string local_image = root + "/romfs.bin";
     const std::string image = romfs_source ? romfs_source : local_image;
     if (!file_exists(root + "/exefs/main") && !file_exists(root + "/exefs.nsp")) return false;
@@ -409,6 +428,19 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
 
 extern "C" bool iz_layered_folder(const char* path, IzLayeredMetadata* result) {
     return iz_layered_switch_folder(path, nullptr, result);
+}
+
+extern "C" bool iz_layered_incomplete_preparation(const char* path) {
+    if (!path || !*path) return false;
+    struct stat status{};
+    const std::string intent = std::string(path) + "/" IZ_PREPARE_INTENT_NAME;
+    return !lstat(intent.c_str(), &status) && !published_preparation(path);
+}
+
+extern "C" bool iz_layered_recoverable_nup(const char* source, const char* destination, uint64_t title) {
+    return source && *source && destination && *destination && title &&
+        iz_layered_incomplete_preparation(destination) &&
+        nup_receipt_matches(destination, source, destination, title);
 }
 
 extern "C" bool iz_layered_previous_switch(const char* keep, uint64_t keep_title, IzSwitchCopy* result) {
@@ -533,6 +565,61 @@ extern "C" bool iz_layered_retire_nup_orphan(const char* source, const char* des
     if (lstat(retained.c_str(), &status) || !S_ISDIR(status.st_mode) ||
         !nup_receipt_matches(retained, source, into, title))
         return fail("The retained NUP folder changed after moving. Inspect its path.");
+    return true;
+}
+
+extern "C" bool iz_layered_retire_published_nup(const char* source, const char* destination, uint64_t title,
+                                                 char* retained_path, size_t retained_size,
+                                                 char* error, size_t error_size) {
+    auto fail = [&](const char* reason) {
+        if (error && error_size) std::snprintf(error, error_size, "%s", reason);
+        return false;
+    };
+    if (error && error_size) *error = 0;
+    if (retained_path && retained_size) *retained_path = 0;
+    if (!source || !*source || !destination || !*destination || !title || !retained_path || !retained_size)
+        return fail("Choose the original NUP and its interrupted prepared folder.");
+    char expected[256];
+    std::snprintf(expected, sizeof expected, IZ_SHARED_DATA "/games/%016llx",
+                  static_cast<unsigned long long>(title & ~UINT64_C(0xfff)));
+    if (std::strcmp(destination, expected))
+        return fail("The selected folder is not this game's BreRun preparation.");
+    if (lfs_in_place() || Extract::Look().running)
+        return fail("Finish the active game or preparation before moving files.");
+    struct stat status{};
+    if (lstat(destination, &status) || !S_ISDIR(status.st_mode) ||
+        !iz_layered_incomplete_preparation(destination) ||
+        !nup_receipt_matches(destination, source, destination, title))
+        return fail("The interrupted NUP folder changed. Its files were kept.");
+    const std::string parent = std::string(destination).substr(0, std::string(destination).find_last_of('/'));
+    char title_name[17];
+    std::snprintf(title_name, sizeof title_name, "%016llx", static_cast<unsigned long long>(title));
+    std::string retained;
+    for (unsigned number = 1; number <= 99; ++number) {
+        retained = parent + "/.brerun-nup-incomplete-" + title_name + "-" + std::to_string(number);
+        if (lstat(retained.c_str(), &status)) {
+            if (errno == ENOENT) break;
+            return fail("Could not check the retained folder name. Files were kept.");
+        }
+        retained.clear();
+    }
+    if (retained.empty() || retained.size() >= retained_size)
+        return fail("No safe name is available for preserving the interrupted NUP folder.");
+#ifdef __SWITCH__
+    if (R_FAILED(fsdevCommitDevice("sdmc")))
+        return fail("Could not confirm the interrupted files on the SD card. They were kept.");
+#endif
+    if (!nup_no_replace_move(destination, retained))
+        return fail("Could not preserve the interrupted folder without replacement. Files were kept.");
+    std::snprintf(retained_path, retained_size, "%s", retained.c_str());
+#ifdef __SWITCH__
+    if (R_FAILED(fsdevCommitDevice("sdmc")))
+        return fail("The interrupted folder was moved, but the SD commit failed. Inspect its path.");
+#endif
+    if (!lstat(destination, &status) || errno != ENOENT ||
+        lstat(retained.c_str(), &status) || !S_ISDIR(status.st_mode) ||
+        !nup_receipt_matches(retained, source, destination, title))
+        return fail("The preserved folder changed after moving. Inspect its path.");
     return true;
 }
 

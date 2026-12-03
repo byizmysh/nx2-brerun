@@ -10,6 +10,7 @@
 #include "lfs_run.h"
 #include "nup_lz4b.h"
 #include "../nup_work.h"
+#include "../prepared_state.h"
 #include "switch_archive.h"
 
 #include <algorithm>
@@ -1049,8 +1050,29 @@ bool CreateExtractWork(const std::string& into, std::string& work, std::string& 
         return false;
     }
     work = scratch;
-    if (!mkdir((work + "/exefs").c_str(), 0777)) return true;
-    error = "The game's temporary ExeFS folder could not be created.";
+    if (mkdir((work + "/exefs").c_str(), 0777)) {
+        error = "The game's temporary ExeFS folder could not be created.";
+        return false;
+    }
+    const std::string intent = work + "/" IZ_PREPARE_INTENT_NAME;
+    const int fd = open(intent.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        error = "Could not record the game preparation before writing files.";
+        return false;
+    }
+    const char* data = IZ_PREPARE_RECORD;
+    size_t left = sizeof(IZ_PREPARE_RECORD) - 1;
+    while (left) {
+        const ssize_t written = write(fd, data, left);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        data += written;
+        left -= static_cast<size_t>(written);
+    }
+    const bool synced = !left && !fsync(fd);
+    const bool closed = !close(fd);
+    if (synced && closed && R_SUCCEEDED(fsdevCommitDevice("sdmc"))) return true;
+    error = "Could not confirm the game preparation record on the SD card.";
     return false;
 }
 
@@ -1096,6 +1118,32 @@ bool PublishExtract(std::string& work, const std::string& into, std::string& err
     work.clear(); // Never delete the published folder if its final commit is uncertain.
     if (R_FAILED(fsdevCommitDevice("sdmc")) || lstat(into.c_str(), &st) || !S_ISDIR(st.st_mode)) {
         error = "The game folder was published, but its SD card commit could not be confirmed. Inspect it before retrying.";
+        return false;
+    }
+    const std::string pending = into + "/" IZ_PREPARE_READY_TEMP_NAME;
+    const std::string ready = into + "/" IZ_PREPARE_READY_NAME;
+    const int fd = open(pending.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        error = "The game folder was published, but its ready record could not be created. Inspect it before retrying.";
+        return false;
+    }
+    const char* data = IZ_PREPARE_RECORD;
+    size_t left = sizeof(IZ_PREPARE_RECORD) - 1;
+    while (left) {
+        const ssize_t written = write(fd, data, left);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        data += written;
+        left -= static_cast<size_t>(written);
+    }
+    const bool synced = !left && !fsync(fd);
+    const bool closed = !close(fd);
+    if (!synced || !closed || rename(pending.c_str(), ready.c_str())) {
+        error = "The game folder was published, but its ready record could not be confirmed. Inspect it before retrying.";
+        return false;
+    }
+    if (R_FAILED(fsdevCommitDevice("sdmc"))) {
+        error = "The ready record's SD card commit could not be confirmed. Inspect the published folder before retrying.";
         return false;
     }
     return true;

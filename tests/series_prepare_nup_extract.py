@@ -122,6 +122,22 @@ int main(int argc, char** argv) {
     const uint64_t title = 0x0400000000010000ULL;
     char error[512] = {};
     uint64_t needed = 0;
+    if (!std::strcmp(argv[3], "ready")) {
+        IzLayeredMetadata metadata{};
+        std::puts(iz_layered_folder(argv[2], &metadata) && metadata.title == title ? "ready" : "blocked");
+        return 0;
+    }
+    if (!std::strcmp(argv[3], "recoverable")) {
+        std::puts(iz_layered_recoverable_nup(argv[1], argv[2], title) ? "yes" : "no");
+        return 0;
+    }
+    if (!std::strcmp(argv[3], "retire-published")) {
+        char retained[768]{};
+        assert(iz_layered_retire_published_nup(argv[1], argv[2], title,
+                                               retained, sizeof retained, error, sizeof error));
+        std::puts(retained);
+        return 0;
+    }
     if (!std::strcmp(argv[3], "retire")) {
         char retained[768]{};
         assert(iz_layered_retire_nup_orphan(argv[1], argv[2], title,
@@ -183,7 +199,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     (root / "runner.cpp").write_text(runner)
     executable = root / "runner"
     c_objects = []
-    for source in ("src/switch_archive.c", "src/nup.c", "src/nup_parts.c", "src/nup_lz4b.c"):
+    for source in ("src/switch_archive.c", "src/nup.c", "src/nup_parts.c", "src/nup_lz4b.c",
+                   "src/layered/direct_metadata.c"):
         obj = root / (Path(source).stem + ".o")
         subprocess.run([
             "cc", "-std=gnu11", "-O1", "-ffunction-sections", "-fdata-sections", "-Isrc",
@@ -215,25 +232,80 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         assert (folder / "exefs/main").read_bytes()[:4] == b"NSO0"
         assert b"hello from NUP" in (folder / "romfs.bin").read_bytes()
         assert f"title_id={TITLE:016x}" in (folder / "info.txt").read_text()
-    for fail_at, target, published, reason in ((2, "pre-commit-fail", False, "could not be confirmed"),
-                                               (3, "post-commit-fail", True, "was published")):
+        check = subprocess.run([str(executable), source, target, "ready"],
+                               check=True, cwd=work, capture_output=True, text=True)
+        assert check.stdout.strip() == "ready"
+    folder = work / "prepared/whole"
+    ready_record = folder / ".brerun-ready-v2"
+    original_record = ready_record.read_bytes()
+    ready_record.unlink()
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
+    ready_record.write_bytes(original_record[:-1])
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
+    ready_record.write_bytes(original_record)
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "ready"
+    (folder / ".brerun-prepare-v2").unlink()
+    ready_record.unlink()
+    assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "ready"
+    for fail_at, target, published, ready, reason in (
+            (1, "intent-commit-fail", False, False, "preparation record"),
+            (2, "nup-commit-fail", False, False, "NUP preparation record"),
+            (3, "pre-commit-fail", False, False, "could not be confirmed"),
+            (4, "post-commit-fail", True, False, "was published"),
+            (5, "ready-commit-fail", True, True, "ready record")):
         env = dict(os.environ, BRERUN_TEST_COMMIT_FAIL_AT=str(fail_at))
         result = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "commit-fail"],
                                 check=True, cwd=work, env=env, capture_output=True, text=True)
         assert reason in result.stdout, result.stdout
         assert (work / "prepared" / target).exists() == published
+        checked = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "ready"],
+                                 check=True, cwd=work, capture_output=True, text=True)
+        assert checked.stdout.strip() == ("ready" if ready else "blocked")
         if published:
             assert (work / "prepared" / target / "exefs/main").read_bytes()[:4] == b"NSO0"
             assert f"title_id={TITLE:016x}" in (work / "prepared" / target / "info.txt").read_text()
         assert original.read_bytes() == payload
         assert not list((work / "prepared").glob(".unpacking-*"))
-    for fail_at, target, reason in ((2, "sync-main-fail", "exefs/main"),
-                                    (16, "sync-info-fail", "info.txt")):
+    managed = "sdmc:/nx2-brerun/games/0400000000010000"
+    (work / "sdmc:/nx2-brerun/games").mkdir(parents=True)
+    failed = subprocess.run([str(executable), "Games/game.nup", managed, "commit-fail"],
+                            check=True, cwd=work,
+                            env=dict(os.environ, BRERUN_TEST_COMMIT_FAIL_AT="4"),
+                            capture_output=True, text=True)
+    assert "was published" in failed.stdout
+    assert (work / managed).exists()
+    assert subprocess.run([str(executable), "Games/game.nup", managed, "recoverable"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "yes"
+    receipt = work / managed / ".brerun-nup-intent"
+    intact_receipt = receipt.read_bytes()
+    receipt.write_bytes(intact_receipt[:-1] + bytes([intact_receipt[-1] ^ 1]))
+    assert subprocess.run([str(executable), "Games/game.nup", managed, "recoverable"],
+                          check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "no"
+    receipt.write_bytes(intact_receipt)
+    retired = subprocess.run([str(executable), "Games/game.nup", managed, "retire-published"],
+                             check=True, cwd=work, capture_output=True, text=True).stdout.strip()
+    assert not (work / managed).exists() and (work / retired).exists()
+    assert (work / retired / ".brerun-nup-intent").exists()
+    subprocess.run([str(executable), "Games/game.nup", managed, "normal"], check=True, cwd=work)
+    assert (work / managed / ".brerun-ready-v2").exists()
+    assert original.read_bytes() == payload
+    for fail_at, target, published, reason in (
+            (1, "sync-intent-fail", False, "preparation record"),
+            (3, "sync-main-fail", False, "exefs/main"),
+            (17, "sync-info-fail", False, "info.txt"),
+            (18, "sync-ready-fail", True, "ready record")):
         env = dict(os.environ, BRERUN_TEST_FSYNC_FAIL_AT=str(fail_at))
         result = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "sync-fail"],
                                 check=True, cwd=work, env=env, capture_output=True, text=True)
         assert reason in result.stdout, result.stdout
-        assert not (work / "prepared" / target).exists()
+        assert (work / "prepared" / target).exists() == published
+        checked = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "ready"],
+                                 check=True, cwd=work, capture_output=True, text=True)
+        assert checked.stdout.strip() == "blocked"
         assert original.read_bytes() == payload
         assert not list((work / "prepared").glob(".unpacking-*"))
     existing = work / "prepared/existing"

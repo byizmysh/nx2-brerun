@@ -42,7 +42,12 @@ static void draw_nup_prepare(const Browser *b) {
         else if (b->nup_ready)
             text(524, 614, ui_label("Press A to prepare the separate LayeredFS folder."), TEAL,
                  PANEL, BODY_TEXT, 872);
-        if (b->nup_orphan.present && !b->nup_retained[0]) {
+        if (b->nup_unready) {
+            text(524, 746, ui_label(b->nup_retirable ?
+                 "A: preserve incomplete folder and retry  ·  X: inspect files" :
+                 "X: inspect files. This folder needs manual review."),
+                 GOLD, PANEL, FOOTER_TEXT, 872);
+        } else if (b->nup_orphan.present && !b->nup_retained[0]) {
             char bytes[40], detail[128];
             bytes_label(bytes, sizeof bytes, b->nup_orphan.bytes);
             snprintf(detail, sizeof detail, "%s · %s %s", ui_label(b->nup_orphan.verified ?

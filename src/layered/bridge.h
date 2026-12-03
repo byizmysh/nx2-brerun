@@ -68,6 +68,11 @@ extern "C" {
 bool iz_layered_split_image(const char *path, uint64_t *size);
 bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
 bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLayeredMetadata *metadata);
+bool iz_layered_incomplete_preparation(const char *path);
+bool iz_layered_recoverable_nup(const char *source, const char *destination, uint64_t title);
+bool iz_layered_retire_published_nup(const char *source, const char *destination, uint64_t title,
+                                    char *retained_path, size_t retained_size,
+                                    char *error, size_t error_size);
 bool iz_layered_previous_switch(const char *keep, uint64_t keep_title, IzSwitchCopy *);
 bool iz_layered_replace_switch(const char *folder, IzStorageProgress progress, void *context);
 bool iz_layered_switch_pinned(uint64_t title);

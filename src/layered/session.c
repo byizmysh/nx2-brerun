@@ -588,7 +588,10 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
     } else {
         char destination[256];
         snprintf(destination, sizeof(destination), GAME_ROOT "/%016llx", (unsigned long long)l->id);
-        if (iz_layered_unpack(l->path, destination, l->keys, l->archive_title, l->message, sizeof(l->message))) {
+        if (iz_layered_incomplete_preparation(destination)) {
+            snprintf(l->message, sizeof(l->message),
+                     "An interrupted prepared folder is preserved in games/. Move it aside in Files before retrying the archive.");
+        } else if (iz_layered_unpack(l->path, destination, l->keys, l->archive_title, l->message, sizeof(l->message))) {
             iz_layered_log_step(l, app, "Unpack archive", "Started");
             iz_layered_show(l, IZ_LFS_EXTRACTING);
             return;

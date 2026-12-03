@@ -9,7 +9,8 @@ static bool nup_prepare_parent(const char *path) {
 static void nup_prepare_worker(void *user) {
     Browser *b = user;
     if (b->nup_retiring) {
-        b->nup_retired = iz_layered_retire_nup_orphan(b->nup_source, b->nup_target,
+        b->nup_retired = (b->nup_unready ? iz_layered_retire_published_nup : iz_layered_retire_nup_orphan)(
+            b->nup_source, b->nup_target,
             b->options_game.title_id, b->nup_retained, sizeof b->nup_retained,
             b->nup_message, sizeof b->nup_message);
         if (!b->nup_retired && !b->nup_message[0])
@@ -55,7 +56,7 @@ static void open_nup_prepare(Browser *b) {
     b->nup_orphan = (IzNupOrphan){0};
     b->nup_progress = (IzLayeredProgress){0};
     b->nup_free_known = b->nup_ready = b->nup_running = b->nup_finished = b->nup_success = false;
-    b->nup_existing = b->nup_checking = b->nup_starting = b->nup_retiring = b->nup_retired =
+    b->nup_existing = b->nup_unready = b->nup_retirable = b->nup_checking = b->nup_starting = b->nup_retiring = b->nup_retired =
         b->nup_back_requested = b->nup_cancel_requested = false;
     b->dialog = DIALOG_NUP_PREPARE;
     if (!join_path(b->nup_source, view_path(b), b->options_game.name)) {
@@ -73,8 +74,12 @@ static void open_nup_prepare(Browser *b) {
         IzLayeredMetadata metadata;
         b->nup_existing = S_ISDIR(status.st_mode) && iz_layered_folder(b->nup_target, &metadata) &&
             metadata.title == b->options_game.title_id;
+        b->nup_unready = S_ISDIR(status.st_mode) && iz_layered_incomplete_preparation(b->nup_target);
+        b->nup_retirable = b->nup_unready && iz_layered_recoverable_nup(
+            b->nup_source, b->nup_target, b->options_game.title_id);
         snprintf(b->nup_message, sizeof b->nup_message, "%s",
                  b->nup_existing ? "Prepared LayeredFS folder is ready." :
+                 b->nup_unready ? "An interrupted NUP folder was preserved. Review it before retrying." :
                  "The destination already contains another folder or file. Inspect it in Files.");
         return;
     }
@@ -118,10 +123,16 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
         if (retiring) {
             if (b->nup_retired) {
                 b->nup_orphan = (IzNupOrphan){0};
+                b->nup_unready = b->nup_retirable = false;
                 if (!b->nup_back_requested) nup_prepare_begin(b, NUP_CHECK);
             } else {
-                b->nup_orphan = (IzNupOrphan){0};
-                iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
+                b->nup_unready = iz_layered_incomplete_preparation(b->nup_target);
+                b->nup_retirable = b->nup_unready && iz_layered_recoverable_nup(
+                    b->nup_source, b->nup_target, b->options_game.title_id);
+                if (!b->nup_unready && !b->nup_retained[0]) {
+                    b->nup_orphan = (IzNupOrphan){0};
+                    iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
+                }
             }
         } else if (start && !b->nup_message[0]) {
             b->nup_running = true;
@@ -152,20 +163,27 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
             appletSetAutoSleepDisabled(false);
             iz_layered_clear();
             IzLayeredMetadata metadata;
-            b->nup_success = !progress.error[0] && iz_layered_folder(b->nup_target, &metadata) &&
+            const bool readable = iz_layered_folder(b->nup_target, &metadata) &&
                 metadata.title == b->options_game.title_id;
+            b->nup_success = !progress.error[0] && readable;
+            b->nup_existing = !b->nup_success && readable;
+            b->nup_unready = !readable && iz_layered_incomplete_preparation(b->nup_target);
+            b->nup_retirable = b->nup_unready && iz_layered_recoverable_nup(
+                b->nup_source, b->nup_target, b->options_game.title_id);
             snprintf(b->nup_message, sizeof b->nup_message, "%s", b->nup_success ?
                      "Prepared LayeredFS folder is ready. The original NUP was kept." :
                      progress.error[0] ? progress.error : "The prepared folder could not be verified.");
             if (b->nup_success) b->transfer_refresh = true;
-            else iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
+            else if (!b->nup_existing && !b->nup_unready)
+                iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
             if (b->nup_back_requested) b->dialog = DIALOG_OPTIONS;
         }
         return changed || (keys & HidNpadButton_B) != 0;
     }
     if (keys & HidNpadButton_B) { b->dialog = DIALOG_OPTIONS; return true; }
-    if ((keys & HidNpadButton_X) && (b->nup_orphan.present || b->nup_retained[0])) {
-        const char *inspect = b->nup_retained[0] ? b->nup_retained : b->nup_orphan.path;
+    if ((keys & HidNpadButton_X) && (b->nup_unready || b->nup_orphan.present || b->nup_retained[0])) {
+        const char *inspect = b->nup_retained[0] ? b->nup_retained :
+                              b->nup_unready ? b->nup_target : b->nup_orphan.path;
         const char *slash = strrchr(inspect, '/');
         if (!slash) return false;
         snprintf(b->path, sizeof b->path, "%.*s", (int)(slash - inspect), inspect);
@@ -176,6 +194,11 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
     }
     if ((keys & HidNpadButton_A) && b->nup_orphan.present && b->nup_orphan.verified &&
         b->nup_orphan.count == 1) {
+        b->nup_ready = b->nup_back_requested = false;
+        nup_prepare_begin(b, NUP_RETIRE);
+        return true;
+    }
+    if ((keys & HidNpadButton_A) && b->nup_retirable) {
         b->nup_ready = b->nup_back_requested = false;
         nup_prepare_begin(b, NUP_RETIRE);
         return true;
