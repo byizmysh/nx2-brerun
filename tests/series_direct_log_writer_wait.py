@@ -14,9 +14,11 @@ with tempfile.TemporaryDirectory(prefix="brerun-log-writer-wait-") as temp_name:
     log = (runtime / "log.c").read_text()
     begin = log.index('#include "log_queue.inc"')
     end = log.index('#include "log_writer.inc"', begin)
+    settle_begin = log.index("void nx2_log_settle(void)")
+    settle_end = log.index("\n}", settle_begin) + 2
     mode_begin = log.index("static void mode_said(void)")
     mode_end = log.index("#endif", mode_begin)
-    production = log[begin:end] + log[mode_begin:mode_end]
+    production = log[begin:end] + log[settle_begin:settle_end] + "\n" + log[mode_begin:mode_end]
     test = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -53,7 +55,8 @@ static int apmGetPerformanceConfiguration(ApmPerformanceMode mode, u32 *config) 
 }
 ''' + production + r'''
 int main(void) {
-    assert(writer == 0);
+    assert(writer == 0 && !writer_created && !written);
+    __atomic_store_n(&writer_started, 1, __ATOMIC_RELEASE);
     nx2_log_wait(1);
     nx2_log("game %u", (u64)7);
     assert(sleeps == 1000 && debug_calls == 1);
@@ -79,6 +82,16 @@ int main(void) {
     const unsigned held = log_slots[docked - 1].next;
     assert(held && !memcmp(log_slots[held - 1].bytes, "tls", 3) && !log_slots[held - 1].next);
     assert(log_latest() == log_slots[held - 1].ordinal);
+    tls[0x100] = 0;
+    __atomic_store_n(&writer_started, 0, __ATOMIC_RELEASE);
+    nx2_log("no worker");
+    nx2_log_settle();
+    assert(sleeps == 0 && debug_calls == 4);
+    __atomic_store_n(&writer_started, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
+    nx2_log("worker stopping");
+    nx2_log_settle();
+    assert(sleeps == 0 && debug_calls == 5);
     puts("writer logging skips self-wait; normal caller retains 500 ms cap and TLS guard");
 }
 '''

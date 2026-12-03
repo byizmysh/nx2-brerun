@@ -110,12 +110,22 @@ replace("log.c", """#define RING (1u << 18)
 static char ring[RING];
 static u64 ring_in;  // bytes ever put (atomic)
 static u64 ring_out;""", '#include "log_queue.inc"')
+replace("log.c", "static volatile int quit, written;",
+        """static int quit, written;
+static int writer_started;
+static bool writer_created;
+
+static bool log_has_writer(void) {
+    return __atomic_load_n(&writer_started, __ATOMIC_ACQUIRE);
+}""")
+replace("log.c", "static volatile int waiting;", "static int waiting;")
 replace("log.c", "static volatile u64 flushed;   // bytes on the card (the writer's)",
         """static u64 flushed;  // last synced publication ordinal
 static int log_io_unavailable;
 
 static bool log_waits_for(u64 ordinal) {
-    return !(__atomic_load_n(&log_producers, __ATOMIC_ACQUIRE) & log_closed_bit) &&
+    return log_has_writer() && !__atomic_load_n(&quit, __ATOMIC_ACQUIRE) &&
+           !(__atomic_load_n(&log_producers, __ATOMIC_ACQUIRE) & log_closed_bit) &&
            !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) &&
            __atomic_load_n(&flushed, __ATOMIC_ACQUIRE) < ordinal;
 }""")
@@ -127,7 +137,8 @@ replace("log.c", """    const u64 at = __atomic_fetch_add(&ring_in, (u64)n, __AT
         "    const u64 ordinal = log_publish(line, (size_t)n);")
 replace("log.c", """    // ring, and the writer thread has it on the card in its own time.""",
         "    // queue when space is available. The writer thread handles it separately.")
-replace("log.c", "    if (waiting)\n        for (int k = 0;", "    if (allow_wait && waiting)\n        for (int k = 0;")
+replace("log.c", "    if (waiting)\n        for (int k = 0;",
+        "    if (allow_wait && __atomic_load_n(&waiting, __ATOMIC_RELAXED))\n        for (int k = 0;")
 replace("log.c", "void nx2_log_wait(int on) { waiting = on; }",
         """void nx2_log(const char *fmt, ...) {
     va_list ap;
@@ -145,7 +156,7 @@ static void log_from_writer(const char *fmt, ...) {
 }
 #endif
 
-void nx2_log_wait(int on) { waiting = on; }""")
+void nx2_log_wait(int on) { __atomic_store_n(&waiting, on, __ATOMIC_RELAXED); }""")
 replace("log.c",
         """    // With the game running, the line is on the card before its caller goes on: a fault ends the program at once on a Switch 2, and
     // the lines of the 50 ms before it were lost with it. (Only system calls here: the writer thread does the writing.)""",
@@ -155,7 +166,10 @@ replace("log.c", "flushed < at + (u64)n", "log_waits_for(ordinal)")
 replace("log.c", "const u64 upto = __atomic_load_n(&ring_in, __ATOMIC_SEQ_CST);", "const u64 upto = log_latest();")
 replace("log.c", "flushed < upto", "log_waits_for(upto)")
 replace("log.c", "svcSleepThread(waiting ? 500000 : 50000000);",
-        "svcSleepThread(waiting && !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) ? 500000 : 50000000);")
+        """const bool urgent = __atomic_load_n(&waiting, __ATOMIC_RELAXED) &&
+                            !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE);
+        svcSleepThread(urgent ? 500000 : 50000000);""")
+replace("log.c", "const int q = quit;", "const bool q = __atomic_load_n(&quit, __ATOMIC_ACQUIRE);")
 replace("log.c", '    nx2_log("[nx2] the console is %s;', '    log_from_writer("[nx2] the console is %s;')
 replace("log.c", """static Mutex flush_lock;
 static void flush(void) {
@@ -183,9 +197,70 @@ replace("log.c", """        flush();
         if (crash_now)""", """        if (q) log_drain();
         else flush();
         if (crash_now)""")
-replace("log.c", "void nx2_log_end(void) {\n    flush();", "void nx2_log_end(void) {\n    log_drain();")
+replace("log.c",
+        "    if (R_SUCCEEDED(threadCreate(&writer, writer_main, NULL, NULL, 0x10000, 0x2C, -2))) threadStart(&writer);",
+        "    log_start_writer();")
+replace("log.c", """// The program goes back to where it was started from (main's return): its run ended well.
+void nx2_log_end(void) {
+    flush();
+    remove(NX2_F("running"));
+}
+
+// (callable from a thread of the game's: only system calls here)
+void nx2_exit(void) {
+    quit = 1;
+    for (int k = 0; k < 100 && !written; k++) svcSleepThread(20000000);
+    svcExitProcess();
+    for (;;) {
+    }
+}""", """static _Noreturn void log_exit_process(void) {
+    svcExitProcess();
+    for (;;) {}
+}
+
+// Host return can release the runtime only after its worker has exited.
+void nx2_log_end(void) {
+    __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
+    if (log_has_writer()) {
+        if (R_FAILED(waitSingleHandle(writer.handle, 2000000000ull)))
+            log_exit_process();
+        __atomic_store_n(&writer_started, 0, __ATOMIC_RELEASE);
+    } else {
+        bool crash_attempted = false;
+        log_drain();
+        log_finish_run(&crash_attempted);
+    }
+    if (writer_created) {
+        if (R_FAILED(threadClose(&writer))) log_exit_process();
+        writer_created = false;
+    }
+}
+
+// A game SDK thread can poll the completion flag or exit, using system calls only.
+void nx2_exit(void) {
+    __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
+    if (log_has_writer()) {
+        for (int k = 0; k < 100 && !__atomic_load_n(&written, __ATOMIC_ACQUIRE); k++)
+            svcSleepThread(20000000);
+    }
+    log_exit_process();
+}""")
 replace("log.c", '    mkdir("sdmc:/" NX2_TOOL, 0777);\n    mkdir("sdmc:" NX2_HOME, 0777);\n', "")
-replace("log.c", "void nx2_log_start(void) {", '#include "log_rotation.inc"\n\nvoid nx2_log_start(void) {')
+replace("log.c", "void nx2_log_start(void) {", """static void log_start_writer(void) {
+    if (R_SUCCEEDED(threadCreate(&writer, writer_main, NULL, NULL, 0x10000, 0x2C, -2))) {
+        writer_created = true;
+        if (R_SUCCEEDED(threadStart(&writer))) {
+            __atomic_store_n(&writer_started, 1, __ATOMIC_RELEASE);
+            return;
+        }
+        if (R_SUCCEEDED(threadClose(&writer))) writer_created = false;
+    }
+    __atomic_store_n(&log_io_unavailable, 1, __ATOMIC_RELEASE);
+}
+
+#include "log_rotation.inc"
+
+void nx2_log_start(void) {""")
 replace("log.c", '    remove(NX2_F("log.prev.txt"));\n    rename(NX2_F("log.txt"), NX2_F("log.prev.txt"));',
         '    const bool rotated = iz_log_rotate();')
 replace("log.c", """static void crash_file(const char *why, const char *detail, const char *log_path) {
@@ -223,16 +298,29 @@ replace("log.c", """    FILE *in = fopen(log_path, "rb");
         ok = fputs("The game did not leave a runtime log.\\n", out) >= 0;
     } else ok = false;
     return crash_finish_report(out, ok && fputs(crash_footer, out) >= 0);""")
+replace("log.c", "static void writer_main(void *arg) {", """static void log_finish_run(bool *crash_attempted) {
+    const char *why = crash_why;
+    if (why && !*crash_attempted) {
+        *crash_attempted = true;
+        crash_file(why, NULL, NX2_F("log.txt"), active_crash_run);
+    }
+    remove(NX2_F("running"));
+}
+
+static void writer_main(void *arg) {""")
 replace("log.c", "    int closed_said = 0;", "    int closed_said = 0;\n    bool crash_attempted = false;")
 replace("log.c", """        if (crash_now) {
-            crash_file(crash_why, NULL, NX2_F("log.txt"));""",
+            crash_file(crash_why, NULL, NX2_F("log.txt"));
+            remove(NX2_F("running"));""",
         """        if (crash_now) {
-            if (!crash_attempted) {
-                crash_attempted = true;
-                crash_file(crash_why, NULL, NX2_F("log.txt"), active_crash_run);
-            }""")
-replace("log.c", '            if (crash_why) crash_file(crash_why, NULL, NX2_F("log.txt"));',
-        '            if (crash_why && !crash_attempted) crash_file(crash_why, NULL, NX2_F("log.txt"), active_crash_run);')
+            log_finish_run(&crash_attempted);""")
+replace("log.c", """            if (crash_why) crash_file(crash_why, NULL, NX2_F("log.txt"));
+            remove(NX2_F("running"));
+            written = 1;
+            for (;;) svcSleepThread(1000000000);""",
+        """            log_finish_run(&crash_attempted);
+            __atomic_store_n(&written, 1, __ATOMIC_RELEASE);
+            return;""")
 replace("log.c", '    FILE *left = fopen(NX2_F("running"), "rb");',
         '    const bool recovered = crash_recover_reports();\n    FILE *left = fopen(NX2_F("running"), "rb");')
 replace("log.c", """        long long began = 0;

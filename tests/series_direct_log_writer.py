@@ -72,6 +72,9 @@ static int checked_close(int fd) {
 
 static void reset(void) {
     if (unlink(path)) assert(errno == ENOENT);
+    assert(!writer_created && !written);
+    quit = 0;
+    writer_started = 1;
     memset(log_used, 0, sizeof log_used);
     log_claim_hint = log_producers = 0;
     log_ready = log_dropped = flushed = 0;
@@ -189,9 +192,10 @@ with tempfile.TemporaryDirectory(prefix="brerun-log-writer-") as temp_name:
     sp.run(["python3", str(source / "adapt_runtime.py"), str(relink), str(generated)], check=True)
     runtime = (generated / "log.c").read_text()
     assert '#include "log_writer.inc"' in runtime
-    _, _, wait_and_thread = runtime.partition("static u64 flushed;")
+    _, _, wait_and_thread = runtime.partition("static int quit, written;")
+    assert wait_and_thread
     (generated / "log_wait_check.inc").write_text(
-        "static u64 flushed;" + wait_and_thread.split("static volatile int waiting;", 1)[0]
+        "static int quit, written;" + wait_and_thread.split("static int waiting;", 1)[0]
     )
     assert runtime.count("log_waits_for(") == 3
     assert runtime.index("+ 0x100)) return;") < runtime.index("svcOutputDebugString(line, (u64)n);")
