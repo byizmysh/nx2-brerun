@@ -30,12 +30,14 @@ static void socketExit(void) { ++exits; }
 '''+section(network,'bool iz_network_acquire(void) {','bool iz_mod_ftp_open(')+r'''
 enum {DIALOG_NONE,DIALOG_TRANSFER,DIALOG_LAYERED,DIALOG_CANCEL_TRANSFER};
 enum {IZ_LFS_MODZIP,IZ_LFS_MODSETS,LAYERED_MOD_INBOX,LAYERED_MOD_SETS};
-enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_L=4,HidNpadButton_Y=8,HidNpadButton_X=16,HidNpadButton_R=32};
+enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_L=4,HidNpadButton_Y=8,HidNpadButton_X=16,HidNpadButton_R=32,HidNpadButton_Up=64,HidNpadButton_Down=128,HidNpadButton_StickLUp=256,HidNpadButton_StickLDown=512};
 typedef struct {
     struct {char data[256],name[128];int screen;} layered;
     char address[80],code[5],transfer_game[128],transfer_name[201],cancel_transfer_name[201];
     unsigned transfer_pending,transfer_completed,transfer_job,cancel_transfer_job;
     IzTransferStatus transfer_status;uint64_t received,total;
+    char transfer_directory[512];uint64_t transfer_speed,transfer_eta,transfer_redraw_ms;
+    IzTransferQueue transfer_queue;unsigned transfer_queue_revision,transfer_queue_page;
     bool transfer_mods;int dialog;
 } Browser;
 static const unsigned char iz_brand[1],iz_brand_end[1];
@@ -84,6 +86,11 @@ int main(void) {
     assert(b.transfer_mods&&!strcmp(owner.directory,"sdmc:/game1/modsets.inbox")&&!strcmp(b.code,"0042"));
     strcpy(b.layered.data,"sdmc:/game2");assert(start_transfer(&owner,&b,"test",true));
     assert(!strcmp(owner.directory,"sdmc:/game2/modsets.inbox"));
+    b.transfer_queue.count=7;
+    assert(buttons(&owner,&b,HidNpadButton_Down) && b.transfer_queue_page==1);
+    assert(buttons(&owner,&b,HidNpadButton_Down) && b.transfer_queue_page==2);
+    assert(!buttons(&owner,&b,HidNpadButton_Down) && b.transfer_queue_page==2);
+    assert(buttons(&owner,&b,HidNpadButton_Up) && b.transfer_queue_page==1);
     b.layered.screen=IZ_LFS_MODSETS;assert(buttons(&owner,&b,HidNpadButton_A)&&refreshed==LAYERED_MOD_INBOX&&!owner.active);
     assert(network_owners==1&&exits==exit_before);iz_network_release();assert(!network_owners&&exits==exit_before+1);
     // Reverse shutdown order: release the FTP owner while HTTP still holds the network.

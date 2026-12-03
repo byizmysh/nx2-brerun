@@ -63,6 +63,8 @@ bool iz_modset_missing(int row);
 void iz_modset_toggle(int row);
 int iz_modset_move(int row, int direction);
 bool iz_modsets_save(void);
+// Disable the exact local pack before its confirmed deletion; profiles remain intact.
+bool iz_modset_disable_for_removal(const char *data, const char *name);
 // In-memory only; successful saves and reloads clear this flag.
 bool iz_modsets_dirty(void);
 int iz_modsets_binding(const char *data);

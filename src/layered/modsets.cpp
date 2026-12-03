@@ -281,6 +281,13 @@ bool iz_modsets_save() {
     editor.modified = false;
     return true;
 }
+bool iz_modset_disable_for_removal(const char *data, const char *name) {
+    Editor next;
+    if (!name || !valid_name(name) || !read_editor(data, next)) return false;
+    if (next.enabled.erase(name) && !write_selection(next.folder, next.rows, next.enabled, next.bound_slot)) return false;
+    editor = std::move(next);
+    return true;
+}
 bool iz_modsets_dirty() { return editor.modified; }
 int iz_modsets_edit_binding() { return editor.bound_slot; }
 bool iz_modsets_unbind() {

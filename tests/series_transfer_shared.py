@@ -1,6 +1,7 @@
 """Real shared HTTP receiver: PIN, ZIP destinations, abort/resume, collisions and restart."""
 from pathlib import Path
 import ftplib, http.client, io, json, re, socket, struct, subprocess, tempfile, time, zipfile
+from urllib.parse import quote
 repo = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
     root = Path(work); exe = root/'server'
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         text=html.decode(); assert 'maxlength=4' in text and "pattern='[0-9]{4}'" in text
         assert len(code)==4 and re.fullmatch('[0-9]{4}',code)
         status,body=request('GET','/config'); config=json.loads(body)
-        assert status==200 and config=={'mods':True,'destination':'Игра <test> "quoted"'}
+        assert status==200 and config=={'mods':True,'destination':'Игра <test> "quoted"','directory':str(root/'mods1/modsets.inbox')}
         # Exact string comparison preserves leading zeroes. Success resets mistakes.
         for wrong in ['42','00000042','0043','abcd']:
             assert resume(pin=wrong)[0]==403
@@ -59,6 +60,65 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert upload('locked.zip',b'PK\3\4'+bytes(32))[0]==403
         assert request('POST','/discard',headers=fields())[0]==403
         port,code=start('mods1',7); assert resume()[0]==200
+        def queue_state():return json.loads(command('queue 0'))
+        def announce(files,pin=None):
+            body=''.join(str(size)+'\t'+quote(name,safe='')+'\n' for name,size in files)
+            return request('POST','/queue',body=body.encode(),headers={'X-BrewRun-Code':code if pin is None else pin})
+        plan=[('queue-a.zip',len(payload)),('queue-b.zip',len(payload)),('queue-c.zip',len(payload))]
+        assert announce(plan,pin='9999')[0]==403
+        assert queue_state()['items']==[]
+        assert announce(plan)[0]==200
+        # The announcement can arrive over multiple receives, including a split line.
+        qbody=''.join(str(size)+'\t'+quote(name,safe='')+'\n' for name,size in plan).encode()
+        sock=socket.create_connection(('127.0.0.1',port),timeout=5)
+        qhead=f'POST /queue HTTP/1.1\r\nHost: localhost\r\nX-BrewRun-Code: {code}\r\nContent-Length: {len(qbody)}\r\n\r\n'
+        sock.sendall(qhead.encode()+qbody[:2]);time.sleep(.02)
+        for offset in range(2,len(qbody),7):sock.sendall(qbody[offset:offset+7])
+        sock.shutdown(socket.SHUT_WR);answer=bytearray()
+        while chunk:=sock.recv(8192):answer.extend(chunk)
+        sock.close();assert answer.startswith(b'HTTP/1.1 200'),answer
+        planned=queue_state()['items'];assert [i['name'] for i in planned]==[n for n,_ in plan]
+        assert all(i['state']==0 for i in planned)
+        for bad in [[('../save.zip',4)],[('same.zip',4),('SAME.ZIP',4)],[('game.nsp',32)],
+                    [('big.zip',536870913)],[('bad..zip',32)],[('x'+str(i)+'.zip',32) for i in range(65)]]:
+            assert announce(bad)[0]==400,bad
+            assert queue_state()['items']==planned
+        for body in [b'4\tbad%00.zip\n',b'4\tbroken.zip',b'4\tbad.zip\n\0',b'\n',b'18446744073709551616\tbig.zip\n']:
+            assert request('POST','/queue',body=body,headers={'X-BrewRun-Code':code})[0]==400
+            assert queue_state()['items']==planned
+        assert announce([('x'+str(i)+'.zip',32) for i in range(64)])[0]==200
+        assert len(queue_state()['items'])==64
+        assert announce(plan)[0]==200
+        assert upload('queue-a.zip',payload)[0]==201
+        assert queue_state()['items'][0]['state']==2
+        # Measure actual received bytes after a slow first chunk; a resumed offset is not throughput.
+        sock=socket.create_connection(('127.0.0.1',port),timeout=5)
+        h=fields('queue-b.zip',offset=0)
+        header='POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: '+str(len(payload))+'\r\n'+''.join(f'{k}: {v}\r\n' for k,v in h.items())+'\r\n'
+        sock.sendall(header.encode()+payload[:4]);time.sleep(.65);sock.sendall(payload[4:512*1024])
+        deadline=time.monotonic()+5
+        while True:
+            snapshot=queue_state()
+            if snapshot['speed']>0:break
+            assert time.monotonic()<deadline
+            time.sleep(.01)
+        assert snapshot['items'][1]['state']==1 and 0<snapshot['eta']<100
+        sock.sendall(payload[512*1024:]);sock.shutdown(socket.SHUT_WR)
+        response=bytearray()
+        while chunk:=sock.recv(8192):response.extend(chunk)
+        sock.close();assert response.startswith(b'HTTP/1.1 201'),response[:100]
+        assert queue_state()['items'][1]['state']==2
+        # A disconnect and a console-side cancellation update the same queue.
+        sock=socket.create_connection(('127.0.0.1',port),timeout=5)
+        h=fields('queue-c.zip',offset=0)
+        header='POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: '+str(len(payload))+'\r\n'+''.join(f'{k}: {v}\r\n' for k,v in h.items())+'\r\n'
+        sock.sendall(header.encode()+payload[:100000]);sock.shutdown(socket.SHUT_WR)
+        while sock.recv(8192):pass
+        sock.close();assert queue_state()['items'][2]['state']==3
+        assert command('cancel 0')=='cancel requested'
+        deadline=time.monotonic()+5
+        while queue_state()['items'][2]['state']!=5:
+            assert time.monotonic()<deadline;time.sleep(.01)
         inbox=root/'mods1/modsets.inbox'
         (root/'mods1/save-lfs-1').mkdir(); secret=root/'mods1/save-lfs-1/secret';secret.write_bytes(b'save')
         for name in ['../save-lfs-1/secret.zip','%2e%2e%2fsave-lfs-1%2fsecret.zip','%2Ftmp%2Fevil.zip','bad%00.zip','game.nsp','x'*96+'.zip','bad..zip']:
@@ -120,7 +180,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         finally:f.close()
         # ROM mode rejects ZIPs; mod mode rejects ROMs. Ordinary ROM path still accepts a PFS0.
         port,code=start('rom',8)
-        assert request('GET','/config')[1]==b'{"mods":false,"destination":"SD:/Games/"}'
+        assert json.loads(request('GET','/config')[1])=={'mods':False,'destination':'SD:/Games/','directory':str(root/'rom')}
         assert resume()[0]==400
         archive=b'PFS0'+struct.pack('<III',1,9,0)+struct.pack('<QQII',0,4,0,0)+b'main.nca\0NCA0'
         assert upload('game.nsp',archive)[0]==201
@@ -135,4 +195,4 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         if p.poll() is None:
             p.stdin.write('quit 0\n');p.stdin.flush();p.wait(timeout=10)
         assert p.returncode==0,p.returncode
-print('Shared HTTP Transfers: four-digit PIN/leading zeroes/exact auth/8-attempt lockout/reset, web form, ZIP upload and validation, case collisions, protected saves, interrupted resume, stop during upload, HTTP/FTP coexistence and independent shutdown, game destination switching, ROM regression and same-process restart passed under ASan/UBSan.')
+print('Shared HTTP Transfers: authenticated 64-file queue, malformed/duplicate queue rejection, console states, measured speed/ETA, console cancellation, four-digit PIN/leading zeroes/exact auth/8-attempt lockout/reset, web form, ZIP upload and validation, case collisions, protected saves, interrupted resume, stop during upload, HTTP/FTP coexistence and independent shutdown, game destination switching, ROM regression and same-process restart passed under ASan/UBSan.')

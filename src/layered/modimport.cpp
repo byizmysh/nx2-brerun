@@ -59,7 +59,9 @@ void checkpoint(const char *step) { iz_modimport_checkpoint(step); }
 #else
 void checkpoint(const char *) {}
 #endif
+bool recover_delete(const std::string &data, Error err);
 bool recover(const std::string &data, Error err) {
+    if (!recover_delete(data, err)) return false;
     const auto work = data + Work;
     if (kind(work) == Kind::missing) return true;
     if (kind(work) != Kind::dir) return err.fail("The import work folder has an unexpected type.");
@@ -329,3 +331,5 @@ bool iz_modarchive_install(const char *data,const char *archive,const IzModArchi
     }
     return true;
 }
+
+#include "moddelete.inc"

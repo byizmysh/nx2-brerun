@@ -306,6 +306,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
 #include "mod_zip_upload.inc"
 #include "import_back.inc"
 #include "mods_menu.inc"
+#include "mod_delete_buttons.inc"
 #include "atmosphere_button.inc"
 #define request_modfiles(...) ((void)0)
 #include "mod_tools.inc"
@@ -753,6 +754,28 @@ int main(void) {
     assert(!sleep_disabled && l->screen == IZ_LFS_MESSAGE && strstr(l->message, "pack was installed"));
     assert(iz_modsets_count() == 3 && !strcmp(iz_modset_name(1), "NewPack") && !iz_modset_selected(1));
     assert(iz_layered_back(l) && l->screen == IZ_LFS_MODSETS);
+    // A real local deletion is reviewed first, B cancels, and A uses the worker.
+    l->cursor = 1; iz_modset_toggle(1); assert(iz_modsets_save() && iz_modset_selected(1));
+    assert(update_layered(&b,self,HidNpadButton_Y) && l->screen==IZ_LFS_MODS_MENU);
+    l->cursor=IZ_MODS_DELETE;
+    assert(update_layered(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(l->screen==IZ_LFS_MOD_DELETE && !strcmp(l->mod_removal.name,"NewPack"));
+    assert(update_layered(&b,self,HidNpadButton_B) && l->screen==IZ_LFS_MODS_MENU);
+    assert(iz_modsets_count()==3 && iz_modset_selected(1));
+    assert(update_layered(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(update_layered(&b,self,HidNpadButton_A) && sleep_disabled);wait_for_completion(&b);
+    assert(!sleep_disabled && l->screen==IZ_LFS_MESSAGE && strstr(l->message,"mod was deleted"));
+    assert(iz_modsets_count()==2 && iz_modset_selected(0) && iz_modsets_edit_binding()==3);
+    assert(iz_modprofiles_list() && iz_modprofiles_count()==1);
+    assert(update_layered(&b,self,HidNpadButton_B) && l->screen==IZ_LFS_MODSETS);
+    open_mod_inbox(&b,self);wait_for_completion(&b);assert(iz_modarchives_count()==1);
+    assert(update_layered(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(l->screen==IZ_LFS_MOD_DELETE && l->mod_removal.archive);
+    assert(update_layered(&b,self,HidNpadButton_B) && l->screen==IZ_LFS_MODZIP && iz_modarchives_count()==1);
+    assert(update_layered(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(update_layered(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(l->screen==IZ_LFS_MESSAGE && strstr(l->message,"ZIP was deleted") && iz_modarchives_count()==0);
+    assert(iz_modsets_count()==2);
     check_import_work(&b, self);
     check_history_work(&b, self);
     check_return_sleep(&b, self);

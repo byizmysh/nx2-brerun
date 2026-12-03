@@ -1,4 +1,4 @@
-"""Check the real menu dictionary and the controller labels for both languages."""
+"""Check that console locale never changes the current English interface."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,7 +15,7 @@ int main(void) {
     uint64_t codes[] = {0, 0x53552d6e65, 0x7572, 0x6e65};
     for (size_t n = 0; n < sizeof codes / sizeof *codes; n++) {
         ui_set_console_language(codes[n]);
-        assert(ui_russian == (n == 2));
+        assert(!ui_russian);
         for (size_t i = 0; i < sizeof ui_dictionary / sizeof *ui_dictionary; ++i)
             assert(!strcmp(ui_label(ui_dictionary[i].english),
                 ui_russian ? ui_dictionary[i].russian : ui_dictionary[i].english));
@@ -25,11 +25,10 @@ int main(void) {
             ui_russian ? "Предыдущий журнал игры" : "Previous game log"));
         assert(!strcmp(ui_label("No previous game log saved yet."),
             ui_russian ? "Предыдущего журнала игры пока нет." : "No previous game log saved yet."));
-        if (ui_russian)
-            for (size_t i = 1; i < HISTORY_ACTION_COUNT; i++) {
-                assert(strcmp(ui_label(history_action_name[i]), history_action_name[i]));
-                assert(strcmp(ui_label(history_action_detail[i]), history_action_detail[i]));
-            }
+        for (size_t i = 1; i < HISTORY_ACTION_COUNT; i++) {
+            assert(!strcmp(ui_label(history_action_name[i]), history_action_name[i]));
+            assert(!strcmp(ui_label(history_action_detail[i]), history_action_detail[i]));
+        }
     }
 }
 '''
@@ -39,4 +38,4 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(root/'src'),
                     str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print('UI language detection, Russian action labels, all save actions and English fallback passed.')
+print('English UI on English, Russian and unspecified console locales; all action and save labels passed.')

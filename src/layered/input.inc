@@ -369,6 +369,27 @@ static void run_layered_work(void *argument) {
             if (work->result && !(l->home_catalog ? refresh_home_packs(l, work->self) : iz_modsets_edit(l->data)))
                 snprintf(l->message, sizeof l->message, "Pack installed. Reopen the mod list to refresh it.");
             break;
+        case LAYERED_MOD_DELETE_REVIEW: {
+            IzModRemoval reviewed;
+            l->message[0] = 0;
+            work->result = !lfs_in_place() && iz_mod_remove_review(l->data, l->mod_removal.name,
+                l->mod_removal.archive, &reviewed, l->message, sizeof l->message);
+            if (work->result) l->mod_removal = reviewed;
+            else if (!l->message[0]) snprintf(l->message, sizeof l->message, "Finish recovery of the previous game first.");
+            break;
+        }
+        case LAYERED_MOD_DELETE:
+            l->message[0] = 0;
+            work->result = !lfs_in_place();
+            if (work->result && !l->mod_removal.archive)
+                work->result = iz_modset_disable_for_removal(l->data, l->mod_removal.name);
+            if (work->result) work->result = iz_mod_remove(l->data, &l->mod_removal, l->message, sizeof l->message);
+            if (work->result) {
+                work->result = l->mod_removal.archive ? iz_modarchives_list(l->data, l->message, sizeof l->message) : iz_modsets_edit(l->data);
+                if (!l->mod_removal.archive) l->mods_loaded = work->result;
+            }
+            if (!work->result && !l->message[0]) snprintf(l->message, sizeof l->message, "Could not finish the mod deletion. Reopen the mod library.");
+            break;
         case LAYERED_RESTORE:
             work->result = lfs_put_back(l->message, sizeof l->message);
             break;
@@ -462,7 +483,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     work->restore_sleep = false;
     Result rc = threadCreate(&work->thread, run_layered_work, b, NULL, 0x80000, 0x30, -2);
     if (R_SUCCEEDED(rc)) {
-        const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_HOME_CHANGE ||
+        const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_MOD_DELETE || action == LAYERED_HOME_CHANGE ||
                                 action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
                                 action == LAYERED_RETURN_SNAPSHOT ||
                                 action == LAYERED_RETURN_FILES || (action == LAYERED_RESTORE && iz_return_pending());
@@ -879,6 +900,18 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_MOD_INSPECT:
             if (work->result) iz_layered_show(l, IZ_LFS_MODZIP_CONFIRM);
             break;
+        case LAYERED_MOD_DELETE_REVIEW:
+            iz_layered_show(l, work->result ? IZ_LFS_MOD_DELETE : IZ_LFS_MESSAGE);
+            break;
+        case LAYERED_MOD_DELETE:
+            iz_layered_back(l);
+            if (work->result) {
+                if (!l->mod_removal.archive && l->screen == IZ_LFS_MODS_MENU) iz_layered_back(l);
+                l->screen = l->mod_removal.archive ? IZ_LFS_MODZIP : IZ_LFS_MODSETS;
+                l->cursor = 0;
+                layered_note(l, l->mod_removal.archive ? "The ZIP was deleted." : "The local mod was deleted.");
+            } else iz_layered_show(l, IZ_LFS_MESSAGE);
+            break;
         case LAYERED_MOD_INSTALL:
             iz_layered_back(l);
             if (work->result) {
@@ -1272,6 +1305,18 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
                     if (l->mods_loaded && l->mod_focus >= 0 && l->mod_focus < iz_modsets_count())
                         start_layered_work(b, self, LAYERED_HOME_REVIEW);
                     break;
+                case IZ_MODS_DELETE:
+                    if (l->mods_loaded && l->mod_focus >= 0 && l->mod_focus < iz_modsets_count() &&
+                        !iz_modset_missing(l->mod_focus)) {
+                        if (strlen(iz_modset_name(l->mod_focus)) >= sizeof l->mod_removal.name) {
+                            layered_note(l, "The selected mod name is too long for this operation.");
+                            break;
+                        }
+                        snprintf(l->mod_removal.name, sizeof l->mod_removal.name, "%s", iz_modset_name(l->mod_focus));
+                        l->mod_removal.archive = false;
+                        start_layered_work(b, self, LAYERED_MOD_DELETE_REVIEW);
+                    }
+                    break;
                 case IZ_MODS_SETS: start_layered_work(b, self, LAYERED_MOD_SETS); break;
                 case IZ_MODS_ATMOSPHERE: start_layered_work(b, self, LAYERED_ATMOSPHERE_READ); break;
                 case IZ_MODS_IMPORT: open_mod_inbox(b, self); break;
@@ -1327,9 +1372,17 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         open_mod_inbox(b, self);
         return true;
     }
+    if (l->screen == IZ_LFS_MOD_DELETE) {
+        if (keys & HidNpadButton_A) start_layered_work(b, self, LAYERED_MOD_DELETE);
+        return keys != 0;
+    }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
         if (l->screen == IZ_LFS_MODZIP_CONFIRM) {
             if (keys & HidNpadButton_A) start_layered_work(b, self, LAYERED_MOD_INSTALL);
+        } else if ((keys & HidNpadButton_X) && iz_modarchives_count()) {
+            snprintf(l->mod_removal.name, sizeof l->mod_removal.name, "%s", iz_modarchive_name(l->cursor));
+            l->mod_removal.archive = true;
+            start_layered_work(b, self, LAYERED_MOD_DELETE_REVIEW);
         } else if ((keys & grid_up) && l->cursor) --l->cursor;
         else if ((keys & grid_down) && l->cursor+1 < iz_modarchives_count()) ++l->cursor;
         else if ((keys & HidNpadButton_A) && iz_modarchives_count()) {

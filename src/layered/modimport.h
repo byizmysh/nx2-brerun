@@ -18,6 +18,14 @@ bool iz_modarchive_inspect(const char *data, const char *archive, IzModArchive *
 bool iz_modarchive_install(const char *data, const char *archive, const IzModArchive *reviewed,
                            void (*progress)(void *, const char *), void *context, char *error, size_t room);
 bool iz_modarchive_recover(const char *data, char *error, size_t room);
+typedef struct {
+    char name[201];
+    uint64_t bytes, catalog;
+    unsigned files;
+    bool archive;
+} IzModRemoval;
+bool iz_mod_remove_review(const char *data, const char *name, bool archive, IzModRemoval *, char *error, size_t room);
+bool iz_mod_remove(const char *data, const IzModRemoval *, char *error, size_t room);
 #ifdef __cplusplus
 }
 #endif

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 static void *serve(void *p) { iz_transfer_run(p); return NULL; }
 static void *serve_ftp(void *p) { iz_mod_ftp_run(p); return NULL; }
 int main(int argc, char **argv) {
@@ -34,6 +35,26 @@ int main(int argc, char **argv) {
         if (!strcmp(command, "progress")) {
             assert(active); printf("progress %" PRIu64 "\n", atomic_load(&transfer.received));
             fflush(stdout); continue;
+        }
+        if (!strcmp(command, "queue")) {
+            IzTransferQueue queue; unsigned revision;
+            assert(active);
+            bool snapshot = false;
+            for (unsigned attempt = 0; attempt < 100 && !snapshot; ++attempt) {
+                snapshot = iz_transfer_queue(&transfer, &queue, &revision);
+                if (!snapshot) usleep(1000);
+            }
+            assert(snapshot);
+            printf("{\"revision\":%u,\"speed\":%" PRIu64 ",\"eta\":%" PRIu64 ",\"items\":[", revision,
+                atomic_load(&transfer.bytes_per_second), atomic_load(&transfer.seconds_left));
+            for (unsigned i = 0; i < queue.count; ++i)
+                printf("%s{\"name\":\"%s\",\"size\":%" PRIu64 ",\"state\":%d}", i ? "," : "",
+                    queue.items[i].name, queue.items[i].size, queue.items[i].state);
+            puts("]}"); fflush(stdout); continue;
+        }
+        if (!strcmp(command, "cancel")) {
+            iz_transfer_request(&transfer, atomic_load(&transfer.job), IZ_TRANSFER_CANCEL);
+            puts("cancel requested"); fflush(stdout); continue;
         }
         if (active) {
             atomic_store(&transfer.stop, true); assert(!pthread_join(worker, NULL));

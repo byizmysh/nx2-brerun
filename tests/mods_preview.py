@@ -29,7 +29,8 @@ header=part(draw,'static void draw_layered(const Browser *b) {','    if (l->scre
 header=header.replace('draw_layered(const Browser *b)','draw_mods(const ModFixture *b)')
 body=part(draw,'    if (l->screen == IZ_LFS_MODS_MENU)', '    if (l->screen == IZ_LFS_DUPLICATES)')
 chrome=part(browser[browser.index('static void draw(Browser *b) {'):], '    draw_background(b->dialog == DIALOG_NONE);', '    const Entry *current =')
-foot=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
+foot=part(browser,'        if (screen == IZ_LFS_MOD_DELETE)', '        if (screen == IZ_LFS_PREPARE_IMAGE)')
+foot+=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
 code='''#define main unused_preview_main
 #include "browser.c"
 #undef main
@@ -46,12 +47,15 @@ bool iz_modset_missing(int row) { return row == 5; }
 static void mods_background(Browser *b) {
 '''+chrome+'''
 }
-static void mods_footer(const ModFixture *b) {
+static void collect_mods_footer(const ModFixture *b) {
     const IzLayeredScreen screen=b->layered.screen;
-    shortcut_y=1004; rect(64,982,1792,1,OUTLINE);
+    footer_count=0;
     int next=shortcut(64,"B",b->layered.screen==IZ_LFS_MODSETS && dirty?"Save & back":"Back");
 '''+foot+'''}
+static void mods_footer(const ModFixture *b) { collect_mods_footer(b); paint_footer(); }
 static void save_image(const char *root,const char *name,int ru) {
+ int footer_width=0;for(unsigned i=0;i<footer_count;++i)footer_width+=shortcut_width(footer_shortcuts[i].key,footer_shortcuts[i].label);
+ assert(footer_width+12*(int)(footer_count?footer_count-1:0)<=1792);
  char path[512];snprintf(path,sizeof path,"%s/%s-%s.ppm",root,name,ru?"ru":"en");FILE *f=fopen(path,"wb");assert(f);
  fprintf(f,"P6\\n%d %d\\n255\\n",WIDTH,HEIGHT);
  for(size_t i=0;i<WIDTH*HEIGHT;++i){unsigned char rgb[]={pixels[i],pixels[i]>>8,pixels[i]>>16};fwrite(rgb,1,3,f);}fclose(f);
@@ -77,14 +81,20 @@ int main(int argc,char **argv){
  for(int n=0;n<7;++n){m.layered.screen=n==6?IZ_LFS_MODS_MENU:IZ_LFS_MODSETS;packs=n==0?0:n==4?7:3;dirty=n==3;m.layered.cursor=n==2?3:n==4?6:n==6?IZ_MODS_PATCHES:0;m.layered.mods_loaded=n!=5;
  mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-atmosphere-only","mod-sets","mods-source","mods-unsaved","mods-page2","mods-unavailable","mods-more"}[n],ru);}
 
- b.dialog=DIALOG_TRANSFER;b.transfer_mods=true;strcpy(b.transfer_game,"SUPER MARIO ODYSSEY");
+ m.layered.screen=IZ_LFS_MOD_DELETE;strcpy(m.layered.mod_removal.name,"Russian translation");m.layered.mod_removal.files=12;m.layered.mod_removal.bytes=7543210;
+ mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"mod-delete-confirm",ru);
+ b.dialog=DIALOG_TRANSFER;b.transfer_mods=true;strcpy(b.transfer_game,"SUPER MARIO ODYSSEY");strcpy(b.transfer_directory,"SD:/iz2s/modules/nx2-brerun-test/nsz-0100000000010000/modsets.inbox");
  strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"0042");
  for(int state=0;state<4;++state){
  b.transfer_status=(IzTransferStatus[]){IZ_TRANSFER_READY,IZ_TRANSFER_RECEIVING,IZ_TRANSFER_INTERRUPTED,IZ_TRANSFER_DONE}[state];
- b.received=state?12345678:0;b.total=256000000;b.transfer_job=(state==1||state==2)?1:0;
+ b.received=state==3?256000000:state?123456780:0;b.total=state?256000000:0;
+ b.transfer_speed=8900000;b.transfer_eta=15;
+ b.transfer_queue.count=state?5:0;
+ for(unsigned i=0;i<b.transfer_queue.count;++i){snprintf(b.transfer_queue.items[i].name,IZ_TRANSFER_NAME_CAP,"%s.zip",iz_modset_name(i));b.transfer_queue.items[i].size=256000000;b.transfer_queue.items[i].state=i?IZ_QUEUE_WAITING:state==3?IZ_QUEUE_SAVED:state==2?IZ_QUEUE_PAUSED:IZ_QUEUE_RECEIVING;}b.transfer_job=(state==1||state==2)?1:0;
  strcpy(b.transfer_name,state?"Russian translation.zip":"");draw(&b);
  save_image(argv[1],(const char*[]){"mods-upload-ready","mods-upload","mods-upload-paused","mods-upload-done"}[state],ru);}
- b.transfer_mods=false;
+ b.transfer_queue_page=1;draw(&b);save_image(argv[1],"mods-upload-queue-page2",ru);b.transfer_queue_page=0;
+ b.transfer_mods=false;strcpy(b.transfer_directory,"SD:/Games/");b.transfer_queue.count=0;
  b.dialog=DIALOG_TRANSFER;strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"4821");
  b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=12345678;b.total=256000000;strcpy(b.transfer_name,"Super Mario Odyssey.nsp");
  draw(&b);save_image(argv[1],"rom-upload",ru);

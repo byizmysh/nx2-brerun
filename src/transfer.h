@@ -6,7 +6,20 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-enum { IZ_TRANSFER_PORT = 38617, IZ_TRANSFER_NAME_CAP = 201, IZ_TRANSFER_CODE_DIGITS = 4 };
+enum { IZ_TRANSFER_PORT = 38617, IZ_TRANSFER_NAME_CAP = 201, IZ_TRANSFER_CODE_DIGITS = 4,
+       IZ_TRANSFER_QUEUE_CAP = 64 };
+
+typedef enum { IZ_QUEUE_WAITING, IZ_QUEUE_RECEIVING, IZ_QUEUE_SAVED, IZ_QUEUE_PAUSED,
+               IZ_QUEUE_FAILED, IZ_QUEUE_CANCELLED } IzTransferQueueState;
+typedef struct {
+    char name[IZ_TRANSFER_NAME_CAP];
+    uint64_t size;
+    IzTransferQueueState state;
+} IzTransferQueueItem;
+typedef struct {
+    unsigned count;
+    IzTransferQueueItem items[IZ_TRANSFER_QUEUE_CAP];
+} IzTransferQueue;
 
 typedef enum {
     IZ_TRANSFER_READY, IZ_TRANSFER_RECEIVING, IZ_TRANSFER_DONE, IZ_TRANSFER_SPLIT,
@@ -33,6 +46,11 @@ typedef struct {
     atomic_uint pending, completed;
     atomic_uint job, command;
     atomic_uchar filename[IZ_TRANSFER_NAME_CAP];
+    _Atomic uint64_t bytes_per_second, seconds_left, rate_updated_ms;
+    // Only the server writes the draft. Readers use a versioned atomic copy.
+    IzTransferQueue queue_draft;
+    atomic_uint queue_revision;
+    atomic_uchar queue_bytes[sizeof(IzTransferQueue)];
 } IzTransfer;
 
 bool iz_transfer_open(IzTransfer *, const char *directory, uint32_t address, uint16_t port,
@@ -43,5 +61,6 @@ void iz_transfer_run(void *);
 void iz_transfer_close(IzTransfer *);
 void iz_transfer_filename(const IzTransfer *, char name[IZ_TRANSFER_NAME_CAP]);
 void iz_transfer_request(IzTransfer *, unsigned job, IzTransferCommand command);
+bool iz_transfer_queue(const IzTransfer *, IzTransferQueue *out, unsigned *revision);
 
 #endif

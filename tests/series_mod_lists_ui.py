@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as work:
                     section(ui, 'static void open_mod_upload(', 'static bool layered_recovery_action('),
         'poll': section(update, '    if ((keys & HidNpadButton_B)', '    switch (work->action)'),
         'show_lists': section(update, lists_start, lists_end),
-        'show_install': section(update, install_start, install_end),
+        'show_install': section(update, install_start, install_end) + case(update, 'LAYERED_MOD_DELETE_REVIEW') + case(update, 'LAYERED_MOD_DELETE'),
         'show_import': case(update, 'LAYERED_IMPORT_SAVE'),
         'show_history_save': case(update, 'LAYERED_HISTORY_SAVE'),
         'show_history_targets': case(update, 'LAYERED_HISTORY_TARGETS'),
@@ -76,6 +76,7 @@ with tempfile.TemporaryDirectory() as work:
         'mod_cards': case(ui, 'IZ_LFS_MODSETS'),
         'mod_zip_upload': section(ui, '    if (l->screen == IZ_LFS_MODZIP && (keys & HidNpadButton_Y))', '    if (l->screen == IZ_LFS_EXTRACTING)'),
         'mod_tools': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y))', '    if ((keys & HidNpadButton_Y) && b->layered_entry.name[0])'),
+        'mod_delete_buttons': section(ui, '    if (l->screen == IZ_LFS_MOD_DELETE) {', '    if ((l->screen == IZ_LFS_MODSETS ||'),
         'mods_menu': section(ui, '    if (l->screen == IZ_LFS_MODS_MENU) {', '    if (l->screen == IZ_LFS_MODSETS && !l->mods_loaded)'),
         'atmosphere_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && !l->mods_loaded)',
                                      '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickR))'),
@@ -116,9 +117,12 @@ with tempfile.TemporaryDirectory() as work:
         with ZipFile(game / 'modsets.inbox/NewPack.zip', 'w') as archive:
             archive.writestr('romfs/menu.txt', 'translation resources')
         subprocess.run([executable], cwd=root, check=True, timeout=15)
-        assert (game / 'modsets/NewPack/romfs/menu.txt').read_text() == 'translation resources'
+        assert not (game / 'modsets/NewPack').exists()
+        assert not (game / 'modsets.inbox/NewPack.zip').exists()
+        assert (game / 'modsets.profiles/Default/modsets.enabled').read_text() == selection
+        assert (game / 'modsets/Textures/romfs').is_dir()
         assert (game / 'modsets.enabled').read_text() == selection
-print('RomFS mod sets, profiles, ZIP inbox and import refresh use the worker. Back, failed reads, retry and unchanged selections passed in both SD layouts.')
+print('Mod/ZIP deletion confirmation, B cancellation, worker execution, selection disabling and profile preservation passed. RomFS mod sets, profiles, ZIP inbox and import refresh use the worker. Back, failed reads, retry and unchanged selections passed in both SD layouts.')
 print('Direct save import uses the real confirmation and worker; blocked I/O, start failures, input suppression, sleep ownership and joined shutdown passed.')
 print('History save and restore-target jobs use the same scheduler; blocked I/O, no double start, wait input suppression, sleep ownership, failed starts and joined shutdown passed.')
 print('Manual file return and its retry hold the sleep flag until the worker joins; ordinary recovery retains its previous behavior.')

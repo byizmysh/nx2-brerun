@@ -34,6 +34,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #ifndef IZ_PREVIEW
 #include <arpa/inet.h>
@@ -118,6 +119,7 @@ typedef struct {
 typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_SPACE, LAYERED_ENLARGE, LAYERED_LAUNCH,
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES,
                LAYERED_MOD_SETS, LAYERED_MOD_PROFILES, LAYERED_MOD_INBOX, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL,
+               LAYERED_MOD_DELETE_REVIEW, LAYERED_MOD_DELETE,
                LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE,
                LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE,
                LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE, LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS,
@@ -316,6 +318,10 @@ typedef struct {
     char transfer_name[IZ_TRANSFER_NAME_CAP], cancel_transfer_name[IZ_TRANSFER_NAME_CAP];
     bool mod_transfer_requested, transfer_mods;
     char transfer_game[128];
+    char transfer_directory[512];
+    uint64_t transfer_speed, transfer_eta, transfer_redraw_ms;
+    IzTransferQueue transfer_queue;
+    unsigned transfer_queue_revision, transfer_queue_page;
     unsigned transfer_pending, transfer_completed, transfer_job, cancel_transfer_job;
     bool transfer_refresh;
     unsigned game_setting, requested_room;
@@ -832,24 +838,29 @@ static int keycap_width(const char *key) {
     return width > 36 ? width : 36;
 }
 
-static int shortcut_y = 1004;
+typedef struct { char key[24], label[256]; bool right; } FooterShortcut;
+static FooterShortcut footer_shortcuts[20];
+static unsigned footer_count;
+
+static const char *shortcut_key(const char *key) {
+    return !strcmp(key, "L Stick") ? "L3" : !strcmp(key, "R Stick") ? "R3" : key;
+}
 
 static int shortcut_width(const char *key, const char *label) {
-    return keycap_width(key) + 10 + text_width(ui_label(label), FOOTER_TEXT);
+    return keycap_width(shortcut_key(key)) + 10 + text_width(ui_label(label), FOOTER_TEXT);
 }
 
 static int shortcut(int x, const char *key, const char *label) {
-    const int width = keycap_width(key), text_size = text_width(key, BODY_TEXT);
-    const char *translated = ui_label(label);
-    rounded_panel(x, shortcut_y, width, 36, 18, CONTROL, CONTROL);
-    text(x + (width - text_size) / 2, shortcut_y + 6, key, TEXT, CONTROL, BODY_TEXT, text_size + 2);
-    text(x + width + 10, shortcut_y + 6, translated, MUTED, BG, FOOTER_TEXT, text_width(translated, FOOTER_TEXT) + 3);
+    if (footer_count < sizeof footer_shortcuts / sizeof *footer_shortcuts) {
+        FooterShortcut *item = &footer_shortcuts[footer_count++];
+        snprintf(item->key, sizeof item->key, "%s", shortcut_key(key));
+        snprintf(item->label, sizeof item->label, "%s", ui_label(label));
+        item->right = !strcmp(key, "+") || !strcmp(key, "−");
+    }
     return x + shortcut_width(key, label) + 37;
 }
 
-static void draw_footer(const Browser *b) {
-    shortcut_y = ui_russian ? 991 : 1004;
-    rect(64, 982, 1792, 1, OUTLINE);
+static void collect_footer(const Browser *b) {
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_LAYERED_WAIT) {
         if (b->layered_work.action == LAYERED_BUILD_IMAGE) shortcut(64, "B", "Cancel");
@@ -975,9 +986,13 @@ static void draw_footer(const Browser *b) {
         if (screen == IZ_LFS_MODZIP || screen == IZ_LFS_MODZIP_CONFIRM) {
             if (screen == IZ_LFS_MODZIP_CONFIRM || iz_modarchives_count())
                 next = shortcut(next, "A", screen == IZ_LFS_MODZIP ? "Inspect archive" : "Install resources");
-            if (screen == IZ_LFS_MODZIP) shortcut(next, "Y", "Upload ZIPs");
+            if (screen == IZ_LFS_MODZIP) {
+                if (iz_modarchives_count()) next = shortcut(next, "X", "Delete ZIP");
+                shortcut(next, "Y", "Upload ZIPs");
+            }
             return;
         }
+        if (screen == IZ_LFS_MOD_DELETE) { shortcut(next, "A", "Delete"); return; }
         if (screen == IZ_LFS_PREPARE_IMAGE) { shortcut(next,"A","Save and prepare"); return; }
         if (screen == IZ_LFS_ARCHIVE_RECOVERY) { shortcut(next, "A", "Keep files and retry"); return; }
         if (screen == IZ_LFS_CLEAN_CONFIRM) { shortcut(next, "A", "Launch once"); return; }
@@ -1053,15 +1068,14 @@ static void draw_footer(const Browser *b) {
     if (b->dialog == DIALOG_TRANSFER) {
         int next = shortcut(64, "B", b->transfer_mods ? "Stop & back" : "Hide");
         if (b->transfer_mods) {
-            shortcut(next, "A", "Done & review ZIPs");
-            next = 64;
-            shortcut_y = 1037;
+            next = shortcut(next, "A", "Review ZIPs");
         }
         if (b->transfer_status == IZ_TRANSFER_RECEIVING) next = shortcut(next, "X", "Pause transfer");
         if (b->transfer_job) next = shortcut(next, "Y", "Cancel transfer");
         if (b->transfer_status != IZ_TRANSFER_RECEIVING && b->transfer_job && b->transfer_pending > 1)
             next = shortcut(next, "R", "Next paused transfer");
-        if (!b->transfer_mods) shortcut(next, "L", "Stop receiver");
+        if (!b->transfer_mods) next = shortcut(next, "L", "Stop receiver");
+        if (b->transfer_queue.count > 3) shortcut(next, "↑/↓", "Queue");
         return;
     }
     if (b->dialog == DIALOG_CANCEL_TRANSFER) {
@@ -1142,10 +1156,6 @@ static void draw_footer(const Browser *b) {
     else if (library) next = shortcut(next, "Y", "Diagnostics");
     else if (b->view == VIEW_FILES) next = shortcut(next, "Y", "Filter");
     if (saves && b->count) next = shortcut(next, "Y", "Delete");
-    if (ui_russian) {
-        next = 64;
-        shortcut_y = 1037;
-    }
     if (!saves) {
         char label[36] = "Transfers";
         if (b->transfer_status == IZ_TRANSFER_RECEIVING && b->total)
@@ -1158,11 +1168,50 @@ static void draw_footer(const Browser *b) {
         next = shortcut(next, "L Stick", "Game content");
     shortcut(next, "R Stick", "Settings");
 
-    shortcut_y = ui_russian ? 991 : 1004;
     if (!saves || !b->switch_saves_active) {
         const char *mode = library ? "Files" : "Games";
         shortcut(launcher - 43 - shortcut_width("−", mode), "−", mode);
     }
+}
+
+static void paint_footer(void) {
+    rect(64, 982, 1792, 1, OUTLINE);
+    if (!footer_count) return;
+    unsigned order[20], count = 0;
+    for (unsigned i = 0; i < footer_count; ++i)
+        if (!footer_shortcuts[i].right) order[count++] = i;
+    // The view switch and launcher remain on the right in every language.
+    for (unsigned i = footer_count; i-- > 0;)
+        if (footer_shortcuts[i].right) order[count++] = i;
+    int fixed = 0, labels = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const FooterShortcut *item = &footer_shortcuts[order[i]];
+        fixed += keycap_width(item->key) + 10;
+        labels += text_width(item->label, FOOTER_TEXT);
+    }
+    int gap = count > 1 ? (1792 - fixed - labels) / (int)(count - 1) : 0;
+    if (gap > 37) gap = 37;
+    if (gap < 12) gap = 12;
+    const int available = 1792 - fixed - gap * (int)(count - 1);
+    int x = 64;
+    for (unsigned i = 0; i < count; ++i) {
+        const FooterShortcut *item = &footer_shortcuts[order[i]];
+        const int key_width = keycap_width(item->key), key_text = text_width(item->key, BODY_TEXT);
+        const int natural = text_width(item->label, FOOTER_TEXT);
+        const int width = labels > available ? (int)((int64_t)natural * available / labels) : natural;
+        if (item->right && (i == 0 || !footer_shortcuts[order[i-1]].right) && labels <= available)
+            x += available - labels;
+        rounded_panel(x, 1004, key_width, 36, 18, CONTROL, CONTROL);
+        text(x + (key_width - key_text) / 2, 1010, item->key, TEXT, CONTROL, BODY_TEXT, key_text + 2);
+        text(x + key_width + 10, 1010, item->label, MUTED, BG, FOOTER_TEXT, width);
+        x += key_width + 10 + width + gap;
+    }
+}
+
+static void draw_footer(const Browser *b) {
+    footer_count = 0;
+    collect_footer(b);
+    paint_footer();
 }
 
 static const char *transfer_label(IzTransferStatus status) {
@@ -1183,12 +1232,67 @@ static const char *transfer_label(IzTransferStatus status) {
     }
 }
 
-static void draw_transfer_frame(const char *title, const char *hint, const char *address) {
-    rounded_panel(464, 251, 992, 580, 24, PANEL, 0x111a2a);
-    rect(524, 367, 872, 1, OUTLINE);
-    text(524, 294, ui_label(title), TEXT, PANEL, TITLE_TEXT, 872);
-    text(524, 394, ui_label(hint), MUTED, PANEL, BODY_TEXT, 872);
-    text(524, 445, address, TEXT, PANEL, TITLE_TEXT, 872);
+static void draw_transfer(const Browser *b) {
+    rounded_panel(300, 190, 1320, 744, 24, PANEL, 0x111a2a);
+    const int x = 348, width = 1224;
+    text(x, 220, ui_label(b->transfer_mods ? "Mod transfers" : "Transfers"), TEAL, PANEL, BODY_TEXT, width);
+    const char *title = b->transfer_mods ? b->transfer_game :
+        b->transfer_name[0] ? b->transfer_name : ui_label("Game files");
+    text(x, 263, title, TEXT, PANEL, TITLE_TEXT, width);
+    text(x, 323, b->transfer_directory, MUTED, PANEL, FOOTER_TEXT, width);
+    rect(x, 365, width, 1, OUTLINE);
+    text(x, 382, ui_label("Open in a web browser on the same network."), MUTED, PANEL, FOOTER_TEXT, width);
+    text(x, 416, b->address, TEXT, PANEL, TITLE_TEXT, 942);
+    char code[40];
+    snprintf(code, sizeof code, "PIN  %s", b->code);
+    text(1302, 416, code, TEAL, PANEL, TITLE_TEXT, 270);
+    if (b->transfer_mods && b->transfer_name[0])
+        text(x, 477, b->transfer_name, TEXT, PANEL, BODY_TEXT, width);
+    const char *status = b->transfer_mods && b->transfer_status == IZ_TRANSFER_READY ? "Waiting for a mod ZIP" :
+        b->transfer_mods && b->transfer_status == IZ_TRANSFER_DONE ? "ZIP saved. Review it on the console." :
+        b->transfer_mods && b->transfer_status == IZ_TRANSFER_INVALID ? "Invalid or incomplete mod ZIP" : transfer_label(b->transfer_status);
+    if (b->total) {
+        char percent[16], received[40], total[40], size[88], metrics[160];
+        snprintf(percent, sizeof percent, "%u%%", (unsigned)(100 * b->received / b->total));
+        bytes_label(received, sizeof received, b->received);
+        bytes_label(total, sizeof total, b->total);
+        snprintf(size, sizeof size, "%s / %s", received, total);
+        text(x, 523, percent, TEXT, PANEL, TITLE_TEXT, 175);
+        text(x + 190, 537, size, MUTED, PANEL, BODY_TEXT, 480);
+        if (b->transfer_status == IZ_TRANSFER_RECEIVING && b->transfer_speed && b->transfer_eta != UINT64_MAX) {
+            char speed[40]; bytes_label(speed, sizeof speed, b->transfer_speed);
+            snprintf(metrics, sizeof metrics, "%s/s  ·  %s %llu:%02llu", speed, ui_label("Time left"),
+                (unsigned long long)(b->transfer_eta / 60), (unsigned long long)(b->transfer_eta % 60));
+        } else snprintf(metrics, sizeof metrics, "%s", ui_label(b->transfer_status == IZ_TRANSFER_RECEIVING ?
+            "Measuring speed…" : b->transfer_status == IZ_TRANSFER_DONE || b->transfer_status == IZ_TRANSFER_SPLIT ? "Completed" :
+            b->transfer_status == IZ_TRANSFER_INTERRUPTED ? "Paused" : ""));
+        text(x + 710, 537, metrics, TEAL, PANEL, FOOTER_TEXT, width - 710);
+        rounded_panel(x, 586, width, 16, 8, CONTROL, CONTROL);
+        const int filled = (int)(width * b->received / b->total);
+        if (filled) rect(x, 586, filled, 16, TEAL);
+    }
+    text(x, 618, ui_label(status), b->transfer_status >= IZ_TRANSFER_INVALID ? GOLD : MUTED, PANEL, BODY_TEXT, width);
+    const IzTransferQueue *queue = &b->transfer_queue;
+    const unsigned first = b->transfer_queue_page * 3;
+    for (unsigned i = first; i < queue->count && i < first + 3; ++i) {
+        const IzTransferQueueItem *item = &queue->items[i];
+        const char *states[] = {"Waiting", "Receiving file", "Saved", "Paused", "Failed", "Cancelled"};
+        const int y = 674 + 43 * (int)(i - first);
+        char label[IZ_TRANSFER_NAME_CAP + 16];
+        snprintf(label, sizeof label, "%u. %s", i + 1, item->name);
+        text(x, y, label, TEXT, PANEL, FOOTER_TEXT, 895);
+        const char *state = ui_label(item->state <= IZ_QUEUE_CANCELLED ? states[item->state] : "Waiting");
+        text(x + 920, y, state, item->state == IZ_QUEUE_FAILED ? GOLD : TEAL, PANEL, FOOTER_TEXT, 304);
+    }
+    if (queue->count) {
+        char count[180]; unsigned saved = 0;
+        for (unsigned i = 0; i < queue->count; ++i) saved += queue->items[i].state == IZ_QUEUE_SAVED;
+        snprintf(count, sizeof count, "%s: %u / %u  ·  %s %u–%u", ui_label("Saved"), saved, queue->count,
+            ui_label("Queue"), first + 1, queue->count < first + 3 ? queue->count : first + 3);
+        text(x, 814, count, MUTED, PANEL, FOOTER_TEXT, width);
+    }
+    text(x, 870, ui_label(b->transfer_mods ? "After uploading, press A to review ZIPs." :
+         "Hide this screen to keep receiving in the background."), TEAL, PANEL, FOOTER_TEXT, width);
 }
 
 static void game_menu_row(int y, const char *label, const char *detail, bool active, bool danger) {
@@ -1700,7 +1804,8 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         if (b->switch_update_error[0]) text(524, 755, ui_label(b->switch_update_error), GOLD, PANEL, BODY_TEXT, 872);
         return;
     }
-    int height = b->dialog == DIALOG_TRANSFER ? 580 : 495;
+    if (b->dialog == DIALOG_TRANSFER) { draw_transfer(b); return; }
+    int height = 495;
     if (b->dialog == DIALOG_REPORTED_MEMORY) height = 615;
     if (b->dialog == DIALOG_CONFIRM_COMPATIBILITY) height = 360;
     if (b->dialog == DIALOG_SETTINGS) {
@@ -1708,12 +1813,8 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         for (unsigned i = 0; i <= GAME_SETTING_RESET; ++i)
             if (game_setting_visible(current, i)) height += 63;
     }
-    if (b->dialog == DIALOG_TRANSFER)
-        draw_transfer_frame(b->transfer_mods ? "Mod transfers" : "Transfers", "Open in a web browser on the same network.", b->address);
-    else {
-        rounded_panel(464, 251, 992, height, 24, PANEL, 0x111a2a);
-        rect(524, 367, 872, 1, OUTLINE);
-    }
+    rounded_panel(464, 251, 992, height, 24, PANEL, 0x111a2a);
+    rect(524, 367, 872, 1, OUTLINE);
     if (b->dialog == DIALOG_CONFIRM_COMPATIBILITY) {
         text(524, 294, ui_label("Experimental launch?"), GOLD, PANEL, TITLE_TEXT, 808);
         draw_experiment_marker(294);
@@ -1806,33 +1907,6 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         } else {
             text(524, 606, "A larger reserve leaves less memory for the game.", MUTED, PANEL, BODY_TEXT, 872);
         }
-    } else {
-        char code[28];
-        snprintf(code, sizeof(code), "%s  %s", ui_label("Code"), b->code);
-
-        text(524, 522, code, TEAL, PANEL, BODY_TEXT, 872);
-        if (b->transfer_name[0]) text(524, 576, b->transfer_name, TEXT, PANEL, BODY_TEXT, 872);
-        const char *status = b->transfer_mods && b->transfer_status == IZ_TRANSFER_READY ? "Waiting for a mod ZIP" :
-            b->transfer_mods && b->transfer_status == IZ_TRANSFER_DONE ? "ZIP saved. Review it on the console." :
-            b->transfer_mods && b->transfer_status == IZ_TRANSFER_INVALID ? "Invalid or incomplete mod ZIP" : transfer_label(b->transfer_status);
-        text(524, 618, ui_label(status), TEXT, PANEL, BODY_TEXT, 872);
-        if (b->total && (b->transfer_status == IZ_TRANSFER_RECEIVING || b->transfer_status == IZ_TRANSFER_INTERRUPTED)) {
-            char received[40], total[40], progress[88];
-            bytes_label(received, sizeof(received), b->received);
-            bytes_label(total, sizeof(total), b->total);
-            snprintf(progress, sizeof(progress), "%s / %s", received, total);
-            rect(524, 665, 872, 8, CONTROL);
-            rect(524, 665, (int)(872 * b->received / b->total), 8, TEAL);
-            text(524, 686, progress, MUTED, PANEL, FOOTER_TEXT, 872);
-        }
-        if (b->transfer_pending && !b->transfer_mods) {
-            char saved[48];
-            snprintf(saved, sizeof(saved), "Transfers stored on SD: %u", b->transfer_pending);
-            text(524, 726, saved, MUTED, PANEL, FOOTER_TEXT, 872);
-        }
-        if (b->transfer_mods) text(524, 726, b->transfer_game, TEAL, PANEL, FOOTER_TEXT, 872);
-        text(524, 768, ui_label(b->transfer_mods ? "Send ZIPs, then choose Done & review ZIPs." :
-             "Hide this screen to keep receiving in the background."), MUTED, PANEL, FOOTER_TEXT, 872);
     }
 }
 
@@ -3186,6 +3260,11 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
     b->received = b->total = 0;
     b->transfer_name[0] = 0;
     b->transfer_pending = b->transfer_completed = b->transfer_job = 0;
+    snprintf(b->transfer_directory, sizeof b->transfer_directory, "SD:%s", network->directory + 5);
+    b->transfer_speed = b->transfer_redraw_ms = 0;
+    b->transfer_eta = UINT64_MAX;
+    memset(&b->transfer_queue, 0, sizeof b->transfer_queue);
+    b->transfer_queue_revision = b->transfer_queue_page = 0;
     b->dialog = DIALOG_TRANSFER;
     return true;
 }
@@ -3211,7 +3290,17 @@ static bool poll_transfer(const NetworkTransfer *network, Browser *b) {
     const unsigned job = atomic_load(&receiver->job);
     char name[IZ_TRANSFER_NAME_CAP];
     iz_transfer_filename(receiver, name);
-    const bool changed = status != b->transfer_status || total != b->total || pending != b->transfer_pending ||
+    const bool new_queue = atomic_load(&receiver->queue_revision) != b->transfer_queue_revision &&
+        iz_transfer_queue(receiver, &b->transfer_queue, &b->transfer_queue_revision);
+    if (b->transfer_queue_page * 3 >= b->transfer_queue.count) b->transfer_queue_page = 0;
+    struct timespec clock; clock_gettime(CLOCK_MONOTONIC, &clock);
+    const uint64_t now = (uint64_t)clock.tv_sec * 1000 + clock.tv_nsec / 1000000;
+    const bool rate_fresh = now - atomic_load(&receiver->rate_updated_ms) < 2500;
+    b->transfer_speed = rate_fresh ? atomic_load(&receiver->bytes_per_second) : 0;
+    b->transfer_eta = rate_fresh ? atomic_load(&receiver->seconds_left) : UINT64_MAX;
+    const bool timed = b->dialog == DIALOG_TRANSFER && status == IZ_TRANSFER_RECEIVING && now - b->transfer_redraw_ms >= 500;
+    if (timed) b->transfer_redraw_ms = now;
+    const bool changed = new_queue || timed || status != b->transfer_status || total != b->total || pending != b->transfer_pending ||
         job != b->transfer_job || strcmp(name, b->transfer_name);
     const bool progress = b->dialog == DIALOG_TRANSFER ? (received >> 20) != (b->received >> 20) :
         total && (100 * received / total) != (100 * b->received / total);
@@ -4336,6 +4425,13 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return b->dialog == DIALOG_TRANSFER;
     }
     if (b->dialog == DIALOG_TRANSFER) {
+        if ((keys & (HidNpadButton_Up | HidNpadButton_StickLUp)) && b->transfer_queue_page) {
+            --b->transfer_queue_page; return true;
+        }
+        if ((keys & (HidNpadButton_Down | HidNpadButton_StickLDown)) &&
+            (b->transfer_queue_page + 1) * 3 < b->transfer_queue.count) {
+            ++b->transfer_queue_page; return true;
+        }
         if (b->transfer_mods && (keys & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_L))) {
             stop_transfer(network);
             b->dialog = DIALOG_LAYERED;

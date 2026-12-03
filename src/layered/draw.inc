@@ -148,6 +148,8 @@ static const char *const layered_actions[] = {
     [LAYERED_MOD_INBOX] = "Reading the mod ZIP inbox",
     [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
     [LAYERED_MOD_INSTALL] = "Verifying and installing resources",
+    [LAYERED_MOD_DELETE_REVIEW] = "Reviewing the selected mod for deletion",
+    [LAYERED_MOD_DELETE] = "Deleting the selected mod",
     [LAYERED_RESTORE] = "Restoring the previous donor",
     [LAYERED_OPEN] = "Opening LayeredFS",
     [LAYERED_DONORS] = "Reading installed donors",
@@ -440,7 +442,8 @@ static void draw_layered(const Browser *b) {
             [IZ_MODS_SETS] = "Refresh mod library", [IZ_MODS_ATMOSPHERE] = "Atmosphere details",
             [IZ_MODS_IMPORT] = "Import ZIP", [IZ_MODS_PROFILES] = "Profiles",
             [IZ_MODS_PATCHES] = "Code patches", [IZ_MODS_CLEAN] = "Launch without mods",
-            [IZ_MODS_PREPARE] = "Prepare full image", [IZ_MODS_HOME] = "Use from HOME"};
+            [IZ_MODS_PREPARE] = "Prepare full image", [IZ_MODS_HOME] = "Apply to HOME game",
+            [IZ_MODS_DELETE] = "Delete selected mod"};
         static const char *const details[] = {
             [IZ_MODS_SETS] = "Read this game's folders again after uploading files.",
             [IZ_MODS_ATMOSPHERE] = "Inspect the source folder and its restrictions.",
@@ -449,16 +452,34 @@ static void draw_layered(const Browser *b) {
             [IZ_MODS_PATCHES] = "Advanced: executable patches must match the game version.",
             [IZ_MODS_CLEAN] = "Skip user mods for one launch",
             [IZ_MODS_PREPARE] = "Advanced: creates a separate image and uses extra SD space.",
-            [IZ_MODS_HOME] = "Advanced: review changes for the selected pack before using it from HOME."};
+            [IZ_MODS_HOME] = "Advanced: review changes for the selected pack before using it from HOME.",
+            [IZ_MODS_DELETE] = "Delete this game's selected local pack from the SD card."};
         const bool pack = l->mods_loaded && l->mod_focus >= 0 && l->mod_focus < iz_modsets_count();
         for (int i = 0; i < IZ_MODS_MENU_COUNT; ++i) {
             const bool advanced = i == IZ_MODS_PATCHES || i == IZ_MODS_PREPARE || i == IZ_MODS_HOME;
-            const int y = 286 + i * 62;
-            game_menu_row(y, ui_label(labels[i]), "", l->cursor == i, false);
+            const int y = 276 + i * 58;
+            game_menu_row(y, ui_label(labels[i]), "", l->cursor == i, i == IZ_MODS_DELETE);
             if (advanced) text(1352, y + 9, "!", GOLD, l->cursor == i ? 0x294357 : CARD, BODY_TEXT, 30);
         }
-        layered_text(812, ui_label(l->cursor == IZ_MODS_HOME && !pack ? "Select a local pack first" : details[l->cursor]),
+        layered_text(812, ui_label((l->cursor == IZ_MODS_HOME || l->cursor == IZ_MODS_DELETE) && !pack ? "Select a local pack first" : details[l->cursor]),
                      l->cursor == IZ_MODS_PATCHES || l->cursor == IZ_MODS_HOME ? GOLD : MUTED);
+        return;
+    }
+    if (l->screen == IZ_LFS_MOD_DELETE) {
+        const IzModRemoval *removal = &l->mod_removal;
+        text(x, 227, ui_label(removal->archive ? "Delete ZIP?" : "Delete selected mod?"), GOLD, PANEL, BODY_TEXT, width);
+        text(x, 300, removal->name, TEXT, PANEL, TITLE_TEXT, width);
+        char path[640], size[40], info[128];
+        snprintf(path, sizeof path, "%s%s/%s/%s", !strncmp(l->data, "sdmc:", 5) ? "SD:" : "",
+                 !strncmp(l->data, "sdmc:", 5) ? l->data + 5 : l->data,
+                 removal->archive ? "modsets.inbox" : "modsets", removal->name);
+        bytes_label(size, sizeof size, removal->bytes);
+        snprintf(info, sizeof info, "%s: %u  ·  %s", ui_label("Files"), removal->files, size);
+        wrapped_title(x, 395, path, FOOTER_TEXT, width);
+        layered_text(495, info, TEXT);
+        layered_text(575, ui_label("This deletes the selected files from the SD card."), GOLD);
+        layered_text(655, ui_label(removal->archive ? "Installed packs keep their own files." :
+            "Source ZIPs and Atmosphere resources stay in their folders."), MUTED);
         return;
     }
     if (l->screen == IZ_LFS_ATMOSPHERE) {

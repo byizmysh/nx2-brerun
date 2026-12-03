@@ -352,7 +352,7 @@ options_dispatch = portion(browser, '    if (b->dialog == DIALOG_OPTIONS) return
 code += ('static bool input(Browser *b, u64 keys) {\n    Scan *scan = NULL;\n'
          '    const char *self = app;\n    if (!keys) return false;\n' +
          options_dispatch + '    return false;\n}\n')
-confirm_draw = portion(browser, '    int height = b->dialog == DIALOG_TRANSFER ?',
+confirm_draw = portion(browser, '    int height = 495;',
                        ' else if (b->dialog == DIALOG_SAVE_BACKUP)')
 code += 'static void draw_confirmation(const Browser *b, const Entry *current) {\n' + confirm_draw + '\n}\n'
 code += r'''
@@ -614,22 +614,22 @@ static void russian(void) {
     open_game_options(&b, &game, false);
     reset_draw();
     draw_game_options(&b, &b.options_game);
-    assert(!strcmp(page_heading, "Параметры игры") && !strcmp(game_heading, game.title));
-    assert(!strcmp(rows[0].label, "Запуск и донор"));
-    assert(!strcmp(rows[2].label, "Моды") && !strcmp(rows[3].label, "Обновление игры"));
-    assert(!strcmp(rows[5].label, "Обслуживание"));
+    assert(!strcmp(page_heading, "Game options") && !strcmp(game_heading, game.title));
+    assert(!strcmp(rows[0].label, "Launch and donor"));
+    assert(!strcmp(rows[2].label, "Mods") && !strcmp(rows[3].label, "Game update"));
+    assert(!strcmp(rows[5].label, "Maintenance"));
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A));
     reset_draw();
     draw_game_options(&b, &b.options_game);
-    assert(!strcmp(page_heading, "Обслуживание") && amber_count == 1 && danger_count == 2);
-    assert(!strcmp(rows[1].label, "Разделить архив"));
-    assert(!strcmp(rows[6].label, "Удалить все сохранения"));
+    assert(!strcmp(page_heading, "Maintenance") && amber_count == 1 && danger_count == 2);
+    assert(!strcmp(rows[1].label, "Split archive"));
+    assert(!strcmp(rows[6].label, "Delete all saved data"));
     b.game_option = GAME_OPTION_COMPATIBILITY;
     assert(input(&b, HidNpadButton_A));
     reset_draw();
     draw_confirmation(&b, &b.options_game);
-    assert(!strcmp(page_heading, "Экспериментальный запуск?"));
+    assert(!strcmp(page_heading, "Experimental launch?"));
     assert(input(&b, HidNpadButton_B) && old_runtime == 1);
 }
 
@@ -745,8 +745,8 @@ static void check_crash_profile_retry(void) {
     assert(report_shortcut_count == 3 && !strcmp(report_shortcuts[2], "Back up this session"));
     assert(update_diagnostics(&b, app, HidNpadButton_Y));
     assert(b.dialog == DIALOG_RETURN_SNAPSHOT && snapshots == 1);
-    assert(!strcmp(ui_label("Retry with profile"), "Повторить с профилем"));
-    assert(!strcmp(ui_label("This report shows a launch profile error."), "В отчёте зафиксирована ошибка стартового профиля."));
+    assert(!strcmp(ui_label("Retry with profile"), "Retry with profile"));
+    assert(!strcmp(ui_label("This report shows a launch profile error."), "This report shows a launch profile error."));
 }
 
 static void check_direct_diagnostic_visibility(void) {
@@ -860,6 +860,6 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run(['cc', '-std=c17', '-Wall', '-Wextra', '-Werror', '-Isrc', src, '-o', exe],
                    cwd=repo, check=True)
     subprocess.run([exe], check=True)
-print('Game Options: both pages, supported formats, Russian labels, held inputs, LayeredFS return and confirmation boundaries passed.')
+print('Game Options: both pages, supported formats, English labels on Russian consoles, held inputs, LayeredFS return and confirmation boundaries passed.')
 print('Switch 2 RomFS: Automatic and Direct skip LayeredFS preview, explicit LayeredFS and settings entry remain available.')
 print('Direct crash retry: current report eligibility, existing picker, host gate, cancel, queue failure, export and back priority passed.')

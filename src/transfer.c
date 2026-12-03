@@ -36,7 +36,8 @@
 
 enum {
     NAME_CAP = IZ_TRANSFER_NAME_CAP, PATH_CAP = 512, STAGING_CAP = 480, HEADER_CAP = 8192,
-    CHUNK = 512 * 1024, SAMPLE = 64 * 1024, CHECKPOINT = 32 * 1024 * 1024, KEY_SIZE = 24
+    CHUNK = 512 * 1024, SAMPLE = 64 * 1024, CHECKPOINT = 32 * 1024 * 1024, KEY_SIZE = 24,
+    QUEUE_BODY_CAP = IZ_TRANSFER_QUEUE_CAP * (3 * NAME_CAP + 32)
 };
 static const char staging_prefix[] = ".brerun-resume-";
 static const uint64_t state_magic = UINT64_C(0x4252554e00000001);
@@ -144,7 +145,7 @@ static bool number(const char *text, uint64_t *value) {
     return true;
 }
 
-static bool parse_upload(char *fields, Upload *upload, bool sending) {
+static bool parse_fields(char *fields, Upload *upload, bool sending, bool queue) {
     bool length = false, size = false, offset = false;
     for (char *line = fields; *line;) {
         char *end = strstr(line, "\r\n");
@@ -184,9 +185,65 @@ static bool parse_upload(char *fields, Upload *upload, bool sending) {
         }
         line = end + 2;
     }
+    if (queue) return length && upload->length && upload->length <= QUEUE_BODY_CAP &&
+        !size && !offset && !upload->name[0] && !upload->key[0] && !upload->expect;
     if (!upload->name[0] || !upload->key[0] || !size || upload->size < upload_header_size(upload->name)) return false;
     return sending ? length && offset && upload->offset <= upload->size &&
         upload->length == upload->size - upload->offset : !upload->length && !offset;
+}
+
+static bool parse_upload(char *fields, Upload *upload, bool sending) {
+    return parse_fields(fields, upload, sending, false);
+}
+
+static bool allowed_for_receiver(const IzTransfer *transfer, const char *name, uint64_t size) {
+    const size_t length = strlen(name);
+    return upload_name_allowed(name) && zip_upload(name) == transfer->mods && size >= upload_header_size(name) &&
+        size <= IZ_TRANSFER_AUTO_PART * NUP_PART_LIMIT && (!transfer->mods ||
+        (size <= UINT64_C(512) * 1024 * 1024 && length < 96 && name[length-5] != '.' && name[length-5] != ' '));
+}
+
+static void queue_publish(IzTransfer *transfer) {
+    const unsigned char *bytes = (const unsigned char *)&transfer->queue_draft;
+    atomic_fetch_add(&transfer->queue_revision, 1);
+    for (size_t i = 0; i < sizeof transfer->queue_draft; ++i) atomic_store(&transfer->queue_bytes[i], bytes[i]);
+    atomic_fetch_add(&transfer->queue_revision, 1);
+}
+
+bool iz_transfer_queue(const IzTransfer *transfer, IzTransferQueue *out, unsigned *revision) {
+    IzTransferQueue snapshot;
+    unsigned char *bytes = (unsigned char *)&snapshot;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        const unsigned before = atomic_load(&transfer->queue_revision);
+        if (before & 1) continue;
+        for (size_t i = 0; i < sizeof snapshot; ++i) bytes[i] = atomic_load(&transfer->queue_bytes[i]);
+        if (atomic_load(&transfer->queue_revision) == before) {
+            *out = snapshot;
+            *revision = before;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void queue_state(IzTransfer *transfer, const char *name, uint64_t size, IzTransferQueueState state) {
+    IzTransferQueue *queue = &transfer->queue_draft;
+    unsigned row = 0;
+    while (row < queue->count && (strcmp(queue->items[row].name, name) || queue->items[row].size != size)) ++row;
+    if (row == queue->count) {
+        if (row == IZ_TRANSFER_QUEUE_CAP || !*name) return;
+        ++queue->count;
+        snprintf(queue->items[row].name, sizeof queue->items[row].name, "%s", name);
+        queue->items[row].size = size;
+    }
+    queue->items[row].state = state;
+    queue_publish(transfer);
+}
+
+static void queue_result(IzTransfer *transfer, const Upload *upload, IzTransferStatus status) {
+    const IzTransferQueueState state = status == IZ_TRANSFER_DONE || status == IZ_TRANSFER_SPLIT ? IZ_QUEUE_SAVED :
+        status == IZ_TRANSFER_INTERRUPTED ? IZ_QUEUE_PAUSED : status == IZ_TRANSFER_CANCELLED ? IZ_QUEUE_CANCELLED : IZ_QUEUE_FAILED;
+    queue_state(transfer, upload->name, upload->size, state);
 }
 
 static uint64_t monotonic_ms(void) {
@@ -636,6 +693,7 @@ static void update_pending(IzTransfer *transfer, SelectedJob *selection) {
         atomic_store(&transfer->received, chosen->offset);
         atomic_store(&transfer->total, chosen->saved.size);
         atomic_store(&transfer->status, IZ_TRANSFER_INTERRUPTED);
+        queue_state(transfer, chosen->saved.name, chosen->saved.size, IZ_QUEUE_PAUSED);
         select_job(transfer, selection, chosen->staging);
     }
     atomic_store(&transfer->pending, count);
@@ -645,6 +703,9 @@ static IzTransferStatus cancel_job(IzTransfer *transfer, SelectedJob *selection,
     if (!out->staging[0] || !remove_job(out)) return IZ_TRANSFER_DISK_ERROR;
     const bool current = !strcmp(selection->staging, out->staging);
     if (current) {
+        char name[NAME_CAP];
+        iz_transfer_filename(transfer, name);
+        queue_state(transfer, name, atomic_load(&transfer->total), IZ_QUEUE_CANCELLED);
         select_job(transfer, selection, "");
         atomic_store(&transfer->received, 0);
         atomic_store(&transfer->total, 0);
@@ -735,6 +796,10 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     memcpy(buffer, initial, initial_size);
     size_t buffered = initial_size;
     uint64_t position = out->offset;
+    uint64_t rate_at = monotonic_ms(), rate_position = position;
+    atomic_store(&transfer->bytes_per_second, 0);
+    atomic_store(&transfer->seconds_left, UINT64_MAX);
+    atomic_store(&transfer->rate_updated_ms, rate_at);
     IzTransferStatus result = IZ_TRANSFER_INTERRUPTED;
     int file = -1;
     unsigned file_index = NUP_PART_LIMIT;
@@ -793,6 +858,15 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
             if (position % CHECKPOINT == 0 && !checkpoint(out, &file, position)) goto disk_error;
         }
         atomic_store_explicit(&transfer->received, position, memory_order_relaxed);
+        const uint64_t now = monotonic_ms();
+        if (now - rate_at >= 500) {
+            const uint64_t speed = (position - rate_position) * 1000 / (now - rate_at);
+            atomic_store(&transfer->bytes_per_second, speed);
+            atomic_store(&transfer->seconds_left, speed ? (upload->size - position + speed - 1) / speed : UINT64_MAX);
+            atomic_store(&transfer->rate_updated_ms, now);
+            rate_position = position;
+            rate_at = now;
+        }
         if (buffered < want || interrupted(transfer, selection)) break;
         buffered = 0;
     }
@@ -844,6 +918,44 @@ static void upload_reply(int client, IzTransferStatus status, bool mods) {
     respond(client, code, "text/plain", message);
 }
 
+static void receive_queue(IzTransfer *transfer, int client, size_t length, const char *initial, size_t initial_size) {
+    char *body = malloc(length + 1);
+    IzTransferQueue *queue = calloc(1, sizeof *queue);
+    if (!body || !queue) {
+        free(body); free(queue);
+        respond(client, "503 Service Unavailable", "text/plain", "Could not read the file queue.");
+        return;
+    }
+    memcpy(body, initial, initial_size);
+    size_t have = initial_size;
+    const uint64_t deadline = monotonic_ms() + 8000;
+    while (have < length) {
+        const ssize_t bytes = receive(transfer, client, body + have, length - have, deadline, 0);
+        if (bytes <= 0) break;
+        have += (size_t)bytes;
+    }
+    bool valid = have == length && !memchr(body, 0, length);
+    body[have] = 0;
+    for (char *at = body; valid && *at;) {
+        char *end = strchr(at, '\n'), *tab = strchr(at, '\t');
+        if (!end || !tab || tab >= end || queue->count == IZ_TRANSFER_QUEUE_CAP) { valid = false; break; }
+        *end = *tab = 0;
+        IzTransferQueueItem *item = &queue->items[queue->count];
+        valid = number(at, &item->size) && decode_name(tab + 1, item->name) &&
+            allowed_for_receiver(transfer, item->name, item->size);
+        for (unsigned i = 0; valid && i < queue->count; ++i)
+            if (!strcasecmp(queue->items[i].name, item->name)) valid = false;
+        if (valid) ++queue->count;
+        at = end + 1;
+    }
+    if (valid && queue->count) {
+        transfer->queue_draft = *queue;
+        queue_publish(transfer);
+        respond(client, "200 OK", "application/json", "{}");
+    } else respond(client, "400 Bad Request", "text/plain", "Invalid file queue. Select up to 64 supported files.");
+    free(queue); free(body);
+}
+
 static void handle_request(IzTransfer *transfer, SelectedJob *selection, int client) {
     char header[HEADER_CAP + 1];
     size_t have = 0, header_size = 0;
@@ -877,11 +989,15 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     }
     if (!strcmp(header, "GET /config HTTP/1.1") || !strcmp(header, "GET /config HTTP/1.0")) {
         // Escape JSON control characters; the page displays game titles as textContent.
-        char body[1024], *at = body;
+        char body[4096], *at = body;
         at += sprintf(at, "{\"mods\":%s,\"destination\":\"", transfer->mods ? "true" : "false");
-        for (const unsigned char *p = (const unsigned char *)transfer->destination; *p; ++p) {
-            if (*p < 32 || *p == '"' || *p == '\\') at += sprintf(at, "\\u%04x", *p);
-            else *at++ = (char)*p;
+        const char *values[] = {transfer->destination, transfer->directory};
+        for (unsigned i = 0; i < 2; ++i) {
+            if (i) at += sprintf(at, "\",\"directory\":\"");
+            for (const unsigned char *p = (const unsigned char *)values[i]; *p; ++p) {
+                if (*p < 32 || *p == '"' || *p == '\\') at += sprintf(at, "\\u%04x", *p);
+                else *at++ = (char)*p;
+            }
         }
         strcpy(at, "\"}");
         respond(client, "200 OK", "application/json; charset=utf-8", body);
@@ -890,21 +1006,20 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     const bool sending = !strcmp(header, "POST /upload HTTP/1.1") || !strcmp(header, "POST /upload HTTP/1.0");
     const bool lookup = !strcmp(header, "POST /resume HTTP/1.1") || !strcmp(header, "POST /resume HTTP/1.0");
     const bool discard = !strcmp(header, "POST /discard HTTP/1.1") || !strcmp(header, "POST /discard HTTP/1.0");
-    if (!sending && !lookup && !discard) {
+    const bool queue = !strcmp(header, "POST /queue HTTP/1.1") || !strcmp(header, "POST /queue HTTP/1.0");
+    if (!sending && !lookup && !discard && !queue) {
         respond(client, "404 Not Found", "text/plain", "Unknown path.");
         return;
     }
     Upload upload = {0};
     const size_t initial = have - header_size;
-    if (!parse_upload(line_end + 2, &upload, sending) || initial > upload.length) {
+    if (!(queue ? parse_fields(line_end + 2, &upload, false, true) : parse_upload(line_end + 2, &upload, sending)) ||
+        initial > upload.length) {
         respond(client, "400 Bad Request", "text/plain", transfer->mods ?
             "Select a mod ZIP up to 512 MiB for the selected game." : "Select a .nup, .nsp, .nsz or .xci file.");
         return;
     }
-    const size_t name_size = strlen(upload.name);
-    if (zip_upload(upload.name) != transfer->mods || (transfer->mods &&
-        (upload.size > UINT64_C(512) * 1024 * 1024 || name_size >= 96 ||
-         upload.name[name_size - 5] == '.' || upload.name[name_size - 5] == ' '))) {
+    if (!queue && !allowed_for_receiver(transfer, upload.name, upload.size)) {
         respond(client, "400 Bad Request", "text/plain", transfer->mods ?
             "Select a mod ZIP up to 512 MiB for the selected game." : "Select a NUP, NSP, NSZ or XCI game file.");
         return;
@@ -919,6 +1034,10 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         return;
     }
     transfer->attempts = 0;
+    if (queue) {
+        receive_queue(transfer, client, (size_t)upload.length, header + header_size, initial);
+        return;
+    }
     if (upload.size > IZ_TRANSFER_AUTO_PART * NUP_PART_LIMIT) {
         respond(client, "413 Content Too Large", "text/plain", "This file would need too many parts.");
         return;
@@ -927,6 +1046,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     if (discard) {
         if (stage_path(&out, transfer->directory, upload.name, upload.size, upload.key) &&
             cancel_job(transfer, selection, &out) == IZ_TRANSFER_CANCELLED) {
+            queue_result(transfer, &upload, IZ_TRANSFER_CANCELLED);
             respond(client, "200 OK", "application/json", "{}");
         } else {
             upload_reply(client, IZ_TRANSFER_DISK_ERROR, transfer->mods);
@@ -935,10 +1055,12 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     }
     const JobState job = load_job(&out, &upload, transfer->directory);
     if (job == JOB_UNREADABLE) {
+        queue_result(transfer, &upload, IZ_TRANSFER_RESUME_ERROR);
         upload_reply(client, IZ_TRANSFER_RESUME_ERROR, transfer->mods);
         return;
     }
     if (job == JOB_SAVED && !destination_available(transfer, &out)) {
+        queue_result(transfer, &upload, IZ_TRANSFER_EXISTS);
         upload_reply(client, IZ_TRANSFER_EXISTS, transfer->mods);
         return;
     }
@@ -953,6 +1075,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         return;
     }
     if (upload.offset != out.offset) {
+        queue_result(transfer, &upload, IZ_TRANSFER_RESUME_ERROR);
         respond(client, "409 Conflict", "text/plain", "The saved position changed. Select the same file to resume.");
         return;
     }
@@ -962,6 +1085,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     atomic_store(&transfer->received, out.offset);
     atomic_store(&transfer->total, upload.size);
     select_job(transfer, selection, out.staging);
+    queue_state(transfer, upload.name, upload.size, IZ_QUEUE_RECEIVING);
     atomic_store(&transfer->status, IZ_TRANSFER_RECEIVING);
     IzTransferStatus result = write_upload(transfer, client, &upload, &out, job, selection->id,
                                           (const unsigned char *)header + header_size, initial);
@@ -969,6 +1093,9 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     if (result == IZ_TRANSFER_DONE || result == IZ_TRANSFER_SPLIT) select_job(transfer, selection, "");
     else if (command == IZ_TRANSFER_CANCEL) result = cancel_job(transfer, selection, &out);
     else if (path_available(out.staging)) select_job(transfer, selection, "");
+    queue_result(transfer, &upload, result);
+    atomic_store(&transfer->bytes_per_second, 0);
+    atomic_store(&transfer->seconds_left, UINT64_MAX);
     if (result != IZ_TRANSFER_CANCELLED) {
         atomic_store(&transfer->status, result);
         if (!selection->staging[0]) update_pending(transfer, selection);
@@ -989,7 +1116,7 @@ static void close_client(const IzTransfer *transfer, int client) {
 
 bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t address, uint16_t port,
                       unsigned split_mib, uint64_t random) {
-    if (!address || split_mib > IZ_SPLIT_MAX_MIB) return false;
+    if (!directory || strlen(directory) >= PATH_CAP || !address || split_mib > IZ_SPLIT_MAX_MIB) return false;
     struct stat status;
     if (mkdir(directory, 0777) && (errno != EEXIST || stat(directory, &status) || !S_ISDIR(status.st_mode)))
         return false;
@@ -1020,6 +1147,12 @@ bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t addr
     atomic_init(&transfer->completed, 0);
     atomic_init(&transfer->job, 0);
     atomic_init(&transfer->command, 0);
+    atomic_init(&transfer->bytes_per_second, 0);
+    atomic_init(&transfer->seconds_left, UINT64_MAX);
+    atomic_init(&transfer->rate_updated_ms, 0);
+    memset(&transfer->queue_draft, 0, sizeof transfer->queue_draft);
+    atomic_init(&transfer->queue_revision, 0);
+    for (size_t i = 0; i < sizeof transfer->queue_draft; ++i) atomic_init(&transfer->queue_bytes[i], 0);
     for (unsigned i = 0; i < NAME_CAP; ++i) atomic_init(&transfer->filename[i], 0);
     return true;
 }
