@@ -14,6 +14,16 @@ extern "C" void iz_romfs_checkpoint(const char *event) {
 }
 extern "C" int __real_fsync(int fd);
 extern "C" int __wrap_fsync(int fd) {
+    const char *cut = std::getenv("CUT");
+    if (cut && !std::strcmp(cut, "rollback-journal")) {
+        char link[64], path[1024];
+        std::snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+        const ssize_t count = readlink(link, path, sizeof path - 1);
+        if (count > 0) {
+            path[count] = 0;
+            if (std::strstr(path, "/sdmc:/nx2-flow/test-state.tmp")) _exit(88);
+        }
+    }
     struct stat status{};
     if (std::getenv("FAIL_PUBLISH_SYNC") && !std::strcmp(phase, "published") &&
         !fstat(fd, &status) && S_ISDIR(status.st_mode)) {

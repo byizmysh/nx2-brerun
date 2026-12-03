@@ -24,5 +24,8 @@ IzRecoveryPhase iz_read_recovery(const char *report_path, const char *report, ui
 const char *iz_recovery_description(IzRecoveryPhase phase);
 void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce, uint64_t donor,
                         uint64_t program, bool direct, IzRecoveryPhase phase, const char *detail);
+// Match the journal's original slot directory and attempt, even after the displayed report changes.
+bool iz_launch_rollback_recorded(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce,
+                                 uint64_t donor, uint64_t program);
 
 void iz_append_launch_recovery(const char *report_path, uint64_t game, IzDiagnosticLog *view);

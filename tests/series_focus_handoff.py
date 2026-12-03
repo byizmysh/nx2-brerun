@@ -33,4 +33,4 @@ with tempfile.TemporaryDirectory() as temp:
                     *('-Wl,--wrap=' + hook for hook in hooks), '-Wl,--gc-sections', '-o', tmp/'check'],
                    cwd=repo, check=True)
     subprocess.run([tmp/'check'], cwd=tmp, check=True, timeout=15)
-print('LayeredFS request, manual HOME, early process exit, interrupted writes, full card, failed rename and stale cancellation passed.')
+print('LayeredFS request, late save authorization, manual HOME, early process exit, interrupted writes, full card, failed rename and stale cancellation passed.')

@@ -12,12 +12,13 @@
 static const IzLibraryFocus previous = {"Games/Previous.nsz", 90};
 static const IzLibraryFocus next = {"Games/Next.nsz", 170};
 static const IzLibraryFocus alternate = {"Games/Alternate.nsz", 170};
-enum Request { ACCEPTED, REFUSED, MANUAL_HOME, RESTART_ACCEPTED, RESTART_FALLBACK, EARLY_RESTART };
+enum Request { ACCEPTED, REFUSED, MANUAL_HOME, RESTART_ACCEPTED, RESTART_FALLBACK, EARLY_RESTART, SAVE_JOURNAL_ERROR };
 enum Fault { OK, FULL, SYNC_FAIL, RENAME_FAIL, EXIT_DURING_WRITE, EXIT_AFTER_RENAME };
 static enum Request request;
 static enum Fault fault, on_refusal;
 static unsigned sends, restarts, faults;
 static unsigned observation_reads;
+static unsigned save_promotions, save_rollbacks;
 
 size_t __real_fwrite(const void *, size_t, size_t, FILE *);
 int __real_fsync(int);
@@ -50,9 +51,20 @@ typedef struct {
 } LayeredWork;
 typedef struct { char cache_dir[512]; LayeredWork layered_work; } Browser;
 typedef struct { char message[512]; } Session;
+typedef struct { int saves; } FlowState;
 typedef unsigned Result;
+static int state_write(const FlowState *s) {
+    assert(s->saves == 1 && !observation_reads && !save_promotions);
+    ++save_promotions;
+    return request == SAVE_JOURNAL_ERROR;
+}
+static void flow_put_back(bool rollback) {
+    assert(rollback && request == SAVE_JOURNAL_ERROR && save_promotions == 1);
+    ++save_rollbacks;
+}
 static Result appletRequestLaunchApplication(uint64_t id, const void *arg) {
     assert(id && !arg);
+    assert(save_promotions == 1);
     assert(observation_reads == (request == RESTART_FALLBACK ? 2 : 1));
     ++sends;
     if (request == REFUSED) fault = on_refusal;
@@ -60,6 +72,7 @@ static Result appletRequestLaunchApplication(uint64_t id, const void *arg) {
 }
 static Result appletRestartProgram(const void *ptr, size_t size) {
     assert(!ptr && !size);
+    assert(save_promotions == 1);
     assert(observation_reads == 1);
     ++restarts;
     if (request == EARLY_RESTART) _exit(33);
@@ -70,7 +83,7 @@ void iz_read_launch_observation(IzLaunchObservation *sample) {
 }
 static bool record_launch_observation(const IzLaunchObservation *before, const IzLaunchObservation *after, bool accepted) {
     if (!before) {
-        assert(!after && accepted && !observation_reads);
+        assert(!after && accepted && !observation_reads && !save_promotions);
     } else {
         assert(before->valid && before->event.observed == (request == RESTART_FALLBACK ? 2 : 1));
         if (accepted) assert(after->valid && after->event.observed == before->event.observed + 1);
@@ -102,10 +115,12 @@ static int iz_layered_start(Session *l, const char *self, LfsHandoffObserver han
     size_t size = sizeof l->message;
     int result = -1;
     bool reached_launch = false;
-    observation_reads = 0;
+    FlowState s = {.saves=2};
+    observation_reads = save_promotions = save_rollbacks = 0;
 #include "request.inc"
 end:
-    assert(reached_launch);
+    assert(save_promotions == 1 && (save_rollbacks == 1) == (request == SAVE_JOURNAL_ERROR));
+    assert(reached_launch == (request != SAVE_JOURNAL_ERROR));
     return result;
 }
 static int launch(const char *dir, enum Request mode) {
@@ -135,7 +150,7 @@ static void normal(const char *dir, enum Request mode, int result, unsigned laun
     setup(dir);
     sends = restarts = 0;
     assert(launch(dir,mode) == result && sends == launches && restarts == starts);
-    expect(dir,mode == REFUSED ? &previous : &next);
+    expect(dir,(mode == REFUSED || mode == SAVE_JOURNAL_ERROR) ? &previous : &next);
 }
 static void failed_write(const char *dir, enum Fault how) {
     setup(dir);
@@ -178,6 +193,7 @@ int main(void) {
     normal("accepted",ACCEPTED,0,1,0);
     normal("declined",REFUSED,1,1,0);
     normal("manual",MANUAL_HOME,1,0,0);
+    normal("save-journal-error",SAVE_JOURNAL_ERROR,-1,0,0);
     normal("restart-accepted",RESTART_ACCEPTED,0,0,1);
     normal("restart-fallback",RESTART_FALLBACK,0,1,1);
     interrupted("restart",OK,EARLY_RESTART,33,&next);

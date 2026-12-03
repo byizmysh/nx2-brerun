@@ -210,6 +210,15 @@ IzRecoveryPhase iz_read_recovery(const char *path, const char *report, uint64_t 
     return receipt(&id, detail, room, NULL);
 }
 
+bool iz_launch_rollback_recorded(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce,
+                                 uint64_t donor, uint64_t program) {
+    Identity id = {.game=game,.attempt=attempt,.nonce=nonce,.donor=donor,.program=program};
+    if (!attempt || !nonce || !donor || !program || !data_dir(slot, game, NULL, id.data)) return false;
+    const IzRecoveryPhase phase = receipt(&id, NULL, 0, NULL);
+    return phase == IZ_RECOVERY_ROLLING_BACK || phase == IZ_RECOVERY_ROLLBACK_INCOMPLETE ||
+        phase == IZ_RECOVERY_ROLLED_BACK || phase == IZ_RECOVERY_ROLLBACK_WARNING;
+}
+
 void iz_record_recovery(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce, uint64_t donor,
                         uint64_t program, bool direct, IzRecoveryPhase phase, const char *detail) {
     char data[DIR_CAP], path[DIR_CAP + 48], prev[DIR_CAP + 48], tmp[DIR_CAP + 48];

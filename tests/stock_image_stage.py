@@ -133,8 +133,8 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         save='save-lfs-1' if split else 'save-lfs'
         def put(path,contents):
             out=card/path;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(contents)
-        def run(action,rc=0,**env):
-            result=subprocess.run([exe,action,str(home),str(data)],cwd=card,capture_output=True,text=True,
+        def run(action,rc=0,app_data=data,**env):
+            result=subprocess.run([exe,action,str(home),str(app_data)],cwd=card,capture_output=True,text=True,
                                   env={**os.environ,**({} if split else {'BARE_SLOT':'1'}),**env})
             assert result.returncode==rc,(action,env,rc,result.returncode,result.stdout,result.stderr)
         base=synthetic({'orig':b'x'*(25000 if split else 20),'shared':b'base'})
@@ -208,5 +208,47 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         run('restore',**exchange)
         assert not state.exists() and exported.read_bytes()==b'guest save from donor'
         assert live.read_bytes()==b'progress'
+        # If the global journal could not be replaced, the completed rollback
+        # intent still belongs to the slot recorded by that journal.
+        exported.unlink()
+        cancelled={**exchange,'NONCE':'c010'}
+        run('report',**cancelled)
+        run('stage',**cancelled)
+        before=state.read_bytes()
+        pending.mkdir()
+        run('restore',1,ROLLBACK='1',**cancelled)
+        receipt=card/data/'last-layered-recovery.txt'
+        assert b'\nrollback-incomplete\n' in receipt.read_bytes()
+        assert state.read_bytes()==before and b'\nsaves\t1\n' in before
+        pending.rmdir()
+        alternate_install='iz2s/modules/nx2-brerun' if short=='kaihen' else 'switch/nx2-brerun'
+        other=sd/alternate_install/data.name
+        put(other/'save-lfs-1/unrelated/save',b'other installation progress')
+        if short=='kaihen':
+            put(sd/'iz2s/iz2sciv-sd-manifest.json',b'{"format":"iz2sciv.sd.v1"}')
+        run('restore',app_data=other,**cancelled)
+        assert not state.exists() and not exported.exists(), (short, 'Recorded cancellation exported the donor save')
+        assert b'\nrolled-back\n' in receipt.read_bytes()
+        assert (card/other/'save-lfs-1/unrelated/save').read_bytes()==b'other installation progress'
+
+        cancelled={**exchange,'NONCE':'c011'}
+        run('report',**cancelled)
+        run('stage',**cancelled)
+        before=state.read_bytes()
+        run('restore',88,ROLLBACK='1',CUT='rollback-journal',**cancelled)
+        assert state.read_bytes()==before and b'\nrolling-back\n' in receipt.read_bytes()
+        run('restore',app_data=other,**cancelled)
+        assert not state.exists() and not exported.exists() and b'\nrolled-back\n' in receipt.read_bytes()
+
+        played={**exchange,'NONCE':'c012'}
+        old_receipt=receipt.read_bytes().replace(b'\nrolled-back\n',b'\nrolling-back\n')
+        run('report',**played)
+        run('stage',**played)
+        # A stale exact-filename receipt and a different installation must not suppress a normal export.
+        receipt.write_bytes(old_receipt)
+        put(other/receipt.name,old_receipt.replace(b'000000000000c011',b'000000000000c012').replace(str(data).encode(),str(other).encode()))
+        run('restore',app_data=other,**played)
+        assert not state.exists() and exported.read_bytes()==b'guest save from donor'
+        assert (card/other/'save-lfs-1/unrelated/save').read_bytes()==b'other installation progress'
     print('Standard whole-image move, real journal recovery, space, split output and refusals passed for both SD layouts.')
-    print('Save exchange rollback preserved the slot after a failed journal update and a process cut, and a normal return still exported.')
+    print('Save exchange honored the recorded rollback intent after a failed journal update and process cuts, including when reopening from the other layout.')

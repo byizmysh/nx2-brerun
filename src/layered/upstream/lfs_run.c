@@ -617,6 +617,11 @@ static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
     }
     const char *step = "Checking the original donor folder and the staged game files.";
     recovery_save_warning[0] = 0;
+    if (!rollback && s.saves == 1) {
+        // The per-game receipt can survive a cut before saves=2 made it to the global journal.
+        rollback = iz_launch_rollback_recorded(s.slot, s.report_game, s.report_attempt, s.report_nonce,
+                                               s.report_donor, s.report_program);
+    }
     flow_record_recovery(&s, rollback ? IZ_RECOVERY_ROLLING_BACK : IZ_RECOVERY_RESTORING, NULL);
     if (rollback && s.saves == 1) {
         // No game was launched. Persist donor-only rollback before touching saves
@@ -2065,12 +2070,6 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
             snprintf(msg, size, "%s", why);
             goto end;
         }
-        s.saves = 1;
-        if (state_write(&s)) {
-            flow_put_back(true);
-            snprintf(msg, size, "Could not commit the save journal. The game was not started.");
-            goto end;
-        }
     } else {
         say("saves: the console's own (the game runs in place of itself; no slot chosen for that): nothing swapped\n");
     }
@@ -2089,6 +2088,17 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         say("The per-game launch report could not be saved.\n");
     /* A successful restart can close this process before it regains control. */
     if (g->handoff) g->handoff(g->handoff_context, LFS_HANDOFF_READY);
+    if (s.saves == 2) {
+        // The slot may be exported only once everything is ready to hand over.
+        s.saves = 1;
+        if (state_write(&s)) {
+            if (g->handoff) g->handoff(g->handoff_context, LFS_HANDOFF_DECLINED);
+            flow_put_back(true);
+            reached_launch = false;
+            snprintf(msg, size, "Could not commit the save journal. The game was not started.");
+            goto end;
+        }
+    }
     if (card_out) {
         snprintf(msg, size, "%s is set up in place of %s, which isn't here now. In this order:\n1. Close this title: HOME, then X. Don't take "
                  "any game card out before it is closed.\n2. Insert the game card of %s (or download it).\n3. Start %s from HOME: it "
