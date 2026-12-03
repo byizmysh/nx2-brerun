@@ -21,10 +21,9 @@ typedef uint64_t u64;
 typedef int Mutex;
 static void mutexLock(Mutex *mutex) { assert(!(*mutex)++); }
 static void mutexUnlock(Mutex *mutex) { assert((*mutex)-- == 1); }
+static void svcSleepThread(int64_t ns) { assert(ns == 5000000); }
 
-#define RING (1u << 18)
-static char ring[RING];
-static u64 ring_in, ring_out;
+#include "log_queue.inc"
 static const char *path;
 static unsigned opens, writes, syncs, closes;
 static bool fail_open, fail_sync, fail_close;
@@ -73,19 +72,18 @@ static int checked_close(int fd) {
 
 static void reset(void) {
     if (unlink(path)) assert(errno == ENOENT);
-    memset(ring, 0, sizeof ring);
-    ring_in = ring_out = flushed = log_written_through = 0;
-    log_io_unavailable = log_sync_pending = 0;
-    log_gap_offset = sizeof log_gap - 1;
+    memset(log_used, 0, sizeof log_used);
+    log_claim_hint = log_producers = 0;
+    log_ready = log_dropped = flushed = 0;
+    log_first = log_batch_after = 0;
+    log_batch_through = log_batch_drops = log_reported_drops = 0;
+    log_batch_size = log_batch_sent = log_batch_synced = 0;
+    log_io_unavailable = 0;
     opens = writes = syncs = closes = planned = next_write = 0;
     fail_open = fail_sync = fail_close = false;
 }
-static void append(const char *text, size_t size) {
-    for (size_t i = 0; i < size; ++i) ring[(ring_in + i) & (RING - 1)] = text[i];
-    ring_in += size;
-}
 static void expect_log(const char *expected, size_t size) {
-    static char received[RING + 256];
+    static char received[LOG_SLOT_COUNT * LOG_SLOT_BYTES + 256];
     FILE *f = fopen(path, "rb");
     assert(f && size < sizeof received);
     assert(fread(received, 1, sizeof received, f) == size);
@@ -93,8 +91,8 @@ static void expect_log(const char *expected, size_t size) {
     assert(!fclose(f));
 }
 static void expect_complete(void) {
-    assert(!log_io_unavailable && !log_sync_pending && flushed == ring_in && ring_out == ring_in);
-    assert(!log_waits_for(ring_in));
+    assert(!log_io_unavailable && !log_batch_size && flushed == log_latest() && !log_first);
+    assert(!log_waits_for(log_latest()));
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
@@ -102,14 +100,14 @@ int main(int argc, char **argv) {
     reset();
     flush();
     assert(!opens);
-    append("abcdef", 6);
-    assert(log_waits_for(6));
+    const u64 first = log_publish("abcdef", 6);
+    assert(first && log_waits_for(first));
     planned = 2;
     write_plan[0] = 2;
     write_plan[1] = -ENOSPC;
     flush();
-    assert(log_io_unavailable && flushed == 2 && ring_out == 2 && !log_sync_pending);
-    assert(!log_waits_for(6));
+    assert(log_io_unavailable && !flushed && log_batch_sent == 2 && log_batch_synced == 2);
+    assert(!log_waits_for(first));
     expect_log("ab", 2);
     flush();
     expect_complete();
@@ -119,59 +117,68 @@ int main(int argc, char **argv) {
     assert(opens == 2);
 
     reset();
-    append("xyz", 3);
+    assert(log_publish("xyz", 3));
     fail_open = true;
     flush();
-    assert(log_io_unavailable && !ring_out && !flushed && !writes && !closes);
+    assert(log_io_unavailable && !log_batch_sent && !flushed && !writes && !closes);
     fail_open = false;
     planned = 2;
     write_plan[0] = 0;
     write_plan[1] = -EINTR;
     flush();
     flush();
-    assert(log_io_unavailable && !ring_out && !flushed && !syncs);
+    assert(log_io_unavailable && !log_batch_sent && !flushed && !syncs);
     expect_log("", 0);
     flush();
     expect_complete();
     expect_log("xyz", 3);
 
     reset();
-    append("123456", 6);
+    const u64 prior = log_publish("123456", 6);
+    assert(prior);
     fail_sync = true;
     flush();
-    assert(log_io_unavailable && log_sync_pending && ring_out == 6 && !flushed && writes == 1);
+    assert(log_io_unavailable && !log_batch_synced && log_batch_sent == 6 && !flushed && writes == 1);
     expect_log("123456", 6);
     flush();
     assert(!flushed && writes == 1 && syncs == 2);
     fail_sync = false;
     fail_close = true;
     flush();
-    assert(!flushed && writes == 1 && syncs == 3 && log_sync_pending);
+    assert(!flushed && writes == 1 && syncs == 3 && !log_batch_synced);
     fail_close = false;
+    assert(log_publish("more", 4) > prior);
     flush();
     assert(writes == 1 && syncs == 4 && closes == 4);
-    expect_complete();
+    assert(flushed == prior);
     expect_log("123456", 6);
+    flush();
+    expect_complete();
+    expect_log("123456more", 10);
 
     reset();
-    static char overflow[RING + 3];
-    static char expected[RING + 256];
+    static char line[LOG_SLOT_BYTES];
+    static char expected[LOG_SLOT_COUNT * LOG_SLOT_BYTES + 256];
     const size_t gap_size = sizeof log_gap - 1;
-    for (size_t i = 0; i < sizeof overflow; ++i) overflow[i] = 'a' + i % 23;
-    append(overflow, sizeof overflow);
+    memcpy(expected, log_gap, gap_size);
+    for (size_t i = 0; i < LOG_SLOT_COUNT; ++i) {
+        memset(line, 'a' + i % 23, sizeof line);
+        assert(log_publish(line, sizeof line));
+        memcpy(expected + gap_size + i * sizeof line, line, sizeof line);
+    }
+    assert(!log_publish("dropped", 7) && log_dropped == 1);
     planned = 2;
     write_plan[0] = 7;
     write_plan[1] = -EIO;
     flush();
-    assert(flushed == 0 && ring_out == 3 && log_gap_offset == 7 && log_io_unavailable);
+    assert(!flushed && log_batch_sent == 7 && log_batch_synced == 7 && log_io_unavailable);
     expect_log(log_gap, 7);
     planned = 3;
     write_plan[2] = 1;
-    flush();
+    log_drain();
     expect_complete();
-    memcpy(expected, log_gap, gap_size);
-    memcpy(expected + gap_size, overflow + 3, RING);
-    expect_log(expected, gap_size + RING);
+    expect_log(expected, gap_size + LOG_SLOT_COUNT * LOG_SLOT_BYTES);
+    assert(!log_publish("closed", 6) && log_dropped == 1);
     return 0;
 }
 '''

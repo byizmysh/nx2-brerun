@@ -106,17 +106,27 @@ replace("main.c", "            nx2_heap_live(heap_at, heap_host, most);",
                         (u64)iz_direct_reported_mib, most >> 20);""")
 replace("main.c", '            nx2_log("[nx2] the game is told of %u MB', '            if (!iz_direct_reported_mib) nx2_log("[nx2] the game is told of %u MB')
 replace("log.c", "#include <stdarg.h>", "#include <fcntl.h>\n#include <stdarg.h>")
+replace("log.c", """#define RING (1u << 18)
+static char ring[RING];
+static u64 ring_in;  // bytes ever put (atomic)
+static u64 ring_out;""", '#include "log_queue.inc"')
 replace("log.c", "static volatile u64 flushed;   // bytes on the card (the writer's)",
-        """static u64 flushed;  // furthest synced log byte, with any dropped span marked
+        """static u64 flushed;  // last synced publication ordinal
 static int log_io_unavailable;
 
-static bool log_waits_for(u64 offset) {
-    return !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) &&
-           __atomic_load_n(&flushed, __ATOMIC_ACQUIRE) < offset;
+static bool log_waits_for(u64 ordinal) {
+    return !(__atomic_load_n(&log_producers, __ATOMIC_ACQUIRE) & log_closed_bit) &&
+           !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&flushed, __ATOMIC_ACQUIRE) < ordinal;
 }""")
 replace("log.c", "void nx2_log(const char *fmt, ...) {\n    char line[512];\n    int n = 0;\n    va_list ap;\n    va_start(ap, fmt);",
         "static void nx2_log_v(bool allow_wait, const char *fmt, va_list ap) {\n    char line[512];\n    int n = 0;")
 replace("log.c", "    va_end(ap);\n    const u64 at =", "    const u64 at =")
+replace("log.c", """    const u64 at = __atomic_fetch_add(&ring_in, (u64)n, __ATOMIC_SEQ_CST);
+    for (int k = 0; k < n; k++) ring[(at + (u64)k) & (RING - 1)] = line[k];""",
+        "    const u64 ordinal = log_publish(line, (size_t)n);")
+replace("log.c", """    // ring, and the writer thread has it on the card in its own time.""",
+        "    // queue when space is available. The writer thread handles it separately.")
 replace("log.c", "    if (waiting)\n        for (int k = 0;", "    if (allow_wait && waiting)\n        for (int k = 0;")
 replace("log.c", "void nx2_log_wait(int on) { waiting = on; }",
         """void nx2_log(const char *fmt, ...) {
@@ -141,7 +151,8 @@ replace("log.c",
     // the lines of the 50 ms before it were lost with it. (Only system calls here: the writer thread does the writing.)""",
         """    // Give the writer a chance to sync the line before a sudden game exit.
     // Only the writer uses the C library or talks to the file system.""")
-replace("log.c", "flushed < at + (u64)n", "log_waits_for(at + (u64)n)")
+replace("log.c", "flushed < at + (u64)n", "log_waits_for(ordinal)")
+replace("log.c", "const u64 upto = __atomic_load_n(&ring_in, __ATOMIC_SEQ_CST);", "const u64 upto = log_latest();")
 replace("log.c", "flushed < upto", "log_waits_for(upto)")
 replace("log.c", "svcSleepThread(waiting ? 500000 : 50000000);",
         "svcSleepThread(waiting && !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) ? 500000 : 50000000);")
@@ -168,6 +179,11 @@ static void flush(void) {
     flushed = ring_out;
     mutexUnlock(&flush_lock);
 }""", '#include "log_writer.inc"')
+replace("log.c", """        flush();
+        if (crash_now)""", """        if (q) log_drain();
+        else flush();
+        if (crash_now)""")
+replace("log.c", "void nx2_log_end(void) {\n    flush();", "void nx2_log_end(void) {\n    log_drain();")
 replace("log.c", '    mkdir("sdmc:/" NX2_TOOL, 0777);\n    mkdir("sdmc:" NX2_HOME, 0777);\n', "")
 replace("log.c", "void nx2_log_start(void) {", '#include "log_rotation.inc"\n\nvoid nx2_log_start(void) {')
 replace("log.c", '    remove(NX2_F("log.prev.txt"));\n    rename(NX2_F("log.txt"), NX2_F("log.prev.txt"));',

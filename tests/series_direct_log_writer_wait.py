@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-log-writer-wait-") as temp_name:
     runtime = temp / "runtime"
     sp.run(["python3", source / "adapt_runtime.py", relink, runtime], check=True)
     log = (runtime / "log.c").read_text()
-    begin = log.index("#define RING ")
+    begin = log.index('#include "log_queue.inc"')
     end = log.index('#include "log_writer.inc"', begin)
     mode_begin = log.index("static void mode_said(void)")
     mode_end = log.index("#endif", mode_begin)
@@ -53,30 +53,39 @@ static int apmGetPerformanceConfiguration(ApmPerformanceMode mode, u32 *config) 
 }
 ''' + production + r'''
 int main(void) {
-    assert(writer == 0 && ring_out == 0);
+    assert(writer == 0);
     nx2_log_wait(1);
     nx2_log("game %u", (u64)7);
     assert(sleeps == 1000 && debug_calls == 1);
-    assert(!memcmp(ring, "game 7", 6));
     sleeps = 0;
     mode_said();
     assert(sleeps == 0 && debug_calls == 2);
-    assert(strstr(ring + 6, "the console is handheld"));
     mode_said();
     assert(sleeps == 0 && debug_calls == 2);
     test_mode = ApmPerformanceMode_Boost;
     mode_said();
     assert(sleeps == 0 && debug_calls == 3);
-    assert(strstr(ring + 6, "the console is docked"));
     tls[0x100] = 1; // A game SDK section where no system calls may be made.
     nx2_log("tls");
     assert(sleeps == 0 && debug_calls == 3);
+    const unsigned first = log_detach();
+    assert(first && !memcmp(log_slots[first - 1].bytes, "game 7", 6));
+    const unsigned handheld = log_slots[first - 1].next;
+    const char handheld_log[] = "[nx2] the console is handheld";
+    assert(handheld && !memcmp(log_slots[handheld - 1].bytes, handheld_log, sizeof handheld_log - 1));
+    const unsigned docked = log_slots[handheld - 1].next;
+    const char docked_log[] = "[nx2] the console is docked";
+    assert(docked && !memcmp(log_slots[docked - 1].bytes, docked_log, sizeof docked_log - 1));
+    const unsigned held = log_slots[docked - 1].next;
+    assert(held && !memcmp(log_slots[held - 1].bytes, "tls", 3) && !log_slots[held - 1].next);
+    assert(log_latest() == log_slots[held - 1].ordinal);
     puts("writer logging skips self-wait; normal caller retains 500 ms cap and TLS guard");
 }
 '''
     (temp / "test.c").write_text(test)
     binary = temp / "test"
     sp.run(["cc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=address,undefined", "-no-pie", temp / "test.c", "-o", binary], check=True)
+            "-fsanitize=address,undefined", "-no-pie", "-I", runtime, temp / "test.c", "-o", binary],
+           check=True)
     sp.run([binary], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0",
                                       "UBSAN_OPTIONS": "halt_on_error=1"})
