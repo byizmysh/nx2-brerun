@@ -102,6 +102,7 @@ static bool cut_after_publish, forbid_restore_publication;
 static bool fail_export_parent_sync;
 static char unconfirmed_export[IZ_HISTORY_PATH];
 static bool fail_manual_parent_sync;
+static bool fail_confirm_parent_sync;
 static char unconfirmed_snapshot[IZ_HISTORY_PATH];
 #define EXPORT_GAME_ROOT "sdmc:/BreRun/exports/0100000000001000"
 static enum { SYNC_NO_FAULT, SYNC_STAGED_DIRECTORY, SYNC_PUBLISHED_SLOT } restore_sync_fault;
@@ -146,7 +147,7 @@ int __wrap_fsync(int fd) {
             return -1;
         }
     }
-    if (fail_manual_parent_sync && unconfirmed_snapshot[0]) {
+    if ((fail_manual_parent_sync || fail_confirm_parent_sync) && unconfirmed_snapshot[0]) {
         char folder[IZ_HISTORY_PATH];
         struct stat target, parent;
         assert(strlen(unconfirmed_snapshot) < sizeof folder);
@@ -154,9 +155,13 @@ int __wrap_fsync(int fd) {
         char *leaf = strrchr(folder, '/');
         assert(leaf);
         *leaf = 0;
+        char record[IZ_HISTORY_PATH + sizeof ".verified"];
+        assert(snprintf(record, sizeof record, "%s.verified", unconfirmed_snapshot) < (int)sizeof record);
         if (!fstat(fd, &target) && S_ISDIR(target.st_mode) && !stat(folder, &parent) &&
-            target.st_dev == parent.st_dev && target.st_ino == parent.st_ino) {
+            target.st_dev == parent.st_dev && target.st_ino == parent.st_ino &&
+            (fail_manual_parent_sync || !access(record, F_OK))) {
             fail_manual_parent_sync = false;
+            fail_confirm_parent_sync = false;
             errno = EIO;
             return -1;
         }
@@ -239,7 +244,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     switch (action) {
         case LAYERED_HISTORY_SAVE:
             assert(b->history_job == HISTORY_SNAPSHOT || b->history_job == HISTORY_RESTORE ||
-                   b->history_job == HISTORY_EXPORT);
+                   b->history_job == HISTORY_EXPORT || b->history_job == HISTORY_CONFIRM_SNAPSHOT);
             ++save_dispatches[b->history_job];
             history_run_job(b, self);
             break;
@@ -829,6 +834,50 @@ static int retained_slot_ui(const char *app, const char *data, uint64_t title) {
     return 0;
 }
 
+static void create_pending_manual_snapshot(Browser *b, const char *app) {
+    open_and_wait(b, app);
+    assert(b->history_slot == 1 && !b->history.items[b->history_cursor].name[0]);
+    const size_t count = b->history.count;
+    update_save_history(b, app, HidNpadButton_Y);
+    update_save_history(b, app, HidNpadButton_A);
+    assert(b->history_job == HISTORY_SNAPSHOT);
+    const unsigned before = save_dispatches[HISTORY_SNAPSHOT];
+    unconfirmed_snapshot[0] = 0;
+    fail_manual_parent_sync = true;
+    update_save_history(b, app, 0);
+    assert(!fail_manual_parent_sync && unconfirmed_snapshot[0]);
+    assert(save_dispatches[HISTORY_SNAPSHOT] == before + 1);
+    assert(b->history.count == count + 1 && strstr(b->history_message, "unconfirmed"));
+    const char *leaf = strrchr(unconfirmed_snapshot, '/');
+    assert(leaf && strstr(b->history_message, leaf + 1));
+    assert(!access(unconfirmed_snapshot, F_OK));
+    char selected[IZ_HISTORY_PATH];
+    assert(iz_save_history_path(&b->history, b->history_cursor, selected) &&
+           !strcmp(selected, unconfirmed_snapshot));
+    assert(b->history.items[b->history_cursor].unconfirmed);
+    char seal[IZ_HISTORY_PATH];
+    assert(snprintf(seal, sizeof seal, "%s/.brerun-snapshot-seal", selected) < (int)sizeof seal);
+    assert(!access(seal, F_OK));
+    char guard[IZ_HISTORY_PATH];
+    struct stat guard_info;
+    assert(snprintf(guard, sizeof guard, "%s/.brerun-snapshot-pending", selected) < (int)sizeof guard);
+    assert(!lstat(guard, &guard_info) && S_ISREG(guard_info.st_mode) && guard_info.st_size > 0);
+}
+
+static void confirm_selected_manual_snapshot(Browser *b, const char *app) {
+    HistoryAction actions[HISTORY_ACTION_COUNT];
+    assert(history_actions(&b->history, b->history_cursor, actions) == 1 &&
+           actions[0] == HISTORY_CONFIRM_SNAPSHOT);
+    const unsigned before = save_dispatches[HISTORY_CONFIRM_SNAPSHOT];
+    update_save_history(b, app, HidNpadButton_Y);
+    assert(b->history_menu);
+    update_save_history(b, app, HidNpadButton_A);
+    assert(b->history_job == HISTORY_CONFIRM_SNAPSHOT &&
+           save_dispatches[HISTORY_CONFIRM_SNAPSHOT] == before);
+    update_save_history(b, app, 0);
+    assert(!b->history_job && save_dispatches[HISTORY_CONFIRM_SNAPSHOT] == before + 1);
+}
+
 static void manual_snapshot_late_commit_failure(void) {
     const char *app = KAI "/launcher.nro";
     const char *slot = KAI "/nsz-0100000000003000-layeredfs/save-lfs-1";
@@ -839,27 +888,13 @@ static void manual_snapshot_late_commit_failure(void) {
     assert(snprintf(old, sizeof old, "%s/" UID, legacy) < (int)sizeof old);
     fixture(source);
     fixture(old); // Legacy markerless snapshots remain usable.
-    open_and_wait(&b, app);
-    assert(b.history_slot == 1 && b.history.count == 2 && !b.history.items[0].name[0]);
-    update_save_history(&b, app, HidNpadButton_Y);
-    update_save_history(&b, app, HidNpadButton_A);
-    assert(b.history_job == HISTORY_SNAPSHOT);
-    const unsigned before = save_dispatches[HISTORY_SNAPSHOT];
-    fail_manual_parent_sync = true;
-    update_save_history(&b, app, 0);
-    assert(!fail_manual_parent_sync && unconfirmed_snapshot[0]);
-    assert(save_dispatches[HISTORY_SNAPSHOT] == before + 1);
-    assert(strstr(b.history_message, "unconfirmed"));
-    const char *leaf = strrchr(unconfirmed_snapshot, '/');
-    assert(leaf && strstr(b.history_message, leaf + 1));
-    assert(!access(unconfirmed_snapshot, F_OK));
-    assert(iz_save_history_path(&b.history, b.history_cursor, source) &&
-           !strcmp(source, unconfirmed_snapshot));
-    assert(b.history.items[b.history_cursor].unconfirmed);
+    create_pending_manual_snapshot(&b, app);
+    assert(b.history.count == 3 && b.history_active == 1);
+    const size_t selected = b.history_cursor;
+    char published[IZ_HISTORY_PATH];
+    strcpy(published, unconfirmed_snapshot);
     HistoryAction actions[HISTORY_ACTION_COUNT];
-    assert(!history_actions(&b.history, b.history_cursor, actions));
-    update_save_history(&b, app, HidNpadButton_Y);
-    assert(!b.history_menu);
+    assert(history_actions(&b.history, selected, actions) == 1 && actions[0] == HISTORY_CONFIRM_SNAPSHOT);
     bool old_found = false;
     for (size_t i = 0; i < b.history.count; ++i) {
         assert(iz_save_history_path(&b.history, i, source));
@@ -869,9 +904,69 @@ static void manual_snapshot_late_commit_failure(void) {
         old_found = true;
     }
     assert(old_found);
+    confirm_selected_manual_snapshot(&b, app);
+    assert(!strcmp(b.history_message, "Snapshot write confirmed."));
+    assert(b.history.count == 3 && b.history_cursor == selected && b.history_active == 1 && b.history_slot == 1);
+    assert(iz_save_history_path(&b.history, b.history_cursor, source) && !strcmp(source, published));
+    assert(!b.history.items[b.history_cursor].unconfirmed);
+    assert(history_actions(&b.history, b.history_cursor, actions) > 1 && actions[0] == HISTORY_RESTORE);
+    char pending_path[IZ_HISTORY_PATH];
+    assert(snprintf(pending_path, sizeof pending_path, "%s/.brerun-snapshot-seal", published) < (int)sizeof pending_path);
+    assert(access(pending_path, F_OK) && errno == ENOENT);
+    assert(snprintf(pending_path, sizeof pending_path, "%s/.brerun-snapshot-pending", published) < (int)sizeof pending_path);
+    assert(access(pending_path, F_OK) && errno == ENOENT);
+    assert(snprintf(source, sizeof source, "%s/" UID "/save.bin", slot) < (int)sizeof source);
+    FILE *f = fopen(source, "rb");
+    char bytes[8] = {0};
+    assert(f && fread(bytes, 1, sizeof bytes, f) == 5 && !fclose(f) && !strcmp(bytes, "coins"));
+
+    create_pending_manual_snapshot(&b, app);
+    strcpy(published, unconfirmed_snapshot);
+    const size_t count_before_retry = b.history.count;
+    const size_t cursor_before_retry = b.history_cursor;
+    fail_confirm_parent_sync = true;
+    confirm_selected_manual_snapshot(&b, app);
+    assert(!fail_confirm_parent_sync && !strcmp(b.history_message, "Snapshot is visible. Card write unconfirmed."));
+    assert(b.history.count == count_before_retry && b.history_cursor == cursor_before_retry &&
+           b.history_active == 1 && b.history_slot == 1 && b.history.items[b.history_cursor].unconfirmed);
+    assert(iz_save_history_path(&b.history, b.history_cursor, source) && !strcmp(source, published));
+    assert(history_actions(&b.history, b.history_cursor, actions) == 1 && actions[0] == HISTORY_CONFIRM_SNAPSHOT);
+    assert(snprintf(pending_path, sizeof pending_path, "%s/.brerun-snapshot-seal", published) < (int)sizeof pending_path);
+    assert(!access(pending_path, F_OK));
+    assert(snprintf(pending_path, sizeof pending_path, "%s/.brerun-snapshot-pending", published) < (int)sizeof pending_path);
+    assert(!access(pending_path, F_OK));
+    update_save_history(&b, app, HidNpadButton_Y);
+    assert(b.history_menu && b.history_action == 0);
+    update_save_history(&b, app, HidNpadButton_B);
+    assert(!b.history_menu && b.history_cursor == cursor_before_retry);
+    confirm_selected_manual_snapshot(&b, app);
+    assert(!strcmp(b.history_message, "Snapshot write confirmed.") &&
+           !b.history.items[b.history_cursor].unconfirmed);
+
+    create_pending_manual_snapshot(&b, app);
+    strcpy(published, unconfirmed_snapshot);
+    char file[IZ_HISTORY_PATH];
+    assert(snprintf(file, sizeof file, "%s/" UID "/save.bin", published) < (int)sizeof file);
+    write_text(file, "tampered");
+    const size_t count_before_tamper = b.history.count;
+    const size_t cursor_before_tamper = b.history_cursor;
+    confirm_selected_manual_snapshot(&b, app);
+    assert(!strcmp(b.history_message, "Could not verify the snapshot against its saved proof or original slot."));
+    assert(b.history.count == count_before_tamper && b.history_cursor == cursor_before_tamper &&
+           b.history_active == 1 && b.history.items[b.history_cursor].unconfirmed);
+    assert(iz_save_history_path(&b.history, b.history_cursor, source) && !strcmp(source, published));
+    assert(history_actions(&b.history, b.history_cursor, actions) == 1 && actions[0] == HISTORY_CONFIRM_SNAPSHOT);
+    assert(snprintf(pending_path, sizeof pending_path, "%s/.brerun-snapshot-seal", published) < (int)sizeof pending_path);
+    assert(!access(pending_path, F_OK));
+    assert(snprintf(pending_path, sizeof pending_path, "%s/.brerun-snapshot-pending", published) < (int)sizeof pending_path);
+    assert(!access(pending_path, F_OK));
+    update_save_history(&b, app, HidNpadButton_Y);
+    assert(b.history_menu && b.history_action == 0);
+    update_save_history(&b, app, HidNpadButton_B);
+    assert(!b.history_menu && b.history_cursor == cursor_before_tamper);
     stop_history_reader(&b.history_reader);
     iz_save_history_free(&b.history);
-    puts("Save history: manual snapshot late commit failure and markerless legacy compatibility passed.");
+    puts("Save history: pending snapshot confirmation, final sync retry, tamper refusal and markerless legacy compatibility passed.");
 }
 
 int main(int argc, char **argv) {

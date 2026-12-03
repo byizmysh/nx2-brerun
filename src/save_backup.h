@@ -10,6 +10,7 @@ bool iz_save_snapshot_publication(const char *path, const char *name, time_t *wh
 /* An interrupted new snapshot keeps its internal flag until a committed
  * generation is recorded. Old snapshots without the flag remain readable. */
 bool iz_save_snapshot_unconfirmed(const char *path);
+bool iz_save_snapshot_name(const char *name);
 /* Check the independent filesystem count while reading a profile directory. */
 DIR *iz_open_save_directory(const char *path, uint64_t *remaining);
 const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *complete);
@@ -65,5 +66,7 @@ bool iz_return_snapshot_published(const char *slot, uint64_t attempt, uint64_t n
  * snapshot path, with retention deferred. attempt must be filename-safe. */
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity);
+/* Verify a visible, pending snapshot and commit its publication in place. */
+IzSaveBackupResult iz_confirm_layered_snapshot(const char *slot, const char *name);
 
 #endif

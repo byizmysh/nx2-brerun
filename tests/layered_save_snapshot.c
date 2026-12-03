@@ -14,9 +14,11 @@
 static const char uid[] = "0123456789abcdef0123456789abcdef";
 static int fail_flush, corrupt_flush;
 static const char *sync_fault_path, *required_sidecar, *watched_target;
+static const char *removed_guard;
 static bool sync_fault_after_rename, target_renamed;
 static enum { RENAME_NORMAL, RENAME_OCCUPIED, RENAME_CUT_BEFORE, RENAME_CUT_AFTER } rename_fault;
-#define PENDING_MARK ".brerun-snapshot-pending"
+#define SNAPSHOT_SEAL ".brerun-snapshot-seal"
+#define LEGACY_PENDING ".brerun-snapshot-pending"
 
 static bool fd_names_path(int fd, const char *path) {
     char fd_name[64], actual[PATH_MAX], cwd[PATH_MAX], absolute[PATH_MAX];
@@ -35,7 +37,8 @@ int __real_fsync(int fd);
 int __wrap_fsync(int fd) {
     if (fail_flush) { fail_flush = 0; errno = ENOSPC; return -1; }
     if (sync_fault_path && target_renamed == sync_fault_after_rename &&
-        (!required_sidecar || !access(required_sidecar, F_OK)) && fd_names_path(fd, sync_fault_path)) {
+        (!required_sidecar || !access(required_sidecar, F_OK)) &&
+        (!removed_guard || access(removed_guard, F_OK)) && fd_names_path(fd, sync_fault_path)) {
         sync_fault_path = NULL;
         errno = EIO;
         return -1;
@@ -133,7 +136,7 @@ static void test_durability(const char *root) {
     path(stage, folder_path, ".pending-prepublish-000");
     char staged_user[512], staged_mark[512];
     path(staged_user, stage, uid);
-    path(staged_mark, stage, PENDING_MARK);
+    path(staged_mark, stage, SNAPSHOT_SEAL);
     const char *const before_rename_faults[] = {staged_user, staged_mark, stage, folder_path, root};
     watched_target = target;
     for (size_t i = 0; i < sizeof before_rename_faults / sizeof *before_rename_faults; ++i) {
@@ -168,13 +171,13 @@ static void test_durability(const char *root) {
         assert(!sync_fault_path && target_renamed && !strcmp(output, target));
         required_sidecar = NULL;
         check_payload(target);
-        path(mark, target, PENDING_MARK);
+        path(mark, target, SNAPSHOT_SEAL);
         assert(exists(mark));
         const bool has_proof = exists(sidecar);
         assert(has_proof == late_faults[i].after_sidecar);
-        assert(iz_save_snapshot_unconfirmed(target) == !has_proof);
+        assert(iz_save_snapshot_unconfirmed(target));
         time_t when = 0;
-        assert(iz_save_snapshot_publication(target, name, &when) && (when > 0) == has_proof);
+        assert(iz_save_snapshot_publication(target, name, &when) && !when);
         for (size_t j = 0; j < sizeof prior / sizeof *prior; ++j) check_payload(prior[j]);
         expect_file(preference, keep, sizeof keep - 1);
     }
@@ -193,7 +196,7 @@ static void test_durability(const char *root) {
     cut_snapshot(slot, "cut-before", false);
     assert(!exists(target));
     check_payload(stage);
-    path(mark, stage, PENDING_MARK);
+    path(mark, stage, SNAPSHOT_SEAL);
     assert(exists(mark));
 
     path(target, folder_path, "cut-after-000");
@@ -201,12 +204,12 @@ static void test_durability(const char *root) {
     cut_snapshot(slot, "cut-after", true);
     assert(!exists(stage) && iz_save_snapshot_unconfirmed(target));
     check_payload(target);
-    path(mark, target, PENDING_MARK);
+    path(mark, target, SNAPSHOT_SEAL);
     assert(exists(mark));
 
     assert(iz_snapshot_layered_saves(slot, "0000000000000a04", output, sizeof output) == IZ_SAVE_BACKUP_DONE);
     assert(!iz_save_snapshot_unconfirmed(output));
-    path(mark, output, PENDING_MARK);
+    path(mark, output, SNAPSHOT_SEAL);
     assert(!exists(mark));
     time_t when = 0;
     assert(iz_save_snapshot_publication(output, "0000000000000a04-000", &when) && when > 0);
@@ -220,6 +223,187 @@ static void test_durability(const char *root) {
     expect_file(preference, keep, sizeof keep - 1);
     expect_file(file, "confirmed-save", 14);
     watched_target = NULL;
+}
+
+static void pending_snapshot(const char *slot, const char *attempt, char target[512]) {
+    char backups[512], name[64], seal[512];
+    side_path(backups, slot, ".backups");
+    const int n = snprintf(name, sizeof name, "%s-000", attempt);
+    assert(n > 0 && n < (int)sizeof name);
+    path(target, backups, name);
+    watched_target = target;
+    cut_snapshot(slot, attempt, true);
+    watched_target = NULL;
+    check_payload(target);
+    path(seal, target, SNAPSHOT_SEAL);
+    assert(exists(seal) && iz_save_snapshot_unconfirmed(target));
+}
+
+static void test_sealed_confirmation(const char *root) {
+    const char attempt[] = "manual-0000000000002001";
+    const char name[] = "manual-0000000000002001-000";
+    char slot[512], profile[512], live[512], backups[512], snapshot[512], seal[512], record[512], guard[512];
+    slot_file(root, "sealed-confirm", slot, profile, live);
+    pending_snapshot(slot, attempt, snapshot);
+    side_path(backups, slot, ".backups");
+    side_path(record, snapshot, ".verified");
+    path(seal, snapshot, SNAPSHOT_SEAL);
+    path(guard, snapshot, LEGACY_PENDING);
+    const char expected_guard[] = "BreRun sealed snapshot guard v1\n";
+    expect_file(guard, expected_guard, sizeof expected_guard - 1);
+    char copied_profile[512], copied_file[512];
+    path(copied_profile, snapshot, uid);
+    path(copied_file, copied_profile, "save.bin");
+    struct stat created, confirmed;
+    assert(!stat(copied_file, &created));
+
+    write_file(live, "different-save", 14);
+    target_renamed = sync_fault_after_rename = false;
+    sync_fault_path = backups;
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED);
+    assert(!sync_fault_path && exists(seal) && !exists(record));
+    assert(iz_save_snapshot_unconfirmed(snapshot));
+    sync_fault_path = backups;
+    required_sidecar = record;
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED);
+    assert(!sync_fault_path && exists(seal) && exists(record));
+    assert(iz_save_snapshot_unconfirmed(snapshot));
+    time_t when = 0;
+    assert(iz_save_snapshot_publication(snapshot, name, &when) && !when);
+    required_sidecar = NULL;
+
+    sync_fault_path = snapshot;
+    removed_guard = guard;
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED);
+    assert(!sync_fault_path && !exists(guard) && exists(seal) && exists(record));
+    assert(iz_save_snapshot_unconfirmed(snapshot));
+    removed_guard = NULL;
+
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_DONE);
+    assert(!exists(seal) && !exists(guard) && !iz_save_snapshot_unconfirmed(snapshot));
+    assert(iz_save_snapshot_publication(snapshot, name, &when) && when > 0);
+    assert(!stat(copied_file, &confirmed) && created.st_dev == confirmed.st_dev && created.st_ino == confirmed.st_ino);
+    check_payload(snapshot);
+    expect_file(live, "different-save", 14);
+
+    write_file(live, "confirmed-save", 14);
+    pending_snapshot(slot, "0000000000002002", snapshot);
+    assert(!unlink(live) && !rmdir(profile) && !rmdir(slot));
+    assert(iz_confirm_layered_snapshot(slot, "0000000000002002-000") == IZ_SAVE_BACKUP_DONE);
+    assert(!exists(slot) && !iz_save_snapshot_unconfirmed(snapshot));
+    side_path(record, snapshot, ".managed");
+    assert(exists(record));
+    check_payload(snapshot);
+}
+
+static void test_invalid_seal(const char *root) {
+    const char attempt[] = "manual-0000000000002003";
+    const char name[] = "manual-0000000000002003-000";
+    char slot[512], profile[512], live[512], snapshot[512], seal[512], saved_seal[512], legacy[512], saved_guard[512];
+    slot_file(root, "sealed-refusal", slot, profile, live);
+    pending_snapshot(slot, attempt, snapshot);
+    path(seal, snapshot, SNAPSHOT_SEAL);
+    path(legacy, snapshot, LEGACY_PENDING);
+    path(saved_seal, root, "original-seal");
+    path(saved_guard, root, "original-guard");
+    assert(!rename(seal, saved_seal));
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    write_file(seal, "", 0);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    write_file(seal, "BreRun snapshot", 15);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    assert(!rename(legacy, saved_guard));
+    write_file(legacy, "", 0);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    expect_file(seal, "BreRun snapshot", 15);
+    expect_file(legacy, "", 0);
+    assert(!unlink(seal) && !unlink(legacy) && !rename(saved_guard, legacy));
+    assert(!symlink(saved_seal, seal));
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    assert(exists(seal));
+    assert(!unlink(seal) && !rename(saved_seal, seal));
+
+    char copied_profile[512], copied_file[512], unexpected[512];
+    path(copied_profile, snapshot, uid);
+    path(copied_file, copied_profile, "save.bin");
+    write_file(copied_file, "different-save", 14);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    expect_file(copied_file, "different-save", 14);
+    assert(!unlink(copied_file) && !symlink(live, copied_file));
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    assert(exists(copied_file) && !unlink(copied_file));
+    write_file(copied_file, "confirmed-save", 14);
+    path(unexpected, snapshot, "foreign-file");
+    write_file(unexpected, "foreign", 7);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    expect_file(unexpected, "foreign", 7);
+    assert(!unlink(unexpected));
+
+    char foreign_slot[512], foreign_profile[512], foreign_live[512], foreign_backups[512], moved[512];
+    slot_file(root, "sealed-wrong-slot", foreign_slot, foreign_profile, foreign_live);
+    side_path(foreign_backups, foreign_slot, ".backups");
+    folder(foreign_backups);
+    path(moved, foreign_backups, name);
+    assert(!rename(snapshot, moved));
+    assert(iz_confirm_layered_snapshot(foreign_slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    check_payload(moved);
+    assert(!rename(moved, snapshot));
+    char backups[512];
+    side_path(backups, slot, ".backups");
+    path(moved, backups, "manual-0000000000002003-001");
+    assert(!rename(snapshot, moved));
+    assert(iz_confirm_layered_snapshot(slot, "manual-0000000000002003-001") == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    check_payload(moved);
+    assert(!rename(moved, snapshot));
+
+    char foreign_record[512];
+    side_path(foreign_record, snapshot, ".verified");
+    write_file(foreign_record, "foreign proof", 13);
+    assert(iz_confirm_layered_snapshot(slot, name) != IZ_SAVE_BACKUP_DONE);
+    expect_file(foreign_record, "foreign proof", 13);
+    assert(exists(seal) && iz_save_snapshot_unconfirmed(snapshot));
+    assert(!unlink(foreign_record));
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_DONE);
+    assert(!exists(seal));
+    check_payload(snapshot);
+    expect_file(live, "confirmed-save", 14);
+    expect_file(foreign_live, "confirmed-save", 14);
+}
+
+static void test_legacy_confirmation(const char *root) {
+    const char name[] = "manual-0000000000002004-000";
+    char slot[512], profile[512], live[512], backups[512], snapshot[512], copied_profile[512], copied_file[512], mark[512];
+    slot_file(root, "legacy-confirm", slot, profile, live);
+    side_path(backups, slot, ".backups");
+    folder(backups);
+    slot_file(backups, name, snapshot, copied_profile, copied_file);
+    path(mark, snapshot, LEGACY_PENDING);
+    write_file(mark, "", 0);
+    assert(iz_save_snapshot_unconfirmed(snapshot));
+    write_file(live, "different-save", 14);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    check_payload(snapshot);
+    expect_file(live, "different-save", 14);
+    expect_file(mark, "", 0);
+    write_file(live, "confirmed-save", 14);
+    char extra[512];
+    path(extra, slot, "abcdefabcdefabcdefabcdefabcdefab");
+    folder(extra);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    assert(!rmdir(extra));
+    path(extra, snapshot, "unexpected-file");
+    write_file(extra, "unchanged", 9);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    expect_file(extra, "unchanged", 9);
+    assert(!unlink(extra));
+    write_file(mark, "foreign marker", 14);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_INVALID_SNAPSHOT);
+    expect_file(mark, "foreign marker", 14);
+    write_file(mark, "", 0);
+    assert(iz_confirm_layered_snapshot(slot, name) == IZ_SAVE_BACKUP_DONE);
+    assert(!exists(mark) && !iz_save_snapshot_unconfirmed(snapshot));
+    check_payload(snapshot);
+    expect_file(live, "confirmed-save", 14);
 }
 
 int main(int argc, char **argv) {
@@ -278,7 +462,11 @@ int main(int argc, char **argv) {
     assert(iz_snapshot_layered_saves(slot, "../escape", output, sizeof output) == IZ_SAVE_BACKUP_ERROR);
     assert(iz_snapshot_layered_saves(slot, "tiny", output, 1) == IZ_SAVE_BACKUP_ERROR);
     test_durability(argv[1]);
+    test_sealed_confirmation(argv[1]);
+    test_invalid_seal(argv[1]);
+    test_legacy_confirmation(argv[1]);
     puts("Layered save snapshots: full-tree readback, empty/missing slots, collisions, symlinks, full-card and corruption failures passed");
     puts("Layered save snapshots: staged and final sync faults, proof, no-replace, process cuts and retention passed");
+    puts("Layered save snapshots: sealed and v166 confirmation, repeated commit faults, changed source, malformed proof and foreign bytes passed");
     return 0;
 }

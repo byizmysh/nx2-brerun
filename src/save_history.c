@@ -23,21 +23,9 @@ static bool backup_dir(char out[IZ_HISTORY_PATH], const char *slot) {
     return n > 0 && n < IZ_HISTORY_PATH;
 }
 
-static bool is_generation(const char *name) {
-    size_t n = strlen(name);
-    if (n < 5 || n >= IZ_HISTORY_NAME || name[n - 4] != '-') return false;
-    for (size_t i = 0; i < n; ++i) {
-        char c = name[i];
-        if (c >= '0' && c <= '9') continue;
-        if (i >= n - 3 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_'))
-            return false;
-    }
-    return true;
-}
-
 static bool pin_path(const char *path, char marker[IZ_HISTORY_PATH]) {
     const char *leaf = strrchr(path, '/');
-    if (!leaf || !is_generation(leaf + 1) || (size_t)(leaf - path) < sizeof ".backups" - 1 ||
+    if (!leaf || !iz_save_snapshot_name(leaf + 1) || (size_t)(leaf - path) < sizeof ".backups" - 1 ||
         strncmp(leaf - (sizeof ".backups" - 1), ".backups", sizeof ".backups" - 1)) return false;
     int n = snprintf(marker, IZ_HISTORY_PATH, "%s.pin", path);
     return n > 0 && n < IZ_HISTORY_PATH;
@@ -117,7 +105,7 @@ static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size
     bool ok;
     struct dirent *entry;
     while ((ok = (!run || run(context)) && next_entry(dir, &entry)) && entry) {
-        if (!is_generation(entry->d_name)) continue;
+        if (!iz_save_snapshot_name(entry->d_name)) continue;
         char path[IZ_HISTORY_PATH];
         if (!path_join(path, folder, entry->d_name) || lstat(path, &st)) { ok = false; break; }
         if (S_ISDIR(st.st_mode) && !add_generation(h, entry->d_name, path, st.st_mtime, capacity)) { ok = false; break; }
@@ -206,7 +194,7 @@ bool iz_save_history_path(const IzSaveHistory *h, size_t index, char out[IZ_HIST
     const char *slot = h->slots[g->source];
     if (!g->name[0]) { strcpy(out, slot); return true; }
     char folder[IZ_HISTORY_PATH];
-    return is_generation(g->name) && backup_dir(folder, slot) && path_join(out, folder, g->name);
+    return iz_save_snapshot_name(g->name) && backup_dir(folder, slot) && path_join(out, folder, g->name);
 }
 
 static bool measure(const char *path, unsigned depth, IzSaveProfile *p, IzSaveContinue run, void *context) {
@@ -299,7 +287,7 @@ static bool published_in(const char *root, const char *leaf, time_t *latest, boo
     bool ok;
     struct dirent *entry;
     while ((ok = (!run || run(context)) && next_entry(dir, &entry)) && entry) {
-        if (!is_generation(entry->d_name)) continue;
+        if (!iz_save_snapshot_name(entry->d_name)) continue;
         char path[IZ_HISTORY_PATH];
         if (!path_join(path, backups, entry->d_name) || lstat(path, &st)) { ok = false; break; }
         if (!S_ISDIR(st.st_mode)) continue;

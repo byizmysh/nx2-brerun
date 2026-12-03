@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as temp:
     for i in range(1200):
         (many/str(i)).touch()
     run('cc','-std=gnu17',*flags,'tests/game_card_dates.c','src/game_card.c','src/settings.c',
-        'src/save_history.c','src/save_backup.c','-Wl,--gc-sections','-o',root/'dates')
+        'src/save_history.c','src/save_backup.c','-Wl,--gc-sections','-lcrypto','-o',root/'dates')
     run(root/'dates',cwd=root)
     assert not (root/'defaults').exists()
     assert not (root/'data/save-lfs-3').exists()

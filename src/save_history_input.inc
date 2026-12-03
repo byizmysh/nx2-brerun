@@ -22,6 +22,16 @@ static void history_refresh(Browser *b, const char *self) {
         strcpy(b->history_message, "Could not read the save folders on the SD card.");
 }
 
+static void history_select_path(Browser *b, const char *path) {
+    for (size_t i = 0; i < b->history.count; ++i) {
+        char candidate[IZ_HISTORY_PATH];
+        if (iz_save_history_path(&b->history, i, candidate) && !strcmp(candidate, path)) {
+            b->history_cursor = i;
+            return;
+        }
+    }
+}
+
 static bool history_same_session(const Browser *b) {
     return b->layered_recovery_tools && b->layered.data[0] &&
         b->layered.nsz == b->options_game.switch1 &&
@@ -95,7 +105,8 @@ static bool history_writable(Browser *b) {
 }
 
 static bool history_job_in_background(HistoryAction job) {
-    return job == HISTORY_SNAPSHOT || job == HISTORY_RESTORE || job == HISTORY_EXPORT;
+    return job == HISTORY_SNAPSHOT || job == HISTORY_RESTORE || job == HISTORY_EXPORT ||
+           job == HISTORY_CONFIRM_SNAPSHOT;
 }
 
 static void history_restore_targets(Browser *b, const char *self) {
@@ -127,6 +138,21 @@ static void history_run_job(Browser *b, const char *self) {
     char path[IZ_HISTORY_PATH], result[IZ_HISTORY_PATH], attempt[32];
     if (!iz_save_history_path(&b->history, b->history_cursor, path)) {
         strcpy(b->history_message, "The selected save is unavailable.");
+        return;
+    }
+    if (job == HISTORY_CONFIRM_SNAPSHOT) {
+        const IzSaveGeneration *item = &b->history.items[b->history_cursor];
+        const IzSaveBackupResult status = iz_confirm_layered_snapshot(b->history.slots[item->source], item->name);
+        b->history_menu = false;
+        if (status == IZ_SAVE_BACKUP_DONE) {
+            history_refresh(b, self);
+            history_select_path(b, path);
+        }
+        const char *message = status == IZ_SAVE_BACKUP_DONE ? "Snapshot write confirmed." :
+            status == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED ? "Snapshot is visible. Card write unconfirmed." :
+            status == IZ_SAVE_BACKUP_INVALID_SNAPSHOT ? "Could not verify the snapshot against its saved proof or original slot." :
+            "Could not confirm the snapshot write. Check the SD card.";
+        strcpy(b->history_message, ui_label(message));
         return;
     }
     if (job == HISTORY_PIN || job == HISTORY_UNPIN) {
@@ -268,9 +294,7 @@ static void history_run_job(Browser *b, const char *self) {
     IzSaveBackupResult status = iz_snapshot_layered_saves(path, attempt, result, sizeof result);
     history_refresh(b, self);
     if (status == IZ_SAVE_BACKUP_DONE || status == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
-        for (size_t i = 0; i < b->history.count; ++i) {
-            if (iz_save_history_path(&b->history, i, path) && !strcmp(path, result)) { b->history_cursor = i; break; }
-        }
+        history_select_path(b, result);
         if (status == IZ_SAVE_BACKUP_DONE) strcpy(b->history_message, "Snapshot created and verified.");
         else {
             const char *leaf = strrchr(result, '/');
@@ -420,7 +444,8 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
             }
             b->history_job = action;
             strcpy(b->history_message, action == HISTORY_ACTIVATE ? "Saving slot selection..." :
-                   action == HISTORY_RENAME ? "Opening keyboard..." : "Copying and verifying saved data...");
+                   action == HISTORY_RENAME ? "Opening keyboard..." :
+                   action == HISTORY_CONFIRM_SNAPSHOT ? "Verifying the snapshot..." : "Copying and verifying saved data...");
         }
         return true;
     }

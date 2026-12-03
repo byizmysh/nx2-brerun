@@ -6,6 +6,7 @@
 static const char auto_signature[] = "BreRun automatic snapshot v1\n";
 static const char copy_signature[] = "BreRun verified snapshot v1\n";
 #define SNAPSHOT_PENDING ".brerun-snapshot-pending"
+#define SNAPSHOT_SEAL ".brerun-snapshot-seal"
 
 static bool retention_path(char out[PATH_SIZE], const char *path, const char *suffix) {
     const int n = snprintf(out, PATH_SIZE, "%s%s", path, suffix);
@@ -81,16 +82,14 @@ static bool snapshot_record(const char *path, const char *name, bool create) {
     return auto_name(name) ? marked_auto(path, create) : snapshot_marker(path, ".verified", copy_signature, create);
 }
 
-bool iz_save_snapshot_unconfirmed(const char *path) {
+static bool snapshot_marker_may_exist(const char *path, const char *leaf) {
     char pending[PATH_SIZE];
     struct stat st;
-    if (!join(pending, path, SNAPSHOT_PENDING)) return true;
-    if (lstat(pending, &st)) return errno != ENOENT;
-    if (!S_ISREG(st.st_mode)) return true;
-    const char *slash = strrchr(path, '/');
-    // A valid record can coexist with the flag after interrupted cleanup.
-    // New snapshots write that record only after the payload is committed.
-    return !snapshot_record(path, slash ? slash + 1 : path, false);
+    return !join(pending, path, leaf) || !lstat(pending, &st) || errno != ENOENT;
+}
+
+bool iz_save_snapshot_unconfirmed(const char *path) {
+    return snapshot_marker_may_exist(path, SNAPSHOT_SEAL) || snapshot_marker_may_exist(path, SNAPSHOT_PENDING);
 }
 
 static bool returned_history_name(const char *name);
@@ -115,6 +114,7 @@ bool iz_save_snapshot_publication(const char *path, const char *name, time_t *wh
 }
 
 static bool disposable(const char *path) {
+    if (iz_save_snapshot_unconfirmed(path)) return false;
     const char *const guards[] = {".pin", ".label", ".label.previous", ".label.tmp"};
     struct stat st;
     for (size_t i = 0; i < sizeof guards / sizeof guards[0]; ++i) {
@@ -155,7 +155,7 @@ static void trim_duplicate(const char *folder, const char *latest, const char *n
     snprintf(leaf, sizeof leaf, ".retired-%s", name);
     if (!join(old, folder, name) || !join(hidden, folder, leaf) || !disposable(old) || !only_account_dirs(old)) return;
     bool has_files = false;
-    if (!snapshot_accounts(old, latest, buffers, buffers + BUFFER_SIZE, false, &has_files) || !has_files ||
+    if (!snapshot_accounts(old, latest, buffers, buffers + BUFFER_SIZE, false, &has_files, NULL) || !has_files ||
         !disposable(old) || !publish_new_directory(old, hidden)) return;
     /* On interruption the verified survivor remains visible. Hide the retired
      * tree before unlinking, so a partially deleted generation cannot be restored. */
@@ -180,7 +180,7 @@ static void retain_verified_duplicates(const char *slot, const char *folder, con
         char path[PATH_SIZE];
         struct stat st;
         if (!join(path, folder, e->d_name) || lstat(path, &st)) { ok = false; break; }
-        if (!S_ISDIR(st.st_mode) || !marked_auto(path, false)) continue;
+        if (!S_ISDIR(st.st_mode) || iz_save_snapshot_unconfirmed(path) || !marked_auto(path, false)) continue;
         if (count == capacity) {
             if (capacity > SIZE_MAX / 2 / sizeof *items) { ok = false; break; }
             capacity = capacity ? 2 * capacity : 16;

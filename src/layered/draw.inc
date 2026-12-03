@@ -104,7 +104,7 @@ static const char *const layered_actions[] = {
     [LAYERED_LAUNCH] = "Preparing the donor for launch",
     [LAYERED_SAVE_SWITCH_SETTINGS] = "Saving game settings",
     [LAYERED_IMPORT_SAVE] = "Transferring the direct-loader save",
-    [LAYERED_HISTORY_SAVE] = "Copying and verifying saved data",
+    [LAYERED_HISTORY_SAVE] = "Checking saved data",
     [LAYERED_HISTORY_TARGETS] = "Checking save destination slots",
 };
 
