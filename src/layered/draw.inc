@@ -254,32 +254,6 @@ static void draw_layered_space(const IzLayeredSession *l, int y) {
 static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
-    if (l->screen == IZ_LFS_MOD_UPLOAD) {
-        draw_transfer_frame("Mod transfers", "Connect an FTP app on the same network.",
-                            l->ftp_open ? l->ftp_address : ui_label("FTP unavailable"));
-        text(524, 522, l->name, TEAL, PANEL, BODY_TEXT, 872);
-        if (!l->ftp_open) {
-            layered_text(590, ui_label(l->message), GOLD);
-            return;
-        }
-        const char *status = l->ftp_closing ? "Stopping FTP..." : l->ftp_status.transferring ? "Receiving files" :
-            l->ftp_status.clients ? "Ready to receive" : "Waiting for connection";
-        text(524, 576, ui_label(status), TEXT, PANEL, BODY_TEXT, 872);
-        char stats[160];
-        snprintf(stats, sizeof stats, ui_label("Clients: %u  |  Received: %.1f MiB"), l->ftp_status.clients,
-            (double)l->ftp_status.received / (1024.0 * 1024.0));
-        text(524, 618, stats, MUTED, PANEL, FOOTER_TEXT, 872);
-        rect(524, 658, 872, 1, OUTLINE);
-        const char *const paths[] = {"modsets/<pack>/romfs/", "modsets.inbox/", "atmosphere/"};
-        const char *const labels[] = {"Mod packs", "ZIP archives", "Loose RomFS files"};
-        for (int i = 0; i < 3; ++i) {
-            text(524, 674 + 31*i, paths[i], TEXT, PANEL, FOOTER_TEXT, 440);
-            text(984, 674 + 31*i, ui_label(labels[i]), MUTED, PANEL, FOOTER_TEXT, 412);
-        }
-        text(524, 783, ui_label(l->ftp_status.transferring ? "Leaving cancels the unfinished file." :
-             "Stop FTP to refresh your mods."), MUTED, PANEL, FOOTER_TEXT, 872);
-        return;
-    }
     const bool cards = l->screen == IZ_LFS_MODSETS;
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
     rounded_panel(cards ? 64 : 464, 73, cards ? 1792 : 992, 878, 24, PANEL, 0x111a2a);
@@ -393,7 +367,7 @@ static void draw_layered(const Browser *b) {
         const int first = l->cursor / 5 * 5;
         for (int i = first; i < iz_modarchives_count() && i < first + 5; ++i)
             game_menu_row(296 + (i-first)*63, iz_modarchive_name(i), "", i == l->cursor, false);
-        layered_text(685, ui_label("Upload ZIP packs via FTP, then return here to review and install them."), MUTED);
+        layered_text(685, ui_label("Send ZIP packs through Transfers, then review and install them here."), MUTED);
         layered_text(824, l->message, GOLD);
         return;
     }
@@ -530,7 +504,7 @@ static void draw_layered(const Browser *b) {
             } else if (i == count) {
                 mod_card(i - first, "Atmosphère", ui_label("Automatic source"), ui_label(mod_atmosphere_status(a)),
                          l->cursor == i, atmosphere_active ? TEAL : a->message[0] || a->disabled_flag ? GOLD : MUTED, "SD / atmosphere");
-            } else mod_card(i - first, ui_label("Add mods"), ui_label("Upload via FTP"), "+", l->cursor == i, TEAL, "FTP");
+            } else mod_card(i - first, ui_label("Add mods"), ui_label("Upload ZIPs"), "+", l->cursor == i, TEAL, "ZIP");
         }
         rounded_panel(1298, 286, 516, 548, 18, CARD, CARD);
         const bool pack = l->cursor >= 0 && l->cursor < count;
@@ -538,7 +512,7 @@ static void draw_layered(const Browser *b) {
         const char *label = pack ? iz_modset_name(l->cursor) : source ? "Atmosphère" : ui_label("Add mods");
         wrapped_title(1328, 311, label, BODY_TEXT, 446);
         const char *status = pack ? iz_modset_missing(l->cursor) ? "Folder missing" : iz_modset_selected(l->cursor) ? "On" : "Off" :
-            source ? mod_atmosphere_status(a) : "Upload via FTP";
+            source ? mod_atmosphere_status(a) : "Upload ZIPs";
         text(1328, 402, ui_label(status), TEAL, CARD, BODY_TEXT, 446);
         rect(1328, 457, 446, 1, OUTLINE);
         if (pack) {
@@ -555,7 +529,7 @@ static void draw_layered(const Browser *b) {
             mod_info_text(486, ui_label(note), TEXT, 5);
             mod_info_text(681, ui_label("Local packs take priority over this source."), MUTED, 3);
         } else {
-            mod_info_text(486, ui_label("Start FTP and send mod packs or ZIPs from your computer or phone."), TEXT, 5);
+            mod_info_text(486, ui_label("Open Transfers and send mod ZIPs from your browser."), TEXT, 5);
             mod_info_text(681, ui_label("Translations and texture packs can be enabled separately."), MUTED, 3);
         }
         char page[64]; snprintf(page, sizeof page, ui_label("Page %d / %d"), first / IZ_CONTENT_PAGE + 1,

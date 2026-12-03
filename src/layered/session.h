@@ -10,7 +10,6 @@
 #include "patch_catalog.h"
 #include "file_return.h"
 #include "preparation_space.h"
-#include "../mod_ftp.h"
 
 enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HISTORY = 12 };
 #define IZ_LAYERED_STATUS_LOG "layered-status.txt"
@@ -87,9 +86,6 @@ typedef struct {
     int cursor, donor_count, archive_count, source_record;
     int profile_slot, edit_profile_slot, mod_focus;
     bool mods_loaded;
-    char ftp_address[80];
-    IzModFtpStatus ftp_status;
-    bool ftp_open, ftp_closing, ftp_inbox;
     bool clean_once, clean_was_settings;
     IzModArchive mod_archive;
     IzAtmosphereMods atmosphere;

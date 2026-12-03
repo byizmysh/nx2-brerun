@@ -74,6 +74,7 @@ with tempfile.TemporaryDirectory() as work:
         'worker_shutdown': section(browser, '    if (b.layered_work.active) {',
                                     '    if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING)'),
         'mod_cards': case(ui, 'IZ_LFS_MODSETS'),
+        'mod_zip_upload': section(ui, '    if (l->screen == IZ_LFS_MODZIP && (keys & HidNpadButton_Y))', '    if (l->screen == IZ_LFS_EXTRACTING)'),
         'mod_tools': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y))', '    if ((keys & HidNpadButton_Y) && b->layered_entry.name[0])'),
         'mods_menu': section(ui, '    if (l->screen == IZ_LFS_MODS_MENU) {', '    if (l->screen == IZ_LFS_MODSETS && !l->mods_loaded)'),
         'atmosphere_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && !l->mods_loaded)',

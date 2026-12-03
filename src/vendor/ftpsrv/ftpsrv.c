@@ -463,36 +463,48 @@ static int ftp_build_mlst_entry(const char* name, const struct stat* st, char* o
 }
 
 static void ftp_session_send(struct FtpSession* session);
+static void ftp_session_close(struct FtpSession* session);
 
 static void ftp_client_msg(struct FtpSession* session, unsigned code, const char* fmt, ...) {
+    // A command may produce more than one reply (ABOR), including after a failed send.
+    if (session->state == FTP_SESSION_STATE_NONE) return;
+    char message[FTP_SENDBUF_SIZE];
     // prepend with the code.
-    const size_t size = sizeof(session->send_buf);
-    const size_t code_len = snprintf(session->send_buf, size, "%u ", code);
+    const size_t size = sizeof(message);
+    const size_t code_len = snprintf(message, size, "%u ", code);
     const size_t eol_padding = code_len * 2 + 4 + 3;
 
     // append message.
     va_list va;
     va_start(va, fmt);
-    vsnprintf(session->send_buf + code_len, size - eol_padding, fmt, va);
+    vsnprintf(message + code_len, size - eol_padding, fmt, va);
     va_end(va);
 
     // if multiline message, append END.
-    const size_t len = strlen(session->send_buf);
-    if (len > code_len && session->send_buf[code_len] == '-') {
-        memmove(session->send_buf + code_len - 1, session->send_buf + code_len, len - code_len);
-        snprintf(session->send_buf + len - 1, size - len - 3, "%d END", code);
+    const size_t len = strlen(message);
+    if (len > code_len && message[code_len] == '-') {
+        memmove(message + code_len - 1, message + code_len, len - code_len);
+        snprintf(message + len - 1, size - len - 3, "%u END", code);
     }
 
     if (code < 400) {
-        ftp_log_callback(FTP_API_LOG_TYPE_RESPONSE, session->send_buf);
+        ftp_log_callback(FTP_API_LOG_TYPE_RESPONSE, message);
     } else {
-        ftp_log_callback(FTP_API_LOG_TYPE_ERROR, session->send_buf);
+        ftp_log_callback(FTP_API_LOG_TYPE_ERROR, message);
     }
 
     // finally, append EOL and send message.
-    strcat(session->send_buf, TELNET_EOL);
+    strcat(message, TELNET_EOL);
+    const size_t message_size = strlen(message);
+    if (message_size > sizeof(session->send_buf) - session->send_buf_size) {
+        ftp_session_close(session);
+        return;
+    }
+    // Preserve any unsent reply, even when one command generates several responses.
+    memmove(session->send_buf, session->send_buf + session->send_buf_offset, session->send_buf_size);
+    memcpy(session->send_buf + session->send_buf_size, message, message_size);
     session->send_buf_offset = 0;
-    session->send_buf_size = strlen(session->send_buf);
+    session->send_buf_size += message_size;
     session->state = FTP_SESSION_STATE_POLLOUT;
 
     // try to send immediately.
@@ -564,6 +576,7 @@ static void ftp_data_poll(struct FtpSession* session) {
 static void ftp_data_open(struct FtpSession* session, enum FTP_TRANSFER_MODE mode) {
     int rc = 0;
     ftp_client_msg(session, 150, "File status okay; about to open data connection.");
+    if (session->state == FTP_SESSION_STATE_NONE) return;
 
     if (session->data_connection == FTP_DATA_CONNECTION_ACTIVE) {
         rc = ftp_socket_open(&session->data_sock, PF_INET, SOCK_STREAM, 0);
@@ -903,6 +916,8 @@ static void ftp_cmd_PASV(struct FtpSession* session, const char* data) {
     if (rc < 0) {
         ftp_client_msg(session, 501, "open failed Syntax error in parameters or arguments, %s.", strerror(errno));
     } else {
+        // Own the socket before any setup error can send a reply and close the session.
+        session->data_connection = FTP_DATA_CONNECTION_PASSIVE;
         ftp_set_server_socket_options(&session->pasv_sock);
         ftp_socket_set_transfer_buffers(&session->pasv_sock);
 
@@ -933,13 +948,12 @@ static void ftp_cmd_PASV(struct FtpSession* session, const char* data) {
                     }
 
                     const unsigned port = ntohs(session->pasv_sockaddr.sin_port);
-                    session->data_connection = FTP_DATA_CONNECTION_PASSIVE;
                     ftp_client_msg(session, 227, "Entering Passive Mode (%s,%u,%u)", ip_buf, port >> 8, port & 0xFF);
                     return;
                 }
             }
         }
-        ftp_socket_close(&session->pasv_sock);
+        ftp_data_transfer_end(session);
     }
 }
 
@@ -1449,7 +1463,6 @@ static int ftp_session_init(struct FtpSession* session) {
         rc = ftp_socket_getsockname(&session->control_sock, (struct sockaddr*)&session->control_sockaddr, &addr_len);
         if (rc < 0) {
             ftp_socket_close(&session->control_sock);
-            ftp_client_msg(session, 451, "Failed to get connection info, %s.", strerror(errno));
             return rc;
         } else {
             session->state = FTP_SESSION_STATE_POLLIN;
@@ -1474,17 +1487,13 @@ static void ftp_session_close(struct FtpSession* session) {
 
 static void ftp_session_progress_line(struct FtpSession* session, const char* line, size_t line_len) {
     char cmd_name[5] = {0};
-    int rc = snprintf(cmd_name, sizeof(cmd_name), "%s", line);
-    if (rc <= 0) {
+    const size_t content_len = line_len - 2; // The caller already found CRLF.
+    const char* space = memchr(line, ' ', content_len);
+    const size_t name_len = space ? (size_t)(space - line) : content_len;
+    if (!name_len || name_len >= sizeof(cmd_name) || memchr(line, '\0', content_len)) {
         ftp_client_msg(session, 500, "Syntax error, command unrecognized.");
     } else {
-        // correctly NULL cmd at the first space / TELNET_EOL
-        for (int i = 0; cmd_name[i]; i++) {
-            if (cmd_name[i] == ' ' || !strcmp(cmd_name + i, TELNET_EOL)) {
-                cmd_name[i] = '\0';
-                break;
-            }
-        }
+        memcpy(cmd_name, line, name_len);
 
         ftp_log_callback(FTP_API_LOG_TYPE_COMMAND, cmd_name);
 
@@ -1547,11 +1556,14 @@ static void ftp_session_progress_line(struct FtpSession* session, const char* li
 }
 
 static void ftp_session_send(struct FtpSession* session) {
-    int rc = ftp_socket_send(&session->control_sock, session->send_buf + session->send_buf_offset, session->send_buf_size - session->send_buf_offset, 0);
+    // send_buf_size is the remaining length, not the original message length.
+    int rc = ftp_socket_send(&session->control_sock, session->send_buf + session->send_buf_offset, session->send_buf_size, 0);
     if (rc < 0) {
-        if (errno != EWOULDBLOCK && errno != EAGAIN) {
+        if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) {
             ftp_session_close(session);
         }
+    } else if (rc == 0) {
+        ftp_session_close(session);
     } else {
         session->send_buf_offset += rc;
         session->send_buf_size -= rc;
@@ -1564,42 +1576,40 @@ static void ftp_session_send(struct FtpSession* session) {
     ftp_update_session_time(session);
 }
 
+// Keep pipelined commands until the preceding reply has been sent completely.
+static void ftp_session_commands(struct FtpSession* session) {
+    while (session->state == FTP_SESSION_STATE_POLLIN && session->cmd_buf_size) {
+        size_t line_len = 0;
+        for (size_t i = 0; i + 1 < session->cmd_buf_size; i++) {
+            if (!memcmp(session->cmd_buf + i, TELNET_EOL, 2)) {
+                session->cmd_buf[i] = '\0';
+                line_len = i + 2;
+                break;
+            }
+        }
+        if (!line_len) {
+            // Never interpret the tail of an overlong line as a new command.
+            if (session->cmd_buf_size == sizeof(session->cmd_buf)) ftp_session_close(session);
+            break;
+        }
+        ftp_session_progress_line(session, session->cmd_buf, line_len);
+        // A failed reply closes and clears the whole session, including cmd_buf_size.
+        if (session->state == FTP_SESSION_STATE_NONE) return;
+        memmove(session->cmd_buf, session->cmd_buf + line_len, session->cmd_buf_size - line_len);
+        session->cmd_buf_size -= line_len;
+    }
+}
+
 static void ftp_session_poll(struct FtpSession* session) {
     int rc = ftp_socket_recv(&session->control_sock, session->cmd_buf + session->cmd_buf_size, sizeof(session->cmd_buf) - session->cmd_buf_size, 0);
     if (rc < 0) {
-        if (errno != EWOULDBLOCK && errno != EAGAIN) {
-            ftp_session_close(session);
-        }
+        if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) ftp_session_close(session);
     } else if (rc == 0) {
         ftp_session_close(session);
     } else {
         session->cmd_buf_size += rc;
-        while (session->cmd_buf_size) {
-            size_t line_len = 0;
-            for (size_t i = 0; i < session->cmd_buf_size - 1; i++) {
-                if (!memcmp(session->cmd_buf + i, TELNET_EOL, strlen(TELNET_EOL))) {
-                    // replace TELNET_EOL with NULL as to terminate the string.
-                    session->cmd_buf[i] = '\0';
-                    line_len = i + strlen(TELNET_EOL);
-                    break;
-                }
-            }
-
-            if (!line_len) {
-                // no room for TELNET_EOL, so reset the buffer.
-                if (session->cmd_buf_size == sizeof(session->cmd_buf)) {
-                    session->cmd_buf_size = 0;
-                }
-                break;
-            }
-
-            // consume line.
-            ftp_session_progress_line(session, session->cmd_buf, line_len);
-            memmove(session->cmd_buf, session->cmd_buf + line_len, session->cmd_buf_size - line_len);
-            session->cmd_buf_size -= line_len;
-        }
+        ftp_session_commands(session);
     }
-
     ftp_update_session_time(session);
 }
 
@@ -1705,7 +1715,7 @@ int ftpsrv_loop(int timeout_ms) {
 
     const int rc = ftp_socket_poll(fds, poll_fds, nfds, timeout_ms);
     if (rc < 0) {
-        return FTP_API_LOOP_ERROR_INIT;
+        return errno == EINTR ? FTP_API_LOOP_ERROR_OK : FTP_API_LOOP_ERROR_INIT;
     } else {
         if (fds[0].revents & FtpSocketPollType_ERROR) {
             return FTP_API_LOOP_ERROR_INIT;
@@ -1730,6 +1740,7 @@ int ftpsrv_loop(int timeout_ms) {
                 ftp_session_poll(session);
             } else if (fds[si].revents & FtpSocketPollType_OUT) {
                 ftp_session_send(session);
+                ftp_session_commands(session);
             }
 
             // don't close data transfer on error as it will confuse the client (ffmpeg)

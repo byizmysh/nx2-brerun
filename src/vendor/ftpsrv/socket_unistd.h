@@ -44,6 +44,9 @@ static inline int ftp_socket_recv_unistd(struct FtpSocket* sock, void* buf, size
 }
 
 static inline int ftp_socket_send_unistd(struct FtpSocket* sock, const void* buf, size_t size, int flags) {
+#ifdef MSG_NOSIGNAL
+    flags |= MSG_NOSIGNAL;
+#endif
     return send(sock->s, buf, size, flags);
 }
 

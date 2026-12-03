@@ -6,7 +6,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-enum { IZ_TRANSFER_PORT = 38617, IZ_TRANSFER_NAME_CAP = 201 };
+enum { IZ_TRANSFER_PORT = 38617, IZ_TRANSFER_NAME_CAP = 201, IZ_TRANSFER_CODE_DIGITS = 4 };
 
 typedef enum {
     IZ_TRANSFER_READY, IZ_TRANSFER_RECEIVING, IZ_TRANSFER_DONE, IZ_TRANSFER_SPLIT,
@@ -19,11 +19,13 @@ typedef enum { IZ_TRANSFER_PAUSE = 1, IZ_TRANSFER_CANCEL, IZ_TRANSFER_NEXT } IzT
 
 typedef struct {
     const char *directory;
+    bool mods; // Same receiver and protocol; only the accepted files and destination differ.
+    char destination[128];
     const unsigned char *logo;
     size_t logo_size;
     int listener;
     uint64_t part_size;
-    char code[9];
+    char code[IZ_TRANSFER_CODE_DIGITS + 1];
     unsigned attempts;
     atomic_bool stop;
     atomic_int status;
@@ -35,6 +37,8 @@ typedef struct {
 
 bool iz_transfer_open(IzTransfer *, const char *directory, uint32_t address, uint16_t port,
                       unsigned split_mib, uint64_t random);
+bool iz_transfer_open_mods(IzTransfer *, const char *directory, const char *game,
+                           uint32_t address, uint16_t port, uint64_t random);
 void iz_transfer_run(void *);
 void iz_transfer_close(IzTransfer *);
 void iz_transfer_filename(const IzTransfer *, char name[IZ_TRANSFER_NAME_CAP]);

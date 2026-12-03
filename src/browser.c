@@ -22,6 +22,7 @@
 #include "switch_archive_internal.h"
 #include "switch1/archive_preview.h"
 #include "transfer.h"
+#include "mod_ftp.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -309,10 +310,12 @@ typedef struct {
     size_t archive_excluded_count;
     bool archive_return, content_catalog, content_options;
     unsigned game_option;
-    char address[sizeof("http://255.255.255.255:65535")], code[9];
+    char address[sizeof("http://255.255.255.255:65535")], code[IZ_TRANSFER_CODE_DIGITS + 1];
     IzTransferStatus transfer_status;
     uint64_t received, total;
     char transfer_name[IZ_TRANSFER_NAME_CAP], cancel_transfer_name[IZ_TRANSFER_NAME_CAP];
+    bool mod_transfer_requested, transfer_mods;
+    char transfer_game[128];
     unsigned transfer_pending, transfer_completed, transfer_job, cancel_transfer_job;
     bool transfer_refresh;
     unsigned game_setting, requested_room;
@@ -945,14 +948,7 @@ static void draw_footer(const Browser *b) {
         const IzLayeredScreen screen = b->layered.screen;
         const bool launch = b->layered.nsz && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
-                            screen == IZ_LFS_MOD_UPLOAD && b->layered.ftp_open ? "Stop & back" :
                             screen == IZ_LFS_MODSETS && b->layered.mods_loaded && iz_modsets_dirty() ? "Save & back" : "Back");
-        if (screen == IZ_LFS_MOD_UPLOAD) {
-            if (b->layered.ftp_closing) return;
-            if (b->layered.ftp_open) shortcut(next, "A", "Done & review ZIPs");
-            else shortcut(next, "X", "Retry");
-            return;
-        }
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
             next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
             next = shortcut(next, "X", "Refresh");
@@ -979,7 +975,7 @@ static void draw_footer(const Browser *b) {
         if (screen == IZ_LFS_MODZIP || screen == IZ_LFS_MODZIP_CONFIRM) {
             if (screen == IZ_LFS_MODZIP_CONFIRM || iz_modarchives_count())
                 next = shortcut(next, "A", screen == IZ_LFS_MODZIP ? "Inspect archive" : "Install resources");
-            if (screen == IZ_LFS_MODZIP) shortcut(next, "Y", "Upload via FTP");
+            if (screen == IZ_LFS_MODZIP) shortcut(next, "Y", "Upload ZIPs");
             return;
         }
         if (screen == IZ_LFS_PREPARE_IMAGE) { shortcut(next,"A","Save and prepare"); return; }
@@ -1012,7 +1008,7 @@ static void draw_footer(const Browser *b) {
                 if (b->layered.atmosphere.program)
                     next = shortcut(next, "A", b->layered.atmosphere.enabled ? "Disable" : "Enable");
                 next = shortcut(next, "X", "Details");
-            } else next = shortcut(next, "A", "Upload via FTP");
+            } else next = shortcut(next, "A", "Upload ZIPs");
             next = shortcut(next, "Y", "More");
             if (row < count && count > 1) shortcut(next, "L/R", "Priority");
             return;
@@ -1055,12 +1051,17 @@ static void draw_footer(const Browser *b) {
     }
 #endif
     if (b->dialog == DIALOG_TRANSFER) {
-        int next = shortcut(64, "B", "Hide");
+        int next = shortcut(64, "B", b->transfer_mods ? "Stop & back" : "Hide");
+        if (b->transfer_mods) {
+            shortcut(next, "A", "Done & review ZIPs");
+            next = 64;
+            shortcut_y = 1037;
+        }
         if (b->transfer_status == IZ_TRANSFER_RECEIVING) next = shortcut(next, "X", "Pause transfer");
         if (b->transfer_job) next = shortcut(next, "Y", "Cancel transfer");
         if (b->transfer_status != IZ_TRANSFER_RECEIVING && b->transfer_job && b->transfer_pending > 1)
             next = shortcut(next, "R", "Next paused transfer");
-        shortcut(next, "L", "Stop receiver");
+        if (!b->transfer_mods) shortcut(next, "L", "Stop receiver");
         return;
     }
     if (b->dialog == DIALOG_CANCEL_TRANSFER) {
@@ -1708,7 +1709,7 @@ static void draw_dialog(const Browser *b, const Entry *current) {
             if (game_setting_visible(current, i)) height += 63;
     }
     if (b->dialog == DIALOG_TRANSFER)
-        draw_transfer_frame("Transfers", "Open in a web browser on the same network.", b->address);
+        draw_transfer_frame(b->transfer_mods ? "Mod transfers" : "Transfers", "Open in a web browser on the same network.", b->address);
     else {
         rounded_panel(464, 251, 992, height, 24, PANEL, 0x111a2a);
         rect(524, 367, 872, 1, OUTLINE);
@@ -1807,11 +1808,14 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         }
     } else {
         char code[28];
-        snprintf(code, sizeof(code), "Code  %s", b->code);
+        snprintf(code, sizeof(code), "%s  %s", ui_label("Code"), b->code);
 
         text(524, 522, code, TEAL, PANEL, BODY_TEXT, 872);
         if (b->transfer_name[0]) text(524, 576, b->transfer_name, TEXT, PANEL, BODY_TEXT, 872);
-        text(524, 618, transfer_label(b->transfer_status), TEXT, PANEL, BODY_TEXT, 872);
+        const char *status = b->transfer_mods && b->transfer_status == IZ_TRANSFER_READY ? "Waiting for a mod ZIP" :
+            b->transfer_mods && b->transfer_status == IZ_TRANSFER_DONE ? "ZIP saved. Review it on the console." :
+            b->transfer_mods && b->transfer_status == IZ_TRANSFER_INVALID ? "Invalid or incomplete mod ZIP" : transfer_label(b->transfer_status);
+        text(524, 618, ui_label(status), TEXT, PANEL, BODY_TEXT, 872);
         if (b->total && (b->transfer_status == IZ_TRANSFER_RECEIVING || b->transfer_status == IZ_TRANSFER_INTERRUPTED)) {
             char received[40], total[40], progress[88];
             bytes_label(received, sizeof(received), b->received);
@@ -1821,12 +1825,14 @@ static void draw_dialog(const Browser *b, const Entry *current) {
             rect(524, 665, (int)(872 * b->received / b->total), 8, TEAL);
             text(524, 686, progress, MUTED, PANEL, FOOTER_TEXT, 872);
         }
-        if (b->transfer_pending) {
+        if (b->transfer_pending && !b->transfer_mods) {
             char saved[48];
             snprintf(saved, sizeof(saved), "Transfers stored on SD: %u", b->transfer_pending);
             text(524, 726, saved, MUTED, PANEL, FOOTER_TEXT, 872);
         }
-        text(524, 768, "Hide this screen to keep receiving in the background.", MUTED, PANEL, FOOTER_TEXT, 872);
+        if (b->transfer_mods) text(524, 726, b->transfer_game, TEAL, PANEL, FOOTER_TEXT, 872);
+        text(524, 768, ui_label(b->transfer_mods ? "Send ZIPs, then choose Done & review ZIPs." :
+             "Hide this screen to keep receiving in the background."), MUTED, PANEL, FOOTER_TEXT, 872);
     }
 }
 
@@ -3127,19 +3133,31 @@ typedef struct {
     IzTransfer receiver;
     Thread worker;
     bool active, restore_sleep;
+    char directory[512];
 } NetworkTransfer;
 
-static bool start_transfer(NetworkTransfer *network, Browser *b, const char *self) {
-    if (network->active) {
+static void stop_transfer(NetworkTransfer *network);
+
+static bool start_transfer(NetworkTransfer *network, Browser *b, const char *self, bool mods) {
+    char destination[sizeof network->directory];
+    const int n = mods ? snprintf(destination, sizeof destination, "%s/modsets.inbox", b->layered.data) :
+        snprintf(destination, sizeof destination, "sdmc:/Games");
+    if (n <= 0 || (size_t)n >= sizeof destination || (mods && !b->layered.data[0])) return false;
+    if (network->active && network->receiver.mods == mods && !strcmp(network->directory, destination)) {
         b->dialog = DIALOG_TRANSFER;
         return true;
     }
+    // Joining the current receiver saves its partial upload before changing the destination.
+    stop_transfer(network);
+    strcpy(network->directory, destination);
     if (!iz_network_acquire()) return false;
     const struct in_addr local = {.s_addr = (uint32_t)gethostid()};
     char ip[INET_ADDRSTRLEN];
     if (local.s_addr == INADDR_NONE || !inet_ntop(AF_INET, &local, ip, sizeof(ip)) ||
-        !iz_transfer_open(&network->receiver, "sdmc:/Games", local.s_addr, IZ_TRANSFER_PORT,
-                          iz_transfer_split(self), randomGet64())) {
+        !(mods ? iz_transfer_open_mods(&network->receiver, network->directory, b->layered.name,
+                                       local.s_addr, IZ_TRANSFER_PORT, randomGet64()) :
+                  iz_transfer_open(&network->receiver, network->directory, local.s_addr, IZ_TRANSFER_PORT,
+                                   iz_transfer_split(self), randomGet64()))) {
         iz_network_release();
         return false;
     }
@@ -3162,6 +3180,8 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
     network->active = true;
     snprintf(b->address, sizeof(b->address), "http://%s:%u", ip, IZ_TRANSFER_PORT);
     strcpy(b->code, network->receiver.code);
+    b->transfer_mods = mods;
+    snprintf(b->transfer_game, sizeof b->transfer_game, "%s", mods ? b->layered.name : "");
     b->transfer_status = IZ_TRANSFER_READY;
     b->received = b->total = 0;
     b->transfer_name[0] = 0;
@@ -3203,7 +3223,7 @@ static bool poll_transfer(const NetworkTransfer *network, Browser *b) {
     strcpy(b->transfer_name, name);
     if (completed != b->transfer_completed) {
         b->transfer_completed = completed;
-        b->transfer_refresh = true;
+        if (!b->transfer_mods) b->transfer_refresh = true;
     }
     return changed || (status == IZ_TRANSFER_RECEIVING && progress);
 }
@@ -4277,8 +4297,16 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     }
     if (b->dialog == DIALOG_LAYERED_WAIT)
         return update_layered_work(b, self, keys);
-    if (b->dialog == DIALOG_LAYERED)
-        return update_layered(b, self, keys);
+    if (b->dialog == DIALOG_LAYERED) {
+        const bool changed = update_layered(b, self, keys);
+        if (b->mod_transfer_requested) {
+            b->mod_transfer_requested = false;
+            if (!start_transfer(network, b, self, true))
+                notice(b, "Could not start Transfer. Check Wi-Fi and the SD card.");
+            return true;
+        }
+        return changed;
+    }
     if (b->dialog == DIALOG_NUP_PREPARE)
         return update_nup_prepare(b, scan, self, keys);
     if (b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG)
@@ -4308,6 +4336,13 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return b->dialog == DIALOG_TRANSFER;
     }
     if (b->dialog == DIALOG_TRANSFER) {
+        if (b->transfer_mods && (keys & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_L))) {
+            stop_transfer(network);
+            b->dialog = DIALOG_LAYERED;
+            start_layered_work(b, self, (keys & HidNpadButton_A) || b->layered.screen == IZ_LFS_MODZIP ?
+                               LAYERED_MOD_INBOX : LAYERED_MOD_SETS);
+            return true;
+        }
         if (keys & HidNpadButton_L) {
             stop_transfer(network);
             b->transfer_status = IZ_TRANSFER_READY;
@@ -4649,7 +4684,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             open_global_settings(&b);
             dirty = true;
         } else if ((keys & HidNpadButton_ZR) && b.view != VIEW_SAVES) {
-            if (!start_transfer(&network, &b, self))
+            if (!start_transfer(&network, &b, self, false))
                 notice(&b, "Could not start Transfer. Check Wi-Fi and the SD card.");
             dirty = true;
         } else if ((keys & HidNpadButton_ZL) && library_game(&b) && b.items[b.selected].title_id && !b.items[b.selected].switch1) {
@@ -4755,7 +4790,6 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         iz_layered_stop();
         appletSetAutoSleepDisabled(false);
     }
-    iz_mod_ftp_close();
     stop_transfer(&network);
     scan_stop(&scan);
     free(scan.parked_library);

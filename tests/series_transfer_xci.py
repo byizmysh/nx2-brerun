@@ -136,7 +136,7 @@ selector = page[page.index("function selectedUploads(){"):page.index("async func
 javascript = """
 const assert=require('node:assert/strict');
 class File { constructor(parts,name){this.parts=parts;this.name=name;this.size=parts.reduce((s,p)=>s+p.size,0)} }
-const n={files:[]};
+let mods=false; const n={files:[]};
 """ + selector + """
 n.files=[{name:'game.xci.001',size:3},{name:'game.xci.02',size:4}];
 assert.deepEqual(selectedUploads().map(f=>[f.name,f.size]),[['game.xci',7]]);
@@ -146,6 +146,12 @@ n.files=[{name:'game.xci.001',size:3},{name:'game.xci.01',size:4}];
 assert.throws(selectedUploads,/consecutively numbered/);
 n.files=[{name:'game.xci.001',size:3},{name:'game.xci.003',size:4}];
 assert.throws(selectedUploads,/consecutively numbered/);
-console.log('XCI browser selection: mixed suffixes accepted; duplicate and gaps rejected');
+mods=true;
+n.files=[{name:'translation.zip',size:100},{name:'textures.ZIP',size:200}];
+assert.equal(selectedUploads().length,2);
+n.files=[{name:'game.xci',size:10}];assert.throws(selectedUploads,/mod ZIP/);
+n.files=[{name:'pack.zip',size:536870913}];assert.throws(selectedUploads,/512 MiB/);
+n.files=[{name:'pack.zip',size:100},{name:'PACK.ZIP',size:100}];assert.throws(selectedUploads,/only once/);
+console.log('XCI and mod ZIP browser selection: mixed suffixes accepted; duplicate and gaps rejected');
 """
 subprocess.run(["node", "-e", javascript], check=True, cwd=repo)

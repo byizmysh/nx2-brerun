@@ -4,6 +4,7 @@ import argparse
 import os
 import shutil
 import sys
+import re
 parser=argparse.ArgumentParser(description="Render Mods with the real C drawing functions and sample data.")
 parser.add_argument('output', type=Path)
 parser.add_argument('--font-dir', type=Path, help='Reuse font.h and nx2-brerun-atlas.bin')
@@ -28,7 +29,7 @@ header=part(draw,'static void draw_layered(const Browser *b) {','    if (l->scre
 header=header.replace('draw_layered(const Browser *b)','draw_mods(const ModFixture *b)')
 body=part(draw,'    if (l->screen == IZ_LFS_MODS_MENU)', '    if (l->screen == IZ_LFS_DUPLICATES)')
 chrome=part(browser[browser.index('static void draw(Browser *b) {'):], '    draw_background(b->dialog == DIALOG_NONE);', '    const Entry *current =')
-foot=part(browser,'        if (screen == IZ_LFS_MOD_UPLOAD)', '        if (screen == IZ_LFS_HOME_TITLES')+part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
+foot=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
 code='''#define main unused_preview_main
 #include "browser.c"
 #undef main
@@ -48,7 +49,7 @@ static void mods_background(Browser *b) {
 static void mods_footer(const ModFixture *b) {
     const IzLayeredScreen screen=b->layered.screen;
     shortcut_y=1004; rect(64,982,1792,1,OUTLINE);
-    int next=shortcut(64,"B",b->layered.screen==IZ_LFS_MOD_UPLOAD && b->layered.ftp_open?"Stop & back":b->layered.screen==IZ_LFS_MODSETS && dirty?"Save & back":"Back");
+    int next=shortcut(64,"B",b->layered.screen==IZ_LFS_MODSETS && dirty?"Save & back":"Back");
 '''+foot+'''}
 static void save_image(const char *root,const char *name,int ru) {
  char path[512];snprintf(path,sizeof path,"%s/%s-%s.ppm",root,name,ru?"ru":"en");FILE *f=fopen(path,"wb");assert(f);
@@ -72,14 +73,14 @@ int main(int argc,char **argv){
  for(int n=0;n<7;++n){m.layered.screen=n==6?IZ_LFS_MODS_MENU:IZ_LFS_MODSETS;packs=n==0?0:n==4?7:3;dirty=n==3;m.layered.cursor=n==2?3:n==4?6:n==6?IZ_MODS_PATCHES:0;m.layered.mods_loaded=n!=5;
  mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-atmosphere-only","mod-sets","mods-source","mods-unsaved","mods-page2","mods-unavailable","mods-more"}[n],ru);}
 
- m.layered.screen=IZ_LFS_MOD_UPLOAD;m.layered.ftp_open=true;strcpy(m.layered.ftp_address,"ftp://10.42.0.20:1425");m.layered.ftp_status=(IzModFtpStatus){.clients=1,.received=12345678,.transferring=true};
+ b.dialog=DIALOG_TRANSFER;b.transfer_mods=true;strcpy(b.transfer_game,"SUPER MARIO ODYSSEY");
+ strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"0042");
  for(int state=0;state<4;++state){
- m.layered.ftp_open=state!=3;m.layered.ftp_closing=state==2;
- m.layered.ftp_status.transferring=state==1;m.layered.ftp_status.clients=state?1:0;
- if(!state)m.layered.ftp_status.received=0;else m.layered.ftp_status.received=12345678;
- strcpy(m.layered.message,"Could not start FTP. Check Wi-Fi, available storage and the game's folders, then retry.");
- mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-upload-ready","mods-upload","mods-upload-stopping","mods-upload-error"}[state],ru);
- }
+ b.transfer_status=(IzTransferStatus[]){IZ_TRANSFER_READY,IZ_TRANSFER_RECEIVING,IZ_TRANSFER_INTERRUPTED,IZ_TRANSFER_DONE}[state];
+ b.received=state?12345678:0;b.total=256000000;b.transfer_job=(state==1||state==2)?1:0;
+ strcpy(b.transfer_name,state?"Russian translation.zip":"");draw(&b);
+ save_image(argv[1],(const char*[]){"mods-upload-ready","mods-upload","mods-upload-paused","mods-upload-done"}[state],ru);}
+ b.transfer_mods=false;
  b.dialog=DIALOG_TRANSFER;strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"4821");
  b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=12345678;b.total=256000000;strcpy(b.transfer_name,"Super Mario Odyssey.nsp");
  draw(&b);save_image(argv[1],"rom-upload",ru);
@@ -88,7 +89,8 @@ int main(int argc,char **argv){
 '''
 (out/'preview.c').write_text(code)
 stb=Path(os.environ.get('IZ2S_STB_INCLUDE',repo.parents[1]/'modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor'))
-subprocess.run(['cc','-std=gnu11','-O2','-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun Test"','-DIZ_NUP_VERSION="0.9.0-186"','-I'+str(repo/'src'),'-I'+str(out),'-isystem',str(stb),'-ffunction-sections','-fdata-sections',out/'preview.c',*[repo/'src'/n for n in ['archive_inventory.c','library_cache.c','cover.c','settings.c','launch_error.c','switch_archive.c','nup_parts.c','nup.c','nup_lz4b.c','font_atlas.s']],'-Wa,-I'+str(out),'-Wl,--gc-sections','-lzstd','-lm','-o',out/'preview'],check=True)
+version=re.search(r'^version=(\S+)$',(repo/'build.sh').read_text(),re.M).group(1)
+subprocess.run(['cc','-std=gnu11','-O2','-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun Test"',f'-DIZ_NUP_VERSION="{version}"','-I'+str(repo/'src'),'-I'+str(out),'-isystem',str(stb),'-ffunction-sections','-fdata-sections',out/'preview.c',*[repo/'src'/n for n in ['archive_inventory.c','library_cache.c','cover.c','settings.c','launch_error.c','switch_archive.c','nup_parts.c','nup.c','nup_lz4b.c','font_atlas.s']],'-Wa,-I'+str(out),'-Wl,--gc-sections','-lzstd','-lm','-o',out/'preview'],check=True)
 subprocess.run([out/'preview',out],check=True)
 from PIL import Image
 for p in out.glob('*.ppm'):

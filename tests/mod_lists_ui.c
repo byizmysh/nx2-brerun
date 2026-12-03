@@ -43,7 +43,7 @@ typedef struct {
     uint32_t switch_update_version;
     bool switch_update_imported, switch_update_embedded, switch_update_toggle, switch_update_enabled, transfer_refresh;
     Dialog content_return;
-    bool settings_error, layered_exit, backup_queued;
+    bool settings_error, layered_exit, backup_queued, mod_transfer_requested;
     HistoryAction history_job;
     unsigned history_target, history_slot;
     char history_message[180], history_source[512];
@@ -259,18 +259,6 @@ static void run_layered_work(void *argument) {
 #include "complete_worker.inc"
 }
 
-static bool ftp_failed, ftp_stopped, ftp_closed;
-static IzModFtpStatus ftp_state;
-bool iz_mod_ftp_start(const char *data, const char *atmosphere, char *out, size_t room) {
-    assert(*data && strstr(atmosphere, "/romfs"));
-    if (ftp_failed) return false;
-    snprintf(out,room,"ftp://127.0.0.1:1425");
-    ftp_state = (IzModFtpStatus){.running=true}; ftp_stopped = ftp_closed = false;
-    return true;
-}
-void iz_mod_ftp_stop_request(void) { ftp_stopped=true; }
-void iz_mod_ftp_close(void) { ftp_closed=true; }
-IzModFtpStatus iz_mod_ftp_status(void) { return ftp_state; }
 #include "schedule.inc"
 
 static bool update_layered_work(Browser *b, const char *self, u64 keys) {
@@ -315,7 +303,7 @@ static void request_import_row(Browser *b, u64 keys) {
 
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
-    if (l->screen == IZ_LFS_MOD_UPLOAD) return update_mod_upload(b,self,keys);
+#include "mod_zip_upload.inc"
 #include "import_back.inc"
 #include "mods_menu.inc"
 #include "atmosphere_button.inc"
@@ -339,6 +327,10 @@ static bool update_content(Browser *b, const char *self, u64 keys) {
     return false;
 }
 
+static void *network;
+static bool start_transfer(void *owner, Browser *b, const char *self, bool mods) {
+    (void)owner; (void)self; assert(mods); b->dialog = DIALOG_TRANSFER; return true;
+}
 static bool poll_import_dialog(Browser *b, const char *self, u64 keys) {
 #include "dialog_dispatch.inc"
     return false;
@@ -683,24 +675,14 @@ int main(void) {
     assert(l->screen == IZ_LFS_MODSETS && l->atmosphere.enabled);
     l->cursor = 0;
 
-    // Add mods starts FTP; Back waits for worker shutdown before rereading mods.
+    // Add mods saves the selection and requests the common browser Transfers receiver.
     l->cursor = iz_modsets_count()+1;
-    assert(update_layered(&b,self,HidNpadButton_A) && l->screen==IZ_LFS_MOD_UPLOAD && l->ftp_open);
-    ftp_state.received=1024;
-    assert(update_layered(&b,self,0) && l->ftp_status.received==1024);
-    assert(update_layered(&b,self,HidNpadButton_B) && ftp_stopped && !ftp_closed);
-    assert(update_layered(&b,self,HidNpadButton_A) && !ftp_closed && l->screen==IZ_LFS_MOD_UPLOAD);
-    ftp_state.finished=true;
-    assert(update_layered(&b,self,0) && ftp_closed);
-    wait_for_completion(&b);assert(l->screen==IZ_LFS_MODSETS);
-    l->cursor=iz_modsets_count()+1;ftp_failed=true;
-    assert(update_layered(&b,self,HidNpadButton_A) && !l->ftp_open && l->message[0]);
-    ftp_failed=false;
-    assert(update_layered(&b,self,HidNpadButton_X) && l->ftp_open);
-    assert(update_layered(&b,self,HidNpadButton_A) && l->ftp_inbox && ftp_stopped);
-    ftp_state.finished=true;assert(update_layered(&b,self,0));wait_for_completion(&b);
-    assert(l->screen==IZ_LFS_MODZIP);assert(update_layered(&b,self,HidNpadButton_B));
-    assert(l->screen==IZ_LFS_MODSETS);l->cursor=0;
+    assert(update_layered(&b,self,HidNpadButton_A) && b.mod_transfer_requested && l->screen==IZ_LFS_MODSETS);
+    b.mod_transfer_requested=false;
+    open_mod_inbox(&b,self);wait_for_completion(&b);assert(l->screen==IZ_LFS_MODZIP);
+    assert(update_layered(&b,self,HidNpadButton_Y) && b.mod_transfer_requested && l->screen==IZ_LFS_MODZIP);
+    b.mod_transfer_requested=false;
+    assert(update_layered(&b,self,HidNpadButton_B));assert(l->screen==IZ_LFS_MODSETS);l->cursor=0;
 
     // Atmosphere discovery runs off the input thread. Back cancels opening the page.
     blocked_stat = "/atmosphere.cfg";

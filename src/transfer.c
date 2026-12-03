@@ -98,16 +98,21 @@ static bool xci_upload(const char *name) {
     return iz_archive_kind(name, &base) == IZ_ARCHIVE_XCI && !name[base];
 }
 
+static bool zip_upload(const char *name) {
+    const size_t size = strlen(name);
+    return size > 4 && !strcasecmp(name + size - 4, ".zip");
+}
+
 static bool upload_name_allowed(const char *name) {
     const size_t size = strlen(name);
     if (size <= 4 || name[0] == '.' || name[0] == ' ') return false;
     for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
         if (*p < 32 || *p == 127 || strchr("/\\:*?\"<>|", *p)) return false;
-    return !strcasecmp(name + size - 4, ".nup") || switch_upload(name);
+    return !strcasecmp(name + size - 4, ".nup") || switch_upload(name) || zip_upload(name);
 }
 
 static size_t upload_header_size(const char *name) {
-    return xci_upload(name) ? 0x138 : switch_upload(name) ? 16 : 128;
+    return zip_upload(name) ? 4 : xci_upload(name) ? 0x138 : switch_upload(name) ? 16 : 128;
 }
 
 static bool decode_name(const char *encoded, char name[NAME_CAP]) {
@@ -236,6 +241,22 @@ static bool path_available(const char *path) {
 #else
     return lstat(path, &st) != 0 && errno == ENOENT;
 #endif
+}
+
+static bool destination_available(const IzTransfer *transfer, const Output *out) {
+    if (!path_available(out->target)) return false;
+    if (!transfer->mods) return true;
+    DIR *dir = opendir(transfer->directory);
+    if (!dir) return false;
+    bool available = true;
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) available = false; break; }
+        if (!strcasecmp(entry->d_name, out->saved.name)) { available = false; break; }
+    }
+    if (closedir(dir)) available = false;
+    return available;
 }
 
 static uint32_t fingerprint(const void *data, size_t size) {
@@ -476,6 +497,31 @@ static bool check_xci(const Output *out) {
         check_hfs0(out, secure, length, NULL, NULL, NULL);
 }
 
+// Transport checks the ZIP envelope; the existing mod importer checks entries/CRC before installation.
+static bool check_zip(Output *out) {
+    const size_t size = out->saved.size < 65557 ? (size_t)out->saved.size : 65557;
+    if (size < 22) return false;
+    unsigned char *tail = malloc(size);
+    if (!tail) return false;
+    bool valid = false;
+    if (output_read(out, out->saved.size - size, tail, size)) {
+        for (size_t i = size - 22 + 1; i-- > 0;) {
+            if (memcmp(tail + i, "PK\5\6", 4)) continue;
+            const unsigned char *e = tail + i;
+            const unsigned comment = e[20] | (unsigned)e[21] << 8;
+            if (i + 22 + comment != size) continue;
+            const unsigned entries = e[10] | (unsigned)e[11] << 8;
+            const uint64_t central_size = iz_le32(e + 12), central_at = iz_le32(e + 16);
+            valid = !e[4] && !e[5] && !e[6] && !e[7] && entries && entries <= 4096 &&
+                e[8] == e[10] && e[9] == e[11] && central_size &&
+                central_at + central_size == out->saved.size - size + i;
+            break;
+        }
+    }
+    free(tail);
+    return valid;
+}
+
 static bool read_state(FILE *file, Output *out) {
     const size_t bytes = fread(&out->saved, 1, sizeof(out->saved), file);
     if (bytes != sizeof(out->saved) || out->saved.magic != state_magic ||
@@ -615,7 +661,7 @@ static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, 
     if (transfer->part_size && upload->size > transfer->part_size)
         out->saved.part_size = transfer->part_size;
     if (!target_path(out, transfer->directory)) return IZ_TRANSFER_DISK_ERROR;
-    if (!path_available(out->target)) return IZ_TRANSFER_EXISTS;
+    if (!destination_available(transfer, out)) return IZ_TRANSFER_EXISTS;
     struct statvfs space;
     if (!statvfs(transfer->directory, &space) && space.f_frsize &&
         (upload->size - 1) / space.f_frsize >= space.f_bavail) return IZ_TRANSFER_NO_SPACE;
@@ -692,7 +738,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     IzTransferStatus result = IZ_TRANSFER_INTERRUPTED;
     int file = -1;
     unsigned file_index = NUP_PART_LIMIT;
-    const bool archive = switch_upload(upload->name), xci = xci_upload(upload->name);
+    const bool archive = switch_upload(upload->name), xci = xci_upload(upload->name), zip = zip_upload(upload->name);
     if (!position) {
         const size_t header_size = upload_header_size(upload->name);
         while (buffered < header_size && !interrupted(transfer, selection)) {
@@ -702,7 +748,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
             buffered += (size_t)got;
         }
         if (buffered < header_size || interrupted(transfer, selection)) goto done;
-        if (xci ? memcmp(buffer + 0x100, "HEAD", 4) :
+        if (zip ? memcmp(buffer, "PK\3\4", 4) : xci ? memcmp(buffer + 0x100, "HEAD", 4) :
             archive ? memcmp(buffer, "PFS0", 4) :
             memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size) {
             result = IZ_TRANSFER_INVALID;
@@ -755,7 +801,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     if (!checkpoint(out, &file, position) || !flush_part(&file)) goto disk_error;
     if (position < upload->size || interrupted(transfer, selection)) goto done;
     NupPreview preview;
-    const bool valid = xci ? check_xci(out) :
+    const bool valid = zip ? check_zip(out) : xci ? check_xci(out) :
         archive ? iz_archive_check_pfs0(output_read, out, upload->size) :
         nup_preview((NupSource){.user = out, .read = output_read, .size = upload->size}, &preview) && !preview.incomplete;
     if (!valid) {
@@ -763,12 +809,12 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
         remove_job(out);
     } else if (interrupted(transfer, selection)) {
         goto done;
-    } else if (publish(out)) {
+    } else if (destination_available(transfer, out) && publish(out)) {
         result = out->saved.part_size ? IZ_TRANSFER_SPLIT : IZ_TRANSFER_DONE;
         remove_job(out);
         atomic_fetch_add(&transfer->completed, 1);
     } else {
-        result = path_available(out->target) ? IZ_TRANSFER_DISK_ERROR : IZ_TRANSFER_EXISTS;
+        result = destination_available(transfer, out) ? IZ_TRANSFER_DISK_ERROR : IZ_TRANSFER_EXISTS;
     }
     goto done;
 
@@ -782,13 +828,13 @@ done:
     return result;
 }
 
-static void upload_reply(int client, IzTransferStatus status) {
+static void upload_reply(int client, IzTransferStatus status, bool mods) {
     const char *code = "500 Internal Server Error", *message = "Could not write the SD card.";
     switch (status) {
-        case IZ_TRANSFER_DONE: code = "201 Created"; message = "File saved to SD:/Games/."; break;
+        case IZ_TRANSFER_DONE: code = "201 Created"; message = mods ? "ZIP saved to this game's mod inbox. Review and install it on the console." : "File saved to SD:/Games/."; break;
         case IZ_TRANSFER_SPLIT: code = "201 Created"; message = "File saved in parts to SD:/Games/."; break;
         case IZ_TRANSFER_EXISTS: code = "409 Conflict"; message = "A file or folder with this name already exists."; break;
-        case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = "Invalid or incomplete game archive."; break;
+        case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = mods ? "Invalid or incomplete mod ZIP." : "Invalid or incomplete game archive."; break;
         case IZ_TRANSFER_INTERRUPTED: code = "409 Conflict"; message = "Transfer paused. Select the same file to resume."; break;
         case IZ_TRANSFER_CANCELLED: code = "409 Conflict"; message = "Transfer cancelled. Partial data removed."; break;
         case IZ_TRANSFER_RESUME_ERROR: code = "409 Conflict"; message = "Saved transfer could not be verified. Discard it to start over."; break;
@@ -829,6 +875,18 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         respond_bytes(client, "200 OK", "image/png", (const char *)transfer->logo, transfer->logo_size);
         return;
     }
+    if (!strcmp(header, "GET /config HTTP/1.1") || !strcmp(header, "GET /config HTTP/1.0")) {
+        // Escape JSON control characters; the page displays game titles as textContent.
+        char body[1024], *at = body;
+        at += sprintf(at, "{\"mods\":%s,\"destination\":\"", transfer->mods ? "true" : "false");
+        for (const unsigned char *p = (const unsigned char *)transfer->destination; *p; ++p) {
+            if (*p < 32 || *p == '"' || *p == '\\') at += sprintf(at, "\\u%04x", *p);
+            else *at++ = (char)*p;
+        }
+        strcpy(at, "\"}");
+        respond(client, "200 OK", "application/json; charset=utf-8", body);
+        return;
+    }
     const bool sending = !strcmp(header, "POST /upload HTTP/1.1") || !strcmp(header, "POST /upload HTTP/1.0");
     const bool lookup = !strcmp(header, "POST /resume HTTP/1.1") || !strcmp(header, "POST /resume HTTP/1.0");
     const bool discard = !strcmp(header, "POST /discard HTTP/1.1") || !strcmp(header, "POST /discard HTTP/1.0");
@@ -839,7 +897,16 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     Upload upload = {0};
     const size_t initial = have - header_size;
     if (!parse_upload(line_end + 2, &upload, sending) || initial > upload.length) {
-        respond(client, "400 Bad Request", "text/plain", "Select a .nup, .nsp, .nsz or .xci file.");
+        respond(client, "400 Bad Request", "text/plain", transfer->mods ?
+            "Select a mod ZIP up to 512 MiB for the selected game." : "Select a .nup, .nsp, .nsz or .xci file.");
+        return;
+    }
+    const size_t name_size = strlen(upload.name);
+    if (zip_upload(upload.name) != transfer->mods || (transfer->mods &&
+        (upload.size > UINT64_C(512) * 1024 * 1024 || name_size >= 96 ||
+         upload.name[name_size - 5] == '.' || upload.name[name_size - 5] == ' '))) {
+        respond(client, "400 Bad Request", "text/plain", transfer->mods ?
+            "Select a mod ZIP up to 512 MiB for the selected game." : "Select a NUP, NSP, NSZ or XCI game file.");
         return;
     }
     if (transfer->attempts >= 8) {
@@ -862,17 +929,17 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
             cancel_job(transfer, selection, &out) == IZ_TRANSFER_CANCELLED) {
             respond(client, "200 OK", "application/json", "{}");
         } else {
-            upload_reply(client, IZ_TRANSFER_DISK_ERROR);
+            upload_reply(client, IZ_TRANSFER_DISK_ERROR, transfer->mods);
         }
         return;
     }
     const JobState job = load_job(&out, &upload, transfer->directory);
     if (job == JOB_UNREADABLE) {
-        upload_reply(client, IZ_TRANSFER_RESUME_ERROR);
+        upload_reply(client, IZ_TRANSFER_RESUME_ERROR, transfer->mods);
         return;
     }
-    if (job == JOB_SAVED && !path_available(out.target)) {
-        upload_reply(client, IZ_TRANSFER_EXISTS);
+    if (job == JOB_SAVED && !destination_available(transfer, &out)) {
+        upload_reply(client, IZ_TRANSFER_EXISTS, transfer->mods);
         return;
     }
     if (lookup) {
@@ -906,7 +973,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         atomic_store(&transfer->status, result);
         if (!selection->staging[0]) update_pending(transfer, selection);
     }
-    if (!stopped(transfer)) upload_reply(client, result);
+    if (!stopped(transfer)) upload_reply(client, result, transfer->mods);
 }
 
 static void close_client(const IzTransfer *transfer, int client) {
@@ -937,12 +1004,14 @@ bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t addr
         return false;
     }
     transfer->directory = directory;
+    transfer->mods = false;
+    strcpy(transfer->destination, "SD:/Games/");
     transfer->logo = NULL;
     transfer->logo_size = 0;
     transfer->listener = fd;
     transfer->part_size = (uint64_t)split_mib << 20;
     transfer->attempts = 0;
-    snprintf(transfer->code, sizeof(transfer->code), "%08u", (unsigned)(random % 100000000));
+    snprintf(transfer->code, sizeof(transfer->code), "%04u", (unsigned)(random % 10000));
     atomic_init(&transfer->stop, false);
     atomic_init(&transfer->status, IZ_TRANSFER_READY);
     atomic_init(&transfer->received, 0);
@@ -952,6 +1021,24 @@ bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t addr
     atomic_init(&transfer->job, 0);
     atomic_init(&transfer->command, 0);
     for (unsigned i = 0; i < NAME_CAP; ++i) atomic_init(&transfer->filename[i], 0);
+    return true;
+}
+
+bool iz_transfer_open_mods(IzTransfer *transfer, const char *directory, const char *game,
+                           uint32_t address, uint16_t port, uint64_t random) {
+    // The selected game's inbox must be an ordinary directory, never a symlink into saves.
+    char parent[PATH_CAP];
+    const int n = snprintf(parent, sizeof parent, "%s", directory);
+    if (n <= 0 || (size_t)n >= sizeof parent) return false;
+    char *leaf = strrchr(parent, '/');
+    if (!leaf || strcmp(leaf, "/modsets.inbox")) return false;
+    *leaf = 0;
+    struct stat st;
+    if ((mkdir(parent, 0777) && errno != EEXIST) || lstat(parent, &st) || !S_ISDIR(st.st_mode) ||
+        (mkdir(directory, 0777) && errno != EEXIST) || lstat(directory, &st) || !S_ISDIR(st.st_mode)) return false;
+    if (!iz_transfer_open(transfer, directory, address, port, 0, random)) return false;
+    transfer->mods = true;
+    snprintf(transfer->destination, sizeof transfer->destination, "%s", game);
     return true;
 }
 
