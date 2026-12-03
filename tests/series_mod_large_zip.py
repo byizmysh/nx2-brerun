@@ -43,6 +43,22 @@ with tempfile.TemporaryDirectory(prefix='brerun-large-zip-') as tmp:
     extracted=game/'modsets/Tex/romfs/texture.bin'
     assert extracted.stat().st_size==513*1024*1024 and digest(extracted)==expected.hexdigest()
 
+    # The same pack must also pass HOME review/install; there is no hidden
+    # 512 MiB limit after a successful upload and import.
+    home_tool=root/'home'
+    subprocess.run(['g++','-std=c++17','-O1','-g','-fsanitize=address,undefined',
+        '-fno-omit-frame-pointer','-DIZ_HOME_TEST',repo/'src/layered/home_resources.cpp',
+        repo/'tests/layered_home_resources.cpp',repo/'tests/resource_faults.cpp',
+        '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write,--wrap=readdir','-lcrypto','-o',home_tool],check=True)
+    status=root/'sdmc:/kaihen/layeredfs/status.txt';status.parent.mkdir(parents=True)
+    status.write_text('LayeredFS: on\nLast game: mods read from sdmc:/kaihen/contents/040013c00e930000/ (0 loose RomFS files)\n')
+    live=root/'sdmc:/kaihen/contents/040013c00e930000/romfs/texture.bin'
+    subprocess.run([home_tool,'review',game,'Tex'],cwd=root,check=True)
+    subprocess.run([home_tool,'apply',game,'Tex'],cwd=root,check=True)
+    assert digest(live)==expected.hexdigest()
+    subprocess.run([home_tool,'apply',game,'Tex'],cwd=root,check=True)
+    assert not live.exists() and digest(extracted)==expected.hexdigest()
+
     # Probe the real envelope validator using a sparse >4 GiB ZIP64 container.
     probe_source=root/'probe.c'
     probe_source.write_text(r'''
@@ -87,4 +103,4 @@ int main(int argc, char **argv) {
             result=subprocess.run([probe,'zip',stage]);assert result.returncode==1
             f.seek(offset);f.write(old);f.flush()
     subprocess.run([probe,'fat',root],env={**os.environ,'FAKE_FAT32':'1'},check=True)
-print('Large ZIP: actual 513 MiB upload and per-resource import with SHA-256, insufficient-space preservation, >4 GiB ZIP64 footer bounds, malformed ZIP64 rejection and FAT32 no-split failure passed under ASan/UBSan.')
+print('Large ZIP: actual 513 MiB upload and per-resource import/HOME application with SHA-256, insufficient-space preservation, >4 GiB ZIP64 footer bounds, malformed ZIP64 rejection and FAT32 no-split failure passed under ASan/UBSan.')

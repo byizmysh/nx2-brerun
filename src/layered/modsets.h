@@ -15,7 +15,7 @@ typedef struct {
 // Read-only discovery for this game's exact ID. Missing preference means enabled.
 bool iz_atmosphere_inspect(const char *data, IzAtmosphereMods *out);
 bool iz_atmosphere_set_enabled(const char *data, bool enabled);
-// Visits Atmosphere RomFS first, then local sets (or the local fallback).
+// Visits Atmosphere RomFS, game-local romfs/, then named sets (or the fallback).
 typedef bool (*IzVisitModDir)(void *context, const char *path, bool flat);
 int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit, void *context,
                      char *error, size_t capacity);

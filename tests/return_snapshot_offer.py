@@ -6,15 +6,16 @@ import subprocess
 
 def check_return_snapshot_offer(tmp, exe, synthetic):
     modes=('kaihen','iz2s','ten','declined','nondirect','rollback','warning','wrong','old','copied','empty','retry',
-           'bare-kaihen','bare-iz2s','mixed-kaihen','mixed-iz2s','mixed-nup-kaihen','mixed-nup-iz2s')
+           'canonical-kaihen','canonical-iz2s','bare-kaihen','bare-iz2s','mixed-kaihen','mixed-iz2s','mixed-nup-kaihen','mixed-nup-iz2s')
     for mode in modes:
         nup=mode.startswith('mixed-nup-')
         game='nup-0100000000010000' if nup else 'nsz-0100000000010000-layeredfs'
+        if mode.startswith('canonical-'): game='contents/0100000000010000'
         kaihen=Path('sdmc:/switch/nx2-brerun-test')/game
         iz2s=Path('sdmc:/iz2s/modules/nx2-brerun')/game
         card=tmp/('post-'+mode)
         card.mkdir()
-        data,other=(iz2s,kaihen) if mode in ('iz2s','copied','bare-iz2s') else (kaihen,iz2s)
+        data,other=(iz2s,kaihen) if mode in ('iz2s','copied','bare-iz2s','canonical-iz2s') else (kaihen,iz2s)
         if mode.startswith('mixed-'):
             standard=Path('sdmc:/switch/nx2-brerun')/game
             data,other=(standard,iz2s) if mode.endswith('kaihen') else (iz2s,standard)

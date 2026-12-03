@@ -1828,8 +1828,7 @@ static void draw_dialog(const Browser *b, const Entry *current) {
             text(524, 488, "Copying saved data to the SD card…", TEAL, PANEL, BODY_TEXT, 872);
         } else if (b->backup_result == IZ_SAVE_BACKUP_DONE) {
             char path[96];
-            snprintf(path, sizeof(path), "nup-%016llx/backups/%s/",
-                     (unsigned long long)(current->title_id & ~UINT64_C(0xfff)), b->backup_label);
+            snprintf(path, sizeof(path), "backups/%s/", b->backup_label);
             text(524, 488, "Backup complete", TEAL, PANEL, BODY_TEXT, 872);
             text(524, 544, path, TEXT, PANEL, FOOTER_TEXT, 872);
             text(524, 584, "This folder is next to the game's save folder.", MUTED, PANEL, FOOTER_TEXT, 872);

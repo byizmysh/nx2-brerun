@@ -16,7 +16,7 @@ extern "C" {
 namespace {
 using namespace brerun_resources;
 using std::string;
-constexpr uint64_t Limit = 512u*1024u*1024u;
+constexpr uint64_t Limit = INT64_MAX; // Filesystem offsets, not an archive-size quota.
 struct Resource { string path, digest; uint64_t size; };
 struct Plan { std::vector<Resource> files; uint64_t total = 0; };
 struct Context { string state, target, source, pack; uint64_t id; char *msg; size_t room;

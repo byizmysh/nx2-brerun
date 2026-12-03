@@ -743,7 +743,7 @@ int main(void) {
     assert(l->screen == IZ_LFS_MODZIP && iz_modarchives_count() == 1);
 
     strcpy(l->mod_zip, iz_modarchive_name(0));
-    assert(iz_modarchive_inspect(l->data, l->mod_zip, &l->mod_archive, l->message, sizeof l->message));
+    assert(iz_modarchive_inspect(l->data, l->mod_zip, l->id, &l->mod_archive, l->message, sizeof l->message));
     iz_layered_show(l, IZ_LFS_MODZIP_CONFIRM);
     stall("/modsets");
     start_layered_work(&b, self, LAYERED_MOD_INSTALL);

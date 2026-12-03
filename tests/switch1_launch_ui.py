@@ -94,6 +94,7 @@ bool iz_layered_switch_size(const char *p,uint64_t r,uint64_t *b) { (void)p;*b=r
 bool iz_layered_free_space(uint64_t *b) { *b=999;return true; }
 bool iz_layered_previous_switch(const char *p,uint64_t i,IzSwitchCopy *c) { (void)p;(void)i;(void)c;return previous_copy; }
 void iz_home_catalog_close(void) { assert(0); }
+int iz_modsets_count(void) { assert(0); return 0; }
 static void close_layered_options_editor(Browser *b) { (void)b; assert(0); }
 static void appletSetAutoSleepDisabled(bool disabled) { assert(!disabled); }
 bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancelled) {
@@ -101,7 +102,8 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancell
 }
 '''
 code += section(session, "void iz_layered_show(", "void iz_layered_choose_archive(")
-code += section(source, "static void layered_note(", "static void layered_pick_donor(")
+code += section(source, "static void layered_note(", "static bool save_mod_edits(")
+code += section(source, "static void layered_end_clean(IzLayeredSession *l);", "static void layered_pick_donor(")
 code += section(source, "static void layered_end_clean(IzLayeredSession *l) {", "static void read_layered_donors(")
 code += section(source, "static void review_preparation_space(", "static void layered_choose_archive(")
 code += section(source, "static void layered_request_start(Browser *b, const char *self) {", "static void open_layered(")

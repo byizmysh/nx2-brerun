@@ -117,6 +117,52 @@ void hash(uint64_t &fingerprint, const std::string &s) {
     for (unsigned char c : s) fingerprint = (fingerprint ^ c) * UINT64_C(1099511628211);
     fingerprint = (fingerprint ^ 0xff) * UINT64_C(1099511628211);
 }
+// Container directories are not resources. Validate their spelling before
+// recognizing and removing a standard Atmosphere/TitleID wrapper.
+bool container_path(const std::string &path) {
+    if (path.empty() || path.size() > 360) return false;
+    size_t at = 0; unsigned depth = 0;
+    for (;;) {
+        const auto end = path.find('/', at);
+        if (!component(path.substr(at, end-at)) || ++depth > 20) return false;
+        if (end == std::string::npos) return true;
+        at = end + 1;
+    }
+}
+bool resource_root(const std::string &root, uint64_t program) {
+    std::vector<std::string> parts;
+    for (size_t at = 0;;) {
+        const auto end = root.find('/', at);
+        parts.push_back(root.substr(at, end-at));
+        if (end == std::string::npos) break;
+        at = end+1;
+    }
+    if (fold(parts.back()) != "romfs") return false;
+    parts.pop_back();
+    if (parts.empty()) return true;
+    auto scoped = [&](size_t start) {
+        const auto count = parts.size()-start;
+        size_t id_at = start;
+        if (count == 3 && fold(parts[start]) == "atmosphere" &&
+            (fold(parts[start+1]) == "contents" || fold(parts[start+1]) == "titles")) id_at += 2;
+        else if (count == 2 && (fold(parts[start]) == "contents" || fold(parts[start]) == "titles")) ++id_at;
+        else if (count != 1) return false;
+        uint64_t id;
+        return program && parse_id(fold(parts[id_at]), id) && id == program;
+    };
+    if (scoped(0)) return true;
+    uint64_t id;
+    // A sixteen-digit wrapper is an identity, never an arbitrary pack name.
+    if (parts.size() == 1) return !parse_id(fold(parts[0]), id) && safe_path(parts[0]);
+    return safe_path(parts[0]) && scoped(1);
+}
+bool documentation(const Entry &item, const std::string &root) {
+    const auto slash = item.path.rfind('/');
+    const auto parent = slash == std::string::npos ? std::string() : item.path.substr(0,slash+1);
+    const auto name = fold(item.path.substr(slash == std::string::npos ? 0 : slash+1));
+    static const std::set<std::string> docs = {"readme", "readme.txt", "readme.md", "license", "license.txt", "license.md", "credits.txt"};
+    return !item.dir && item.size <= 64*1024 && !root.compare(0,parent.size(),parent) && docs.count(name);
+}
 bool catalog(unzFile z, std::vector<Entry> &entries, IzModArchive &info, Error err) {
     unz_global_info64 global{};
     if (!z || unzGetGlobalInfo64(z, &global) != UNZ_OK || !global.number_entry ||
@@ -137,33 +183,35 @@ bool catalog(unzFile z, std::vector<Entry> &entries, IzModArchive &info, Error e
             ((meta.external_fa & 0x10) && !dir) || (meta.flag & ~(0x800u | 8u | 6u)) ||
             (meta.compression_method != 0 && meta.compression_method != Z_DEFLATED))
             return err.fail("Only regular, unencrypted, stored or Deflate ZIP resources are supported.");
-        if (!safe_path(name)) return err.fail("The archive contains an unsafe path or unsupported code or patch file.");
-        if (meta.uncompressed_size > INT64_MAX || meta.uncompressed_size > UINT64_MAX - info.bytes ||
+        if (!container_path(name)) return err.fail("The archive contains an unsafe path.");
+        if (meta.uncompressed_size > INT64_MAX ||
             (dir && meta.uncompressed_size))
             return err.fail("The archive contains invalid or unsupported resource sizes.");
-        info.bytes += meta.uncompressed_size;
         entries.push_back({name,dir,meta.uncompressed_size,meta.crc});
         if (i+1 < global.number_entry && unzGoToNextFile(z) != UNZ_OK) return err.fail("The ZIP catalog is incomplete.");
     }
-    // Accept either romfs/ at the archive root or one ordinary enclosing folder.
-    const std::string first = entries.front().path.substr(0,entries.front().path.find('/'));
-    const bool wrapped = first != "romfs" && first != "about.txt";
+    std::string root;
+    for (const auto &item : entries) {
+        if (item.dir) continue;
+        // The first RomFS component separates the package from game resources.
+        const auto lower = fold(item.path);
+        const size_t at = !lower.compare(0,6,"romfs/") ? 0 : lower.find("/romfs/");
+        if (at == std::string::npos) continue;
+        const auto found = item.path.substr(0,at ? at+6 : 5);
+        if (!resource_root(found,info.program)) return err.fail("The ZIP layout or TitleID does not match this game.");
+        if (!root.empty() && root != found) return err.fail("The ZIP contains multiple RomFS roots. Choose one pack for this game.");
+        root = found;
+    }
+    if (root.empty()) return err.fail("The ZIP has no RomFS resource files.");
+    const auto base = root.substr(0,root.size()-5);
     struct Node { std::string spelling; bool dir, explicit_entry; };
     std::map<std::string,Node> paths;
     bool resources = false;
     info.catalog = UINT64_C(14695981039346656037);
+    hash(info.catalog,hex(info.program));
     for (auto &item : entries) {
-        if (wrapped) {
-            if (item.path == first && item.dir) { item.path.clear(); continue; }
-            if (item.path.compare(0,first.size()+1,first + "/"))
-                return err.fail("Use romfs/ at the root or one enclosing folder.");
-            item.path.erase(0,first.size()+1);
-        }
+        // Bind the review to the complete original catalog, including docs.
         const auto &p = item.path;
-        if (!(p == "romfs" && item.dir) && p.compare(0,6,"romfs/") &&
-            !(p == "about.txt" && !item.dir && item.size <= 16*1024))
-            return err.fail("A resource pack must contain romfs/ and may include a small about.txt.");
-        if (!item.dir) { ++info.files; if (!p.compare(0,6,"romfs/")) resources = true; }
         hash(info.catalog,p); hash(info.catalog,hex(item.size)); hash(info.catalog,hex(item.crc)); hash(info.catalog,item.dir?"D":"F");
         for (size_t pos = 0;;) {
             pos = p.find('/',pos);
@@ -180,6 +228,18 @@ bool catalog(unzFile z, std::vector<Entry> &entries, IzModArchive &info, Error e
             if (last) break;
             ++pos;
         }
+        if (item.dir && !root.compare(0,p.size()+1,p + "/")) { item.path.clear(); continue; }
+        if (documentation(item,root)) { item.path.clear(); continue; }
+        const bool about = fold(p) == fold(base) + "about.txt" && !item.dir && item.size <= 16*1024;
+        if ((p != root || !item.dir) && p.compare(0,root.size()+1,root + "/") && !about)
+            return err.fail("The ZIP contains files outside this RomFS pack. Code, patches and multiple game packs are not supported.");
+        item.path.erase(0,base.size());
+        if (about) item.path = "about.txt";
+        else item.path.replace(0,5,"romfs");
+        if (!safe_path(item.path)) return err.fail("The archive contains unsupported code or patch files.");
+        if (item.size > UINT64_MAX-info.bytes) return err.fail("The resource sizes overflow the ZIP catalog.");
+        info.bytes += item.size;
+        if (!item.dir) { ++info.files; if (!item.path.compare(0,6,"romfs/")) resources = true; }
     }
     return resources || err.fail("The ZIP has no RomFS resource files.");
 }
@@ -190,7 +250,22 @@ bool extract(unzFile z,const std::vector<Entry> &list,const std::string &stage,v
     for (size_t i = 0; i < list.size(); ++i) {
         const auto &item = list[i];
         if (i && unzGoToNextFile(z) != UNZ_OK) return err.fail("The ZIP changed during extraction.");
-        if (item.path.empty()) continue;
+        if (item.path.empty()) {
+            if (item.dir) continue;
+            // Author documentation stays in the original ZIP. Check it too,
+            // without installing arbitrary files beside game data.
+            if (unzOpenCurrentFile(z) != UNZ_OK) return err.fail("Could not read the ZIP documentation.");
+            uint64_t count = 0; bool ok = true;
+            for (;;) {
+                const int n = unzReadCurrentFile(z,bytes.data(),bytes.size());
+                if (n <= 0) { ok = n == 0; break; }
+                count += static_cast<unsigned>(n);
+                if (count > item.size) { ok = false; break; }
+            }
+            if (unzCloseCurrentFile(z) != UNZ_OK || !ok || count != item.size)
+                return err.fail("The ZIP documentation failed its size or CRC check.");
+            continue;
+        }
         size_t pos = 0;
         for (;;) {
             pos = item.path.find('/',pos);
@@ -252,6 +327,7 @@ bool inspect(const std::string &data, const std::string &archive, unzFile z, std
     available -= 4;
     std::set<std::string> dirs;
     for (const auto &item : entries) {
+        if (item.path.empty()) continue;
         if (data.size() + sizeof(Work) + 5 + item.path.size() >= 0x300) return err.fail("A resource path exceeds the card path limit.");
         for (size_t pos = item.path.find('/'); pos != std::string::npos; pos = item.path.find('/',pos+1))
             dirs.insert(item.path.substr(0,pos));
@@ -299,19 +375,21 @@ const char *iz_modarchive_name(int row) { return inbox[row].c_str(); }
 bool iz_modarchive_recover(const char *data,char *error,size_t room) {
     return data && *data && recover(data,{error,room});
 }
-bool iz_modarchive_inspect(const char *data,const char *archive,IzModArchive *info,char *message,size_t room) {
+bool iz_modarchive_inspect(const char *data,const char *archive,uint64_t program,IzModArchive *info,char *message,size_t room) {
     Error err{message,room}; std::string path;
     if (message && room) message[0] = 0;
     if (!data || !info || !source_path(data,archive,path,err) || !recover(data,err)) return false;
-    *info = {}; Zip z(path); std::vector<Entry> files;
+    *info = {}; info->program = program; Zip z(path); std::vector<Entry> files;
     return inspect(data,archive,z.handle,files,*info,err);
 }
-bool iz_modarchive_install(const char *data,const char *archive,const IzModArchive *reviewed,
+bool iz_modarchive_install(const char *data,const char *archive,uint64_t program,const IzModArchive *reviewed,
                            void (*progress)(void*,const char*),void *ctx,char *message,size_t room) {
     Error err{message,room}; std::string path;
     if (message && room) message[0] = 0;
     if (!data || !reviewed || !source_path(data,archive,path,err) || !recover(data,err)) return false;
+    if (program != reviewed->program) return err.fail("The selected game changed. Review this ZIP again.");
     Zip z(path); std::vector<Entry> files; IzModArchive info{};
+    info.program = program;
     if (!inspect(data,archive,z.handle,files,info,err)) return false;
     if (std::strcmp(info.name,reviewed->name) || info.previous != reviewed->previous || info.catalog != reviewed->catalog ||
         info.bytes != reviewed->bytes || info.files != reviewed->files) return err.fail("The ZIP or installed pack changed. Review it again.");

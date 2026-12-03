@@ -125,5 +125,25 @@ int main() {
     assert(read(source/"resources/message.txt")=="atmosphere");
     assert(read(source/"cheats/1234.txt")=="do not load");
     assert(!fs::exists(source/"atmosphere.cfg"));
+    // Canonical game data accepts ordinary Atmosphere resources in place.
+    const char *canonical="sdmc:/switch/nx2-brerun-test/contents/0100ABCD00002000";
+    const fs::path local=fs::path(canonical)/"romfs";
+    put("sdmc:/atmosphere/contents/0100ABCD00002000/romfs/message.txt","external");
+    put(local/"message.txt","game-local");
+    assert(iz_atmosphere_inspect(canonical,&a) && a.program==0x0100abcd00002000ULL && a.romfs);
+    v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==2 && v.winner=="game-local");
+    assert(iz_modsets_enabled(canonical)==2);
+    assert(iz_modsets_summary(canonical,&summary) && summary.count==2 && std::string(summary.names)=="Atmosphere, romfs/");
+    put(fs::path(canonical)/"modsets/Named/romfs/message.txt","named");
+    put(fs::path(canonical)/"modsets.enabled","Named\n");
+    v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==3 && v.winner=="named");
+    put(fs::path(canonical)/"flags/fsmitm_disable.flag","");
+    v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==2 && v.winner=="named");
+    fs::remove(fs::path(canonical)/"flags/fsmitm_disable.flag");
+    fs::rename(local,fs::path(canonical)/"kept");
+    fs::create_directory_symlink("kept",local);
+    v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==-1);
+    assert(iz_modsets_enabled(canonical)==-1 && !iz_modsets_summary(canonical,&summary));
+    assert(read(fs::path(canonical)/"kept/message.txt")=="game-local");
     std::cout << "Atmosphere: exact IDs, auto resources, local priority, toggle persistence, profile isolation, flags, corruption, source preservation and invalid entries passed.\n";
 }

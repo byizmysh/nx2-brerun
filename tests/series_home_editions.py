@@ -76,7 +76,7 @@ runner+=section(actions,'        case LAYERED_HOME_PACKS:', '        case LAYERE
 runner+='    }\n    switch(action){\n'
 runner+=section(actions,'        case LAYERED_HOME_PACKS:', '        case LAYERED_MOD_INSPECT:',actions.index('case LAYERED_HOME_CHANGE:')+100)
 runner+='    }\n}\n'
-runner+=section(actions,'static void open_home_catalog(', 'static void open_mod_inbox(')
+runner+=section(actions,'static void open_home_catalog(', 'static void open_mod_upload(')
 runner+='static bool key(Browser *b,const char *self,int keys){IzLayeredSession *l=&b->layered;\n'
 runner+=section(actions,'    if (l->screen == IZ_LFS_HOME_TITLES ||', '    if (l->screen == IZ_LFS_PATCHES)')
 runner+=section(actions,'    if (l->screen == IZ_LFS_HOME_CONFIRM) {','    }',actions.index('if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL)'))+'    }\nreturn false;}\n'
@@ -305,7 +305,7 @@ with tempfile.TemporaryDirectory() as temp:
             write(state/'stage/held',b'keep separate')
         if not test_install:
             custom='sdmc:/custom/launcher.nro'
-            custom_data='sdmc:/custom/'+folder+('-layeredfs' if family=='01' else '')
+            custom_data='sdmc:/custom/contents/'+id.upper()
             assert action_on_card('list-path',app=custom)==custom_data
             assert (record/'enabling').read_bytes()==pending
 

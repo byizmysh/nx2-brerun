@@ -127,8 +127,7 @@ bool iz_save_module_path(char *path, size_t capacity, uint64_t *bytes) {
 
 bool iz_app_data_prepare(const char *self) {
     char root[704];
-    bool standard;
-    if (!app_root(self, root, sizeof root, &standard)) return false;
+    if (!iz_app_data_path(self, "contents", root, sizeof root)) return false;
     for (char *p = root + (!strncmp(root, "sdmc:/", 6) ? 6 : 1);; ++p) {
         if (*p && *p != '/') continue;
         const char saved = *p;
@@ -230,14 +229,16 @@ bool iz_title_data_candidates(const char *self, uint64_t title, const char *pref
     if (!app_root(self, root, sizeof root, &standard)) return false;
     const char *roots[2] = {root, !strcmp(root, IZ2S_APP_ROOT) ? KAIHEN_APP_ROOT : IZ2S_APP_ROOT};
     out->count = 0;
-    out->primary_count = layered_compat ? 2 : 1;
+    out->primary_count = layered_compat ? 3 : 2;
     for (unsigned r = 0; r < (standard ? 2u : 1u); ++r) {
         for (unsigned layout = 0; layout < out->primary_count; ++layout) {
             char *candidate = out->paths[out->count];
             const size_t room = sizeof out->paths[0];
-            const int n = snprintf(candidate, room, "%s%s%s%016llx%s", roots[r],
-                                   roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/", prefix,
-                                   (unsigned long long)title, layered_compat ? (layout ? suffix : "") : suffix);
+            const char *separator = roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/";
+            const int n = !layout ? snprintf(candidate, room, "%s%scontents/%016llX", roots[r], separator,
+                                             (unsigned long long)title) :
+                snprintf(candidate, room, "%s%s%s%016llx%s", roots[r], separator, prefix,
+                         (unsigned long long)title, layered_compat ? (layout == 2 ? suffix : "") : suffix);
             if (n < 0 || (size_t)n >= room) return false;
             ++out->count;
         }
@@ -252,7 +253,7 @@ bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, co
     size_t chosen = 0;
     int best = -1;
     /* A real slot outranks a newly created diagnostics/settings directory.
-       Ties prefer the selected installation, then the current folder layout.
+       Ties prefer the selected installation, then contents/<TitleID>.
        Reuse the whole old directory; never copy or merge account/save trees. */
     for (size_t i = 0; i < candidates.count; ++i) {
         const int score = game_directory_score(candidates.paths[i], i >= candidates.primary_count);
@@ -284,11 +285,13 @@ bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
 #endif
     };
     for (size_t i = 0; i < (standard ? sizeof installs / sizeof installs[0] : 1u); ++i) {
-        for (size_t layout = 0; layout < (switch1 ? 2u : 1u); ++layout) {
+        for (size_t layout = 0; layout < (switch1 ? 3u : 2u); ++layout) {
             char path[IZ_HISTORY_PATH];
-            const int n = snprintf(path, sizeof path, "%s%s%s%016llx%s", installs[i],
-                                   installs[i][strlen(installs[i])-1] == '/' ? "" : "/", prefix,
-                                   (unsigned long long)(title & ~UINT64_C(0xfff)), layout ? "" : suffix);
+            const char *separator = installs[i][strlen(installs[i])-1] == '/' ? "" : "/";
+            const int n = !layout ? snprintf(path, sizeof path, "%s%scontents/%016llX", installs[i], separator,
+                                             (unsigned long long)(title & ~UINT64_C(0xfff))) :
+                snprintf(path, sizeof path, "%s%s%s%016llx%s", installs[i], separator, prefix,
+                         (unsigned long long)(title & ~UINT64_C(0xfff)), layout == 2 ? suffix : "");
             if (n < 0 || (size_t)n >= sizeof path) return false;
             size_t j = 0;
             while (j < *count && strcmp(roots[j], path)) ++j;
@@ -692,6 +695,7 @@ bool iz_finish_config(const char *path, const char *previous, const char *tempor
 static bool write_game_config(const char *self, uint64_t title, bool switch1, const IzGameSettings *settings,
                               const IzLearnedMemory *expected, const IzLearnedMemory *learned) {
     char folder[704], path[736], previous[736], temporary[736];
+    if (!iz_app_data_prepare(self)) return false;
 #ifdef IZ_HAS_SWITCH1
     if (switch1) {
         if (!iz_switch1_data_path(self, title, folder, sizeof folder)) return false;

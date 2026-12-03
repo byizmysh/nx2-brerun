@@ -6,8 +6,8 @@ uint64_t atmosphere_title(const char *data) {
     if (!data) return 0;
     const char *name = std::strrchr(data, '/');
     name = name ? name + 1 : data;
-    if (std::strncmp(name, "nsz-", 4) && std::strncmp(name, "nup-", 4)) return 0;
-    name += 4;
+    if (!std::strncmp(name, "nsz-", 4) || !std::strncmp(name, "nup-", 4)) name += 4;
+    else if (std::strlen(name) != 16 || name-data < 9 || std::memcmp(name-9,"contents/",9)) return 0;
     if (std::strlen(name) != 16 && (std::strlen(name) != 26 || std::strcmp(name + 16, "-layeredfs"))) return 0;
     uint64_t title = 0;
     for (unsigned i = 0; i < 16; ++i) {

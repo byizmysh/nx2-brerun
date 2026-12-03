@@ -93,6 +93,17 @@ bool directory(const std::string &path) {
     struct stat s{};
     return !lstat(path.c_str(), &s) && S_ISDIR(s.st_mode);
 }
+// Accept the same loose-resource layout as Atmosphere inside BreRun's game
+// directory. Selection profiles add named packs after these base resources.
+int local_romfs(const char *data) {
+    const std::string root(data);
+    const int resources = atmosphere_entry(root + "/romfs", true);
+    if (resources <= 0) return resources;
+    const int flags = atmosphere_entry(root + "/flags", true);
+    if (flags < 0) return -1;
+    const int disabled = flags ? atmosphere_entry(root + "/flags/fsmitm_disable.flag", false) : 0;
+    return disabled < 0 ? -1 : !disabled;
+}
 // Both profile selection and launch must resolve the pack currently on the card.
 const char *resource_directory(const std::string &root, std::string &path, bool &flat) {
     path = root;
@@ -109,8 +120,9 @@ const char *resource_directory(const std::string &root, std::string &path, bool 
 int iz_modsets_enabled(const char *data) {
     Names enabled;
     IzAtmosphereMods atmosphere{};
-    return data && *data && read_selection(data, enabled) && iz_atmosphere_inspect(data, &atmosphere) ?
-        static_cast<int>(enabled.size()) + atmosphere_active(atmosphere) : -1;
+    const int local = data && *data ? local_romfs(data) : -1;
+    return local >= 0 && read_selection(data, enabled) && iz_atmosphere_inspect(data, &atmosphere) ?
+        static_cast<int>(enabled.size()) + atmosphere_active(atmosphere) + local : -1;
 }
 
 int iz_modsets_visit(const char *data, const char *fallback, IzVisitModDir visit, void *context,
@@ -148,6 +160,13 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
         }
         external = 1;
     }
+    const int local = local_romfs(data);
+    const auto loose = std::string(data) + "/romfs";
+    if (local < 0 || (local && !visit(context,loose.c_str(),false))) {
+        if (!error[0]) std::snprintf(error,capacity,"Could not apply the game's RomFS folder: %s",loose.c_str());
+        return -1;
+    }
+    external += local;
     for (const auto &root : roots) {
         std::string path;
         bool flat;
@@ -389,6 +408,9 @@ void iz_modsets_request_report(const char *data, bool skip, bool fallback, char 
             report += "\nAtmosphere RomFS (before local sets): " + std::string(atmosphere.root) + "/romfs";
         else if (atmosphere.present)
             report += atmosphere.enabled ? "\nAtmosphere RomFS: no active resources" : "\nAtmosphere RomFS: disabled in BreRun";
+        const int local = local_romfs(data);
+        if (local < 0) report += "\nGame RomFS: source unavailable";
+        else if (local) report += "\nGame RomFS (before named sets): " + std::string(data) + "/romfs";
     }
     std::snprintf(out, IZ_MOD_REPORT_CAP, "%s", report.c_str());
 }
@@ -421,11 +443,14 @@ bool iz_modsets_summary(const char *data, IzModSummary *out) {
     if (present) iz_modsets_matching_profile(data, order, out->slot, out->profile);
     IzAtmosphereMods atmosphere{};
     if (!iz_atmosphere_inspect(data, &atmosphere)) return false;
-    if (atmosphere_active(atmosphere)) {
-        const auto label = std::string("Atmosphere") + (!order.empty() ? ", " + order.front() :
-                                                      out->fallback ? ", mods/" : "");
+    const int local = local_romfs(data);
+    if (local < 0) return false;
+    if (atmosphere_active(atmosphere) || local) {
+        std::string label = atmosphere_active(atmosphere) ? "Atmosphere" : "";
+        if (local) { if (!label.empty()) label += ", "; label += "romfs/"; }
+        label += !order.empty() ? ", " + order.front() : out->fallback ? ", mods/" : "";
         std::snprintf(out->names, sizeof out->names, "%s", label.c_str());
-        out->count += 1 + out->fallback;
+        out->count += atmosphere_active(atmosphere) + local + out->fallback;
     }
     return true;
 }

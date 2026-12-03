@@ -5,7 +5,7 @@ import subprocess
 
 
 def check_launch_receipts(tmp, exe, synthetic):
-    game='nsz-0100000000010000-layeredfs'
+    game='contents/0100000000010000'
     kaihen=Path('sdmc:/switch/nx2-brerun-test')/game
     iz2s=Path('sdmc:/iz2s/modules/nx2-brerun')/game
     home=Path('sdmc:/guest')

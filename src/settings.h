@@ -76,7 +76,7 @@ bool iz_app_data_prepare(const char *self);
 bool iz_save_module_path(char *path, size_t capacity, uint64_t *bytes);
 
 typedef struct IzTitleDataCandidates {
-    char paths[4][704];
+    char paths[6][704];
     size_t count, primary_count;
 } IzTitleDataCandidates;
 

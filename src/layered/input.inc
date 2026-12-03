@@ -361,11 +361,11 @@ static void run_layered_work(void *argument) {
         }
         case LAYERED_MOD_INSPECT:
             l->message[0] = 0;
-            work->result = iz_modarchive_inspect(l->data, l->mod_zip, &l->mod_archive, l->message, sizeof l->message);
+            work->result = iz_modarchive_inspect(l->data, l->mod_zip, l->home_catalog ? l->home_revision.program : l->id, &l->mod_archive, l->message, sizeof l->message);
             break;
         case LAYERED_MOD_INSTALL:
             l->message[0] = 0;
-            work->result = iz_modarchive_install(l->data, l->mod_zip, &l->mod_archive, layered_progress_file, work, l->message, sizeof l->message);
+            work->result = iz_modarchive_install(l->data, l->mod_zip, l->home_catalog ? l->home_revision.program : l->id, &l->mod_archive, layered_progress_file, work, l->message, sizeof l->message);
             if (work->result && !(l->home_catalog ? refresh_home_packs(l, work->self) : iz_modsets_edit(l->data)))
                 snprintf(l->message, sizeof l->message, "Pack installed. Reopen the mod list to refresh it.");
             break;

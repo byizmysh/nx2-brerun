@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <time.h>
 
-enum { IZ_HISTORY_ROOTS = 6, IZ_HISTORY_PATH = 512, IZ_HISTORY_NAME = 53 };
+enum { IZ_HISTORY_ROOTS = 9, IZ_HISTORY_PATH = 512, IZ_HISTORY_NAME = 53 };
 typedef struct {
     char name[IZ_HISTORY_NAME]; /* Empty for the writable slot. */
     unsigned source;

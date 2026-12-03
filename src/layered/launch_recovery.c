@@ -94,12 +94,14 @@ static bool data_dir(const char *path, uint64_t game, const char *leaf, char out
     out[last - path] = 0;
     char *name = strrchr(out, '/');
     if (!name) return false;
-    char nup[32], nsz[32], layered[40];
+    char nup[32], nsz[32], layered[40], title[17];
     game &= ~UINT64_C(0xfff);
     snprintf(nup, sizeof nup, "nup-" HEX, game);
     snprintf(nsz, sizeof nsz, "nsz-" HEX, game);
     snprintf(layered, sizeof layered, "nsz-" HEX "-layeredfs", game);
-    if (!game || (strcmp(name + 1, nup) && strcmp(name + 1, nsz) && strcmp(name + 1, layered))) return false;
+    snprintf(title, sizeof title, "%016llX", (unsigned long long)game);
+    const bool canonical = name-out >= 9 && !memcmp(name-8,"contents/",9) && !strcmp(name+1,title);
+    if (!game || (!canonical && strcmp(name + 1, nup) && strcmp(name + 1, nsz) && strcmp(name + 1, layered))) return false;
     for (char *p = out + 6; *p;) {
         char *end = strchr(p, '/');
         if (end) *end = 0;

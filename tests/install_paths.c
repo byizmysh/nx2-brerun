@@ -117,7 +117,7 @@ int main(void) {
     expect_path(iz_title_data_path(IZ "/launcher.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), KH "/nsz-0100cd801ce5e000");
     expect_path(iz_title_data_path("launcher.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), KH "/nsz-0100cd801ce5e000");
     check_shadowed_slot(KH, IZ, UINT64_C(0x0100000000003000));
-    expect_path(iz_title_data_path("sdmc:/custom/build.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), "sdmc:/custom/nsz-0100cd801ce5e000");
+    expect_path(iz_title_data_path("sdmc:/custom/build.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), "sdmc:/custom/contents/0100CD801CE5E000");
 
     // Native Switch 2 direct-loader save, loader settings and runtime home agree.
     write_file(IZ "/nup-0400000000001000/save/account/data", "NUP save");
