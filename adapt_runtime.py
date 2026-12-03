@@ -104,6 +104,9 @@ replace("main.c", "            nx2_heap_live(heap_at, heap_host, most);",
                         (u64)iz_direct_reported_mib, most >> 20);""")
 replace("main.c", '            nx2_log("[nx2] the game is told of %u MB', '            if (!iz_direct_reported_mib) nx2_log("[nx2] the game is told of %u MB')
 replace("log.c", '    mkdir("sdmc:/" NX2_TOOL, 0777);\n    mkdir("sdmc:" NX2_HOME, 0777);\n', "")
+replace("log.c", "void nx2_log_start(void) {", '#include "log_rotation.inc"\n\nvoid nx2_log_start(void) {')
+replace("log.c", '    remove(NX2_F("log.prev.txt"));\n    rename(NX2_F("log.txt"), NX2_F("log.prev.txt"));',
+        '    const bool rotated = iz_log_rotate();')
 replace("log.c", """static void crash_file(const char *why, const char *detail, const char *log_path) {
     FILE *out = fopen(NX2_F("crash.txt"), "w");
     if (!out) return;""",
@@ -187,6 +190,7 @@ replace("log.c",
         '                "[nx2] the console could not classify the previous exit. Could not confirm a new crash report.\\n";')
 replace("log.c", "    if (before) nx2_log(\"%s\", before);",
         '    if (!recovered) nx2_log("[nx2] could not finish rotating the crash reports.\\n");\n'
+        '    if (!rotated) nx2_log("[log] previous runtime logs were kept; rotation deferred.\\n");\n'
         '    if (before) nx2_log("%s", before);')
 replace("gl2.c", "static const char mine[] = NX2_NAME;", "const char *mine = NX2_NAME;")
 replace("menu2.c", '"Juego: " NX2_NAME "   (en pausa)"', "NX2_NAME")
