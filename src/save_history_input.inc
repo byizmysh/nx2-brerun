@@ -267,11 +267,16 @@ static void history_run_job(Browser *b, const char *self) {
     snprintf(attempt, sizeof attempt, "manual-%016llx", (unsigned long long)time(NULL));
     IzSaveBackupResult status = iz_snapshot_layered_saves(path, attempt, result, sizeof result);
     history_refresh(b, self);
-    if (status == IZ_SAVE_BACKUP_DONE) {
+    if (status == IZ_SAVE_BACKUP_DONE || status == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
         for (size_t i = 0; i < b->history.count; ++i) {
             if (iz_save_history_path(&b->history, i, path) && !strcmp(path, result)) { b->history_cursor = i; break; }
         }
-        strcpy(b->history_message, "Snapshot created and verified.");
+        if (status == IZ_SAVE_BACKUP_DONE) strcpy(b->history_message, "Snapshot created and verified.");
+        else {
+            const char *leaf = strrchr(result, '/');
+            snprintf(b->history_message, sizeof b->history_message,
+                     ui_label("Snapshot %.64s is visible. Card write unconfirmed."), leaf ? leaf + 1 : result);
+        }
     } else strcpy(b->history_message, status == IZ_SAVE_BACKUP_EMPTY ?
                   "This slot contains no saved profile files." : "Snapshot failed. Check free space and the SD card.");
 }

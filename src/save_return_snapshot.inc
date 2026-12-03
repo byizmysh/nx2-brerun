@@ -187,6 +187,7 @@ static bool return_check_tree(const char *root, const char *digest, unsigned cha
 
 static bool read_restore_snapshot_seal(const char *path, char digest[65]) {
     digest[0] = 0;
+    if (iz_save_snapshot_unconfirmed(path)) return false;
     const char *leaf = strrchr(path, '/');
     const char *name = leaf ? leaf + 1 : path;
     if (returned_history_name(name)) return read_returned_history_seal(path, name, digest, NULL);

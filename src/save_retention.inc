@@ -5,6 +5,7 @@
 
 static const char auto_signature[] = "BreRun automatic snapshot v1\n";
 static const char copy_signature[] = "BreRun verified snapshot v1\n";
+#define SNAPSHOT_PENDING ".brerun-snapshot-pending"
 
 static bool retention_path(char out[PATH_SIZE], const char *path, const char *suffix) {
     const int n = snprintf(out, PATH_SIZE, "%s%s", path, suffix);
@@ -76,11 +77,28 @@ static bool marked_auto(const char *path, bool create) {
     return snapshot_marker(path, ".managed", auto_signature, create);
 }
 
+static bool snapshot_record(const char *path, const char *name, bool create) {
+    return auto_name(name) ? marked_auto(path, create) : snapshot_marker(path, ".verified", copy_signature, create);
+}
+
+bool iz_save_snapshot_unconfirmed(const char *path) {
+    char pending[PATH_SIZE];
+    struct stat st;
+    if (!join(pending, path, SNAPSHOT_PENDING)) return true;
+    if (lstat(pending, &st)) return errno != ENOENT;
+    if (!S_ISREG(st.st_mode)) return true;
+    const char *slash = strrchr(path, '/');
+    // A valid record can coexist with the flag after interrupted cleanup.
+    // New snapshots write that record only after the payload is committed.
+    return !snapshot_record(path, slash ? slash + 1 : path, false);
+}
+
 static bool returned_history_name(const char *name);
 static bool returned_history_time(const char *path, const char *name, time_t *when);
 
 bool iz_save_snapshot_publication(const char *path, const char *name, time_t *when) {
     *when = 0;
+    if (iz_save_snapshot_unconfirmed(path)) return true;
     if (returned_history_name(name)) {
         // Only this generation's internal proof confirms the returned-slot publication.
         returned_history_time(path, name, when);
@@ -145,14 +163,8 @@ static void trim_duplicate(const char *folder, const char *latest, const char *n
         retention_path(marker, old, ".managed") && retention_text(marker, auto_signature)) unlink(marker);
 }
 
-static void retain_after_verification(const char *slot, const char *folder, const char *target, const char *name) {
-    if (!auto_name(name)) {
-        /* Written only after the verified directory has been published. A
-         * missing receipt leaves the backup usable in the history screen. */
-        snapshot_marker(target, ".verified", copy_signature, true);
-        return;
-    }
-    if (!marked_auto(target, true)) return;
+static void retain_verified_duplicates(const char *slot, const char *folder, const char *target, const char *name) {
+    if (!auto_name(name)) return;
     unsigned keep = iz_save_retention(slot);
     if (!keep) return;
     DIR *dir = opendir(folder);

@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include <time.h>
 bool iz_save_snapshot_publication(const char *path, const char *name, time_t *when);
+/* An interrupted new snapshot keeps its internal flag until a committed
+ * generation is recorded. Old snapshots without the flag remain readable. */
+bool iz_save_snapshot_unconfirmed(const char *path);
 /* Check the independent filesystem count while reading a profile directory. */
 DIR *iz_open_save_directory(const char *path, uint64_t *remaining);
 const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *complete);
@@ -57,9 +60,9 @@ IzSaveBackupResult iz_snapshot_returned_slot(const char *slot, uint64_t attempt,
                                             char *out_path, size_t capacity);
 bool iz_return_snapshot_published(const char *slot, uint64_t attempt, uint64_t nonce);
 
-/* Immutable, verified copy of populated account UID folders before a direct-SD
- * launch. ERROR blocks launch; EMPTY means there were no account save files.
- * attempt must be a short filename-safe identifier. Existing backups are kept. */
+/* Immutable copy of populated account UID folders before a direct-SD launch.
+ * DONE and EMPTY permit launch. PUBLISHED_UNCONFIRMED returns the visible
+ * snapshot path, with retention deferred. attempt must be filename-safe. */
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity);
 

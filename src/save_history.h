@@ -13,7 +13,7 @@ typedef struct {
     unsigned source;
     time_t created;
     char label[64];
-    bool pinned;
+    bool pinned, unconfirmed;
 } IzSaveGeneration;
 typedef struct {
     char slots[2 * IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];

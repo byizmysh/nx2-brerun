@@ -17,14 +17,15 @@ static const char *const history_action_detail[HISTORY_ACTION_COUNT] = {
 };
 
 static inline size_t history_actions(const IzSaveHistory *h, size_t index, HistoryAction rows[HISTORY_ACTION_COUNT]) {
+    if (index >= h->count || h->items[index].unconfirmed) return 0;
     size_t n = 0;
-    if (index < h->count && !h->items[index].name[0]) rows[n++] = HISTORY_SNAPSHOT;
-    if (index < h->count && h->items[index].name[0]) rows[n++] = HISTORY_RESTORE;
-    if (index < h->count && !h->items[index].name[0] && h->items[index].source == 0) rows[n++] = HISTORY_ACTIVATE;
-    if (index < h->count) rows[n++] = HISTORY_RENAME;
-    if (index < h->count) rows[n++] = HISTORY_EXPORT;
-    if (index < h->count && h->items[index].name[0]) rows[n++] = h->items[index].pinned ? HISTORY_UNPIN : HISTORY_PIN;
-    if (index < h->count) rows[n++] = HISTORY_RETENTION;
+    if (!h->items[index].name[0]) rows[n++] = HISTORY_SNAPSHOT;
+    if (h->items[index].name[0]) rows[n++] = HISTORY_RESTORE;
+    if (!h->items[index].name[0] && h->items[index].source == 0) rows[n++] = HISTORY_ACTIVATE;
+    rows[n++] = HISTORY_RENAME;
+    rows[n++] = HISTORY_EXPORT;
+    if (h->items[index].name[0]) rows[n++] = h->items[index].pinned ? HISTORY_UNPIN : HISTORY_PIN;
+    rows[n++] = HISTORY_RETENTION;
     return n;
 }
 #endif

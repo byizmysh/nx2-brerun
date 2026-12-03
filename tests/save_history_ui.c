@@ -101,6 +101,8 @@ static bool low_space, stop_after_ready, pause_after_ready, fail_ready_move;
 static bool cut_after_publish, forbid_restore_publication;
 static bool fail_export_parent_sync;
 static char unconfirmed_export[IZ_HISTORY_PATH];
+static bool fail_manual_parent_sync;
+static char unconfirmed_snapshot[IZ_HISTORY_PATH];
 #define EXPORT_GAME_ROOT "sdmc:/BreRun/exports/0100000000001000"
 static enum { SYNC_NO_FAULT, SYNC_STAGED_DIRECTORY, SYNC_PUBLISHED_SLOT } restore_sync_fault;
 static char restore_game_root[IZ_HISTORY_PATH], restore_game_target[IZ_HISTORY_PATH];
@@ -144,6 +146,21 @@ int __wrap_fsync(int fd) {
             return -1;
         }
     }
+    if (fail_manual_parent_sync && unconfirmed_snapshot[0]) {
+        char folder[IZ_HISTORY_PATH];
+        struct stat target, parent;
+        assert(strlen(unconfirmed_snapshot) < sizeof folder);
+        strcpy(folder, unconfirmed_snapshot);
+        char *leaf = strrchr(folder, '/');
+        assert(leaf);
+        *leaf = 0;
+        if (!fstat(fd, &target) && S_ISDIR(target.st_mode) && !stat(folder, &parent) &&
+            target.st_dev == parent.st_dev && target.st_ino == parent.st_ino) {
+            fail_manual_parent_sync = false;
+            errno = EIO;
+            return -1;
+        }
+    }
     if (race_destination) {
         assert(!mkdir(race_destination,0700));
         race_destination=NULL;
@@ -180,6 +197,11 @@ int __wrap_renameat2(int old_dir, const char *old_path, int new_dir, const char 
         !strncmp(new_path, EXPORT_GAME_ROOT "/slot-", sizeof(EXPORT_GAME_ROOT "/slot-") - 1)) {
         assert(strlen(new_path) < sizeof unconfirmed_export);
         strcpy(unconfirmed_export, new_path);
+    }
+    if (!result && fail_manual_parent_sync && strstr(old_path, "/.pending-manual-") &&
+        strstr(new_path, "/manual-")) {
+        assert(strlen(new_path) < sizeof unconfirmed_snapshot);
+        strcpy(unconfirmed_snapshot, new_path);
     }
     if (!result && publishing && cut_after_publish) _exit(86);
     if (!result && stop_after_ready && strstr(old_path, "/.restore-") &&
@@ -807,6 +829,51 @@ static int retained_slot_ui(const char *app, const char *data, uint64_t title) {
     return 0;
 }
 
+static void manual_snapshot_late_commit_failure(void) {
+    const char *app = KAI "/launcher.nro";
+    const char *slot = KAI "/nsz-0100000000003000-layeredfs/save-lfs-1";
+    const char *legacy = KAI "/nsz-0100000000003000-layeredfs/save-lfs-1.backups/manual-legacy-000";
+    Browser b = {.options_game={UINT64_C(0x0100000000003000),true}};
+    char source[IZ_HISTORY_PATH], old[IZ_HISTORY_PATH];
+    assert(snprintf(source, sizeof source, "%s/" UID, slot) < (int)sizeof source);
+    assert(snprintf(old, sizeof old, "%s/" UID, legacy) < (int)sizeof old);
+    fixture(source);
+    fixture(old); // Legacy markerless snapshots remain usable.
+    open_and_wait(&b, app);
+    assert(b.history_slot == 1 && b.history.count == 2 && !b.history.items[0].name[0]);
+    update_save_history(&b, app, HidNpadButton_Y);
+    update_save_history(&b, app, HidNpadButton_A);
+    assert(b.history_job == HISTORY_SNAPSHOT);
+    const unsigned before = save_dispatches[HISTORY_SNAPSHOT];
+    fail_manual_parent_sync = true;
+    update_save_history(&b, app, 0);
+    assert(!fail_manual_parent_sync && unconfirmed_snapshot[0]);
+    assert(save_dispatches[HISTORY_SNAPSHOT] == before + 1);
+    assert(strstr(b.history_message, "unconfirmed"));
+    const char *leaf = strrchr(unconfirmed_snapshot, '/');
+    assert(leaf && strstr(b.history_message, leaf + 1));
+    assert(!access(unconfirmed_snapshot, F_OK));
+    assert(iz_save_history_path(&b.history, b.history_cursor, source) &&
+           !strcmp(source, unconfirmed_snapshot));
+    assert(b.history.items[b.history_cursor].unconfirmed);
+    HistoryAction actions[HISTORY_ACTION_COUNT];
+    assert(!history_actions(&b.history, b.history_cursor, actions));
+    update_save_history(&b, app, HidNpadButton_Y);
+    assert(!b.history_menu);
+    bool old_found = false;
+    for (size_t i = 0; i < b.history.count; ++i) {
+        assert(iz_save_history_path(&b.history, i, source));
+        if (strcmp(source, legacy)) continue;
+        assert(!b.history.items[i].unconfirmed);
+        assert(history_actions(&b.history, i, actions) > 0 && actions[0] == HISTORY_RESTORE);
+        old_found = true;
+    }
+    assert(old_found);
+    stop_history_reader(&b.history_reader);
+    iz_save_history_free(&b.history);
+    puts("Save history: manual snapshot late commit failure and markerless legacy compatibility passed.");
+}
+
 int main(int argc, char **argv) {
     if (argc==3 && !strcmp(argv[1],"--returned-slot")) {
         char path[IZ_HISTORY_PATH];
@@ -1069,4 +1136,5 @@ int main(int argc, char **argv) {
     update_save_history(&b,apps[0],HidNpadButton_B);
     stop_history_reader(&b.history_reader);
     puts("Save history: both installations, old alias, profiles, bounded navigation and invalid entries passed.");
+    manual_snapshot_late_commit_failure();
 }

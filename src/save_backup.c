@@ -29,6 +29,19 @@ static bool join(char out[PATH_SIZE], const char *parent, const char *name) {
     return n > 0 && n < PATH_SIZE;
 }
 
+static bool save_parent_directory(const char *path, char out[PATH_SIZE]) {
+    const char *slash = strrchr(path, '/');
+    if (!slash) {
+        strcpy(out, ".");
+        return true;
+    }
+    const size_t n = slash == path ? 1 : (size_t)(slash - path);
+    if (n >= PATH_SIZE) return false;
+    memcpy(out, path, n);
+    out[n] = 0;
+    return true;
+}
+
 static bool create_staging_directory(char out[PATH_SIZE], const char *parent, const char *prefix) {
     // The Switch SDK's newlib returns ENOSYS from mkdtemp. mkdir itself
     // reserves the name exclusively, including when a previous run left it in use.
@@ -415,13 +428,6 @@ static bool clear_save_stage(const char *stage) {
     return S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL) && !rmdir(stage);
 }
 
-static IzSaveBackupResult verified_copy(const char *source, const char *stage, const char *target) {
-    const IzSaveBackupResult result = copy_and_verify_accounts(source, stage, false);
-    if (result == IZ_SAVE_BACKUP_DONE && publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_DONE;
-    clear_save_stage(stage);
-    return result == IZ_SAVE_BACKUP_EMPTY ? result : IZ_SAVE_BACKUP_ERROR;
-}
-
 static bool new_save_destination(const char *source, const char *root, const char *leaf, char target[PATH_SIZE]) {
     struct stat st;
     return join(target, root, leaf) && !lstat(source, &st) && S_ISDIR(st.st_mode) &&
@@ -627,17 +633,10 @@ static IzSaveBackupResult copy_direct_save(const char *source, const char *stage
 
 static bool import_paths(const char *slot, char root[PATH_SIZE], char prefix[32]) {
     if (!slot || !*slot) return false;
-    strcpy(root, ".");
     const char *last_slash = strrchr(slot, '/');
     const char *name = last_slash ? last_slash + 1 : slot;
-    if (last_slash) {
-        const size_t n = last_slash == slot ? 1 : (size_t)(last_slash - slot);
-        if (n >= PATH_SIZE) return false;
-        memcpy(root, slot, n);
-        root[n] = 0;
-    }
     const int n = *name ? snprintf(prefix, 32, ".import-%s-", name) : -1;
-    return n > 0 && n < 32 && return_directory(root);
+    return n > 0 && n < 32 && save_parent_directory(slot, root) && return_directory(root);
 }
 
 static bool valid_import_users(const char (*users)[33], size_t count) {
@@ -1000,6 +999,7 @@ IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, un
     out[0] = 0;
     title &= ~UINT64_C(0xfff);
     if (!source || !*source || !title || slot < 1 || slot > 9) return IZ_SAVE_BACKUP_ERROR;
+    if (iz_save_snapshot_unconfirmed(source)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     char root[PATH_SIZE], date[24], leaf[64], target[PATH_SIZE], stage[PATH_SIZE];
     time_t now = time(NULL);
     struct tm utc;
@@ -1029,6 +1029,25 @@ IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, un
     return IZ_SAVE_BACKUP_ERROR;
 }
 
+static bool write_snapshot_pending(const char *tree) {
+    char pending[PATH_SIZE];
+    if (!join(pending, tree, SNAPSHOT_PENDING)) return false;
+    const int fd = open(pending, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0) return false;
+    const bool synced = !fsync(fd);
+    return !close(fd) && synced;
+}
+
+static bool sync_snapshot_preparation(const char *stage, const char *folder) {
+    if (!sync_prepared_save(stage, folder)) return false;
+#ifdef __SWITCH__
+    return true; // The card commit included the backup folder's parent.
+#else
+    char parent[PATH_SIZE];
+    return save_parent_directory(folder, parent) && sync_save_directory(parent);
+#endif
+}
+
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
                                             char *out_path, size_t capacity) {
     if (out_path && capacity) out_path[0] = 0;
@@ -1036,6 +1055,7 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
     struct stat st;
     if (lstat(slot, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
     if (!S_ISDIR(st.st_mode)) return IZ_SAVE_BACKUP_ERROR;
+    if (iz_save_snapshot_unconfirmed(slot)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     char folder[PATH_SIZE], target[PATH_SIZE], stage[PATH_SIZE];
     const int length = snprintf(folder, sizeof folder, "%s.backups", slot);
     if (length < 0 || length >= (int)sizeof folder) return IZ_SAVE_BACKUP_ERROR;
@@ -1059,12 +1079,21 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
             if (errno == EEXIST) continue;
             return IZ_SAVE_BACKUP_ERROR;
         }
-        const IzSaveBackupResult result = verified_copy(slot, stage, target);
-        if (result == IZ_SAVE_BACKUP_DONE) {
-            strcpy(out_path, target);
-            retain_after_verification(slot, folder, target, name);
+        const IzSaveBackupResult result = copy_and_verify_accounts(slot, stage, false);
+        if (result != IZ_SAVE_BACKUP_DONE || !write_snapshot_pending(stage) ||
+            !sync_snapshot_preparation(stage, folder) || !publish_new_directory(stage, target)) {
+            clear_save_stage(stage);
+            return result == IZ_SAVE_BACKUP_EMPTY ? result : IZ_SAVE_BACKUP_ERROR;
         }
-        return result;
+        strcpy(out_path, target);
+        // The flag travels with the directory. A cut after rename or a
+        // failed final commit must never look like an old unmarked snapshot.
+        if (!sync_save_directory(folder) || !snapshot_record(target, name, true) ||
+            !sync_save_directory(folder)) return IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+        char flag[PATH_SIZE];
+        if (join(flag, target, SNAPSHOT_PENDING) && !unlink(flag) && sync_save_directory(target))
+            retain_verified_duplicates(slot, folder, target, name);
+        return IZ_SAVE_BACKUP_DONE;
     }
     return IZ_SAVE_BACKUP_ERROR;
 }

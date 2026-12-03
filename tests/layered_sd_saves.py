@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host fault tests of the actual launcher helpers, extracted without Switch IPC.
+"""Host fault tests of the launcher helpers and snapshot gate, without Switch IPC.
 
 Usage: python3 tests/layered_sd_saves.py /path/to/published/standin.nso
 Requires a C compiler and OpenSSL's development library. All writes are in a
@@ -36,6 +36,7 @@ PREAMBLE = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #include <openssl/sha.h>
+#include "save_backup.h"
 #include "settings.h"
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -77,6 +78,97 @@ static int test_fsync(int fd) {
 #define fsync test_fsync
 '''
 
+PRELAUNCH = r'''
+static bool uses_card, prepare_ok, audit_ok;
+static IzSaveBackupResult snapshot_result;
+static unsigned prelaunch_step;
+
+static bool fixture_card_saves(u64 donor) {
+    assert(donor == 42);
+    return uses_card;
+}
+
+static bool fixture_prepare(const LfsGame *game, char *message, size_t capacity) {
+    assert(prelaunch_step == 0 && !strcmp(game->saves, "fixture/save-lfs-1"));
+    ++prelaunch_step;
+    if (!prepare_ok) snprintf(message, capacity, "Prepare failed");
+    return prepare_ok;
+}
+
+static IzSaveBackupResult fixture_snapshot(const char *slot, const char *attempt,
+                                           char *path, size_t capacity) {
+    assert(prelaunch_step == 1 && !strcmp(slot, "fixture/save-lfs-1"));
+    assert(!strcmp(attempt, "0000000000000001"));
+    ++prelaunch_step;
+    if (snapshot_result == IZ_SAVE_BACKUP_DONE || snapshot_result == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED)
+        snprintf(path, capacity, "fixture/.backups/0000000000000001-001");
+    return snapshot_result;
+}
+
+static bool fixture_donor_audit(const char *slot, u64 donor, u64 attempt,
+                                char *message, size_t capacity) {
+    assert(prelaunch_step == 2 && !strcmp(slot, "fixture/save-lfs-1"));
+    assert(donor == 42 && attempt == 1);
+    ++prelaunch_step;
+    if (!audit_ok) snprintf(message, capacity, "Audit failed");
+    return audit_ok;
+}
+
+#define card_saves_for fixture_card_saves
+#define sd_prepare_slot fixture_prepare
+#define iz_snapshot_layered_saves fixture_snapshot
+#define iz_donor_save_audit_before fixture_donor_audit
+static bool fixture_prelaunch(const LfsGame *g, u64 donor, char *msg, size_t size) {
+'''
+
+PRELAUNCH_END = r'''
+    return true;
+end:
+    return false;
+}
+#undef card_saves_for
+#undef sd_prepare_slot
+#undef iz_snapshot_layered_saves
+#undef iz_donor_save_audit_before
+
+static void check_prelaunch_gate(void) {
+    static const LfsGame game = {.saves = "fixture/save-lfs-1", .attempt = 1};
+    char msg[512];
+    static const IzSaveBackupResult outcomes[] = {
+        IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR,
+        IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED, IZ_SAVE_BACKUP_INVALID_SNAPSHOT,
+    };
+    uses_card = prepare_ok = audit_ok = true;
+    for (size_t i = 0; i < sizeof outcomes / sizeof *outcomes; ++i) {
+        snapshot_result = outcomes[i];
+        const bool may_launch = snapshot_result == IZ_SAVE_BACKUP_DONE || snapshot_result == IZ_SAVE_BACKUP_EMPTY;
+        prelaunch_step = 0;
+        msg[0] = 0;
+        assert(fixture_prelaunch(&game, 42, msg, sizeof msg) == may_launch);
+        assert(prelaunch_step == (may_launch ? 3 : 2));
+        if (snapshot_result == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED)
+            assert(strstr(msg, "did not confirm the pre-launch snapshot"));
+        else if (!may_launch)
+            assert(strstr(msg, "The game was not started"));
+        else
+            assert(!msg[0]);
+    }
+    prepare_ok = false;
+    prelaunch_step = 0;
+    assert(!fixture_prelaunch(&game, 42, msg, sizeof msg));
+    assert(prelaunch_step == 1 && !strcmp(msg, "Prepare failed"));
+    prepare_ok = true;
+    audit_ok = false;
+    snapshot_result = IZ_SAVE_BACKUP_DONE;
+    prelaunch_step = 0;
+    assert(!fixture_prelaunch(&game, 42, msg, sizeof msg));
+    assert(prelaunch_step == 3 && !strcmp(msg, "Audit failed"));
+    uses_card = false;
+    prelaunch_step = 0;
+    assert(fixture_prelaunch(&game, 42, msg, sizeof msg) && !prelaunch_step);
+}
+'''
+
 HARNESS = r'''
 static u8 original[0x20000];
 static size_t original_size;
@@ -97,6 +189,7 @@ static void restored(void) {
 }
 int main(int argc, char **argv) {
     assert(argc == 2);
+    check_prelaunch_gate();
     FILE *f = fopen(argv[1], "rb"); assert(f);
     original_size = fread(original, 1, sizeof original, f);
     assert(original_size > 0x100 && original_size < sizeof original && !ferror(f));
@@ -223,7 +316,7 @@ int main(int argc, char **argv) {
     assert(!absent("stage/exefs/subsdk9.stub.nx2"));
     assert(!unlink("stage/exefs/subsdk9.stub"));
     assert(stand_in_out("stage/exefs", "home")); restored();
-    puts("layered SD save staging: validation, patching, write/flush/readback faults and recovery passed");
+    puts("layered SD save staging: validation, patching, write/flush/readback faults, recovery and pre-launch snapshot gate passed");
 }
 '''
 
@@ -238,7 +331,10 @@ def main():
         folder = pathlib.Path(temp)
         src = folder / "test.c"
         config = RUN[RUN.index('static const char sd_save_magic'):RUN.index('static bool sd_standin_available')]
-        src.write_text(PREAMBLE + config + "\n".join(helpers) + HARNESS)
+        gate_start = RUN.index('    if (card_saves_for(donor)) {',
+                               RUN.index('report_step = "Verifying the selected save slot and donor backup";'))
+        gate = RUN[gate_start:RUN.index('    FlowState s;', gate_start)]
+        src.write_text(PREAMBLE + config + "\n".join(helpers) + PRELAUNCH + gate + PRELAUNCH_END + HARNESS)
         subprocess.run(["cc", "-D_DEFAULT_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation",
                         "-fsanitize=address,undefined", "-g", "-ffunction-sections", "-fdata-sections",
                         "-I" + str(ROOT / "src"), str(src), str(ROOT / "src/settings.c"),

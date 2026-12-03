@@ -96,6 +96,7 @@ static bool add_generation(IzSaveHistory *h, const char *name, const char *path,
     strcpy(item->name, name);
     iz_save_history_read_label(path, item->label);
     item->pinned = name[0] && iz_save_history_is_pinned(path);
+    item->unconfirmed = name[0] && iz_save_snapshot_unconfirmed(path);
     return true;
 }
 

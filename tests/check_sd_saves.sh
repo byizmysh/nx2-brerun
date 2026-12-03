@@ -41,5 +41,5 @@ bash "$project/tests/check_install_paths.sh"
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -ffunction-sections -fdata-sections -I"$project/src" \
     "$project/tests/layered_save_snapshot.c" "$project/src/save_backup.c" \
-    -Wl,--gc-sections -Wl,--wrap=fsync -o "$test_dir/snapshot"
+    -Wl,--gc-sections -Wl,--wrap=fsync -Wl,--wrap=renameat2 -o "$test_dir/snapshot"
 "$test_dir/snapshot" "$test_dir/snapshot-work"
