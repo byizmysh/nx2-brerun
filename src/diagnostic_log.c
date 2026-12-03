@@ -1,4 +1,5 @@
 #include "diagnostic_log.h"
+#include "direct_crash_paths.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -11,6 +12,26 @@
 #include <unistd.h>
 
 enum { DIAGNOSTIC_LOG_LIMIT = 64 * 1024 };
+
+bool iz_diagnostic_crash_path(char *path, size_t capacity, bool previous) {
+    const size_t length = strnlen(path, capacity);
+    // Reserve room for the longest name even when opening a stable report.
+    if (length == capacity || capacity - length < sizeof("/" IZ_CRASH_RETIRED)) return false;
+    struct stat status;
+    memcpy(path + length, "/" IZ_CRASH_CURRENT, sizeof("/" IZ_CRASH_CURRENT));
+    const bool current = !lstat(path, &status) && S_ISREG(status.st_mode) && status.st_size > 0;
+    if (current && !previous) return true;
+
+    memcpy(path + length, "/" IZ_CRASH_PREVIOUS, sizeof("/" IZ_CRASH_PREVIOUS));
+    const bool prior = !lstat(path, &status) && S_ISREG(status.st_mode) && status.st_size > 0;
+    if (prior && (!previous || current)) return true;
+    if (previous && !current && !prior) return false;
+
+    // A restart between the two renames may leave only the retired name
+    // for the previous report. Never open an unfinished or pending report.
+    memcpy(path + length, "/" IZ_CRASH_RETIRED, sizeof("/" IZ_CRASH_RETIRED));
+    return !lstat(path, &status) && S_ISREG(status.st_mode) && status.st_size > 0;
+}
 
 bool iz_read_diagnostic_log(const char *path, IzDiagnosticLog *log, const char **error) {
     FILE *file = fopen(path, "rb");

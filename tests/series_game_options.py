@@ -38,6 +38,7 @@ enum {
 #include "grid_navigation.h"
 '''
 code += portion(browser, 'enum { WIDTH =', 'enum { DIAG_IMAGE')
+code += portion(browser, 'enum { DIAG_IMAGE', 'static const char *const diagnostic_labels')
 code += r'''
 typedef struct {
     Dialog dialog, layered_parent;
@@ -569,6 +570,21 @@ static void check_profile_selection(void) {
     assert(!b.exit_requested && host_warning == 1 && picker_calls == 4 && chosen_calls == 2);
 }
 
+static void check_crash_diagnostic_visibility(void) {
+    Entry game = loose;
+    game.title_id = UINT64_C(0x0400486024dec000);
+    assert(diagnostic_available(&nup, DIAG_PREVIOUS_CRASH));
+    assert(diagnostic_available(&game, DIAG_PREVIOUS_CRASH));
+    assert(!diagnostic_available(&switch1, DIAG_PREVIOUS_CRASH));
+    assert(!diagnostic_available(&prepared, DIAG_PREVIOUS_CRASH));
+    assert(diagnostic_available(&switch1, DIAG_CRASH));
+
+    game = (Entry){0};
+    assert(!diagnostic_available(&game, DIAG_CRASH));
+    assert(!diagnostic_available(&game, DIAG_PREVIOUS_CRASH));
+    assert(diagnostic_available(&game, DIAG_LAUNCH_LOG));
+}
+
 static void check_romfs_launch_routes(void) {
     const char *path = "sdmc:/Games/loose";
     Entry game = loose;
@@ -622,6 +638,7 @@ int main(void) {
     russian();
     check_romfs_launch_routes();
     check_profile_selection();
+    check_crash_diagnostic_visibility();
 }
 '''
 with tempfile.TemporaryDirectory() as work:

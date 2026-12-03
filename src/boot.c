@@ -47,8 +47,11 @@ char iz_dir[FS_MAX_PATH];
 char iz_save_dir[FS_MAX_PATH];
 char iz_content_home[512];
 
+#include "direct_crash_paths.h"
+
 static const char *const known_paths[] = {
-    ".unsupported-library-path", "astc", "bounce", "control", "crash.txt", "debug", "erpt",
+    ".unsupported-library-path", IZ_CRASH_PENDING, IZ_CRASH_RETIRED, IZ_CRASH_WRITING,
+    "astc", "bounce", "control", IZ_CRASH_CURRENT, IZ_CRASH_PREVIOUS, "debug", "erpt",
     "farthunks", "faulttest", "font.ttf", "hold", "ipcbytes", "ipclog", "log.prev.txt",
     "log.txt", "native", "netwatch", "nfptry", "nogpu", "noplt",
     "nowatch", "nvnlock", "onecore", "ownapplet", "pactest", "pause", "peek", "pin",

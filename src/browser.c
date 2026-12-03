@@ -77,12 +77,14 @@ enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_
        GAME_SETTING_RESET };
 enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_HOME_MODS, GLOBAL_SETTING_COUNT };
 enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
-enum { DIAG_IMAGE, DIAG_LAST_GAME, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
+enum { DIAG_IMAGE, DIAG_LAST_GAME, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_PREVIOUS_CRASH,
+       DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
        DIAG_RESTORE_LOG, DIAG_RECOVERY, DIAG_PREPARE, DIAG_SUPPORT, DIAG_DONORS, DIAG_TIMING, DIAG_SCAN,
        DIAG_COUNT, DIAG_VISIBLE = 7, DIAG_LOG_ROWS = 18 };
 
 static const char *const diagnostic_labels[DIAG_COUNT] = {
-    "Check game files", "Last LayeredFS launch", "Game log", "LayeredFS log", "Loader crash report", "Launch errors for all games",
+    "Check game files", "Last LayeredFS launch", "Game log", "LayeredFS log", "Loader crash report",
+    "Previous loader crash report", "Launch errors for all games",
     "kaiHEN LayeredFS status", "LayeredFS restore log", "Donor recovery", "LayeredFS preparation and launch",
     "Active host and next-start settings", "Donor selection log", "LayeredFS timing log", "Library scan log"
 };
@@ -418,6 +420,11 @@ static bool game_option_available(const Entry *game, unsigned option) {
 
 static bool game_option_on_page(const Entry *game, bool tools, unsigned option) {
     return (option >= GAME_OPTION_STORAGE) == tools && game_option_available(game, option);
+}
+
+static bool diagnostic_available(const Entry *game, unsigned row) {
+    if (!game->name[0]) return row >= DIAG_LAUNCH_LOG;
+    return row != DIAG_PREVIOUS_CRASH || game_option_available(game, GAME_OPTION_DIRECT_PROFILE);
 }
 
 #ifndef IZ_PREVIEW
@@ -1385,7 +1392,7 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
     const bool show_log = b->dialog == DIALOG_GAME_LOG;
     rounded_panel(170, 135, 1580, 803, 24, PANEL, 0x111a2a);
     text(x, 166, show_log ? diagnostic_labels[b->diagnostic] : "Diagnostics", TEXT, PANEL, TITLE_TEXT, width);
-    text(x, 226, show_log && b->diagnostic >= DIAG_LAUNCH_LOG ? b->log_path :
+    text(x, 226, show_log && b->diagnostic >= DIAG_CRASH ? b->log_path :
          current ? display_name(current) : IZ_NUP_TITLE,
          MUTED, PANEL, BODY_TEXT, width);
     rect(x, 277, width, 1, OUTLINE);
@@ -1428,19 +1435,25 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
         return;
     }
 
-    const unsigned base = current ? DIAG_IMAGE : DIAG_LAUNCH_LOG;
-    const unsigned first = base + (b->diagnostic - base) / DIAG_VISIBLE * DIAG_VISIBLE;
-    for (unsigned i = first; i < first + DIAG_VISIBLE && i < DIAG_COUNT; ++i) {
+    unsigned rows[DIAG_COUNT], count = 0, selection = 0;
+    for (unsigned i = 0; i < DIAG_COUNT; ++i) {
+        if (!diagnostic_available(&b->options_game, i)) continue;
+        if (i == b->diagnostic) selection = count;
+        rows[count++] = i;
+    }
+    const unsigned first = selection / DIAG_VISIBLE * DIAG_VISIBLE;
+    for (unsigned i = first; i < first + DIAG_VISIBLE && i < count; ++i) {
+        const unsigned row = rows[i];
         const int y = 301 + 55 * (int)(i - first);
-        const bool active = i == b->diagnostic;
+        const bool active = i == selection;
         const unsigned background = active ? 0x294357 : CARD;
         rounded_panel(x, y, width, 49, 10, background, background);
         if (active) rect(x, y + 7, 4, 35, TEAL);
-        text(x + 26, y + 9, ui_label(diagnostic_labels[i]), active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
+        text(x + 26, y + 9, ui_label(diagnostic_labels[row]), active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
     }
-    if (DIAG_COUNT - base > DIAG_VISIBLE) {
+    if (count > DIAG_VISIBLE) {
         char position[64];
-        snprintf(position, sizeof position, "%u / %u", b->diagnostic - base + 1, (unsigned)DIAG_COUNT - base);
+        snprintf(position, sizeof position, "%u / %u", selection + 1, count);
         text(x + width - text_width(position, FOOTER_TEXT), 704, position, MUTED, PANEL, FOOTER_TEXT, width);
     }
     if (b->diagnostic_status)
@@ -3743,6 +3756,15 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
             [DIAG_TIMING] = IZ_LAYERED_TIMING_LOG, [DIAG_SCAN] = IZ_SCAN_LOG
         };
         found = iz_app_data_path(self, paths[b->diagnostic], path, sizeof(b->log_path));
+    } else if ((b->diagnostic == DIAG_CRASH || b->diagnostic == DIAG_PREVIOUS_CRASH) && !game->switch1) {
+        found = iz_game_data_path(self, game->title_id, path, sizeof(b->log_path));
+        if (found && !iz_diagnostic_crash_path(path, sizeof(b->log_path), b->diagnostic == DIAG_PREVIOUS_CRASH)) {
+            found = false;
+            error = "No saved crash report yet.";
+        }
+    } else if (b->diagnostic == DIAG_PREVIOUS_CRASH) {
+        found = false;
+        error = "Previous loader crash reports are available for direct Switch 2 launches.";
     } else {
         const char *filename = b->diagnostic == DIAG_LAST_GAME ? "/" IZ_LAST_LAUNCH_LOG : b->diagnostic == DIAG_CRASH ? "/crash.txt" :
             b->diagnostic == DIAG_LAYERED_LOG ? "/layered-log.txt" : "/log.txt";
@@ -3894,12 +3916,14 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
                  b->log_column + 48 < b->log.longest_line) b->log_column += 48;
         return true;
     }
-    if (up && b->diagnostic > (b->options_game.name[0] ? DIAG_IMAGE : DIAG_LAUNCH_LOG)) {
-        --b->diagnostic;
-        b->diagnostic_status = NULL;
-    } else if (down && b->diagnostic + 1 < DIAG_COUNT) {
-        ++b->diagnostic;
-        b->diagnostic_status = NULL;
+    if (up || down) {
+        const int step = up ? -1 : 1;
+        for (int i = (int)b->diagnostic + step; i >= 0 && i < DIAG_COUNT; i += step) {
+            if (!diagnostic_available(&b->options_game, (unsigned)i)) continue;
+            b->diagnostic = (unsigned)i;
+            b->diagnostic_status = NULL;
+            break;
+        }
     }
     if (keys & HidNpadButton_A) {
         const Entry *game = &b->options_game;

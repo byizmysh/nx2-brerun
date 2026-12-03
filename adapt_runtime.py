@@ -104,6 +104,90 @@ replace("main.c", "            nx2_heap_live(heap_at, heap_host, most);",
                         (u64)iz_direct_reported_mib, most >> 20);""")
 replace("main.c", '            nx2_log("[nx2] the game is told of %u MB', '            if (!iz_direct_reported_mib) nx2_log("[nx2] the game is told of %u MB')
 replace("log.c", '    mkdir("sdmc:/" NX2_TOOL, 0777);\n    mkdir("sdmc:" NX2_HOME, 0777);\n', "")
+replace("log.c", """static void crash_file(const char *why, const char *detail, const char *log_path) {
+    FILE *out = fopen(NX2_F("crash.txt"), "w");
+    if (!out) return;""",
+        """#include "crash_report.inc"
+
+static bool crash_file(const char *why, const char *detail, const char *log_path, CrashRun run) {
+    FILE *out = crash_open_report();
+    if (!out) return false;""")
+replace("log.c", '    fprintf(out, "port:     %s\\n", NX2_NAME);',
+        '    fprintf(out, "run:      %lld %llu\\n", run.began, run.token);\n'
+        '    fprintf(out, "BreRun:   %s\\n", IZ_NUP_VERSION);\n'
+        '    fprintf(out, "port:     %s\\n", NX2_NAME);')
+replace("log.c", "To report this, send this file as it is. It has no personal data: the port's own log follows.",
+        "The runtime log follows.")
+replace("log.c", """    FILE *in = fopen(log_path, "rb");
+    if (in) {
+        static char block[0x4000];
+        size_t n;
+        while ((n = fread(block, 1, sizeof block, in)) > 0) fwrite(block, 1, n, out);
+        fclose(in);
+    }
+    fclose(out);""",
+        """    FILE *in = fopen(log_path, "rb");
+    bool ok = true;
+    if (in) {
+        static char block[0x4000];
+        size_t n;
+        while (ok && (n = fread(block, 1, sizeof block, in)) > 0)
+            ok = fwrite(block, 1, n, out) == n;
+        ok = ok && !ferror(in);
+        if (fclose(in)) ok = false;
+    } else if (errno == ENOENT) {
+        ok = fputs("The game did not leave a runtime log.\\n", out) >= 0;
+    } else ok = false;
+    return crash_finish_report(out, ok && fputs(crash_footer, out) >= 0);""")
+replace("log.c", "    int closed_said = 0;", "    int closed_said = 0;\n    bool crash_attempted = false;")
+replace("log.c", """        if (crash_now) {
+            crash_file(crash_why, NULL, NX2_F("log.txt"));""",
+        """        if (crash_now) {
+            if (!crash_attempted) {
+                crash_attempted = true;
+                crash_file(crash_why, NULL, NX2_F("log.txt"), active_crash_run);
+            }""")
+replace("log.c", '            if (crash_why) crash_file(crash_why, NULL, NX2_F("log.txt"));',
+        '            if (crash_why && !crash_attempted) crash_file(crash_why, NULL, NX2_F("log.txt"), active_crash_run);')
+replace("log.c", '    FILE *left = fopen(NX2_F("running"), "rb");',
+        '    const bool recovered = crash_recover_reports();\n    FILE *left = fopen(NX2_F("running"), "rb");')
+replace("log.c", """        long long began = 0;
+        if (fscanf(left, "%lld", &began) != 1) began = 0;
+        fclose(left);""",
+        """        CrashRun run = {0};
+        if (fscanf(left, "%lld %llu", &run.began, &run.token) < 1) run.began = 0;
+        fclose(left);
+        const long long began = run.began;""")
+replace("log.c", '        const int fault = began ? nx2_erpt_last(record, sizeof record, began, ended) : -1;\n        if (fault > 0) {',
+        '        const bool saved_before = crash_reported(run);\n'
+        '        const int fault = saved_before ? 0 : began ? nx2_erpt_last(record, sizeof record, began, ended) : -1;\n'
+        '        if (saved_before) {\n'
+        '            before = "[nx2] the previous run already has a saved crash report.\\n";\n'
+        '        } else if (fault > 0) {')
+replace("log.c", """    FILE *mark = fopen(NX2_F("running"), "wb");
+    if (mark) {
+        fprintf(mark, "%lld" "\\n", (long long)time(NULL));""",
+        """    active_crash_run = (CrashRun){(long long)time(NULL), (unsigned long long)armGetSystemTick()};
+    FILE *mark = fopen(NX2_F("running"), "wb");
+    if (mark) {
+        fprintf(mark, "%lld %llu\\n", active_crash_run.began, active_crash_run.token);""")
+replace("log.c",
+        '            crash_file("the console closed the program for a fault", record, NX2_F("log.txt"));\n'
+        '            before = "[nx2] the run before this one ended in a fault, by the console\'s own record: <folder>/crash.txt has its log" "\\n";',
+        '            const bool saved = crash_file("the console closed the program for a fault", record, NX2_F("log.txt"), run);\n'
+        '            before = saved ? "[nx2] the previous run ended in a fault. See <folder>/crash.txt.\\n" :\n'
+        '                "[nx2] the previous run ended in a fault. Could not confirm a new crash report.\\n";')
+replace("log.c",
+        '            crash_file("the run ended with no word to the program, and the console\'s records couldn\'t be asked: it was closed from the HOME menu, "\n'
+        '                       "or the console was turned off, or it ended in a fault", NULL, NX2_F("log.txt"));\n'
+        '            before = "[nx2] the run before this one ended with no word; the console\'s records couldn\'t be asked: <folder>/crash.txt has its log" "\\n";',
+        '            const bool saved = crash_file("the run ended with no word to the program, and the console\'s records couldn\'t be asked: it was closed from the HOME menu, "\n'
+        '                       "or the console was turned off, or it ended in a fault", NULL, NX2_F("log.txt"), run);\n'
+        '            before = saved ? "[nx2] the console could not classify the previous exit. See <folder>/crash.txt.\\n" :\n'
+        '                "[nx2] the console could not classify the previous exit. Could not confirm a new crash report.\\n";')
+replace("log.c", "    if (before) nx2_log(\"%s\", before);",
+        '    if (!recovered) nx2_log("[nx2] could not finish rotating the crash reports.\\n");\n'
+        '    if (before) nx2_log("%s", before);')
 replace("gl2.c", "static const char mine[] = NX2_NAME;", "const char *mine = NX2_NAME;")
 replace("menu2.c", '"Juego: " NX2_NAME "   (en pausa)"', "NX2_NAME")
 
