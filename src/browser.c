@@ -64,11 +64,11 @@ typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANS
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_CONFIRM_COMPATIBILITY, DIALOG_LAUNCH_ERROR,
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
-               DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SD_PARTS, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
+               DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SD_PARTS, DIALOG_NUP_PREPARE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED, DIALOG_RETURN_SNAPSHOT } Dialog;
 enum { GAME_OPTION_SAVES, GAME_OPTION_LAUNCH, GAME_OPTION_MODS, GAME_OPTION_UPDATES,
        GAME_OPTION_SETTINGS, GAME_OPTION_TOOLS,
-       GAME_OPTION_STORAGE, GAME_OPTION_ARCHIVE, GAME_OPTION_DIAGNOSTICS, GAME_OPTION_BACKUP, GAME_OPTION_COMPATIBILITY,
+       GAME_OPTION_STORAGE, GAME_OPTION_PREPARE_NUP, GAME_OPTION_ARCHIVE, GAME_OPTION_DIAGNOSTICS, GAME_OPTION_BACKUP, GAME_OPTION_COMPATIBILITY,
        GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
 enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_REPORTED, GAME_SETTING_NATIVE_NVN,
        GAME_SETTING_RESET };
@@ -268,6 +268,12 @@ typedef struct {
     uint64_t parts_shown, parts_total;
     char parts_source[512], parts_target[512];
     IzSdPartsResult parts_result;
+    char nup_source[512], nup_target[256], nup_message[640];
+    uint64_t nup_needed, nup_free, nup_shown;
+    IzNupOrphan nup_orphan;
+    IzLayeredProgress nup_progress;
+    bool nup_free_known, nup_ready, nup_running, nup_finished, nup_success, nup_existing;
+    bool nup_checking, nup_starting, nup_back_requested, nup_cancel_requested;
 #ifndef IZ_PREVIEW
     Thread storage_thread;
     atomic_bool storage_cancel, storage_done;
@@ -275,6 +281,8 @@ typedef struct {
     Thread parts_thread;
     atomic_bool parts_stop, parts_done;
     atomic_uint_fast64_t parts_progress;
+    Thread nup_thread;
+    atomic_bool nup_done;
 #endif
     bool switch_saves_active;
     View save_return_view;
@@ -386,6 +394,7 @@ static bool game_option_available(const Entry *game, unsigned option) {
         case GAME_OPTION_ARCHIVE:
             return (game->switch1 || game->archive) && !game->directory && !game->incomplete &&
                 iz_archive_kind(game->name, NULL) != IZ_ARCHIVE_NONE;
+        case GAME_OPTION_PREPARE_NUP: return game->nup && known && !game->incomplete;
         case GAME_OPTION_DELETE_IMAGE: return game->nup || game->loose || game->archive || game->switch1;
         case GAME_OPTION_TOOLS:
             for (unsigned tool = GAME_OPTION_STORAGE; tool < GAME_OPTION_COUNT; ++tool)
@@ -802,6 +811,20 @@ static void draw_footer(const Browser *b) {
         }
         return;
     }
+    if (b->dialog == DIALOG_NUP_PREPARE) {
+        if (b->nup_running || b->nup_starting) shortcut(64, "B", "Cancel");
+        else if (b->nup_checking) shortcut(64, "B", "Back when ready");
+        else {
+            int next = shortcut(64, "B", "Back");
+            if (b->nup_ready) next = shortcut(next, "A", "Prepare files");
+            if (b->nup_success || b->nup_existing) {
+                next = shortcut(next, "A", "Open LayeredFS");
+                next = shortcut(next, "Y", "Open mods");
+            }
+            if (b->nup_orphan.present) shortcut(next, "X", "Inspect files");
+        }
+        return;
+    }
     if (b->dialog == DIALOG_SAVE_HISTORY) {
         int next = shortcut(64, "B", "Back");
         if (b->history_job != HISTORY_NO_ACTION) return;
@@ -1058,6 +1081,7 @@ static void game_menu_row(int y, const char *label, const char *detail, bool act
 #ifndef IZ_PREVIEW
 #include "layered/draw.inc"
 #include "sd_parts_draw.inc"
+#include "nup_prepare_draw.inc"
 #endif
 
 static void draw_experiment_marker(int y) {
@@ -1074,6 +1098,7 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_SETTINGS] = "Language and performance",
         [GAME_OPTION_TOOLS] = "Maintenance",
         [GAME_OPTION_STORAGE] = "SD card storage",
+        [GAME_OPTION_PREPARE_NUP] = "Prepare for LayeredFS",
         [GAME_OPTION_ARCHIVE] = current->split ? "Join archive parts" : "Split archive",
         [GAME_OPTION_DIAGNOSTICS] = "Diagnostics",
         [GAME_OPTION_BACKUP] = "Back up saved data",
@@ -1089,6 +1114,7 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_SETTINGS] = "Language, graphics and memory",
         [GAME_OPTION_TOOLS] = "Storage, diagnostics and removal",
         [GAME_OPTION_STORAGE] = "View space used by this game, mods and recovery copies",
+        [GAME_OPTION_PREPARE_NUP] = "Create a separate game folder; keep the original NUP",
         [GAME_OPTION_ARCHIVE] = current->split ? "Combine verified parts into a new file" :
             "Create numbered parts in a separate folder",
         [GAME_OPTION_DIAGNOSTICS] = "Check the image and read launch and crash logs",
@@ -1429,6 +1455,10 @@ static void draw_dialog(const Browser *b, const Entry *current) {
     }
     if (b->dialog == DIALOG_SD_PARTS) {
         draw_sd_parts(b);
+        return;
+    }
+    if (b->dialog == DIALOG_NUP_PREPARE) {
+        draw_nup_prepare(b);
         return;
     }
     if (b->dialog == DIALOG_SAVE_HISTORY) {
@@ -3110,6 +3140,8 @@ static void open_saves(Browser *b) {
 #include "storage_worker.inc"
 #include "storage_input.inc"
 #include "sd_parts_ui.inc"
+static void open_layered(Browser *b, const char *self, const char *path, const Entry *entry, bool settings_only);
+#include "nup_prepare_ui.inc"
 
 static void delete_save(Browser *b, Scan *scan) {
     b->dialog = DIALOG_NONE;
@@ -3849,6 +3881,7 @@ static bool update_game_options(Browser *b, const char *self, u64 keys) {
         case GAME_OPTION_SETTINGS: open_game_settings(b, self); break;
         case GAME_OPTION_TOOLS: show_game_options_page(b, true, GAME_OPTION_STORAGE); break;
         case GAME_OPTION_STORAGE: open_storage(b); break;
+        case GAME_OPTION_PREPARE_NUP: open_nup_prepare(b); break;
         case GAME_OPTION_ARCHIVE: open_sd_parts(b); break;
         case GAME_OPTION_DIAGNOSTICS: open_diagnostics(b, true); break;
         case GAME_OPTION_BACKUP:
@@ -3885,6 +3918,8 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return update_layered_work(b, self, keys);
     if (b->dialog == DIALOG_LAYERED)
         return update_layered(b, self, keys);
+    if (b->dialog == DIALOG_NUP_PREPARE)
+        return update_nup_prepare(b, scan, self, keys);
     if (b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG)
         return update_diagnostics(b, self, keys);
     if (b->dialog == DIALOG_LAUNCH_ERROR) {
@@ -4328,6 +4363,16 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     }
     if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING) {
         iz_layered_stop_unpack(&b.layered);
+        appletSetAutoSleepDisabled(false);
+    }
+    if (b.nup_checking || b.nup_starting) {
+        b.nup_cancel_requested = true;
+        threadWaitForExit(&b.nup_thread);
+        threadClose(&b.nup_thread);
+        if (b.nup_starting && !b.nup_message[0]) iz_layered_stop();
+    }
+    if (b.nup_running) {
+        iz_layered_stop();
         appletSetAutoSleepDisabled(false);
     }
     stop_transfer(&network);

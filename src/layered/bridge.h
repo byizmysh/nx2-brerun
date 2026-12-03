@@ -36,6 +36,13 @@ typedef struct {
     char stage[128], error[384];
 } IzLayeredProgress;
 
+typedef struct {
+    bool present, verified;
+    unsigned count;
+    uint64_t bytes; /* apparent bytes of files; excludes filesystem allocation overhead */
+    char path[768];
+} IzNupOrphan;
+
 typedef enum { IZ_STANDIN_AUTO, IZ_STANDIN_ON, IZ_STANDIN_OFF } IzStandinPreference;
 
 typedef struct {
@@ -70,6 +77,13 @@ int iz_layered_archive_games(const char *path, const char *keys, IzLayeredArchiv
                             char *error, size_t error_size);
 bool iz_layered_switch_size(const char *path, uint64_t romfs_size, uint64_t *bytes);
 bool iz_layered_free_space(uint64_t *bytes);
+bool iz_layered_nup_orphan(const char *destination, IzNupOrphan *result);
+/* Prepare an existing NUP as a new LayeredFS folder. Planning validates the
+   source, title, destination and required free space without changing files. */
+bool iz_layered_plan_nup(const char *source, const char *destination, uint64_t title,
+                         uint64_t *bytes, char *error, size_t error_size);
+bool iz_layered_unpack_nup(const char *source, const char *destination, uint64_t title,
+                           char *error, size_t error_size);
 bool iz_layered_unpack(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                        char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,

@@ -9,6 +9,7 @@
 #include "../../storage_cleanup.h"
 #include "lfs_run.h"
 #include "nup_lz4b.h"
+#include "../nup_work.h"
 #include "switch_archive.h"
 
 #include <algorithm>
@@ -1028,13 +1029,14 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
 
 // Only clean up a directory created by this attempt. Older or externally created
 // paths are never used as scratch space, even if their names match a failed import.
-bool CreateExtractWork(const std::string& into, std::string& work, std::string& error) {
+bool CreateExtractWork(const std::string& into, std::string& work, std::string& error,
+                       const std::string& prefix = ".unpacking-") {
     struct stat st{};
     if (!lstat(into.c_str(), &st) || errno != ENOENT) {
         error = "The game folder already exists or could not be checked. Its contents were kept.";
         return false;
     }
-    const std::string scratch = Parent(into) + "/.unpacking-" + std::to_string(armGetSystemTick());
+    const std::string scratch = Parent(into) + '/' + prefix + std::to_string(armGetSystemTick());
     if (mkdir(scratch.c_str(), 0777)) {
         error = "The temporary game folder could not be created.";
         return false;
@@ -1045,6 +1047,35 @@ bool CreateExtractWork(const std::string& into, std::string& work, std::string& 
     return false;
 }
 
+bool WriteNupIntent(const std::string& work, const std::string& source, const std::string& into,
+                    u64 title, u64 bytes, std::string& error) {
+    IzNupWork::Receipt receipt;
+    if (!IzNupWork::make(into, source, title, bytes, receipt)) {
+        error = "The NUP preparation paths are too long to record safely.";
+        return false;
+    }
+    const std::string path = work + '/' + IzNupWork::receipt_name;
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        error = "Could not record the NUP preparation before writing files.";
+        return false;
+    }
+    const unsigned char* data = reinterpret_cast<const unsigned char*>(&receipt);
+    size_t left = sizeof receipt;
+    while (left) {
+        const ssize_t written = write(fd, data, left);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        data += written;
+        left -= static_cast<size_t>(written);
+    }
+    const bool synced = !left && !fsync(fd);
+    const bool closed = !close(fd);
+    const bool saved = synced && closed && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+    if (!saved) error = "Could not confirm the NUP preparation record on the SD card.";
+    return saved;
+}
+
 bool PublishExtract(const std::string& work, const std::string& into, std::string& error) {
     struct stat st{};
     if (!g_cancel && lstat(into.c_str(), &st) && errno == ENOENT && !rename(work.c_str(), into.c_str())) return true;
@@ -1052,7 +1083,7 @@ bool PublishExtract(const std::string& work, const std::string& into, std::strin
     return false;
 }
 
-void RunNup(std::vector<Nup::Part> parts, std::string into) {
+void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, u64 expected_title) {
     std::string error;
     std::string work;
     Nup::Reader r{parts};
@@ -1067,15 +1098,19 @@ void RunNup(std::vector<Nup::Part> parts, std::string into) {
             std::lock_guard lock{g_mutex};
             g_progress.total = plan.total;
         }
-        if (Nup::Read(parts, info, ignored)) {
+        if (Nup::Read(parts, info, ignored) && info.title_id == expected_title) {
             facts.title_id = info.title_id;
             facts.title = info.title;
             facts.publisher = info.publisher;
             facts.version = info.display_version;
             facts.icon = info.icon;
             facts.nacp = info.nacp;
+        } else {
+            ok = false;
+            error = "The NUP title ID changed since this game was selected.";
         }
-        ok = CreateExtractWork(into, work, error);
+        if (ok) ok = CreateExtractWork(into, work, error, IzNupWork::prefix(into));
+        if (ok) ok = WriteNupIntent(work, source, into, expected_title, plan.total, error);
     }
     for (const auto& [name, k] : plan.modules) {
         if (!ok) {
@@ -2112,11 +2147,12 @@ bool RemoveSwitchCopy(const std::string& root, const std::string& folder, IzStor
     return iz_storage_cleanup_previous(root.c_str(), folder.c_str(), progress, context);
 }
 
-bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std::string& error) {
+bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, const std::string& into,
+              std::uint64_t title, std::string& error) {
     if (!Begin(error)) {
         return false;
     }
-    g_thread = std::thread{RunNup, parts, into};
+    g_thread = std::thread{RunNup, parts, source, into, title};
     return true;
 }
 

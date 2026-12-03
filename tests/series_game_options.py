@@ -124,6 +124,7 @@ static void open_switch_content(Browser *b, const Entry *game) {
 
 static void open_saves(Browser *b) { b->dialog = DIALOG_SWITCH_SAVES; }
 static void open_storage(Browser *b) { b->dialog = DIALOG_STORAGE; }
+static void open_nup_prepare(Browser *b) { b->dialog = DIALOG_NUP_PREPARE; }
 static void open_sd_parts(Browser *b) { b->dialog = DIALOG_SD_PARTS; }
 static void open_diagnostics(Browser *b, bool from_game) {
     assert(from_game);
@@ -283,12 +284,14 @@ static void page_matrix(void) {
     const char *const nup_common[] = {"Saved data", "Launch settings", "Add-on content", "Maintenance"};
     const char *const direct_tools[] = {"SD card storage", "Diagnostics", "Back up saved data",
         "Delete game image", "Delete all saved data"};
+    const char *const nup_tools[] = {"SD card storage", "Prepare for LayeredFS", "Diagnostics", "Back up saved data",
+        "Delete game image", "Delete all saved data"};
     const char *const archive_tools[] = {"SD card storage", "Split archive", "Diagnostics", "Back up saved data",
         "Delete game image", "Delete all saved data"};
     const char *const layered_common[] = {"Saved data", "Launch and donor", "Mods and translations",
         "Language and performance", "Maintenance"};
     check_pages(&switch1, switch1_common, COUNT(switch1_common), switch1_tools, COUNT(switch1_tools));
-    check_pages(&nup, nup_common, COUNT(nup_common), direct_tools, COUNT(direct_tools));
+    check_pages(&nup, nup_common, COUNT(nup_common), nup_tools, COUNT(nup_tools));
     check_pages(&loose, layered_common, COUNT(layered_common), direct_tools, COUNT(direct_tools));
     check_pages(&archive, layered_common, COUNT(layered_common), archive_tools, COUNT(archive_tools));
     check_pages(&prepared, layered_common, COUNT(layered_common), direct_tools, COUNT(direct_tools));
@@ -322,6 +325,11 @@ static void actions(void) {
     b.game_option = GAME_OPTION_UPDATES;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SETTINGS && b.game_setting == GAME_SETTING_DLC);
     assert(game_setting_visible(&b.options_game, b.game_setting));
+    open_game_options(&b, &nup, false);
+    b.game_option = GAME_OPTION_TOOLS;
+    assert(input(&b, HidNpadButton_A) && b.game_options_tools);
+    b.game_option = GAME_OPTION_PREPARE_NUP;
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_NUP_PREPARE);
     open_game_options(&b, &switch1, false);
     b.game_option = GAME_OPTION_UPDATES;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SWITCH_CONTENT);

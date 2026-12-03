@@ -1,0 +1,225 @@
+"""Run the production NUP extractor against a small valid whole and split fixture."""
+from hashlib import sha256
+from pathlib import Path
+import os
+import struct
+import subprocess
+import tempfile
+
+repo = Path(__file__).resolve().parents[1]
+stb = repo.parents[1] / "modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor"
+TITLE = 0x0400000000010000
+
+
+def fixture():
+    main = bytearray(0x104)
+    main[:4] = b"NSO0"
+    struct.pack_into("<I", main, 0x10, 0x100)
+    struct.pack_into("<I", main, 0x60, 4)
+    struct.pack_into("<I", main, 0x100, 1)
+    files = [(b"main", bytes(main)), (b"hello.txt", b"hello from NUP" + b"Q" * (32 << 20))]
+    dirs = [(b"", [1, 2], []), (b"exefs", [], [0]), (b"romfs", [], [1])]
+    names = bytearray()
+
+    def name_ref(name):
+        at = len(names)
+        names.extend(name)
+        return at, len(name)
+
+    package_table = struct.pack("<QIIIIBB", TITLE, 0, 1, 2, 0, 0, 0).ljust(64, b"\0")
+    directory_table, children = bytearray(), []
+    for name, child_dirs, child_files in dirs:
+        entries = child_dirs + [len(dirs) + i for i in child_files]
+        directory_table += struct.pack("<IIIIQ", *name_ref(name), len(children), len(entries), 0)
+        children.extend(entries)
+    file_names = [name_ref(name) for name, _ in files]
+    names_at = 48 + len(package_table) + len(directory_table) + 80 * len(files) + 4 * len(children)
+    toc_size = names_at + len(names)
+    data_at = 128 + toc_size
+    payload, toc = bytearray(), bytearray(toc_size)
+    struct.pack_into("<4sIQQQQ", toc, 0, b"TOC\x01", 1, len(dirs), len(files), names_at, len(names))
+    at = 48
+    toc[at:at + len(package_table)] = package_table
+    at += len(package_table)
+    toc[at:at + len(directory_table)] = directory_table
+    at += len(directory_table)
+    for name, data in zip(file_names, (data for _, data in files)):
+        offset = data_at + len(payload)
+        struct.pack_into("<IIQQQ", toc, at, *name, len(data), offset, len(data))
+        toc[at + 32:at + 64] = sha256(data).digest()
+        payload += data
+        at += 80
+    struct.pack_into(f"<{len(children)}I", toc, at, *children)
+    toc[names_at:] = names
+    head = bytearray(128)
+    struct.pack_into("<4sIQQ", head, 0, b"NUP\x01", 0, 128, toc_size)
+    head[24:56] = sha256(toc).digest()
+    struct.pack_into("<QQI", head, 56, data_at, data_at + len(payload), 1)
+    return head + toc + payload
+
+
+switch = r'''
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <unistd.h>
+#include <openssl/sha.h>
+using s64 = int64_t;
+using Result = int;
+struct FsFileSystem {};
+struct Aes128Context {};
+struct Aes128CtrContext {};
+struct Aes128XtsContext {};
+struct Sha256Context { SHA256_CTX ctx; };
+#define R_FAILED(rc) ((rc) != 0)
+#define R_SUCCEEDED(rc) ((rc) == 0)
+enum { FsCreateOption_BigFile = 1 };
+static inline FsFileSystem* fsdevGetDeviceFileSystem(const char*) { return nullptr; }
+static inline Result fsFsCreateFile(FsFileSystem*, const char*, s64, int) { return -1; }
+static inline Result fsFsDeleteFile(FsFileSystem*, const char*) { return -1; }
+static inline Result fsFsGetFreeSpace(FsFileSystem*, const char*, s64*) { return -1; }
+static inline Result fsdevCommitDevice(const char*) { return 0; }
+static inline uint64_t armGetSystemTick() { return static_cast<uint64_t>(getpid()); }
+static inline void sha256ContextCreate(Sha256Context* s) { SHA256_Init(&s->ctx); }
+static inline void sha256ContextUpdate(Sha256Context* s, const void* p, size_t n) { SHA256_Update(&s->ctx, p, n); }
+static inline void sha256ContextGetHash(Sha256Context* s, void* p) { SHA256_Final((unsigned char*)p, &s->ctx); }
+static inline void aes128ContextCreate(Aes128Context*, const void*, bool) {}
+static inline void aes128DecryptBlock(Aes128Context*, void*, const void*) {}
+static inline void aes128CtrContextCreate(Aes128CtrContext*, const void*, const void*) {}
+static inline void aes128CtrCrypt(Aes128CtrContext*, void*, const void*, size_t) {}
+static inline void aes128XtsContextCreate(Aes128XtsContext*, const void*, const void*, bool) {}
+static inline void aes128XtsContextResetSector(Aes128XtsContext*, uint64_t, bool) {}
+static inline void aes128XtsDecrypt(Aes128XtsContext*, void*, const void*, size_t) {}
+'''
+
+runner = r'''
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#include "layered/bridge.h"
+#include "layered/upstream/extract.h"
+extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
+int main(int argc, char** argv) {
+    assert(argc == 4);
+    const uint64_t title = 0x0400000000010000ULL;
+    char error[512] = {};
+    uint64_t needed = 0;
+    if (!std::strcmp(argv[3], "orphan") || !std::strcmp(argv[3], "unverified")) {
+        IzNupOrphan orphan{};
+        assert(iz_layered_nup_orphan(argv[2], &orphan));
+        assert(orphan.present && orphan.count == 1 && *orphan.path);
+        assert(orphan.verified == (std::strcmp(argv[3], "unverified") != 0));
+        if (orphan.verified) assert(orphan.bytes > 0);
+        assert(!iz_layered_plan_nup(argv[1], argv[2], title, &needed, error, sizeof error));
+        assert(std::strstr(error, orphan.path));
+        return 0;
+    }
+    if (!iz_layered_plan_nup(argv[1], argv[2], title, &needed, error, sizeof error)) {
+        std::fprintf(stderr, "plan: %s\n", error);
+        return 2;
+    }
+    assert(needed > 0);
+    if (!iz_layered_unpack_nup(argv[1], argv[2], title, error, sizeof error)) {
+        std::fprintf(stderr, "start: %s\n", error);
+        return 3;
+    }
+    bool action_done = false;
+    for (unsigned i = 0; i < 5000; ++i) {
+        IzLayeredProgress progress{};
+        iz_layered_poll(&progress);
+        if (!action_done && std::strstr(progress.stage, "The game's files")) {
+            if (!std::strcmp(argv[3], "cut")) _Exit(77);
+            if (!std::strcmp(argv[3], "cancel")) iz_layered_cancel();
+            action_done = true;
+        }
+        if (progress.finished) {
+            if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail")) {
+                assert(*progress.error && action_done);
+            } else {
+                assert(!*progress.error && progress.done <= progress.total);
+            }
+            iz_layered_clear();
+            return 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    iz_layered_stop();
+    return 4;
+}
+'''
+
+with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
+    root = Path(temp)
+    (root / "switch.h").write_text(switch)
+    (root / "runner.cpp").write_text(runner)
+    executable = root / "runner"
+    c_objects = []
+    for source in ("src/switch_archive.c", "src/nup.c", "src/nup_parts.c", "src/nup_lz4b.c"):
+        obj = root / (Path(source).stem + ".o")
+        subprocess.run([
+            "cc", "-std=gnu11", "-O1", "-ffunction-sections", "-fdata-sections", "-Isrc",
+            "-c", source, "-o", str(obj),
+        ], check=True, cwd=repo)
+        c_objects.append(str(obj))
+    subprocess.run([
+        "g++", "-std=gnu++20", "-O1", "-Wno-deprecated-declarations", "-ffunction-sections",
+        "-fdata-sections", "-I" + str(root), "-Isrc", "-I" + str(stb),
+        str(root / "runner.cpp"), "src/layered/bridge.cpp", "src/layered/upstream/extract.cpp",
+        "src/layered/upstream/nup.cpp", *c_objects, "-Wl,--gc-sections", "-lzstd", "-lcrypto", "-pthread",
+        "-o", str(executable),
+    ], check=True, cwd=repo)
+    work = root / "card"
+    (work / "Games").mkdir(parents=True)
+    (work / "prepared").mkdir()
+    payload = fixture()
+    original = work / "Games/game.nup"
+    original.write_bytes(payload)
+    split = work / "Games/split"
+    split.mkdir()
+    (split / "00").write_bytes(payload[:145])
+    (split / "01").write_bytes(payload[145:])
+    for source, target in (("Games/game.nup", "prepared/whole"),
+                           ("Games/split", "prepared/split")):
+        subprocess.run([str(executable), source, target, "normal"], check=True, cwd=work)
+        assert original.read_bytes() == payload
+        folder = work / target
+        assert (folder / "exefs/main").read_bytes()[:4] == b"NSO0"
+        assert b"hello from NUP" in (folder / "romfs.bin").read_bytes()
+        assert f"title_id={TITLE:016x}" in (folder / "info.txt").read_text()
+    existing = work / "prepared/existing"
+    existing.mkdir()
+    (existing / "marker").write_text("keep")
+    blocked = subprocess.run([str(executable), "Games/game.nup", "prepared/existing", "normal"],
+                             cwd=work, capture_output=True, text=True)
+    assert blocked.returncode == 2 and (existing / "marker").read_text() == "keep"
+    corrupt = bytearray(payload)
+    corrupt[-1] ^= 1
+    (work / "Games/corrupt.nup").write_bytes(corrupt)
+    subprocess.run([str(executable), "Games/corrupt.nup", "prepared/corrupt", "fail"], check=True, cwd=work)
+    assert (work / "Games/corrupt.nup").read_bytes() == corrupt
+    assert not (work / "prepared/corrupt").exists()
+    subprocess.run([str(executable), "Games/game.nup", "prepared/cancel", "cancel"], check=True, cwd=work)
+    assert original.read_bytes() == payload and not (work / "prepared/cancel").exists()
+    assert not list((work / "prepared").glob(".unpacking-*"))
+    legacy = work / "prepared/.unpacking-older-unknown"
+    legacy.mkdir()
+    (legacy / "foreign").write_text("leave this alone")
+    cut = subprocess.run([str(executable), "Games/game.nup", "prepared/cut", "cut"], cwd=work)
+    assert cut.returncode == 77 and original.read_bytes() == payload and not (work / "prepared/cut").exists()
+    abandoned = list((work / "prepared").glob(".unpacking-nup-*"))
+    assert len(abandoned) == 1
+    before = sorted((p.relative_to(abandoned[0]).as_posix(), p.stat().st_size) for p in abandoned[0].rglob("*") if p.is_file())
+    subprocess.run([str(executable), "Games/game.nup", "prepared/cut", "orphan"], check=True, cwd=work)
+    subprocess.run([str(executable), "Games/game.nup", "prepared/retry", "normal"], check=True, cwd=work)
+    after = sorted((p.relative_to(abandoned[0]).as_posix(), p.stat().st_size) for p in abandoned[0].rglob("*") if p.is_file())
+    assert before == after and original.read_bytes() == payload and (work / "prepared/retry/info.txt").exists()
+    assert (legacy / "foreign").read_text() == "leave this alone"
+    marker = abandoned[0] / ".brerun-nup-intent"
+    altered = bytearray(marker.read_bytes())
+    altered[-1] ^= 1
+    marker.write_bytes(altered)
+    subprocess.run([str(executable), "Games/game.nup", "prepared/cut", "unverified"], check=True, cwd=work)
+    print("Production StartNup/RunNup: whole, split, existing target, damaged payload, cancel and process cut OK")

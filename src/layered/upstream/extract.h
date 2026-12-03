@@ -33,7 +33,8 @@ struct Progress {
 
 /// A NUP container's game unpacked into `into` (as the C library takes it; it mustn't be there yet). False, with `error`,
 /// when it can't even begin.
-bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std::string& error);
+bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, const std::string& into,
+              std::uint64_t title, std::string& error);
 
 /// Stage an existing Switch NSZ import for a native LayeredFS launch.
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,

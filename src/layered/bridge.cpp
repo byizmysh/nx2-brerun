@@ -1,5 +1,6 @@
 #include "bridge.h"
 #include "direct_metadata.h"
+#include "nup_work.h"
 #include "switch_archive.h"
 #include "upstream/extract.h"
 
@@ -124,6 +125,153 @@ uint64_t tree_size(const std::string& root, unsigned depth) {
     }
     closedir(dir);
     return bytes;
+}
+
+bool nup_work_bytes(const std::string& path, unsigned depth, uint64_t& bytes) {
+    if (!depth) return false;
+    struct stat st{};
+    if (lstat(path.c_str(), &st)) return false;
+    if (S_ISREG(st.st_mode)) {
+        if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) > UINT64_MAX - bytes) return false;
+        bytes += static_cast<uint64_t>(st.st_size);
+        return true;
+    }
+    if (!S_ISDIR(st.st_mode)) return false;
+    DIR* dir = opendir(path.c_str());
+    if (!dir) return false;
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const dirent* row = readdir(dir);
+        if (!row) { if (errno) ok = false; break; }
+        if (!std::strcmp(row->d_name, ".") || !std::strcmp(row->d_name, "..")) continue;
+        ok = nup_work_bytes(path + '/' + row->d_name, depth - 1, bytes);
+    }
+    if (closedir(dir)) ok = false;
+    return ok;
+}
+
+bool nup_work_orphans(const std::string& into, IzNupOrphan& result) {
+    result = {};
+    const size_t slash = into.find_last_of('/');
+    if (slash == std::string::npos || slash + 1 == into.size()) return false;
+    const std::string parent = into.substr(0, slash), prefix = IzNupWork::prefix(into);
+    DIR* dir = opendir(parent.c_str());
+    if (!dir) return false;
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const dirent* row = readdir(dir);
+        if (!row) { if (errno) ok = false; break; }
+        if (std::strncmp(row->d_name, prefix.c_str(), prefix.size())) continue;
+        const std::string work = parent + '/' + row->d_name;
+        if (!result.present) std::snprintf(result.path, sizeof result.path, "%s", work.c_str());
+        result.present = true;
+        ++result.count;
+        struct stat st{};
+        if (lstat(work.c_str(), &st) || !S_ISDIR(st.st_mode)) { result.verified = false; continue; }
+        const std::string marker = work + '/' + IzNupWork::receipt_name;
+        if (lstat(marker.c_str(), &st) || !S_ISREG(st.st_mode) || st.st_size != sizeof(IzNupWork::Receipt)) {
+            result.verified = false;
+            continue;
+        }
+        IzNupWork::Receipt receipt{};
+        FILE* file = std::fopen(marker.c_str(), "rb");
+        const bool read = file && std::fread(&receipt, 1, sizeof receipt, file) == sizeof receipt &&
+            std::fgetc(file) == EOF && !std::ferror(file);
+        const bool closed = file && std::fclose(file) == 0;
+        if (!read || !closed || !IzNupWork::valid(receipt, into)) { result.verified = false; continue; }
+        uint64_t bytes = 0;
+        if (!nup_work_bytes(work, 24, bytes) || bytes > UINT64_MAX - result.bytes) {
+            result.verified = false;
+            continue;
+        }
+        result.bytes += bytes;
+        if (result.count == 1) result.verified = true;
+    }
+    if (closedir(dir)) ok = false;
+    return ok;
+}
+
+bool nup_preflight(const char* source, const char* destination, uint64_t title,
+                   std::vector<Nup::Part>& parts, uint64_t& needed, std::string& error) {
+    if (!source || !*source || !destination || !*destination || !title) {
+        error = "Choose a NUP game and its destination before preparing it.";
+        return false;
+    }
+    const std::string from(source), into(destination);
+    const size_t source_slash = from.find_last_of('/'), target_slash = into.find_last_of('/');
+    if (source_slash == std::string::npos || source_slash + 1 == from.size() ||
+        target_slash == std::string::npos || target_slash + 1 == into.size()) {
+        error = "The NUP source or destination path is incomplete.";
+        return false;
+    }
+    const std::string parent = into.substr(0, target_slash);
+    struct stat st{};
+    if (lstat(from.c_str(), &st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) {
+        error = "The NUP source is missing or is not a regular file or parts folder.";
+        return false;
+    }
+    const bool folder = S_ISDIR(st.st_mode);
+    if ((folder && into.compare(0, from.size() + 1, from + '/') == 0) ||
+        lstat(parent.c_str(), &st) || !S_ISDIR(st.st_mode)) {
+        error = "The destination must be an existing folder outside the NUP source.";
+        return false;
+    }
+    if (!lstat(into.c_str(), &st) || errno != ENOENT) {
+        error = "The prepared game folder already exists or could not be checked. Its contents were kept.";
+        return false;
+    }
+    IzNupOrphan orphan{};
+    if (!nup_work_orphans(into, orphan)) {
+        error = "Could not check earlier NUP preparation work beside the destination.";
+        return false;
+    }
+    if (orphan.present) {
+        if (orphan.verified) {
+            error = "An unfinished NUP preparation contains " + std::to_string(orphan.bytes) +
+                " bytes of files at " + orphan.path + ". Inspect it before explicitly cleaning up.";
+        } else {
+            error = "A temporary NUP folder has an unreadable or incomplete receipt at " +
+                std::string(orphan.path) + ". Its contents were kept for inspection.";
+        }
+        return false;
+    }
+    Nup::Found found;
+    const int count = Nup::Entry(from.substr(0, source_slash), from.substr(source_slash + 1), folder, found);
+    if (count < 1 || found.parts.size() != static_cast<size_t>(count)) {
+        error = "The NUP is incomplete or its first part could not be found.";
+        return false;
+    }
+    for (const Nup::Part& part : found.parts) {
+        if (lstat(part.path.c_str(), &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+            static_cast<uint64_t>(st.st_size) != part.size) {
+            error = "The NUP parts changed or cannot be read.";
+            return false;
+        }
+    }
+    Nup::Info info;
+    if (!Nup::Read(found.parts, info, error)) return false;
+    if (!info.title_id || info.title_id != title) {
+        error = "The NUP title ID does not match the selected game.";
+        return false;
+    }
+    if (!Extract::NupSize(found.parts, needed, error) || !needed) {
+        if (error.empty()) error = "Could not calculate the prepared game's size.";
+        return false;
+    }
+    uint64_t free = 0;
+    constexpr uint64_t reserve = UINT64_C(16) << 20;
+    if (!Extract::QueryFreeSpace(parent, free)) {
+        error = "Could not check free space on the destination card.";
+        return false;
+    }
+    if (needed > free || free - needed < reserve) {
+        error = "Not enough free space to prepare the NUP and keep the original.";
+        return false;
+    }
+    parts = std::move(found.parts);
+    return true;
 }
 
 }
@@ -281,6 +429,35 @@ extern "C" bool iz_layered_switch_size(const char* path, uint64_t romfs_size, ui
 
 extern "C" bool iz_layered_free_space(uint64_t* bytes) {
     return Extract::QueryFreeSpace("sdmc:/", *bytes);
+}
+
+extern "C" bool iz_layered_nup_orphan(const char* destination, IzNupOrphan* result) {
+    if (!destination || !*destination || !result) return false;
+    return nup_work_orphans(destination, *result);
+}
+
+extern "C" bool iz_layered_plan_nup(const char* source, const char* destination, uint64_t title,
+                                     uint64_t* bytes, char* error, size_t error_size) {
+    if (error && error_size) *error = 0;
+    std::vector<Nup::Part> parts;
+    std::string reason;
+    uint64_t needed = 0;
+    const bool ready = nup_preflight(source, destination, title, parts, needed, reason);
+    if (bytes) *bytes = ready ? needed : 0;
+    if (!ready && error && error_size) std::snprintf(error, error_size, "%s", reason.c_str());
+    return ready;
+}
+
+extern "C" bool iz_layered_unpack_nup(const char* source, const char* destination, uint64_t title,
+                                       char* error, size_t error_size) {
+    if (error && error_size) *error = 0;
+    std::vector<Nup::Part> parts;
+    std::string reason;
+    uint64_t needed = 0;
+    bool started = nup_preflight(source, destination, title, parts, needed, reason);
+    if (started) started = Extract::StartNup(parts, source, destination, title, reason);
+    if (!started && error && error_size) std::snprintf(error, error_size, "%s", reason.c_str());
+    return started;
 }
 
 extern "C" bool iz_layered_unpack(const char* path, const char* destination, const char* keys, uint64_t title,
