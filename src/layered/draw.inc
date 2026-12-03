@@ -491,7 +491,7 @@ static void draw_layered(const Browser *b) {
             case IZ_LFS_CONFIRM_BITS: title = "Donor's bitness could not be verified"; color = GOLD; break;
             case IZ_LFS_CONFIRM_ROUTE: title = "Account saves cannot use the selected microSD slot"; color = GOLD; break;
             case IZ_LFS_CONFIRM_SERVICES: title = "The donor lacks some services"; color = GOLD; break;
-            case IZ_LFS_CONFIRM_IMPORT: title = "Copy the direct-loader save?"; break;
+            case IZ_LFS_CONFIRM_IMPORT: title = ui_label("Copy or confirm the direct-loader save?"); break;
             case IZ_LFS_GAME_ERROR:
             case IZ_LFS_DONOR_ERROR: title = "Game could not start"; color = GOLD; break;
             default: break;
@@ -560,7 +560,7 @@ static void draw_layered(const Browser *b) {
                 layered_text(error_y, translated, GOLD);
             } else layered_text(error_y, ui_label(l->message), GOLD);
         } else if (l->screen == IZ_LFS_CONFIRM_IMPORT) {
-            layered_text(330, "Copy the direct-loader save into the selected LayeredFS slot for every user on the console. The direct-loader save stays where it is. The destination slot must be unused.", MUTED);
+            layered_text(330, ui_label("Copy the save for every console user into the selected LayeredFS slot. If a copy is already waiting for confirmation, verify it and finish writing to the card."), MUTED);
         } else layered_text(330, ui_label(l->message), color == GOLD ? GOLD : TEXT);
         if (b->layered_entry.name[0] && (l->screen == IZ_LFS_DONOR_ERROR ||
             l->screen == IZ_LFS_GAME_ERROR || l->screen == IZ_LFS_CONFIRM_ROUTE)) {
@@ -613,7 +613,7 @@ static void draw_layered(const Browser *b) {
         [IZ_LAYERED_SELF_SLOT_ROW] = {"Saves when using its installed copy", system_save},
         [IZ_LAYERED_ROMFS_ROW] = {"Whole RomFS", l->settings.whole ? "On (requires host support for full images)" : "Off"},
         [IZ_LAYERED_NGC_ROW] = {"Name-filter SDK", l->settings.ngc ? "On, if the game's folder has ngc-sdk.nso" : "Off"},
-        [IZ_LAYERED_IMPORT_ROW] = {"Copy direct-loader save", "Copy to an unused LayeredFS slot"},
+        [IZ_LAYERED_IMPORT_ROW] = {"Copy direct-loader save", ui_label("Use a free LayeredFS slot or confirm a pending card write")},
     };
     enum { visible_rows = 11 };
     int first = l->cursor, visible = 1;

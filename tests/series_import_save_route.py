@@ -36,10 +36,11 @@ typedef struct {
 
 static const char *selected_root = "sdmc:/switch/nx2-brerun/nup-0400000000010000";
 static const char *save_folder_error = "The selected save folder is unavailable.";
-static unsigned free_mask = 1u << 1;
-static bool wrong_root;
-static int slot_state = IZ_SLOT_NEW, import_result = IZ_SAVE_BACKUP_DONE;
-static unsigned imports, previews;
+static unsigned free_mask = 1u << 1, alternate_free_mask = 1u << 1;
+static bool wrong_root, pending_import, vanish_at_confirm;
+static int slot_state = IZ_SLOT_NEW, alternate_slot_state = IZ_SLOT_NEW;
+static int import_result = IZ_SAVE_BACKUP_DONE, confirm_result = IZ_SAVE_BACKUP_DONE;
+static unsigned imports, confirmations, previews, pending_checks, account_reads, alternate_checks;
 static unsigned iz_layered_effective_slot(const IzLayeredSession *l) { return l->settings.slot; }
 static bool iz_game_save_path(const char *self, uint64_t title, char *out, size_t capacity) {
     (void)self; (void)title;
@@ -47,7 +48,7 @@ static bool iz_game_save_path(const char *self, uint64_t title, char *out, size_
 }
 static int iz_layered_slot_path(const char *data, unsigned slot, char *out, size_t capacity) {
     snprintf(out, capacity, "%s/save-lfs-%u", data, slot);
-    return slot_state;
+    return !strcmp(data, selected_root) ? slot_state : alternate_slot_state;
 }
 static bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
                                   char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count) {
@@ -58,19 +59,29 @@ static bool iz_save_history_roots(const char *self, uint64_t title, bool switch1
     return true;
 }
 static bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsigned *available) {
-    assert(count == 2 && !strcmp(roots[1], "sdmc:/iz2s/modules/nx2-brerun/nup-0400000000010000"));
-    *available = free_mask;
+    assert((count == 2 && !strcmp(roots[0], selected_root) &&
+            !strcmp(roots[1], "sdmc:/iz2s/modules/nx2-brerun/nup-0400000000010000")) ||
+           (count == 1 && !strcmp(roots[0], "sdmc:/iz2s/modules/nx2-brerun/nup-0400000000010000")));
+    if (count == 1) ++alternate_checks;
+    *available = count == 1 ? alternate_free_mask : free_mask;
     return true;
 }
 static Result accountInitialize(int service) { assert(service == AccountServiceType_Application); return 0; }
 static Result accountListAllUsers(AccountUid *users, int maximum, s32 *count) {
     assert(maximum == 8);
+    ++account_reads;
     users[0] = (AccountUid){{1, 2}};
     users[1] = (AccountUid){{3, 4}};
     *count = 2;
     return 0;
 }
 static void accountExit(void) {}
+static bool iz_import_save_pending(const char *source, const char *slot) {
+    assert(!strcmp(source, "sdmc:/switch/nx2-brerun/nup-0400000000010000/save"));
+    assert(!strcmp(slot, "sdmc:/switch/nx2-brerun/nup-0400000000010000/save-lfs-1"));
+    ++pending_checks;
+    return pending_import;
+}
 static IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot,
                                               const char (*users)[33], size_t count) {
     assert(!strcmp(source, "sdmc:/switch/nx2-brerun/nup-0400000000010000/save"));
@@ -79,6 +90,19 @@ static IzSaveBackupResult iz_import_save_slot(const char *source, const char *sl
     assert(!strcmp(users[1], "00000000000000040000000000000003"));
     ++imports;
     return import_result;
+}
+static IzSaveBackupResult iz_confirm_import_save(const char *source, const char *slot,
+                                                 const char (*users)[33], size_t count) {
+    assert(!strcmp(source, "sdmc:/switch/nx2-brerun/nup-0400000000010000/save"));
+    assert(!strcmp(slot, "sdmc:/switch/nx2-brerun/nup-0400000000010000/save-lfs-1"));
+    assert(count == 2 && !strcmp(users[0], "00000000000000020000000000000001"));
+    assert(!strcmp(users[1], "00000000000000040000000000000003"));
+    ++confirmations;
+    if (vanish_at_confirm) {
+        slot_state = IZ_SLOT_NEW; // The card changed after the initial occupied check.
+        return IZ_SAVE_BACKUP_ERROR;
+    }
+    return confirm_result;
 }
 static void iz_layered_preview(IzLayeredSession *l) { (void)l; ++previews; }
 ''' + handler + r'''
@@ -104,10 +128,50 @@ int main(void) {
     iz_layered_import(&l, "self");
     assert(imports == 2 && previews == 2 && strstr(l.message, "could not confirm"));
 
-    import_result = IZ_SAVE_BACKUP_ERROR;
+    // The slot published on the previous call is visible, but still carries
+    // its owned import receipt. A retry invokes confirmation for that exact
+    // slot and current local AccountUid set; the fresh-copy API is not called.
+    slot_state = IZ_SLOT_PRESENT; free_mask = 0; pending_import = true;
+    unsigned reads_before = account_reads;
     iz_layered_import(&l, "self");
-    assert(imports == 3 && previews == 2 && strstr(l.message, "could not be copied"));
-    puts("Direct save import: both-layout occupancy, changed root, two users and unconfirmed publication passed");
+    assert(imports == 2 && confirmations == 1 && previews == 3 && account_reads == reads_before + 1);
+    assert(strstr(l.message, "Card write confirmed for the imported save."));
+
+    confirm_result = IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+    iz_layered_import(&l, "self");
+    assert(imports == 2 && confirmations == 2 && previews == 4 && strstr(l.message, "could not confirm"));
+
+    // An occupied slot without the exact pending receipt remains unavailable.
+    pending_import = false;
+    iz_layered_import(&l, "self");
+    assert(imports == 2 && confirmations == 2 && strstr(l.message, "already exists"));
+
+    // An occupied slot or backup in the other layout also blocks confirmation.
+    pending_import = true; alternate_free_mask = 0;
+    iz_layered_import(&l, "self");
+    assert(imports == 2 && confirmations == 2 && strstr(l.message, "already exists"));
+    alternate_free_mask = 1u << 1;
+
+    // A changed canonical root cannot authorize a retry into an occupied slot.
+    wrong_root = true;
+    iz_layered_import(&l, "self");
+    assert(imports == 2 && confirmations == 2 && strstr(l.message, "both installations"));
+
+    wrong_root = false;
+    confirm_result = IZ_SAVE_BACKUP_ERROR;
+    iz_layered_import(&l, "self");
+    assert(imports == 2 && confirmations == 3 && previews == 4 &&
+           strstr(l.message, "Could not verify the imported save in this slot."));
+    vanish_at_confirm = true;
+    iz_layered_import(&l, "self");
+    assert(imports == 2 && confirmations == 4 && previews == 4 &&
+           strstr(l.message, "Could not verify the imported save in this slot."));
+    free_mask = 1u << 1; import_result = IZ_SAVE_BACKUP_ERROR;
+    iz_layered_import(&l, "self");
+    assert(imports == 3 && confirmations == 4 && previews == 4 &&
+           strstr(l.message, "could not be copied"));
+    assert(pending_checks >= 5 && alternate_checks >= 3);
+    puts("Direct save import: both-layout guards, pending confirmation and local user recheck passed");
 }
 '''
 

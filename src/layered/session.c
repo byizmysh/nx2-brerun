@@ -817,20 +817,24 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
         strcpy(l->message, save_folder_error);
         return;
     }
-    if (resolved == IZ_SLOT_PRESENT) {
+    const bool pending = resolved == IZ_SLOT_PRESENT && iz_import_save_pending(source, target);
+    if (resolved == IZ_SLOT_PRESENT && !pending) {
         snprintf(l->message, sizeof(l->message), "Choose an unused slot. Slot %u already exists.", slot);
         return;
     }
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t root_count = 0;
     unsigned free_slots = 0;
+    // The pending slot itself is occupied. Check earlier folders for the
+    // same logical slot before confirming the copy in the current folder.
+    const size_t first_root = pending ? 1 : 0;
     if (!iz_save_history_roots(app, l->id, l->nsz, roots, &root_count) ||
         !root_count || strcmp(roots[0], l->data) ||
-        !iz_save_free_slots(roots, root_count, &free_slots)) {
+        (root_count > first_root && !iz_save_free_slots(roots + first_root, root_count - first_root, &free_slots))) {
         snprintf(l->message, sizeof(l->message), "Could not check the save slot across both installations.");
         return;
     }
-    if (!(free_slots & (1u << slot))) {
+    if (root_count > first_root && !(free_slots & (1u << slot))) {
         snprintf(l->message, sizeof(l->message), "Choose an unused slot. Slot %u already exists.", slot);
         return;
     }
@@ -849,10 +853,13 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
     for (s32 i = 0; i < count; ++i)
         snprintf(names[i], sizeof(names[i]), "%016llx%016llx",
                  (unsigned long long)users[i].uid[1], (unsigned long long)users[i].uid[0]);
-    const IzSaveBackupResult copied = iz_import_save_slot(source, target, names, count);
-    const char *message = copied == IZ_SAVE_BACKUP_DONE ? "Direct-loader save copied to the selected LayeredFS slot." :
+    const IzSaveBackupResult copied = pending ? iz_confirm_import_save(source, target, names, count) :
+                                                iz_import_save_slot(source, target, names, count);
+    const char *message = copied == IZ_SAVE_BACKUP_DONE ?
+        (pending ? "Card write confirmed for the imported save." : "Direct-loader save copied to the selected LayeredFS slot.") :
         copied == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED ?
         "The save slot was published, but the SD card could not confirm its final write. Check the slot before use." :
+        pending ? "Could not verify the imported save in this slot." :
         copied == IZ_SAVE_BACKUP_EMPTY ? "There is no direct-loader save to copy." :
         "The save could not be copied. Check that the card is writable and the slot is unused.";
     snprintf(l->message, sizeof(l->message), "%s", message);

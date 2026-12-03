@@ -19,6 +19,10 @@ typedef enum {
 
 IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]);
 IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count);
+/* Detect an owned pending import, or verify its full profile set and commit it.
+ * Confirmation never prepares or publishes a new slot. */
+bool iz_import_save_pending(const char *source, const char *slot);
+IzSaveBackupResult iz_confirm_import_save(const char *source, const char *slot, const char (*users)[33], size_t count);
 
 /* Reuse a verified, complete restore or prepare a new copy if allow_copy is set.
  * Returned snapshots require a match to the digest recorded at publication.
