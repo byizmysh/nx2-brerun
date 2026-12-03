@@ -4030,43 +4030,48 @@ static bool update_compatibility_confirmation(Browser *b, const char *self, u64 
     return true;
 }
 
-static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
-    if (b->dialog == DIALOG_ARCHIVES) {
-        if (keys & HidNpadButton_B) b->dialog = DIALOG_NONE;
-        else if (keys & HidNpadButton_X) {
-            b->dialog = DIALOG_NONE;
-            scan_begin(b, scan);
-        } else if (b->archive_count) {
-            if (keys & grid_up) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, -1);
-            else if (keys & grid_down) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, 1);
-            else if (keys & HidNpadButton_L) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, -7);
-            else if (keys & HidNpadButton_R) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, 7);
-            else if (keys & HidNpadButton_A) {
-                const IzArchiveExcluded *excluded;
-                const Entry *entry = archive_entry(b, b->archive_cursor, &excluded);
-                if (!excluded) {
-                    open_game_options(b, entry, false);
-                    b->archive_return = true;
-                }
-            } else if (keys & HidNpadButton_Y) {
-                const IzArchiveExcluded *excluded;
-                const Entry *entry = archive_entry(b, b->archive_cursor, &excluded);
-                char path[512];
-                if (join_path(path, sd_root, entry->name)) {
-                    char *slash = strrchr(path, '/');
-                    if (slash && slash >= path + sizeof sd_root - 2) {
-                        if (slash == path + sizeof sd_root - 2) slash[1] = 0;
-                        else *slash = 0;
-                        strcpy(b->path, path);
-                        b->archive_return = false;
-                        b->dialog = DIALOG_NONE;
-                        switch_view(b, scan, VIEW_FILES);
-                    }
+static bool update_archives(Browser *b, Scan *scan, u64 keys) {
+    if (keys & HidNpadButton_B) b->dialog = DIALOG_NONE;
+    else if (keys & HidNpadButton_X) scan_begin(b, scan);
+    else if (b->archive_count) {
+        if (keys & grid_up) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, -1);
+        else if (keys & grid_down) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, 1);
+        else if (keys & HidNpadButton_L) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, -7);
+        else if (keys & HidNpadButton_R) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, 7);
+        else if (keys & HidNpadButton_A) {
+            const IzArchiveExcluded *excluded;
+            const Entry *entry = archive_entry(b, b->archive_cursor, &excluded);
+            if (!excluded) {
+                open_game_options(b, entry, false);
+                b->archive_return = true;
+            }
+        } else if (keys & HidNpadButton_Y) {
+            const IzArchiveExcluded *excluded;
+            const Entry *entry = archive_entry(b, b->archive_cursor, &excluded);
+            char path[512];
+            if (join_path(path, sd_root, entry->name)) {
+                char *slash = strrchr(path, '/');
+                if (slash && slash >= path + sizeof sd_root - 2) {
+                    if (slash == path + sizeof sd_root - 2) slash[1] = 0;
+                    else *slash = 0;
+                    strcpy(b->path, path);
+                    b->archive_return = false;
+                    b->dialog = DIALOG_NONE;
+                    switch_view(b, scan, VIEW_FILES);
                 }
             }
         }
-        return !!keys;
     }
+    return !!keys;
+}
+
+static bool poll_archives_scan(Browser *b, Scan *scan, bool first_frame, bool library_idle, u64 keys) {
+    return b->dialog == DIALOG_ARCHIVES && !first_frame && !keys && library_idle &&
+        b->scroll == b->scroll_to && scan_step(b, scan);
+}
+
+static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
+    if (b->dialog == DIALOG_ARCHIVES) return update_archives(b, scan, keys);
     if (b->dialog == DIALOG_RETURN_SNAPSHOT) return update_return_snapshot(b, self, keys);
     if (b->dialog == DIALOG_HOST_REQUIRED) {
         if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
@@ -4428,6 +4433,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             scan_begin(&b, &scan);
             dirty = true;
         }
+        if (poll_archives_scan(&b, &scan, first_frame, library_idle, keys)) dirty = true;
         if (b.dialog != DIALOG_NONE) {
             if (update_dialog(&b, &scan, &network, self, keys)) dirty = true;
             if (b.exit_requested) break;

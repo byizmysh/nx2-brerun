@@ -333,7 +333,16 @@ int main(void){
     const IzArchiveExcluded *excluded;
     char archive_path[512];strcpy(archive_path,archive_entry(&b,b.archive_cursor,&excluded)->name);
     assert(!excluded);
-    scan_begin(&b,&scan);finish(&b,&scan);
+    assert(update_archives(&b,&scan,HidNpadButton_X) && b.dialog==DIALOG_ARCHIVES && b.scanning);
+    const size_t last=b.archive_cursor;
+    assert(update_archives(&b,&scan,grid_up) && b.archive_cursor==last-1 && b.dialog==DIALOG_ARCHIVES);
+    assert(update_archives(&b,&scan,grid_down) && b.archive_cursor==last);
+    for(unsigned i=0;i<5000 && b.scanning;++i){
+        assert(b.dialog==DIALOG_ARCHIVES);
+        poll_archives_scan(&b,&scan,false,true,0);
+        rest(1);
+    }
+    assert(!b.scanning && b.dialog==DIALOG_ARCHIVES);
     assert(!strcmp(archive_entry(&b,b.archive_cursor,&excluded)->name,archive_path) && !excluded);
     b.dialog=DIALOG_NONE;free(b.archive_indices);b.archive_indices=NULL;b.archive_count=0;
     size_t focus=6;char selected[512];strcpy(selected,b.items[focus].name);b.selected=focus;
@@ -379,7 +388,8 @@ code=(adapter+save_path+select("static size_t game_rows(", "static const char *v
       +save_rows+entries+faults+select("static bool scan_step_io(","static void move(Browser")
       +select("static void switch_view(","static bool add_switch_save_folder(")
       +select("static void delete_save(","static bool delete_layered_romfs(")
-      +select("static void back(",'\n#include "library_performance.h"')+main)
+      +select("static void back(",'\n#include "library_performance.h"')
+      +select("static bool update_archives(","static bool update_dialog(")+main)
 with tempfile.TemporaryDirectory() as temp:
     tmp=Path(temp); (tmp/"scanner.c").write_text(code)
     for edition in ("nx2-brerun","nx2-brerun-test"):
