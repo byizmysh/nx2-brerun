@@ -21,6 +21,10 @@ int main(void) {
                 ui_russian ? ui_dictionary[i].russian : ui_dictionary[i].english));
         assert(!strcmp(ui_label(""), ""));
         assert(!strcmp(ui_label("1024 MiB"), "1024 MiB"));
+        assert(!strcmp(ui_label("Previous game log"),
+            ui_russian ? "Предыдущий журнал игры" : "Previous game log"));
+        assert(!strcmp(ui_label("No previous game log saved yet."),
+            ui_russian ? "Предыдущего журнала игры пока нет." : "No previous game log saved yet."));
         if (ui_russian)
             for (size_t i = 1; i < HISTORY_ACTION_COUNT; i++) {
                 assert(strcmp(ui_label(history_action_name[i]), history_action_name[i]));

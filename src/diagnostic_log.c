@@ -13,6 +13,15 @@
 
 enum { DIAGNOSTIC_LOG_LIMIT = 64 * 1024 };
 
+bool iz_diagnostic_previous_log_path(char *path, size_t capacity) {
+    static const char leaf[] = "/log.prev.txt";
+    const size_t length = strnlen(path, capacity);
+    if (length == capacity || capacity - length < sizeof leaf) return false;
+    memcpy(path + length, leaf, sizeof leaf);
+    struct stat status;
+    return !lstat(path, &status) && S_ISREG(status.st_mode) && status.st_size > 0;
+}
+
 bool iz_diagnostic_crash_path(char *path, size_t capacity, bool previous) {
     const size_t length = strnlen(path, capacity);
     // Reserve room for the longest name even when opening a stable report.

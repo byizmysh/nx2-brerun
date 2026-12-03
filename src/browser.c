@@ -77,13 +77,13 @@ enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_
        GAME_SETTING_RESET };
 enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_HOME_MODS, GLOBAL_SETTING_COUNT };
 enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
-enum { DIAG_IMAGE, DIAG_LAST_GAME, DIAG_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_PREVIOUS_CRASH,
+enum { DIAG_IMAGE, DIAG_LAST_GAME, DIAG_GAME_LOG, DIAG_PREVIOUS_GAME_LOG, DIAG_LAYERED_LOG, DIAG_CRASH, DIAG_PREVIOUS_CRASH,
        DIAG_LAUNCH_LOG, DIAG_KAIHEN_STATUS,
        DIAG_RESTORE_LOG, DIAG_RECOVERY, DIAG_PREPARE, DIAG_SUPPORT, DIAG_DONORS, DIAG_TIMING, DIAG_SCAN,
        DIAG_COUNT, DIAG_VISIBLE = 7, DIAG_LOG_ROWS = 18 };
 
 static const char *const diagnostic_labels[DIAG_COUNT] = {
-    "Check game files", "Last LayeredFS launch", "Game log", "LayeredFS log", "Loader crash report",
+    "Check game files", "Last LayeredFS launch", "Game log", "Previous game log", "LayeredFS log", "Loader crash report",
     "Previous loader crash report", "Launch errors for all games",
     "kaiHEN LayeredFS status", "LayeredFS restore log", "Donor recovery", "LayeredFS preparation and launch",
     "Active host and next-start settings", "Donor selection log", "LayeredFS timing log", "Library scan log"
@@ -424,7 +424,9 @@ static bool game_option_on_page(const Entry *game, bool tools, unsigned option) 
 
 static bool diagnostic_available(const Entry *game, unsigned row) {
     if (!game->name[0]) return row >= DIAG_LAUNCH_LOG;
-    return row != DIAG_PREVIOUS_CRASH || game_option_available(game, GAME_OPTION_DIRECT_PROFILE);
+    if (row == DIAG_PREVIOUS_CRASH || row == DIAG_PREVIOUS_GAME_LOG)
+        return game_option_available(game, GAME_OPTION_DIRECT_PROFILE);
+    return true;
 }
 
 #ifndef IZ_PREVIEW
@@ -1391,8 +1393,8 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
     const int x = 222, width = 1474;
     const bool show_log = b->dialog == DIALOG_GAME_LOG;
     rounded_panel(170, 135, 1580, 803, 24, PANEL, 0x111a2a);
-    text(x, 166, show_log ? diagnostic_labels[b->diagnostic] : "Diagnostics", TEXT, PANEL, TITLE_TEXT, width);
-    text(x, 226, show_log && b->diagnostic >= DIAG_CRASH ? b->log_path :
+    text(x, 166, ui_label(show_log ? diagnostic_labels[b->diagnostic] : "Diagnostics"), TEXT, PANEL, TITLE_TEXT, width);
+    text(x, 226, show_log && (b->diagnostic == DIAG_PREVIOUS_GAME_LOG || b->diagnostic >= DIAG_CRASH) ? b->log_path :
          current ? display_name(current) : IZ_NUP_TITLE,
          MUTED, PANEL, BODY_TEXT, width);
     rect(x, 277, width, 1, OUTLINE);
@@ -3756,6 +3758,13 @@ static void open_diagnostic_log(Browser *b, const char *self, const Entry *game)
             [DIAG_TIMING] = IZ_LAYERED_TIMING_LOG, [DIAG_SCAN] = IZ_SCAN_LOG
         };
         found = iz_app_data_path(self, paths[b->diagnostic], path, sizeof(b->log_path));
+    } else if (b->diagnostic == DIAG_PREVIOUS_GAME_LOG) {
+        found = diagnostic_available(game, DIAG_PREVIOUS_GAME_LOG) &&
+            iz_game_data_path(self, game->title_id, path, sizeof(b->log_path));
+        if (found && !iz_diagnostic_previous_log_path(path, sizeof(b->log_path))) {
+            found = false;
+            error = "No previous game log saved yet.";
+        }
     } else if ((b->diagnostic == DIAG_CRASH || b->diagnostic == DIAG_PREVIOUS_CRASH) && !game->switch1) {
         found = iz_game_data_path(self, game->title_id, path, sizeof(b->log_path));
         if (found && !iz_diagnostic_crash_path(path, sizeof(b->log_path), b->diagnostic == DIAG_PREVIOUS_CRASH)) {
