@@ -8,7 +8,13 @@ static bool nup_prepare_parent(const char *path) {
 
 static void nup_prepare_worker(void *user) {
     Browser *b = user;
-    if (b->nup_starting) {
+    if (b->nup_retiring) {
+        b->nup_retired = iz_layered_retire_nup_orphan(b->nup_source, b->nup_target,
+            b->options_game.title_id, b->nup_retained, sizeof b->nup_retained,
+            b->nup_message, sizeof b->nup_message);
+        if (!b->nup_retired && !b->nup_message[0])
+            snprintf(b->nup_message, sizeof b->nup_message, "Could not preserve the unfinished NUP folder.");
+    } else if (b->nup_starting) {
         if (!iz_layered_unpack_nup(b->nup_source, b->nup_target, b->options_game.title_id,
                                    b->nup_message, sizeof b->nup_message) && !b->nup_message[0])
             snprintf(b->nup_message, sizeof b->nup_message, "Could not start NUP preparation.");
@@ -21,9 +27,13 @@ static void nup_prepare_worker(void *user) {
     atomic_store_explicit(&b->nup_done, true, memory_order_release);
 }
 
-static bool nup_prepare_begin(Browser *b, bool start) {
-    b->nup_checking = !start;
-    b->nup_starting = start;
+enum { NUP_CHECK, NUP_START, NUP_RETIRE };
+
+static bool nup_prepare_begin(Browser *b, unsigned action) {
+    b->nup_checking = action == NUP_CHECK;
+    b->nup_starting = action == NUP_START;
+    b->nup_retiring = action == NUP_RETIRE;
+    b->nup_retired = false;
     b->nup_message[0] = 0;
     atomic_init(&b->nup_done, false);
     Result rc = threadCreate(&b->nup_thread, nup_prepare_worker, b, NULL, 0x80000, 0x30, -2);
@@ -32,7 +42,7 @@ static bool nup_prepare_begin(Browser *b, bool start) {
         if (R_FAILED(rc)) threadClose(&b->nup_thread);
     }
     if (R_FAILED(rc)) {
-        b->nup_checking = b->nup_starting = false;
+        b->nup_checking = b->nup_starting = b->nup_retiring = false;
         snprintf(b->nup_message, sizeof b->nup_message, "Could not start the NUP task (0x%x).", rc);
         return false;
     }
@@ -40,12 +50,13 @@ static bool nup_prepare_begin(Browser *b, bool start) {
 }
 
 static void open_nup_prepare(Browser *b) {
-    b->nup_source[0] = b->nup_target[0] = b->nup_message[0] = 0;
+    b->nup_source[0] = b->nup_target[0] = b->nup_retained[0] = b->nup_message[0] = 0;
     b->nup_needed = b->nup_free = b->nup_shown = 0;
     b->nup_orphan = (IzNupOrphan){0};
     b->nup_progress = (IzLayeredProgress){0};
     b->nup_free_known = b->nup_ready = b->nup_running = b->nup_finished = b->nup_success = false;
-    b->nup_existing = b->nup_checking = b->nup_starting = b->nup_back_requested = b->nup_cancel_requested = false;
+    b->nup_existing = b->nup_checking = b->nup_starting = b->nup_retiring = b->nup_retired =
+        b->nup_back_requested = b->nup_cancel_requested = false;
     b->dialog = DIALOG_NUP_PREPARE;
     if (!join_path(b->nup_source, view_path(b), b->options_game.name)) {
         snprintf(b->nup_message, sizeof b->nup_message, "The NUP source path is too long.");
@@ -71,7 +82,7 @@ static void open_nup_prepare(Browser *b) {
         snprintf(b->nup_message, sizeof b->nup_message, "Could not check the prepared games directory.");
         return;
     }
-    nup_prepare_begin(b, false);
+    nup_prepare_begin(b, NUP_CHECK);
 }
 
 static void nup_prepare_open_layered(Browser *b, const char *self, bool mods) {
@@ -93,14 +104,26 @@ static void nup_prepare_open_layered(Browser *b, const char *self, bool mods) {
 }
 
 static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 keys) {
-    if (b->nup_checking || b->nup_starting) {
-        if (keys & HidNpadButton_B) b->nup_back_requested = b->nup_cancel_requested = true;
+    if (b->nup_checking || b->nup_starting || b->nup_retiring) {
+        if (keys & HidNpadButton_B) {
+            b->nup_back_requested = true;
+            if (!b->nup_retiring) b->nup_cancel_requested = true;
+        }
         if (!atomic_load_explicit(&b->nup_done, memory_order_acquire)) return (keys & HidNpadButton_B) != 0;
         const bool start = b->nup_starting;
+        const bool retiring = b->nup_retiring;
         threadWaitForExit(&b->nup_thread);
         threadClose(&b->nup_thread);
-        b->nup_checking = b->nup_starting = false;
-        if (start && !b->nup_message[0]) {
+        b->nup_checking = b->nup_starting = b->nup_retiring = false;
+        if (retiring) {
+            if (b->nup_retired) {
+                b->nup_orphan = (IzNupOrphan){0};
+                if (!b->nup_back_requested) nup_prepare_begin(b, NUP_CHECK);
+            } else {
+                b->nup_orphan = (IzNupOrphan){0};
+                iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
+            }
+        } else if (start && !b->nup_message[0]) {
             b->nup_running = true;
             appletSetAutoSleepDisabled(true);
             if (b->nup_cancel_requested) iz_layered_cancel();
@@ -141,13 +164,20 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
         return changed || (keys & HidNpadButton_B) != 0;
     }
     if (keys & HidNpadButton_B) { b->dialog = DIALOG_OPTIONS; return true; }
-    if ((keys & HidNpadButton_X) && b->nup_orphan.present) {
-        const char *slash = strrchr(b->nup_orphan.path, '/');
+    if ((keys & HidNpadButton_X) && (b->nup_orphan.present || b->nup_retained[0])) {
+        const char *inspect = b->nup_retained[0] ? b->nup_retained : b->nup_orphan.path;
+        const char *slash = strrchr(inspect, '/');
         if (!slash) return false;
-        snprintf(b->path, sizeof b->path, "%.*s", (int)(slash - b->nup_orphan.path), b->nup_orphan.path);
+        snprintf(b->path, sizeof b->path, "%.*s", (int)(slash - inspect), inspect);
         b->show_all = true;
         b->dialog = DIALOG_NONE;
         switch_view(b, scan, VIEW_FILES);
+        return true;
+    }
+    if ((keys & HidNpadButton_A) && b->nup_orphan.present && b->nup_orphan.verified &&
+        b->nup_orphan.count == 1) {
+        b->nup_ready = b->nup_back_requested = false;
+        nup_prepare_begin(b, NUP_RETIRE);
         return true;
     }
     if ((b->nup_success || b->nup_existing) && (keys & (HidNpadButton_A | HidNpadButton_Y))) {
@@ -157,7 +187,7 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
     if ((keys & HidNpadButton_A) && b->nup_ready) {
         b->nup_ready = false;
         b->nup_cancel_requested = b->nup_back_requested = false;
-        nup_prepare_begin(b, true);
+        nup_prepare_begin(b, NUP_START);
         return true;
     }
     return false;

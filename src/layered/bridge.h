@@ -78,6 +78,11 @@ int iz_layered_archive_games(const char *path, const char *keys, IzLayeredArchiv
 bool iz_layered_switch_size(const char *path, uint64_t romfs_size, uint64_t *bytes);
 bool iz_layered_free_space(uint64_t *bytes);
 bool iz_layered_nup_orphan(const char *destination, IzNupOrphan *result);
+/* Move one verified interrupted preparation to a retained folder outside the
+   active work prefix, preserving every file for inspection and retry. */
+bool iz_layered_retire_nup_orphan(const char *source, const char *destination, uint64_t title,
+                                 char *retained_path, size_t retained_size,
+                                 char *error, size_t error_size);
 /* Prepare an existing NUP as a new LayeredFS folder. Planning validates the
    source, title, destination and required free space without changing files. */
 bool iz_layered_plan_nup(const char *source, const char *destination, uint64_t title,

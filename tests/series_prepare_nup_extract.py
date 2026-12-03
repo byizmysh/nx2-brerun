@@ -102,11 +102,19 @@ runner = r'''
 #include "layered/bridge.h"
 #include "layered/upstream/extract.h"
 extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
+extern "C" int lfs_in_place(void) { return 0; }
 int main(int argc, char** argv) {
     assert(argc == 4);
     const uint64_t title = 0x0400000000010000ULL;
     char error[512] = {};
     uint64_t needed = 0;
+    if (!std::strcmp(argv[3], "retire")) {
+        char retained[768]{};
+        assert(iz_layered_retire_nup_orphan(argv[1], argv[2], title,
+                                           retained, sizeof retained, error, sizeof error));
+        std::puts(retained);
+        return 0;
+    }
     if (!std::strcmp(argv[3], "orphan") || !std::strcmp(argv[3], "unverified")) {
         IzNupOrphan orphan{};
         assert(iz_layered_nup_orphan(argv[2], &orphan));
@@ -222,4 +230,13 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     altered[-1] ^= 1
     marker.write_bytes(altered)
     subprocess.run([str(executable), "Games/game.nup", "prepared/cut", "unverified"], check=True, cwd=work)
+    cut_again = subprocess.run([str(executable), "Games/game.nup", "prepared/cut2", "cut"], cwd=work)
+    assert cut_again.returncode == 77
+    retire = subprocess.run([str(executable), "Games/game.nup", "prepared/cut2", "retire"],
+                            check=True, cwd=work, capture_output=True, text=True)
+    retained = work / retire.stdout.strip()
+    assert retained.exists() and (retained / ".brerun-nup-intent").exists()
+    assert abandoned[0].exists()  # unrelated unverified work remains untouched
+    subprocess.run([str(executable), "Games/game.nup", "prepared/cut2", "normal"], check=True, cwd=work)
+    assert original.read_bytes() == payload and (work / "prepared/cut2/info.txt").exists()
     print("Production StartNup/RunNup: whole, split, existing target, damaged payload, cancel and process cut OK")

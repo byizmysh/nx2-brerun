@@ -270,12 +270,12 @@ typedef struct {
     uint64_t parts_shown, parts_total;
     char parts_source[512], parts_target[512];
     IzSdPartsResult parts_result;
-    char nup_source[512], nup_target[256], nup_message[640];
+    char nup_source[512], nup_target[256], nup_retained[512], nup_message[640];
     uint64_t nup_needed, nup_free, nup_shown;
     IzNupOrphan nup_orphan;
     IzLayeredProgress nup_progress;
     bool nup_free_known, nup_ready, nup_running, nup_finished, nup_success, nup_existing;
-    bool nup_checking, nup_starting, nup_back_requested, nup_cancel_requested;
+    bool nup_checking, nup_starting, nup_retiring, nup_retired, nup_back_requested, nup_cancel_requested;
 #ifndef IZ_PREVIEW
     Thread storage_thread;
     atomic_bool storage_cancel, storage_done;
@@ -845,7 +845,7 @@ static void draw_footer(const Browser *b) {
     }
     if (b->dialog == DIALOG_NUP_PREPARE) {
         if (b->nup_running || b->nup_starting) shortcut(64, "B", "Cancel");
-        else if (b->nup_checking) shortcut(64, "B", "Back when ready");
+        else if (b->nup_checking || b->nup_retiring) shortcut(64, "B", "Back when ready");
         else {
             int next = shortcut(64, "B", "Back");
             if (b->nup_ready) next = shortcut(next, "A", "Prepare files");
@@ -853,7 +853,9 @@ static void draw_footer(const Browser *b) {
                 next = shortcut(next, "A", "Open LayeredFS");
                 next = shortcut(next, "Y", "Open mods");
             }
-            if (b->nup_orphan.present) shortcut(next, "X", "Inspect files");
+            if (b->nup_orphan.present || b->nup_retained[0]) shortcut(next, "X", "Inspect files");
+            if (b->nup_orphan.present && b->nup_orphan.verified && b->nup_orphan.count == 1)
+                shortcut(next, "A", "Preserve and retry");
         }
         return;
     }
@@ -4525,7 +4527,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         iz_layered_stop_unpack(&b.layered);
         appletSetAutoSleepDisabled(false);
     }
-    if (b.nup_checking || b.nup_starting) {
+    if (b.nup_checking || b.nup_starting || b.nup_retiring) {
         b.nup_cancel_requested = true;
         threadWaitForExit(&b.nup_thread);
         threadClose(&b.nup_thread);

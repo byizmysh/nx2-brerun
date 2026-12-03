@@ -16,9 +16,16 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <fcntl.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#else
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#endif
 
 namespace {
 
@@ -190,7 +197,38 @@ bool nup_work_orphans(const std::string& into, IzNupOrphan& result) {
         if (result.count == 1) result.verified = true;
     }
     if (closedir(dir)) ok = false;
+    if (result.count != 1) result.verified = false;
     return ok;
+}
+
+// NUP work is moved aside, never automatically deleted. This avoids relying
+// on libc's unsupported openat/unlinkat implementations on this console.
+bool nup_receipt_matches(const std::string& work, const std::string& source,
+                         const std::string& into, uint64_t title) {
+    const std::string marker = work + '/' + IzNupWork::receipt_name;
+    const int fd = open(marker.c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return false;
+    struct stat st{};
+    IzNupWork::Receipt receipt{};
+    const bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == sizeof receipt &&
+        read(fd, &receipt, sizeof receipt) == sizeof receipt &&
+        IzNupWork::valid(receipt, into) && source == receipt.source && title == receipt.title;
+    close(fd);
+    return ok;
+}
+
+bool nup_no_replace_move(const std::string& from, const std::string& to) {
+#ifdef __SWITCH__
+    if (from.compare(0, 6, "sdmc:/") || to.compare(0, 6, "sdmc:/")) return false;
+    FsFileSystem* card = fsdevGetDeviceFileSystem("sdmc");
+    return card && R_SUCCEEDED(fsFsRenameDirectory(card, from.c_str() + 5, to.c_str() + 5));
+#else
+#ifdef SYS_renameat2
+    return syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0;
+#else
+    return false;
+#endif
+#endif
 }
 
 bool nup_preflight(const char* source, const char* destination, uint64_t title,
@@ -434,6 +472,68 @@ extern "C" bool iz_layered_free_space(uint64_t* bytes) {
 extern "C" bool iz_layered_nup_orphan(const char* destination, IzNupOrphan* result) {
     if (!destination || !*destination || !result) return false;
     return nup_work_orphans(destination, *result);
+}
+
+extern "C" bool iz_layered_retire_nup_orphan(const char* source, const char* destination, uint64_t title,
+                                              char* retained_path, size_t retained_size,
+                                              char* error, size_t error_size) {
+    auto fail = [&](const char* reason) {
+        if (error && error_size) std::snprintf(error, error_size, "%s", reason);
+        return false;
+    };
+    if (error && error_size) *error = 0;
+    if (retained_path && retained_size) *retained_path = 0;
+    if (!source || !*source || !destination || !*destination || !title || !retained_path || !retained_size)
+        return fail("Choose the original NUP, destination and game before moving unfinished work.");
+    if (lfs_in_place() || Extract::Look().running)
+        return fail("Finish the active game or preparation before moving unfinished work.");
+    const std::string into(destination);
+    const size_t slash = into.find_last_of('/');
+    if (slash == std::string::npos || slash + 1 == into.size())
+        return fail("The prepared game destination is incomplete.");
+    struct stat status{};
+    if (!lstat(destination, &status) || errno != ENOENT)
+        return fail("The prepared game destination already exists or could not be checked.");
+    IzNupOrphan orphan{};
+    if (!nup_work_orphans(into, orphan) || !orphan.present || orphan.count != 1 || !orphan.verified)
+        return fail("Exactly one verified unfinished NUP folder is required. Other files were kept.");
+    const std::string parent = into.substr(0, slash), work(orphan.path);
+    const std::string prefix = IzNupWork::prefix(into);
+    if (work.size() <= parent.size() + prefix.size() ||
+        work.compare(0, parent.size() + 1, parent + '/') ||
+        work.compare(parent.size() + 1, prefix.size(), prefix))
+        return fail("The unfinished NUP folder name changed. Its files were kept.");
+    const std::string leaf = work.substr(parent.size() + 1);
+    if (leaf.find('/') != std::string::npos || leaf.find('\\') != std::string::npos)
+        return fail("The unfinished NUP folder path is unsafe.");
+    std::string source_name = std::string(source).substr(std::string(source).find_last_of('/') + 1);
+    if (source_name.size() > 24) source_name.resize(24);
+    for (char& ch : source_name)
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_' && ch != '.') ch = '_';
+    if (source_name.empty()) source_name = "nup";
+    char title_name[17];
+    std::snprintf(title_name, sizeof title_name, "%016llx", static_cast<unsigned long long>(title));
+    const std::string retained = parent + "/.brerun-nup-recovered-" + source_name + "-" + title_name + "-" +
+        leaf.substr(sizeof(".unpacking-nup-") - 1);
+    if (retained.size() >= retained_size) return fail("The retained NUP folder path is too long to show.");
+    if (!lstat(retained.c_str(), &status) || errno != ENOENT)
+        return fail("A retained NUP folder already has that name. Nothing was replaced.");
+    if (lstat(work.c_str(), &status) || !S_ISDIR(status.st_mode) ||
+        !nup_receipt_matches(work, source, into, title))
+        return fail("The unfinished NUP folder changed. Its files were kept.");
+    // The target does not share the active .unpacking-nup prefix. A failed or
+    // interrupted move leaves either the original or the retained copy to inspect.
+    if (!nup_no_replace_move(work, retained))
+        return fail("Could not move the unfinished NUP folder without replacement. Files were kept.");
+    std::snprintf(retained_path, retained_size, "%s", retained.c_str());
+#ifdef __SWITCH__
+    if (R_FAILED(fsdevCommitDevice("sdmc")))
+        return fail("The retained NUP folder was moved, but the SD commit failed. Inspect its path.");
+#endif
+    if (lstat(retained.c_str(), &status) || !S_ISDIR(status.st_mode) ||
+        !nup_receipt_matches(retained, source, into, title))
+        return fail("The retained NUP folder changed after moving. Inspect its path.");
+    return true;
 }
 
 extern "C" bool iz_layered_plan_nup(const char* source, const char* destination, uint64_t title,
