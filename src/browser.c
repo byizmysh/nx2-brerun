@@ -297,6 +297,8 @@ typedef struct {
     Entry options_game;
     bool options_from_layered, game_options_tools, layered_recovery_tools;
     size_t *archive_indices, archive_count, archive_cursor;
+    IzArchiveExcluded *archive_excluded;
+    size_t archive_excluded_count;
     bool archive_return;
     unsigned game_option;
     char address[sizeof("http://255.255.255.255:65535")], code[9];
@@ -436,9 +438,13 @@ static bool layered_donor_confirmation(IzLayeredScreen screen) {
 #ifndef IZ_PREVIEW
 static void open_archives(Browser *b) {
     free(b->archive_indices);
-    b->archive_indices = b->count ? malloc(b->count * sizeof(*b->archive_indices)) : NULL;
+    const size_t total = b->count + b->archive_excluded_count;
+    b->archive_indices = total ? malloc(total * sizeof(*b->archive_indices)) : NULL;
     b->archive_count = b->archive_indices ?
-        iz_archive_inventory_collect(b->items, b->count, b->archive_indices, b->count) : 0;
+        iz_archive_inventory_collect(b->items, b->count, b->archive_indices, total) : 0;
+    if (b->archive_indices)
+        for (size_t i = 0; i < b->archive_excluded_count; ++i)
+            b->archive_indices[b->archive_count++] = b->count + i;
     b->archive_cursor = 0;
     for (size_t i = 0; i < b->archive_count; ++i)
         if (b->archive_indices[i] == b->selected) { b->archive_cursor = i; break; }
@@ -446,6 +452,13 @@ static void open_archives(Browser *b) {
     b->dialog = DIALOG_ARCHIVES;
 }
 #endif
+
+static const Entry *archive_entry(const Browser *b, size_t position, const IzArchiveExcluded **excluded) {
+    const size_t index = b->archive_indices[position];
+    if (index < b->count) { *excluded = NULL; return &b->items[index]; }
+    *excluded = &b->archive_excluded[index - b->count];
+    return &(*excluded)->entry;
+}
 
 static bool settings_dirty(const Browser *b) {
     const IzGameSettings *now = &b->settings, *before = &b->original_settings;
@@ -1450,7 +1463,8 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         const size_t page = 7, first = b->archive_cursor / page * page;
         if (!b->archive_count) text(106, 293, ui_label("No source files found. Press X to refresh the library."), MUTED, PANEL, BODY_TEXT, 1600);
         for (size_t row = 0; row < page && first + row < b->archive_count; ++row) {
-            const Entry *entry = &b->items[b->archive_indices[first + row]];
+            const IzArchiveExcluded *excluded;
+            const Entry *entry = archive_entry(b, first + row, &excluded);
             const int y = 250 + (int)row * 91;
             const bool selected = first + row == b->archive_cursor;
             const unsigned bg = selected ? CARD : PANEL;
@@ -1459,14 +1473,16 @@ static void draw_dialog(const Browser *b, const Entry *current) {
             char size[32], summary[192];
             bytes_label(size, sizeof size, entry->bytes);
             const IzArchiveState state = iz_archive_inventory_state(entry);
-            const char *status = state == IZ_ARCHIVE_INCOMPLETE ? "Incomplete" :
+            const char *status = excluded ?
+                (excluded->reason == IZ_ARCHIVE_EXCLUDED_UPDATE ? "Update file · browse only" : "Duplicate source · browse only") :
+                state == IZ_ARCHIVE_INCOMPLETE ? "Incomplete" :
                 state == IZ_ARCHIVE_PREPARED ? "Prepared" : state == IZ_ARCHIVE_NEEDS_IMPORT ? "Prepare in options" : "Ready";
             char parts[32];
             if (entry->parts) snprintf(parts, sizeof parts, "%u %s", entry->parts, ui_label("parts"));
             else snprintf(parts, sizeof parts, "%s", ui_label("parts unknown"));
             snprintf(summary, sizeof summary, "%s  ·  %s  ·  %s  ·  %s",
                      iz_archive_inventory_format(entry), size, parts, ui_label(status));
-            text(122, y + 39, summary, state == IZ_ARCHIVE_INCOMPLETE ? GOLD : TEAL, bg, FOOTER_TEXT, 1100);
+            text(122, y + 39, summary, excluded || state == IZ_ARCHIVE_INCOMPLETE ? GOLD : TEAL, bg, FOOTER_TEXT, 1100);
             text(1260, y + 8, entry->name, MUTED, bg, FOOTER_TEXT, 520);
             const int root = iz_archive_inventory_root(entry->name);
             if (root >= 0) text(1260, y + 39, iz_library_roots[root], TEAL, bg, FOOTER_TEXT, 520);
@@ -1478,7 +1494,7 @@ static void draw_dialog(const Browser *b, const Entry *current) {
                          (unsigned)(100 * b->received / b->total), b->transfer_name);
             else snprintf(transfer, sizeof transfer, "%s: %s", ui_label(transfer_label(b->transfer_status)), b->transfer_name);
             text(107, 906, transfer, b->transfer_status >= IZ_TRANSFER_INVALID ? GOLD : TEAL, PANEL, FOOTER_TEXT, 1620);
-        } else text(107, 906, ui_label("Choose a source to inspect, import or prepare it."), MUTED, PANEL, FOOTER_TEXT, 1620);
+        } else text(107, 906, ui_label("A: options for games  ·  Y: source folder  ·  X: refresh"), MUTED, PANEL, FOOTER_TEXT, 1620);
         return;
     }
 #ifndef IZ_PREVIEW
@@ -2510,15 +2526,31 @@ static void scan_finish(Browser *b, Scan *scan) {
         }
     }
     if (library && (!b->count || !scan->no_memory)) {
+        /* Preserve the unfiltered discovery result for the read-only archive view.
+           The normal library and its on-card cache remain launchable games only. */
+        const size_t discovered = b->scan_count;
+        Entry *all_sources = discovered ? malloc(discovered * sizeof(*all_sources)) : NULL;
+        if (all_sources) memcpy(all_sources, scan->games, discovered * sizeof(*all_sources));
         b->scan_count = iz_library_filter_switch1(scan->games, b->scan_count);
         merge_layered_cards(b, scan);
         if (b->scan_count) qsort(scan->games, b->scan_count, sizeof(*scan->games), entry_order);
         bool changed = b->library_cache_filtered || b->count != b->scan_count || !b->cache_generation;
         for (size_t i = 0; !changed && i < b->count; ++i) changed = !same_game(&b->items[i], &scan->games[i]);
         if (scan->job && !approve_scan_publication(scan->job)) {
+            free(all_sources);
             b->scanning = false;
             return;
         }
+        if (!scan->incomplete && !scan->no_memory) {
+            IzArchiveExcluded *excluded = all_sources ? calloc(discovered, sizeof(*excluded)) : NULL;
+            size_t excluded_count = excluded ?
+                iz_archive_inventory_excluded(all_sources, discovered, scan->games, b->scan_count,
+                                              excluded, discovered) : 0;
+            free(b->archive_excluded);
+            b->archive_excluded = excluded;
+            b->archive_excluded_count = excluded_count;
+        }
+        free(all_sources);
         if (changed && !scan->incomplete && !scan->no_memory &&
             iz_library_cache_write_checked(b->cache_dir, scan->games, b->scan_count, &b->cache_generation,
                                            current_index, scan->job)) {
@@ -2638,7 +2670,18 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     const bool split_archive = archive_first && row->name[archive_length];
     const bool archive = archive_first && size && iz_layered_archive(path);
     const uint64_t tagged = !directory ? iz_library_archive_tag(row->name) : 0;
-    if (!directory && (library || !b->show_all) && iz_library_update_file(row->name)) return;
+    if (!directory && (library || !b->show_all) && iz_library_update_file(row->name)) {
+        if (library && archive_first && size) {
+            Entry *item = new_entry(b, scan);
+            if (item) {
+                *item = (Entry){.bytes = size, .title_id = tagged, .switch1 = true,
+                                .split = split_archive, .parts = split_archive ? 0 : 1};
+                strcpy(item->name, name);
+                snprintf(item->title, sizeof(item->title), "%.*s", (int)archive_length - 4, row->name);
+            }
+        }
+        return;
+    }
     const bool switch1_candidate = archive_first && size && (tagged >> 56) != 4 &&
         !(tagged & 0xfff) && iz_switch1_source(path);
     NupPreview preview;
@@ -3997,10 +4040,15 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
             else if (keys & HidNpadButton_L) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, -7);
             else if (keys & HidNpadButton_R) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, 7);
             else if (keys & HidNpadButton_A) {
-                open_game_options(b, &b->items[b->archive_indices[b->archive_cursor]], false);
-                b->archive_return = true;
+                const IzArchiveExcluded *excluded;
+                const Entry *entry = archive_entry(b, b->archive_cursor, &excluded);
+                if (!excluded) {
+                    open_game_options(b, entry, false);
+                    b->archive_return = true;
+                }
             } else if (keys & HidNpadButton_Y) {
-                const Entry *entry = &b->items[b->archive_indices[b->archive_cursor]];
+                const IzArchiveExcluded *excluded;
+                const Entry *entry = archive_entry(b, b->archive_cursor, &excluded);
                 char path[512];
                 if (join_path(path, sd_root, entry->name)) {
                     char *slash = strrchr(path, '/');
@@ -4500,6 +4548,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     free(b.tiles);
     free(b.duplicates);
     free(b.archive_indices);
+    free(b.archive_excluded);
     framebufferClose(&fb);
     free(b.items);
     free(pixels);

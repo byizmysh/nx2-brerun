@@ -11,7 +11,20 @@ typedef enum {
     IZ_ARCHIVE_READY
 } IzArchiveState;
 
+typedef enum {
+    IZ_ARCHIVE_EXCLUDED_UPDATE,
+    IZ_ARCHIVE_EXCLUDED_DUPLICATE
+} IzArchiveExclusion;
+
+typedef struct {
+    IzLibraryEntry entry;
+    IzArchiveExclusion reason;
+} IzArchiveExcluded;
+
 size_t iz_archive_inventory_collect(const IzLibraryEntry *entries, size_t count, size_t *indices, size_t capacity);
+size_t iz_archive_inventory_excluded(const IzLibraryEntry *scanned, size_t scanned_count,
+                                     const IzLibraryEntry *visible, size_t visible_count,
+                                     IzArchiveExcluded *out, size_t capacity);
 int iz_archive_inventory_root(const char *relative_path);
 const char *iz_archive_inventory_format(const IzLibraryEntry *entry);
 IzArchiveState iz_archive_inventory_state(const IzLibraryEntry *entry);

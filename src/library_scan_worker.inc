@@ -73,6 +73,7 @@ static void free_scan_result(LibraryScanWork *w) {
     w->preview = NULL;
     if (w->result) {
         free(w->result->items);
+        free(w->result->archive_excluded);
         free(w->result);
         w->result = NULL;
     }
@@ -173,6 +174,13 @@ static void apply_library_scan(Browser *b, Browser *result) {
         next = b->count ? b->count - 1 : 0;
     select_entry(b, next);
     if (b->view == VIEW_LIBRARY) {
+        if (result->library_scan_complete) {
+            free(b->archive_excluded);
+            b->archive_excluded = result->archive_excluded;
+            b->archive_excluded_count = result->archive_excluded_count;
+            result->archive_excluded = NULL;
+            result->archive_excluded_count = 0;
+        }
         b->library_column = next % GAME_COLUMNS;
         if (!apply_launch_focus(b)) {
             if (result->library_scan_complete) b->launch_focus.path[0] = 0;

@@ -15,6 +15,27 @@ size_t iz_archive_inventory_collect(const IzLibraryEntry *entries, size_t count,
     return found;
 }
 
+size_t iz_archive_inventory_excluded(const IzLibraryEntry *scanned, size_t scanned_count,
+                                     const IzLibraryEntry *visible, size_t visible_count,
+                                     IzArchiveExcluded *out, size_t capacity) {
+    size_t found = 0;
+    for (size_t i = 0; i < scanned_count; ++i) {
+        const IzLibraryEntry *entry = &scanned[i];
+        if (!(entry->nup || entry->archive || entry->switch1) || iz_archive_inventory_root(entry->name) < 0)
+            continue;
+        bool shown = false;
+        for (size_t j = 0; j < visible_count; ++j)
+            if (!strcmp(entry->name, visible[j].name)) { shown = true; break; }
+        if (shown) continue;
+        if (found < capacity) out[found] = (IzArchiveExcluded){
+            .entry = *entry,
+            .reason = iz_library_update_file(entry->name) ? IZ_ARCHIVE_EXCLUDED_UPDATE : IZ_ARCHIVE_EXCLUDED_DUPLICATE
+        };
+        ++found;
+    }
+    return found;
+}
+
 int iz_archive_inventory_root(const char *relative_path) {
     if (!iz_library_game_path(relative_path)) return -1;
     int root = -1;
