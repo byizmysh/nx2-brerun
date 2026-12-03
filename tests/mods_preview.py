@@ -65,7 +65,11 @@ int main(int argc,char **argv){
  {.name="Games/Switch1/Balatro.nsp",.title="Balatro",.title_id=0x0100000000020000ULL,.switch1=true,.archive=true,.bytes=536870912ULL,.parts=1},
  {.name="Games/Zelda.nup",.title="The Legend of Zelda",.title_id=0x0400000000030000ULL,.nup=true,.bytes=5368709120ULL,.parts=2}};
  size_t indices[]={0,1,2};Browser b={.items=rows,.count=3,.view=VIEW_LIBRARY,.host_platform=IZ_HOST_SWITCH2,.archive_indices=indices,.archive_count=3};
- for(int ru=0;ru<2;++ru){ui_set_console_language(ru?0x7572:0);b.dialog=DIALOG_OPTIONS;b.options_game=rows[0];b.game_option=GAME_OPTION_LAUNCH;draw(&b);save_image(argv[1],"game-options",ru);
+ for(int ru=0;ru<2;++ru){ui_set_console_language(ru?0x7572:0);
+ b.dialog=DIALOG_NONE;b.transfer_status=IZ_TRANSFER_READY;draw(&b);save_image(argv[1],"library-actions",ru);
+ b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=42;b.total=100;draw(&b);save_image(argv[1],"library-actions-transferring",ru);
+ b.transfer_status=IZ_TRANSFER_READY;
+ b.dialog=DIALOG_OPTIONS;b.options_game=rows[0];b.game_option=GAME_OPTION_LAUNCH;draw(&b);save_image(argv[1],"game-options",ru);
  b.content_options=true;b.game_option=GAME_OPTION_MODS;b.dialog=DIALOG_OPTIONS;draw(&b);save_image(argv[1],"game-content",ru);b.content_options=false;b.dialog=DIALOG_ARCHIVES;
  b.content_catalog=false;draw(&b);save_image(argv[1],"source-archives",ru);
  ModFixture m={0};m.layered.nsz=true;m.layered.settings_only=true;strcpy(m.layered.name,rows[0].title);strcpy(m.layered.data,"sdmc:/iz2s/modules/nx2-brerun-test/nsz-0100000000010000");

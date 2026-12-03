@@ -1137,10 +1137,6 @@ static void draw_footer(const Browser *b) {
         next = shortcut(next, "A", blocked ? "Details" : library ? "Play" : "Open");
     }
     next = shortcut(next, "B", "Back");
-    if (library && b->selected < b->count &&
-        (game_option_available(&b->items[b->selected], GAME_OPTION_MODS) ||
-         game_option_available(&b->items[b->selected], GAME_OPTION_UPDATES)))
-        next = shortcut(next, "L Stick", "Game content");
     next = shortcut(next, "X", "Refresh");
     if (library_game(b) || switch1_file) next = shortcut(next, "Y", "Options");
     else if (library) next = shortcut(next, "Y", "Diagnostics");
@@ -1156,6 +1152,10 @@ static void draw_footer(const Browser *b) {
             snprintf(label, sizeof(label), "%s %u%%", ui_label("Transfers"), (unsigned)(100 * b->received / b->total));
         next = shortcut(next, "ZR", label);
     }
+    if (library && b->selected < b->count &&
+        (game_option_available(&b->items[b->selected], GAME_OPTION_MODS) ||
+         game_option_available(&b->items[b->selected], GAME_OPTION_UPDATES)))
+        next = shortcut(next, "L Stick", "Game content");
     shortcut(next, "R Stick", "Settings");
 
     shortcut_y = ui_russian ? 991 : 1004;
