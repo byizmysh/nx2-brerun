@@ -232,7 +232,7 @@ static int state_read(FlowState *s) {
             valid = valid && s->romfs_replace;
         }
         else if (!strcmp(line, "save_roster")) {
-            valid = valid && !s->save_roster && v[0] >= '1' && v[0] <= '0' + SAVE_ROSTER_VERIFIED_EXPORTS && !v[1];
+            valid = valid && !s->save_roster && v[0] >= '1' && v[0] <= '0' + SAVE_ROSTER_RETURN_RECEIPTS && !v[1];
             if (valid) s->save_roster = v[0] - '0';
         }
         else if (!strcmp(line, "sdsaves")) {
@@ -300,7 +300,7 @@ static int state_read(FlowState *s) {
         !(s->native_edit.mode && s->content_restored) && !(s->sdsaves && s->saves) &&
         (!s->stock_standin || s->sdsaves) &&
         (!s->save_audit_attempt || (s->sdsaves && s->donor && s->slot[0])) &&
-        (s->saves != FLOW_SAVE_EXPORTS_READY || (s->save_roster == SAVE_ROSTER_VERIFIED_EXPORTS && s->content_restored)) &&
+        (s->saves != FLOW_SAVE_EXPORTS_READY || (s->save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && s->content_restored)) &&
         (!s->saves || (s->donor && s->slot[0])) && valid && complete ? 1 : -1;
 }
 
@@ -585,7 +585,7 @@ static int flow_restore_files(FlowState *s, const char **step) {
             return -1;
         }
         say("Exporting game saves and restoring the donor's saves\n");
-        if (s->saves == 1 && s->save_roster == SAVE_ROSTER_VERIFIED_EXPORTS) {
+        if (s->saves == 1 && s->save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS) {
             if (swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, SAVE_PREPARE_EXPORTS, s->save_roster) < 0)
                 return -1;
             s->saves = FLOW_SAVE_EXPORTS_READY;
@@ -598,7 +598,10 @@ static int flow_restore_files(FlowState *s, const char **step) {
         }
         const SaveRecoveryMode mode = s->saves == FLOW_SAVE_EXPORTS_READY ? SAVE_RESTORE_AFTER_EXPORTS :
                                       s->saves == 1 ? SAVE_LEGACY_EXPORT : SAVE_RESTORE_DONOR;
-        if (swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, mode, s->save_roster) < 0) return -1;
+        const int restored = swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, mode, s->save_roster);
+        if (restored == SAVE_RESTORE_CHANGED)
+            *step = "A system save changed after export. Its progress and the SD copy were kept.";
+        if (restored < 0) return -1;
         s->saves = 0;
         if (state_write(s)) return -1;
     }
@@ -1324,7 +1327,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     if (mkdir(cur, 0777)) {
         return stage_error("Could not create the donor backup folder (%s): %s", strerror(errno), cur);
     }
-    SaveRoster roster = {.magic = "BRSAVE4", .count = (unsigned)n};
+    SaveRoster roster = {.magic = "BRSAVE5", .count = (unsigned)n};
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
         SaveContents contents = {0};
@@ -1344,7 +1347,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     if (!save_roster_write(cur, &roster)) {
         return stage_error("Could not write the list of donor profiles in %s.", cur);
     }
-    state->save_roster = SAVE_ROSTER_VERIFIED_EXPORTS;
+    state->save_roster = SAVE_ROSTER_RETURN_RECEIPTS;
     state->saves = 2;  // Until preparation finishes, restore only the donor's backup.
     if (state_write(state)) return stage_error("Could not write the save recovery journal.");
     const int slot_exists = save_directory(slot);

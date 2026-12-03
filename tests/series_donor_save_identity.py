@@ -44,6 +44,7 @@ def check(exe, temp, layout):
     backups = card/'sdmc:/nx2/.donor-saves/0100000000001000/current'
     roster = backups/'users'
     native = card/'native'
+    current_roster = b'save_roster\t5\n'
 
     def write(path, value):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +66,9 @@ def check(exe, temp, layout):
 
     def received(index):
         return backups/(account(index) + '.captured')
+
+    def returned(index):
+        return backups/(account(index) + '.returned')
 
     def reset_saves():
         assert not journal.exists()
@@ -108,7 +112,8 @@ def check(exe, temp, layout):
     after_play()
     pending = journal.read_bytes()
     identities = roster.read_bytes()
-    assert b'save_roster\t4\n' in pending and identities[:8] == b'BRSAVE4\0' and len(identities) == 1168
+    assert current_roster in pending and identities[:8] == b'BRSAVE5\0' and len(identities) == 1168
+    legacy_verified = b'BRSAVE4\0' + identities[8:]
     legacy_checked = b'BRSAVE3\0' + identities[8:]
     stable = save_signatures()
     for changed in ('recreated', 'missing', 'changed-index', 'changed-program', 'metadata-error'):
@@ -117,16 +122,16 @@ def check(exe, temp, layout):
 
     legacy = struct.pack('<8s32QI4x', b'BRSAVE1\0', 1, 0, 2, 0, *[0]*28, 2)
     legacy_exact = b'BRSAVE2\0' + identities[8:656]
-    for wrong_roster in (legacy, legacy_exact, legacy_checked, identities[:-1], identities + b'extra bytes'):
+    for wrong_roster in (legacy, legacy_exact, legacy_checked, legacy_verified, identities[:-1], identities + b'extra bytes'):
         write(roster, wrong_roster)
         assert 'backup user list' in run('recover', status=1)
         assert journal.read_bytes() == pending and (native/'200').read_bytes() == b'after-play-2'
     write(roster, identities)
     write(journal, pending + b'save_roster\t1\n')
     run('recover', status=1)
-    write(journal, pending.replace(b'save_roster\t4\n', b'save_roster\t2\n'))
+    write(journal, pending.replace(current_roster, b'save_roster\t2\n'))
     assert 'backup user list' in run('recover', status=1)
-    unversioned = pending.replace(b'save_roster\t4\n', b'')
+    unversioned = pending.replace(current_roster, b'')
     write(journal, unversioned)
     assert 'backup user list' in run('recover', 'recreated', status=1)
     assert journal.read_bytes() == unversioned
@@ -144,14 +149,23 @@ def check(exe, temp, layout):
     assert (native/'200').read_bytes() == b'after-play-2'
     assert profile(slot, 1).read_bytes() == b'after-play-1'
     assert profile(slot, 2).read_bytes() == b'after-play-2'
+    seal = returned(1).read_bytes()
+    assert seal.startswith(b'BRRTN01\0') and not returned(2).exists()
+    write(native/'100', b'new donor progress')
+    for wrong in (seal[:-1], received(1).read_bytes(), seal[:-1] + bytes([seal[-1] ^ 1])):
+        write(returned(1), wrong)
+        stable = save_signatures()
+        assert 'could not verify the donor return receipt' in run('recover', status=1)
+        assert journal.read_bytes() == published and save_signatures() == stable
+    write(returned(1), seal)
     write(native/'300', b'new account after export')
     stable = save_signatures()
     assert 'system saves were left in place' in run('recover', 'new-account', status=1)
     assert journal.read_bytes() == published and save_signatures() == stable
-    run('recover')
+    run('recover', 'never-write-first')
     assert not journal.exists()
     for index in (1, 2):
-        assert (native/str(index * 100)).read_bytes() == f'original-{index}'.encode()
+        assert (native/str(index * 100)).read_bytes() == (b'new donor progress' if index == 1 else b'original-2')
         assert profile(slot, index).read_bytes() == f'after-play-{index}'.encode()
     assert (native/'101').read_bytes() == b'new allocation during mount'
     assert (native/'201').read_bytes() == b'newly created account save'
@@ -176,7 +190,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(b'save_roster\t4\n', b'save_roster\t1\n'))
+    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t1\n'))
     write(roster, legacy)
     run('recover', 'missing', status=1)
     assert journal.exists() and profile(slot, 1).read_bytes() == b'before-play-1'
@@ -187,7 +201,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(b'save_roster\t4\n', b'save_roster\t2\n'))
+    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t2\n'))
     write(roster, legacy_exact)
     assert 'recovery remains pending' in run('recover', 'recreated', status=1)
     run('recover')
@@ -195,7 +209,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(b'save_roster\t4\n', b''))
+    write(journal, journal.read_bytes().replace(current_roster, b''))
     roster.unlink()
     run('recover')
     assert not journal.exists()
@@ -204,7 +218,7 @@ def check(exe, temp, layout):
 
     reset_saves()
     after_play()
-    write(journal, journal.read_bytes().replace(b'save_roster\t4\n', b'save_roster\t3\n'))
+    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t3\n'))
     write(roster, legacy_checked)
     run('recover', 'commit-error', status=1)
     assert received(1).read_bytes() == b'' and (native/'100').read_bytes() == b'original-1'
@@ -212,6 +226,17 @@ def check(exe, temp, layout):
     run('recover')
     assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
     assert profile(slot, 1).read_bytes() == b'after-play-1'
+
+    reset_saves()
+    after_play()
+    write(journal, journal.read_bytes().replace(current_roster, b'save_roster\t4\n'))
+    write(roster, legacy_verified)
+    run('recover', 'cut-after-native-commit', status=84)
+    assert (native/'100').read_bytes() == b'original-1' and not returned(1).exists()
+    assert profile(slot, 1).read_bytes() == b'after-play-1'
+    run('recover', 'never-write-first')
+    assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
+    assert not returned(1).exists() and not returned(2).exists()
 
     reset_saves()
     assert run('lookup').strip() == str(data)
@@ -340,6 +365,12 @@ def check(exe, temp, layout):
             run('recover', status=1)
             assert (native/'100').read_bytes() == b'original-1' and published_file.read_bytes() == trusted
             write(journal, history)
+            assert not returned(1).exists()
+            write(native/'100', b'new donor progress before the return receipt')
+            changed = save_signatures()
+            assert 'system save changed after export' in run('recover', status=1)
+            assert journal.read_bytes() == history and save_signatures() == changed
+            write(native/'100', b'original-1')
         else:
             assert (native/'100').read_bytes() == b'after-play-1'
             assert (native/'200').read_bytes() == b'after-play-2'
@@ -349,10 +380,28 @@ def check(exe, temp, layout):
             else:
                 assert not profile(slot, 1).exists()
         assert journal.read_bytes() == history
-        run('recover')
+        run('recover', 'never-write-first' if fault == 'cut-after-native-commit' else 'none')
         assert not journal.exists() and unrelated.read_bytes() == b'other installation progress'
         assert profile(slot, 1).read_bytes() == b'after-play-1' and previous(1).read_bytes() == b'before-play-1'
         assert (native/'100').read_bytes() == b'original-1' and (native/'200').read_bytes() == b'original-2'
+
+    for fault in ('return-fsync-error', 'cut-before-return-fsync', 'return-sd-commit-error', 'live-read-error'):
+        reset_saves()
+        after_play()
+        history = journal.read_bytes().replace(b'saves\t1\n', b'saves\t3\n')
+        run('recover', fault, status=84 if fault.startswith('cut-') else 1)
+        assert journal.read_bytes() == history
+        assert (native/'100').read_bytes() == b'original-1' and (native/'200').read_bytes() == b'after-play-2'
+        assert profile(slot, 1).read_bytes() == b'after-play-1' and previous(1).read_bytes() == b'before-play-1'
+        if fault == 'live-read-error':
+            assert returned(1).exists()
+        elif fault == 'return-sd-commit-error':
+            returned(1).unlink()  # A failed SD commit may leave only the earlier journal on disk.
+        else:
+            assert not returned(1).exists()
+        run('recover', 'never-write-first')
+        assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
+        assert returned(1).exists() and returned(2).exists()
 
     reset_saves()
     after_play()
@@ -370,4 +419,4 @@ with tempfile.TemporaryDirectory(prefix='brerun-native-saves-') as name:
     layouts = sys.argv[1:] or ['switch/nx2-brerun', 'iz2s/modules/nx2-brerun']
     for layout in layouts:
         check(executable, temp, layout)
-print('Donor save exchange: verified exports, journal barriers, interrupted publication, prior copies, and legacy journals passed in both layouts.')
+print('Donor save exchange: verified exports, durable profile returns, interrupted commits, and legacy journals passed in both layouts.')

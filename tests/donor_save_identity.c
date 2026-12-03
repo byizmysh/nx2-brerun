@@ -143,10 +143,13 @@ int __wrap_fsync(int fd) {
     assert(n >= 0);
     path[n] = '\0';
     const bool receipt = ends_with(path, "/00000000000000000000000000000002.captured.tmp");
+    const bool returned = ends_with(path, "/00000000000000000000000000000001.returned.tmp");
     const bool fresh = ends_with(path, "/00000000000000000000000000000002.new/progress");
     const bool phase = ends_with(path, "/nx2-flow/.layered.tmp");
     if (receipt && scenario("cut-before-marker-fsync")) _exit(84);
+    if (returned && scenario("cut-before-return-fsync")) _exit(84);
     if ((receipt && scenario("marker-fsync-error")) ||
+        (returned && scenario("return-fsync-error")) ||
         (fresh && scenario("file-fsync-error")) ||
         (phase && scenario("phase-fsync-error"))) {
         errno = EIO;
@@ -224,6 +227,7 @@ static inline void fsFsClose(FsFileSystem *fs) { memset(fs, 0, sizeof *fs); }
 static Result fsFsCleanDirectoryRecursively(FsFileSystem *fs, const char *path) {
     assert(fs->writable && !strcmp(path, "/"));
     assert(!expect_sd_commit || sd_committed);
+    assert(fs->allocation != 100 || !scenario("never-write-first"));
     fs->pending[0] = '\0';
     return 0;
 }
@@ -248,6 +252,7 @@ static Result fsdevCommitDevice(const char *device) {
     assert(prepared && !fclose(journal));
     if (scenario("sd-commit-error")) return 1;
     if (scenario("cut-before-sd-commit")) _exit(84);
+    if (sd_committed && scenario("return-sd-commit-error")) return 1;
     sd_committed = true;
     return 0;
 }
@@ -306,7 +311,8 @@ static Result fsFileGetSize(FsFile *file, s64 *size) {
 
 static Result fsFileRead(FsFile *file, s64 offset, void *bytes, u64 size, unsigned flags, u64 *read) {
     assert(offset >= 0 && (u64)offset + size <= strlen((*file)->pending) && flags == FsReadOption_None);
-    if ((*file)->allocation == 200 && scenario("native-read-error")) return 1;
+    if ((*file)->allocation == 200 &&
+        (scenario("native-read-error") || ((*file)->writable && scenario("live-read-error")))) return 1;
     memcpy(bytes, (*file)->pending + offset, (size_t)size);
     *read = size;
     return 0;
@@ -365,9 +371,9 @@ int main(int argc, char **argv) {
     assert(!strcmp(action, "recover"));
     FlowState s;
     if (state_read(&s) != 1) return 1;
-    expect_sd_commit = s.save_roster == SAVE_ROSTER_VERIFIED_EXPORTS && (s.saves == 1 || s.saves == FLOW_SAVE_EXPORTS_READY);
+    expect_sd_commit = s.save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && (s.saves == 1 || s.saves == FLOW_SAVE_EXPORTS_READY);
     const char *step = "";
     const int result = flow_restore_files(&s, &step);
-    assert(!result || strstr(step, "donor saves"));
+    assert(!result || strstr(step, "donor saves") || strstr(step, "changed after export"));
     return result != 0;
 }

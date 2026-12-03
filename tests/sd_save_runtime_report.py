@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parents[1]
 source = (root / "src/layered/upstream/lfs_run.c").read_text()
 core = (root / "src/layered/upstream/lfs_core.h").read_text()
 version_start = core.index("enum { SAVE_DIGEST_SIZE")
-save_versions = core[version_start:core.index("\n", version_start)]
+save_versions = core[version_start:core.index("};", version_start) + len("};")]
 start = source.index("static bool runtime_status_value(")
 end = source.index("\n}\n", source.index("static void flow_check_direct_saves(", start)) + 3
 def function(name):
