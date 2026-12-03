@@ -90,7 +90,12 @@ static int hex_digit(unsigned char ch) {
 static bool switch_upload(const char *name) {
     size_t base;
     const IzArchiveKind kind = iz_archive_kind(name, &base);
-    return (kind == IZ_ARCHIVE_NSP || kind == IZ_ARCHIVE_NSZ) && !name[base];
+    return kind != IZ_ARCHIVE_NONE && !name[base];
+}
+
+static bool xci_upload(const char *name) {
+    size_t base;
+    return iz_archive_kind(name, &base) == IZ_ARCHIVE_XCI && !name[base];
 }
 
 static bool upload_name_allowed(const char *name) {
@@ -102,7 +107,7 @@ static bool upload_name_allowed(const char *name) {
 }
 
 static size_t upload_header_size(const char *name) {
-    return switch_upload(name) ? 16 : 128;
+    return xci_upload(name) ? 0x138 : switch_upload(name) ? 16 : 128;
 }
 
 static bool decode_name(const char *encoded, char name[NAME_CAP]) {
@@ -424,6 +429,53 @@ static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
     return true;
 }
 
+/* A card dump contains a root HFS0 and a secure HFS0. Check their complete
+   tables against the received file before making a transfer visible. */
+static bool check_hfs0(const Output *out, uint64_t base, uint64_t span,
+                       const char *wanted, uint64_t *found_at, uint64_t *found_size) {
+    unsigned char head[16];
+    if (!iz_span(base, span, out->saved.size) || span < sizeof head ||
+        !output_read((void *)out, base, head, sizeof head) || memcmp(head, "HFS0", 4)) return false;
+    const uint32_t count = iz_le32(head + 4), strings = iz_le32(head + 8);
+    if (!count || count > 4096 || !strings || strings > (1u << 20)) return false;
+    const size_t entries = (size_t)count * 0x40, table_size = entries + strings;
+    if (!iz_span(sizeof head, table_size, span)) return false;
+    const uint64_t data = base + sizeof head + table_size;
+    unsigned char *table = malloc(table_size);
+    if (!table) return false;
+    bool ok = output_read((void *)out, base + sizeof head, table, table_size);
+    bool found = false;
+    for (uint32_t i = 0; ok && i < count; ++i) {
+        const unsigned char *entry = table + (size_t)i * 0x40;
+        const uint32_t name_offset = iz_le32(entry + 16);
+        const uint64_t offset = iz_le64(entry), length = iz_le64(entry + 8);
+        ok = name_offset < strings && table[entries + name_offset] &&
+            memchr(table + entries + name_offset, 0, strings - name_offset) &&
+            iz_span(offset, length, span - sizeof head - table_size);
+        if (ok && wanted && !strcmp((const char *)table + entries + name_offset, wanted)) {
+            if (found) ok = false;
+            else {
+                *found_at = data + offset;
+                *found_size = length;
+                found = true;
+            }
+        }
+    }
+    free(table);
+    return ok && (!wanted || found);
+}
+
+static bool check_xci(const Output *out) {
+    unsigned char head[0x38];
+    if (out->saved.size < 0x138 || !output_read((void *)out, 0x100, head, sizeof head) ||
+        memcmp(head, "HEAD", 4)) return false;
+    const uint64_t root = iz_le64(head + 0x30);
+    uint64_t secure, length;
+    return root < out->saved.size &&
+        check_hfs0(out, root, out->saved.size - root, "secure", &secure, &length) &&
+        check_hfs0(out, secure, length, NULL, NULL, NULL);
+}
+
 static bool read_state(FILE *file, Output *out) {
     const size_t bytes = fread(&out->saved, 1, sizeof(out->saved), file);
     if (bytes != sizeof(out->saved) || out->saved.magic != state_magic ||
@@ -640,7 +692,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     IzTransferStatus result = IZ_TRANSFER_INTERRUPTED;
     int file = -1;
     unsigned file_index = NUP_PART_LIMIT;
-    const bool nsp = switch_upload(upload->name);
+    const bool archive = switch_upload(upload->name), xci = xci_upload(upload->name);
     if (!position) {
         const size_t header_size = upload_header_size(upload->name);
         while (buffered < header_size && !interrupted(transfer, selection)) {
@@ -650,7 +702,9 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
             buffered += (size_t)got;
         }
         if (buffered < header_size || interrupted(transfer, selection)) goto done;
-        if (nsp ? memcmp(buffer, "PFS0", 4) : memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size) {
+        if (xci ? memcmp(buffer + 0x100, "HEAD", 4) :
+            archive ? memcmp(buffer, "PFS0", 4) :
+            memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size) {
             result = IZ_TRANSFER_INVALID;
             goto done;
         }
@@ -701,7 +755,8 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     if (!checkpoint(out, &file, position) || !flush_part(&file)) goto disk_error;
     if (position < upload->size || interrupted(transfer, selection)) goto done;
     NupPreview preview;
-    const bool valid = nsp ? iz_archive_check_pfs0(output_read, out, upload->size) :
+    const bool valid = xci ? check_xci(out) :
+        archive ? iz_archive_check_pfs0(output_read, out, upload->size) :
         nup_preview((NupSource){.user = out, .read = output_read, .size = upload->size}, &preview) && !preview.incomplete;
     if (!valid) {
         result = IZ_TRANSFER_INVALID;
@@ -784,7 +839,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     Upload upload = {0};
     const size_t initial = have - header_size;
     if (!parse_upload(line_end + 2, &upload, sending) || initial > upload.length) {
-        respond(client, "400 Bad Request", "text/plain", "Select a .nup, .nsp or .nsz file.");
+        respond(client, "400 Bad Request", "text/plain", "Select a .nup, .nsp, .nsz or .xci file.");
         return;
     }
     if (transfer->attempts >= 8) {

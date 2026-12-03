@@ -1003,7 +1003,7 @@ static void draw_footer(const Browser *b) {
 
 static const char *transfer_label(IzTransferStatus status) {
     switch (status) {
-        case IZ_TRANSFER_READY: return "Waiting for a NUP, NSP or NSZ file";
+        case IZ_TRANSFER_READY: return "Waiting for a NUP, NSP, NSZ or XCI file";
         case IZ_TRANSFER_RECEIVING: return "Receiving file";
         case IZ_TRANSFER_DONE: return "Saved to SD:/Games/";
         case IZ_TRANSFER_SPLIT: return "Saved in parts to SD:/Games/";
