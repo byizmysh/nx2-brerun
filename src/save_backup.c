@@ -3,6 +3,7 @@
 #endif
 #include "save_backup.h"
 #include "save_history.h"
+#include "sd_rename.h"
 #include "layered/save_slot.h"
 #include "settings.h"
 
@@ -376,28 +377,8 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     return ok;
 }
 
-/* The console and host use no-replace renames, including for empty dirs. */
-static bool publish_new_entry(const char *stage, const char *target, bool directory) {
-#ifdef __SWITCH__
-    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
-    if (!sd || strncmp(stage, "sdmc:/", 6) || strncmp(target, "sdmc:/", 6)) return false;
-    return R_SUCCEEDED(directory ? fsFsRenameDirectory(sd, stage + 5, target + 5) :
-                       fsFsRenameFile(sd, stage + 5, target + 5));
-#else
-    (void)directory;
-#if defined(__linux__)
-    return !renameat2(AT_FDCWD, stage, AT_FDCWD, target, RENAME_NOREPLACE);
-#elif defined(__APPLE__)
-    return !renamex_np(stage, target, RENAME_EXCL);
-#else
-    (void)stage; (void)target;
-    return false;
-#endif
-#endif
-}
-
 static bool publish_new_directory(const char *stage, const char *target) {
-    return publish_new_entry(stage, target, true);
+    return iz_sd_rename_no_replace(stage, target, true);
 }
 
 static bool sync_save_directory(const char *path) {
@@ -729,7 +710,7 @@ static bool seal_import(const char *stage, const char *source, const char *slot,
     // An import with a published receipt must not be modified by its creator.
     return join(partial, stage, sealing.file) && join(receipt, stage, import_publication.file) &&
         write_save_publication(&sealing, stage, source, slot, stage, digest) &&
-        publish_new_entry(partial, receipt, false);
+        iz_sd_rename_no_replace(partial, receipt, false);
 }
 
 static IzSaveBackupResult publish_prepared_import(const char *source, const char *slot, const char *root,
@@ -895,7 +876,7 @@ static bool seal_legacy_restore(const char *source, const char *ready, const cha
     if (!create_staging_directory(scratch, root, ".restore-proof-")) return false;
     const bool sealed_ready = join(file, scratch, RESTORE_PUBLICATION) &&
         write_save_publication(&restore_publication, scratch, source, target, attempt, *sealed ? sealed : digest) &&
-        publish_new_entry(file, proof_path, false);
+        iz_sd_rename_no_replace(file, proof_path, false);
     clear_save_stage(scratch);
     return sealed_ready;
 }

@@ -16,22 +16,40 @@ HOME = Path("sdmc:/Games/Favorites/Example")
 PREP = Path("sdmc:/nx2-brerun/native-switch/0100000000008000-e5d7d09215fb1234")
 CACHE = Path("sdmc:/Games/One.nxbrerun")
 SHIM = r"""
+#define _GNU_SOURCE
+#include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <unistd.h>
-int __real_rename(const char*,const char*);
+int __real_renameat2(int,const char*,int,const char*,unsigned);
 int __real_unlink(const char*);
 static const char *fault;
 static const char *cut_rename;
-static bool cut_after_rename;
+static const char *collision;
+static const char *replace_after, *replacement_file, *replacement_record;
+static bool cut_after_rename, collision_directory;
+static unsigned collisions;
 static uint64_t first_program, following_program;
 static unsigned probes;
 void fail_at(const char *text) { fault=text; }
 void cut_rename_at(const char *path, bool after) { cut_rename = path; cut_after_rename = after; }
+void collide_at(const char *path, bool directory) {
+    collision = path;
+    collision_directory = directory;
+    collisions = 0;
+}
+unsigned rename_collisions(void) { return collisions; }
+void replace_record_after(const char *target, const char *replacement, const char *record) {
+    replace_after = target;
+    replacement_file = replacement;
+    replacement_record = record;
+}
 void set_running_programs(uint64_t first, uint64_t following) {
     first_program = first;
     following_program = following;
@@ -47,10 +65,26 @@ static int fail(const char *p, bool deleting) {
     if (!fault || !strstr(p,fault)) return 0;
     fault=NULL; errno=EIO; return 1;
 }
-int __wrap_rename(const char *a,const char *b) {
+int __wrap_renameat2(int from, const char *a, int to, const char *b, unsigned flags) {
     const bool cut = cut_rename && !strcmp(b, cut_rename);
     if (cut && !cut_after_rename) _exit(80);
-    const int result = fail(b,false) ? -1 : __real_rename(a,b);
+    assert(from == AT_FDCWD && to == AT_FDCWD && flags == RENAME_NOREPLACE);
+    if (collision && !strcmp(b, collision)) {
+        collision = NULL;
+        ++collisions;
+        if (collision_directory) assert(!mkdir(b, 0700));
+        else {
+            const char foreign[] = "foreign destination";
+            int fd = open(b, O_CREAT | O_EXCL | O_WRONLY, 0600);
+            assert(fd >= 0);
+            assert(write(fd, foreign, sizeof foreign - 1) == (ssize_t)(sizeof foreign - 1) && !close(fd));
+        }
+    }
+    const int result = fail(b,false) ? -1 : __real_renameat2(from,a,to,b,flags);
+    if (!result && replace_after && !strcmp(b, replace_after)) {
+        replace_after = NULL;
+        assert(!rename(replacement_file, replacement_record));
+    }
     if (!result && cut && cut_after_rename) _exit(80);
     return result;
 }
@@ -77,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (temp/"shim.c").write_text(SHIM)
     libpath = temp/"test.so"
     subprocess.run(["cc","-Wall","-Wextra","-Werror","-fPIC","-shared","-fvisibility=hidden",
-                    "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-Wl,--wrap=rename,--wrap=unlink",
+                    "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-Wl,--wrap=renameat2,--wrap=unlink",
                     # Export functions from the test library, drop unrelated cache functions.
                     "-fvisibility=default", "-o", str(libpath), str(ROOT/"src/layered/file_return.c"),
                     str(ROOT/"src/library_cache.c"), str(temp/"shim.c"), "-I", str(ROOT/"src")],check=True)
@@ -95,6 +129,11 @@ with tempfile.TemporaryDirectory() as tmp:
     lib.running_program_probes.restype = C.c_uint
     lib.cut_rename_at.argtypes = [C.c_char_p, C.c_bool]
     lib.cut_rename_at.restype = None
+    lib.collide_at.argtypes = [C.c_char_p, C.c_bool]
+    lib.collide_at.restype = None
+    lib.rename_collisions.restype = C.c_uint
+    lib.replace_record_after.argtypes = [C.c_char_p, C.c_char_p, C.c_char_p]
+    lib.replace_record_after.restype = None
     cleaner = C.CFUNCTYPE(C.c_bool,C.c_char_p,C.c_char_p)(lambda ex, home: True)
     lib.iz_return_begin.argtypes = [C.c_uint64,C.c_char_p,C.c_bool,type(cleaner),C.c_void_p,C.c_size_t]
     lib.iz_return_resume.argtypes = [type(cleaner),C.c_void_p,C.c_size_t]
@@ -240,6 +279,152 @@ with tempfile.TemporaryDirectory() as tmp:
             verify(home)
             verify_layout_saves()
 
+    foreign_bytes = b"foreign destination"
+
+    def inject_collision(home, destination, directory):
+        target = os.fsencode(destination)
+        lib.collide_at(target, directory)
+        assert not begin(home) and lib.rename_collisions() == 1, (destination, buf.value)
+        if directory:
+            assert destination.is_dir() and not list(destination.iterdir())
+        else:
+            assert destination.read_bytes() == foreign_bytes
+
+    def assert_conflict_retry_keeps_everything():
+        before = state_hashes()
+        assert not resume(), buf.value
+        assert state_hashes() == before
+
+    def check_journal_publication_collision():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"rename-journal-{i}", layout)
+            fixed = JOURNAL.with_name(JOURNAL.name + ".tmp")
+            numbered = JOURNAL.with_name(f"{JOURNAL.name}.tmp-{DONOR:016x}-0-0")
+            write(fixed, b"legacy temporary journal")
+            write(numbered, b"foreign numbered journal")
+            before = state_hashes()
+            inject_collision(home, JOURNAL, False)
+            after = state_hashes()
+            assert all(p in after and after[p] == digest for p, digest in before.items())
+            assert (CONTENT / "exefs/main").read_bytes() == b"guest" and not (home / "exefs").exists()
+            assert_conflict_retry_keeps_everything()
+            JOURNAL.unlink()  # Remove only the test's deliberately inserted destination.
+            assert begin(home), buf.value
+            verify(home)
+            verify_layout_saves()
+            assert fixed.read_bytes() == b"legacy temporary journal"
+            assert numbered.read_bytes() == b"foreign numbered journal"
+
+    def check_claim_collision():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"rename-claim-{i}", layout)
+            claim = home / f".brerun-return-{DONOR:016x}-0"
+            before = state_hashes()
+            inject_collision(home, claim, True)
+            assert JOURNAL.exists()
+            after = state_hashes()
+            assert set(after) - set(before) == {JOURNAL, claim}
+            assert all(after[p] == digest for p, digest in before.items())
+            claim_inode = claim.stat().st_ino
+            assert_conflict_retry_keeps_everything()
+            assert claim.stat().st_ino == claim_inode
+            assert (CONTENT / "exefs/main").read_bytes() == b"guest"
+            assert (HELD / "romfs.bin").read_bytes() == b"donor-mod"
+            claim.rmdir()
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+
+    def check_content_and_donor_collisions():
+        for i, layout in enumerate(layouts):
+            for kind in ("file", "directory", "donor"):
+                home = fixture_layout(f"rename-{kind}-{i}", layout)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                if kind == "file":
+                    target = home / "romfs.bin"
+                elif kind == "directory":
+                    target = home / "exefs"
+                else:
+                    target = CONTENT
+                inject_collision(home, target, kind != "file")
+                assert JOURNAL.exists() and (HELD / "romfs.bin").read_bytes() == b"donor-mod"
+                if kind == "file":
+                    assert (claim / "romfs.bin").read_bytes() == b"image"
+                    assert (home / "exefs/main").read_bytes() == b"guest"
+                elif kind == "directory":
+                    assert (claim / "exefs/main").read_bytes() == b"guest"
+                    assert (claim / "romfs.bin").read_bytes() == b"image" and not (home / "romfs.bin").exists()
+                else:
+                    assert (home / "romfs.bin").read_bytes() == b"image"
+                    assert (home / "exefs/main").read_bytes() == b"guest"
+                assert_conflict_retry_keeps_everything()
+                if kind == "file":
+                    target.unlink()
+                else:
+                    target.rmdir()
+                assert resume(), (kind, buf.value)
+                verify(home)
+                verify_layout_saves()
+
+    def check_descriptor_collisions():
+        for i, layout in enumerate(layouts):
+            for to_active in (False, True):
+                home = fixture_layout(f"rename-descriptor-{i}-{to_active}", layout)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                active = claim / "exefs/main.npdm"
+                aside = claim / ".retained-main.npdm"
+                original = claim / ".brerun-memory.original"
+                write(CONTENT / "exefs/main.npdm", b"active descriptor")
+                write(CONTENT / ".brerun-memory.original", b"original descriptor")
+                target = active if to_active else aside
+                untouched = aside if to_active else active
+                inject_collision(home, target, False)
+                assert JOURNAL.exists() and not (home / "exefs").exists()
+                assert untouched.read_bytes() == b"active descriptor"
+                assert original.read_bytes() == b"original descriptor"
+                assert_conflict_retry_keeps_everything()
+                target.unlink()
+                assert resume(), (to_active, buf.value)
+                verify(home)
+                verify_layout_saves()
+                assert (home / "exefs/main.npdm").read_bytes() == b"original descriptor"
+                assert aside.read_bytes() == b"active descriptor"
+
+    def check_replaced_journal_is_preserved():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"rename-replaced-journal-{i}", layout)
+            cut_recovery(home, CONTENT, False)
+            raw = JOURNAL.read_bytes()
+            foreign = Record.from_buffer_copy(raw)
+            foreign.serial += 1
+            replacement = JOURNAL.with_name("external-journal")
+            write(replacement, bytes(foreign))
+            names = tuple(map(os.fsencode, (CONTENT, replacement, JOURNAL)))
+            lib.replace_record_after(*names)
+            assert not resume(), buf.value
+            assert not HELD.exists() and not replacement.exists()
+            assert (CONTENT / "romfs.bin").read_bytes() == b"donor-mod"
+            assert (home / "romfs.bin").read_bytes() == b"image"
+            assert JOURNAL.read_bytes() == bytes(foreign)
+            assert_conflict_retry_keeps_everything()
+            JOURNAL.write_bytes(raw)
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+
+    def check_returned_donor_needs_full_claim():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"rename-donor-premature-{i}", layout)
+            cut_recovery(home, home / "romfs.bin", False)
+            HELD.rename(CONTENT)
+            assert_conflict_retry_keeps_everything()
+            assert (CONTENT / "romfs.bin").read_bytes() == b"donor-mod"
+            assert not (home / "romfs.bin").exists()
+            CONTENT.rename(HELD)
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+
     try:
         # Discovery never writes. Both launch layouts and nested game folders participate.
         fixture("discovery")
@@ -264,6 +449,12 @@ with tempfile.TemporaryDirectory() as tmp:
         check_live_between_probes()
         check_live_after_cuts()
         check_invalid_live_journals()
+        check_journal_publication_collision()
+        check_claim_collision()
+        check_content_and_donor_collisions()
+        check_descriptor_collisions()
+        check_replaced_journal_is_preserved()
+        check_returned_donor_needs_full_claim()
         fixture("collision")
         write(HOME/"exefs.nsp",b"existing")
         assert not begin(HOME) and (HOME/"exefs.nsp").read_bytes()==b"existing"
@@ -323,5 +514,6 @@ with tempfile.TemporaryDirectory() as tmp:
                     os.chdir(temp)
         print("PASS file return: eight roots, inferred/selected/new folders, cancel, save isolation, mods, no overwrite, unsafe paths, four restart points, shared image and preserved extras")
         print("PASS live file return guard: both layouts, no live-start writes, second probe, process cuts, unchanged files and journals, invalid records, and safe retry")
+        print("PASS no-replace file return: both layouts, journal and temporary files, claim, resources, descriptors, donor directory, replaced record and safe retry")
     finally:
         os.chdir(previous)

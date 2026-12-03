@@ -1,9 +1,13 @@
-#include "../install_layout.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "../install_layout.h"
 #include "file_return.h"
 #include "bridge.h"
 #include "launch_observation.h"
 #include "../library_cache.h"
+#include "../sd_rename.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -419,15 +423,34 @@ static bool directory(const char *p) {
 static bool claim_name(char out[384], const ReturnRecord *r) {
     return snprintf(out, 384, "%s/.brerun-return-%016" PRIx64 "-%" PRIu32, r->home, r->donor, r->serial) < 384;
 }
+static bool read_record_bytes(const char *path, ReturnRecord *r) {
+    if (kind(path) != 2) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    const bool ok = fread(r, 1, sizeof *r, f) == sizeof *r && fgetc(f) == EOF && !ferror(f);
+    return !fclose(f) && ok;
+}
+
 static bool publish(const ReturnRecord *r) {
     if (!directory("sdmc:/nx2-flow") || kind(RECORD) != 0) return false;
-    const char *tmp = RECORD ".tmp";
-    if (kind(tmp) == 2 && unlink(tmp)) return false; // No content can move until the rename to RECORD succeeds.
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
-    if (fd < 0) return false;
-    bool ok = write(fd, r, sizeof *r) == (ssize_t)sizeof *r && !fsync(fd);
-    if (close(fd) || !ok || kind(RECORD) != 0) return false;
-    return !rename(tmp, RECORD);
+    // Reserve a fresh name instead of removing a legacy temp or one owned
+    // by another caller. The visible record is the only name acted on.
+    for (unsigned attempt = 0; attempt < 128; ++attempt) {
+        char tmp[96];
+        const int length = snprintf(tmp, sizeof tmp, RECORD ".tmp-%016" PRIx64 "-%" PRIu32 "-%u",
+                                    r->donor, r->serial, attempt);
+        if (length < 0 || (size_t)length >= sizeof tmp) return false;
+        const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) {
+            if (errno == EEXIST) continue;
+            return false;
+        }
+        const bool ok = write(fd, r, sizeof *r) == (ssize_t)sizeof *r && !fsync(fd);
+        ReturnRecord written;
+        return !close(fd) && ok && read_record_bytes(tmp, &written) && !memcmp(r, &written, sizeof *r) &&
+               iz_sd_rename_no_replace(tmp, RECORD, false);
+    }
+    return false;
 }
 static bool borrowed(const char *home) {
     char p[320], line[128];
@@ -457,19 +480,15 @@ static bool valid_image_target(const ReturnRecord *r) {
     return iz_layered_import_stage(parent, stage) && !strcmp(stage, r->home);
 }
 static bool read_record(ReturnRecord *r) {
-    if (kind(RECORD) != 2) return false;
-    FILE *f = fopen(RECORD, "rb");
-    if (!f) return false;
-    bool ok = fread(r, 1, sizeof *r, f) == sizeof *r && fgetc(f) == EOF && !ferror(f);
-    if (fclose(f)) return false;
-    return ok && !memcmp(r->magic, "NX2RET1", 8) && memchr(r->home, 0, sizeof r->home) && home_path(r->home, false) &&
+    return read_record_bytes(RECORD, r) && !memcmp(r->magic, "NX2RET1", 8) &&
+           memchr(r->home, 0, sizeof r->home) && home_path(r->home, false) &&
            valid_image_target(r) && r->donor && (r->mask & 3) && !(r->mask >> PARTS) && r->serial < 10000 &&
            r->kept <= 1 && r->overlay <= 1;
 }
 static bool move_once(const char *from, const char *to) {
     const int src = checked_kind(from), dst = checked_kind(to);
     if (src < 0 || dst < 0 || (!!src) == (!!dst)) return false;
-    return dst || !rename(from, to);
+    return dst || iz_sd_rename_no_replace(from, to, src == 1);
 }
 static bool original_descriptor(const char *claim, const char *ex) {
     // Keep the installed version even when an abandoned session had exchanged the original.
@@ -479,10 +498,12 @@ static bool original_descriptor(const char *claim, const char *ex) {
         return false;
     for (size_t i = 0; i < sizeof candidates / sizeof *candidates; ++i) {
         if (!join(original, sizeof original, claim, candidates[i])) return false;
-        int k = kind(original);
+        const int k = checked_kind(original);
         if (!k) continue;
-        if (k != 2 || (kind(active) != 0 && (kind(aside) != 0 || rename(active, aside)))) return false;
-        if (rename(original, active)) return false;
+        const int current = checked_kind(active);
+        if (k != 2 || (current != 0 && (current != 2 || checked_kind(aside) != 0 ||
+                                       !iz_sd_rename_no_replace(active, aside, false)))) return false;
+        if (!iz_sd_rename_no_replace(original, active, false)) return false;
     }
     return true;
 }
@@ -506,24 +527,31 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     claim_name(claim, &r);
     // Claim the entire source with one same-volume rename. The claim stays present until
     // we have durably finished, so a retry never mistakes the donor's returned mods for the game.
-    int staged = checked_kind(claim);
-    if (!staged && (iz_return_detect(r.donor) != 1 || checked_kind(held) != (int)r.kept || rename(at, claim)))
+    const int staged = checked_kind(claim), active = checked_kind(at), kept = checked_kind(held);
+    const bool donor_returned = staged == 1 && r.kept && active == 1 && kept == 0;
+    if (staged == 0) {
+        if (active != 1 || kept != (int)r.kept || iz_return_detect(r.donor) != 1 ||
+            !iz_sd_rename_no_replace(at, claim, true)) goto blocked;
+    } else if (staged != 1 || (!donor_returned && (active != 0 || kept != (int)r.kept))) {
         goto blocked;
-    if (kind(claim) != 1) goto blocked;
+    }
     for (unsigned i = 0; i < PARTS; ++i) {
         if (!(r.mask & (1U << i))) continue;
         const char *target = (i == 3 && r.overlay) ? "romfs-left-in-place" : parts[i];
         if (!join(from, sizeof from, claim, parts[i]) || !join(to, sizeof to, r.home, target)) goto blocked;
         if (i == 2 && r.image[0]) strcpy(to, r.image);
+        if (donor_returned && checked_kind(from) != 0) goto blocked;
         if (i == 0 && kind(from) == 1 && (!original_descriptor(claim, from) || !restore(from, r.home))) goto blocked;
         if (!move_once(from, to)) goto blocked;
     }
     if (r.kept) {
         int backup = checked_kind(held), donor = checked_kind(at);
-        if (!((backup == 1 && donor == 0 && !rename(held, at)) || (backup == 0 && donor == 1))) goto blocked;
+        if (!((backup == 1 && donor == 0 && iz_sd_rename_no_replace(held, at, true)) ||
+              (backup == 0 && donor == 1))) goto blocked;
     } else if (checked_kind(at) != 0 || checked_kind(held) != 0)
         goto blocked;
-    if (unlink(RECORD)) goto blocked;
+    ReturnRecord current;
+    if (!read_record_bytes(RECORD, &current) || memcmp(&current, &r, sizeof r) || unlink(RECORD)) goto blocked;
     // Unidentified metadata remains preserved inside the claim. An empty claim can be discarded.
     rmdir(claim);
     snprintf(msg, size, "Returned game files to %s. The donor's saved data was left in place.", r.home);
