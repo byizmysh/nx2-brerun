@@ -101,9 +101,14 @@ static bool mode(const char *setting) {
 }
 void cancel_file_copy(void);
 int __wrap_fsync(int fd) {
-    if (mode("cancel-write"))
-        cancel_file_copy();
-    return fixture_fsync(fd);
+    if (mode("cancel-write")) cancel_file_copy();
+    char link[64], path[512] = {0};
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, sizeof path - 1);
+    if (n > 0) path[n] = 0;
+    int rc = fixture_fsync(fd);
+    if (!rc && mode("cut-copy") && strstr(path, "/.nsz-preparing-") && strstr(path, "/exefs/main")) _exit(86);
+    return rc;
 }
 #include <stdarg.h>
 int __real_open(const char *, int, ...);
@@ -139,6 +144,13 @@ int __wrap_rename(const char *a, const char *b) {
 }
 int __real_renameat2(int, const char *, int, const char *, unsigned);
 int __wrap_renameat2(int from_dir, const char *from, int to_dir, const char *to, unsigned flags) {
+    if (mode("race-retained") && strstr(to, "/.brerun-switch-recovered-")) {
+        assert(!mkdir(to, 0777));
+        char foreign[512];
+        assert(snprintf(foreign, sizeof foreign, "%s/foreign", to) < (int)sizeof foreign);
+        FILE *file = fopen(foreign, "wb");
+        assert(file && fwrite("FOREIGN", 1, 7, file) == 7 && !fclose(file));
+    }
     if (strstr(to, "0100000000002000-") &&
         (mode("race-new-empty") || mode("race-new-nonempty"))) {
         assert(!mkdir(to, 0777));

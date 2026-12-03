@@ -148,6 +148,7 @@ def auto(tmp, path, scenario, capacity, fault=''):
     put(path/source/'exefs/main.npdm', npdm if scenario != 'bad' else bytes(0x100))
     put(path/source/'exefs/main', b'Y' * 4096)
     put(path/source/'romfs.bin', b'1234567')
+    put(path/source/'source.id', bytes(range(49)))
     kept = protected(path)
     original = contents(path/old)
     arguments = {'AVAILABLE': str(capacity), 'FAULT': fault}
@@ -157,7 +158,7 @@ def auto(tmp, path, scenario, capacity, fault=''):
                     'first' if scenario == 'first' else 'stage',
                     86 if fault == 'cut-new' else 0, **arguments)
     old_expected = scenario != 'exact'
-    new_expected = scenario in ('exact', 'first', 'commit-3', 'commit-4', 'cut-new',
+    new_expected = scenario in ('exact', 'first', 'commit-5', 'commit-6', 'cut-new',
                                 'race-empty', 'race-nonempty')
     assert (path/old).exists() == old_expected and (path/new).exists() == new_expected, (scenario, output)
     if old_expected:
@@ -172,12 +173,13 @@ def auto(tmp, path, scenario, capacity, fault=''):
         else:
             assert (path/new/'exefs/main').read_bytes() == (path/source/'exefs/main').read_bytes()
             assert (path/new/'.brerun-prepare-v2').exists()
-            if scenario in ('cut-new', 'commit-3'):
+            if scenario in ('cut-new', 'commit-5'):
                 assert not (path/new/'.brerun-ready-v2').exists()
             else:
                 assert (path/new/'.brerun-ready-v2').exists()
-        verified = invoke(tmp, path, 'verify').startswith('1 ')
-        assert verified == (scenario not in ('cut-new', 'commit-3', 'race-empty', 'race-nonempty'))
+        verification = invoke(tmp, path, 'verify')
+        verified = verification.startswith('1 ')
+        assert verified == (scenario not in ('cut-new', 'commit-5', 'race-empty', 'race-nonempty')), (scenario, verification)
     if scenario in ('import-low', 'stage-low'):
         delta = (4096 if scenario == 'import-low' else 4352) - capacity
         assert f'{delta} more bytes' in output
@@ -186,6 +188,77 @@ def auto(tmp, path, scenario, capacity, fault=''):
     if scenario.startswith('commit-'):
         assert 'staging folder= error=' in output and 'confirm' in output, output
     assert protected(path) == kept
+
+
+def recovery_case(tmp, folder, app, point):
+    prepare(tmp, folder)
+    def run(*args, **env):
+        return invoke(tmp, folder, *args, INSTALL=app + '/launcher.nro', **env)
+
+    npdm = bytearray(0x100)
+    npdm[:4] = b'META'
+    struct.pack_into('<I', npdm, 0x70, 0x80)
+    npdm[0x80:0x84] = b'ACI0'
+    struct.pack_into('<Q', npdm, 0x90, 0x0100000000002000)
+    put(folder/source/'exefs/main.npdm', npdm)
+    put(folder/source/'exefs/main', b'Y' * 4096)
+    put(folder/source/'romfs.bin', b'1234567')
+    original_id = bytes(range(49))
+    put(folder/source/'source.id', original_id)
+    original_old = contents(folder/old)
+    before = protected(folder)
+    result = run('stage', status=86, AVAILABLE='4352', FAULT=point)
+    scratch = list((folder/new.parent).glob('.nsz-preparing-*'))
+    if point == 'cut-copy':
+        assert len(scratch) == 1 and not (folder/new).exists(), (scratch, result)
+        pending = scratch[0]
+    else:
+        assert point == 'cut-new' and (folder/new).is_dir() and not (folder/new/'.brerun-ready-v2').exists()
+        assert not scratch
+        pending = folder/new
+    assert (pending/'.brerun-switch-intent').is_file()
+    assert contents(folder/old) == original_old
+    pending_arg = str(pending.relative_to(folder))
+    legacy = folder/new.parent/'.nsz-preparing-12345'/'foreign'
+    put(legacy, b'legacy work')
+    result = run('stage', AVAILABLE='4352')
+    assert f'recovery={pending_arg}' in result and 'unfinished' in result, result
+    # The user must confirm the same exact path; a different selection keeps every file.
+    result = run('recover', AVAILABLE='4352', CONFIRMED=pending_arg + '-other')
+    assert 'changed' in result and pending.exists() and contents(folder/old) == original_old, result
+    changed_id = bytearray(original_id); changed_id[8] ^= 0x40
+    put(folder/source/'source.id', changed_id)
+    result = run('stage', AVAILABLE='4352')
+    assert 'Could not match' in result and 'recovery=' in result and pending.exists(), result
+    put(folder/source/'source.id', original_id)
+    if point == 'cut-copy':
+        ambiguous = pending.with_name(pending.name + '0')
+        put(ambiguous/'foreign', b'other work')
+        result = run('stage', AVAILABLE='4352')
+        assert 'Several unfinished Switch 1 folders' in result and pending.exists(), result
+        assert (ambiguous/'foreign').read_bytes() == b'other work'
+        (ambiguous/'foreign').unlink()
+        ambiguous.rmdir()
+        # A foreign upload at the final destination must block retention and survive.
+        put(folder/new/'foreign', b'FOREIGN')
+        result = run('recover', AVAILABLE='4352', CONFIRMED=pending_arg)
+        assert 'already exists' in result and (folder/new/'foreign').read_bytes() == b'FOREIGN'
+        assert pending.exists() and contents(folder/old) == original_old
+        (folder/new/'foreign').unlink(); (folder/new).rmdir()
+        result = run('recover', AVAILABLE='4352', CONFIRMED=pending_arg, FAULT='race-retained')
+        assert 'Could not preserve' in result and pending.exists(), result
+        retained = list((folder/new.parent).glob('.brerun-switch-recovered-*'))
+        assert len(retained) == 1 and (retained[0]/'foreign').read_bytes() == b'FOREIGN'
+        assert contents(folder/old) == original_old
+        (retained[0]/'foreign').unlink(); retained[0].rmdir()
+    result = run('recover', AVAILABLE='4352', CONFIRMED=pending_arg)
+    assert 'staging folder=' + str(new) in result and 'error= recovery=' in result, result
+    assert (folder/new/'.brerun-ready-v2').is_file() and (point != 'cut-copy' or not pending.exists())
+    kept = list((folder/new.parent).glob('.brerun-switch-recovered-*'))
+    assert len(kept) == 1 and (kept[0]/'.brerun-switch-intent').is_file()
+    assert legacy.read_bytes() == b'legacy work'
+    assert run('verify').startswith('1 ')
+    assert protected(folder) == before
 
 
 def run():
@@ -197,12 +270,15 @@ def run():
         manual(tmp, tmp/'purge', layouts[0], ['cut-purge'])
         for scenario, capacity, fault in [('import-low',100,''), ('stage-low',100,''),
                 ('import-fail',4096,''), ('bad',4352,''), ('exact',4352,''), ('first',4352,''),
-                ('commit-1',4352,''), ('commit-2',4352,''), ('commit-3',4352,''), ('commit-4',4352,''),
+                ('commit-1',4352,''), ('commit-2',4352,''), ('commit-3',4352,''), ('commit-4',4352,''), ('commit-5',4352,''), ('commit-6',4352,''),
                 ('bad-readback',4352,'bad-readback'),
                 ('cancel',4352,'cancel-write'), ('cut-new',4352,'cut-new'),
                 ('race-empty',4352,'race-new-empty'), ('race-nonempty',4352,'race-new-nonempty')]:
             auto(tmp, tmp/scenario, scenario, capacity, fault)
-        print('Previous verified kit survived failed/cancelled preparation and process interruption; exact-fit replacement passed.')
+        for index, layout in enumerate(layouts):
+            recovery_case(tmp, tmp/f'recovery-scratch-{index}', layout, 'cut-copy')
+            recovery_case(tmp, tmp/f'recovery-published-{index}', layout, 'cut-new')
+        print('Previous kits and Switch 1 preparation recovery survived cuts, source changes and FTP collisions.')
 
 
 if __name__ == '__main__':

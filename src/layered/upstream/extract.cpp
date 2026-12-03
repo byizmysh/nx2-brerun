@@ -11,6 +11,7 @@
 #include "nup_lz4b.h"
 #include "../nup_work.h"
 #include "../archive_work.h"
+#include "../switch_work.h"
 #include "../prepared_state.h"
 #include "switch_archive.h"
 
@@ -884,8 +885,112 @@ bool CreateExtractWork(const std::string& into, std::string& work, std::string& 
                        const std::string& prefix = ".unpacking-");
 bool PublishExtract(std::string& work, const std::string& into, std::string& error);
 
+bool SaveWorkReceipt(const std::string& path, const void* receipt, size_t left);
+bool PublishWorkReceipt(const std::string& path, const void* receipt, size_t size);
+
+bool FindPreparedWork(const std::string& into, const std::string& prefix, bool archive,
+                      std::string& pending, std::string& error) {
+    struct stat status{};
+    if (!lstat(into.c_str(), &status)) {
+        if (!S_ISDIR(status.st_mode) || !iz_layered_incomplete_preparation(into.c_str())) {
+            error = archive ? "The game folder already exists. Its contents were kept." :
+                "The prepared Switch 1 folder already exists. Its files were kept.";
+            return false;
+        }
+        pending = into;
+    } else if (errno != ENOENT) {
+        error = archive ? "Could not check the prepared game folder." :
+            "Could not check the prepared Switch 1 folder.";
+        return false;
+    }
+    DIR* folder = opendir(Parent(into).c_str());
+    if (!folder) {
+        error = archive ? "Could not inspect earlier archive preparation." :
+            "Could not inspect earlier Switch 1 preparation.";
+        return false;
+    }
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const dirent* row = readdir(folder);
+        if (!row) { ok = !errno; break; }
+        if (std::strncmp(row->d_name, prefix.c_str(), prefix.size())) continue;
+        if (!pending.empty()) {
+            error = archive ? "Several unfinished folders match this game. Inspect them in Files." :
+                "Several unfinished Switch 1 folders match this game. Inspect them in Files.";
+            ok = false;
+        } else pending = Parent(into) + '/' + row->d_name;
+    }
+    if (closedir(folder)) ok = false;
+    if (!ok && error.empty()) error = archive ? "Could not inspect earlier archive preparation." :
+        "Could not inspect earlier Switch 1 preparation.";
+    return ok;
+}
+
+bool FindSwitchWork(const std::string& into, std::string& pending, std::string& error) {
+    return FindPreparedWork(into, IzSwitchWork::prefix(into), false, pending, error);
+}
+
+bool KeepSwitchWork(const std::string& into, const std::string& pending,
+                    const IzSwitchWork::Receipt& receipt, std::string& error) {
+    const std::string retained = Parent(into) + "/.brerun-switch-recovered-" + std::to_string(armGetSystemTick());
+    struct stat status{};
+    const std::string imported(receipt.imported), inside = pending + '/';
+    if (imported == pending || !imported.compare(0, inside.size(), inside)) {
+        error = "The original import is inside the unfinished folder. Its files were kept.";
+        return false;
+    }
+    if (lfs_in_place() || R_FAILED(fsdevCommitDevice("sdmc")) ||
+        lstat(pending.c_str(), &status) || !S_ISDIR(status.st_mode) ||
+        !IzSwitchWork::matches(pending, receipt) ||
+        (pending == into && !iz_layered_incomplete_preparation(into.c_str())) ||
+        g_cancel || !PublishNew(pending, retained, true)) {
+        error = "Could not preserve the unfinished Switch 1 folder. Its files were kept.";
+        return false;
+    }
+    if (R_FAILED(fsdevCommitDevice("sdmc")) || !IzSwitchWork::matches(retained, receipt) ||
+        !lstat(pending.c_str(), &status) || errno != ENOENT) {
+        error = "Could not confirm the preserved Switch 1 folder. Inspect: " + retained;
+        return false;
+    }
+    return true;
+}
+
+bool CheckSwitchPreparation(const std::string& into, const std::string& confirmed,
+                            const IzSwitchWork::Receipt& receipt, std::string& recovery, std::string& error) {
+    std::string pending;
+    if (!FindSwitchWork(into, pending, error)) return false;
+    if (pending.empty()) {
+        if (confirmed.empty()) return true;
+        error = "The unfinished Switch 1 folder changed. Inspect it before retrying.";
+        return false;
+    }
+    struct stat status{};
+    if (pending.size() >= 512 ||
+        lstat(pending.c_str(), &status) || !S_ISDIR(status.st_mode) ||
+        !IzSwitchWork::matches(pending, receipt)) {
+        error = "Could not match the unfinished folder to this Switch 1 import. Its files were kept at " + pending;
+        return false;
+    }
+    if (confirmed.empty()) {
+        recovery = pending;
+        error = "This Switch 1 game has an unfinished preparation.";
+        return false;
+    }
+    if (pending != confirmed) {
+        error = "The unfinished Switch 1 folder changed. Inspect it before retrying.";
+        return false;
+    }
+    if (!KeepSwitchWork(into, pending, receipt, error)) return false;
+    pending.clear();
+    if (!FindSwitchWork(into, pending, error)) return false;
+    if (pending.empty()) return true;
+    error = "Another unfinished Switch 1 folder appeared. Its files were kept.";
+    return false;
+}
+
 void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size,
-               std::string name, std::string replace, u64 /*reclaim*/) {
+               std::string name, std::string replace, u64 /*reclaim*/, std::string confirmed) {
     std::vector<Nup::Part> parts, modules;
     u64 total = 0;
     std::string error;
@@ -893,6 +998,13 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     bool ok = SwitchCopyFiles(imported, romfs_size, parts, modules, total, borrow);
     if (!ok) error = "The original ExeFS or a RomFS part is missing or unreadable.";
     if (g_cancel) ok = false;
+    IzSwitchWork::Receipt receipt{};
+    std::string recovery;
+    if (ok && !IzSwitchWork::make(into, imported, title, romfs_size, borrow, receipt)) {
+        ok = false;
+        error = "Could not identify the selected Switch 1 import and its source IDs.";
+    }
+    if (ok) ok = CheckSwitchPreparation(into, confirmed, receipt, recovery, error);
     if (ok && lfs_in_place()) {
         ok = false;
         error = "Could not replace the selected copy. Restore the previous donor or check the copy's protection.";
@@ -909,7 +1021,11 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     }
     std::string work;
     if (ok) {
-        ok = CreateExtractWork(into, work, error, ".nsz-preparing-");
+        ok = CreateExtractWork(into, work, error, IzSwitchWork::prefix(into));
+        if (ok && !PublishWorkReceipt(work + '/' + IzSwitchWork::leaf, &receipt, sizeof receipt)) {
+            ok = false;
+            error = "Could not confirm the Switch 1 preparation record on the SD card.";
+        }
     }
     std::vector<u8> buffer(ok ? kBlock : 0);
     if (ok) Stage("Copying the game's ExeFS");
@@ -965,6 +1081,14 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
                 ok = check.verified;
                 if (!ok) error = check.message;
             }
+            if (ok) {
+                IzSwitchWork::Receipt current{};
+                if (!IzSwitchWork::make(into, imported, title, romfs_size, borrow, current) ||
+                    std::memcmp(&current, &receipt, sizeof receipt)) {
+                    ok = false;
+                    error = "The selected Switch 1 import IDs changed during preparation. Its source was kept.";
+                }
+            }
             if (ok) ok = PublishExtract(work, into, error);
         }
     }
@@ -981,6 +1105,7 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     g_progress.finished = true;
     if (ok) g_progress.stage = cleanup_pending ? "New copy ready. Previous copy cleanup pending." : "Done";
     g_progress.folder = ok ? into : std::string{};
+    g_progress.recovery = !g_cancel ? recovery : std::string{};
     g_progress.error = ok ? std::string{} : g_cancel ? "Preparation cancelled." :
         error.empty() ? "Could not finish the LayeredFS copy. Check the SD card and free space." : error;
 }
@@ -1116,6 +1241,12 @@ bool SaveWorkReceipt(const std::string& path, const void* receipt, size_t left) 
     return synced && closed && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
 }
 
+bool PublishWorkReceipt(const std::string& path, const void* receipt, size_t size) {
+    const std::string pending = path + ".pending";
+    return SaveWorkReceipt(pending, receipt, size) && PublishNew(pending, path, false) &&
+        R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+}
+
 bool WriteNupIntent(const std::string& work, const std::string& source, const std::string& into,
                     u64 title, u64 bytes, std::string& error) {
     IzNupWork::Receipt receipt;
@@ -1129,10 +1260,7 @@ bool WriteNupIntent(const std::string& work, const std::string& source, const st
 }
 
 bool PublishArchiveReceipt(const std::string& work, const IzArchiveWork::Receipt& receipt) {
-    const std::string path = work + '/' + IzArchiveWork::leaf;
-    const std::string pending = path + ".pending";
-    return SaveWorkReceipt(pending, &receipt, sizeof receipt) && PublishNew(pending, path, false) &&
-        R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+    return PublishWorkReceipt(work + '/' + IzArchiveWork::leaf, &receipt, sizeof receipt);
 }
 
 bool PublishExtract(std::string& work, const std::string& into, std::string& error) {
@@ -2024,40 +2152,7 @@ Facts ControlFacts(Nca* control, u64 title_id) {
 }
 
 bool FindArchiveWork(const std::string& into, std::string& pending, std::string& error) {
-    struct stat status{};
-    if (!lstat(into.c_str(), &status)) {
-        if (!S_ISDIR(status.st_mode) || !iz_layered_incomplete_preparation(into.c_str())) {
-            error = "The game folder already exists. Its contents were kept.";
-            return false;
-        }
-        pending = into;
-    } else if (errno != ENOENT) {
-        error = "Could not check the prepared game folder.";
-        return false;
-    }
-    const std::string parent = Parent(into), prefix = IzArchiveWork::prefix(into);
-    DIR* folder = opendir(parent.c_str());
-    if (!folder) {
-        error = "Could not inspect earlier archive preparation.";
-        return false;
-    }
-    bool ok = true;
-    while (ok) {
-        errno = 0;
-        const dirent* row = readdir(folder);
-        if (!row) {
-            ok = !errno;
-            break;
-        }
-        if (std::strncmp(row->d_name, prefix.c_str(), prefix.size())) continue;
-        if (!pending.empty()) {
-            error = "Several unfinished folders match this game. Inspect them in Files.";
-            ok = false;
-        } else pending = parent + '/' + row->d_name;
-    }
-    if (closedir(folder)) ok = false;
-    if (!ok && error.empty()) error = "Could not inspect earlier archive preparation.";
-    return ok;
+    return FindPreparedWork(into, IzArchiveWork::prefix(into), true, pending, error);
 }
 
 bool KeepArchiveWork(const std::string& into, const std::string& pending, const IzArchiveWork::Receipt& receipt,
@@ -2382,9 +2477,10 @@ bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, co
 }
 
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
-                 const char* name, const char* replace, std::uint64_t reclaim, std::string& error) {
+                 const char* name, const char* replace, std::uint64_t reclaim, std::string& error,
+                 const std::string& confirmed) {
     if (!Begin(error)) return false;
-    g_thread = std::thread{RunSwitch, imported, into, title, romfs_size, std::string(name), std::string(replace), reclaim};
+    g_thread = std::thread{RunSwitch, imported, into, title, romfs_size, std::string(name), std::string(replace), reclaim, confirmed};
     return true;
 }
 

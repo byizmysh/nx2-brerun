@@ -713,6 +713,20 @@ extern "C" bool iz_layered_stage_switch(const char* imported, const char* destin
     return false;
 }
 
+extern "C" bool iz_layered_recover_switch(const char* imported, const char* destination, uint64_t title, uint64_t romfs_size,
+                                          const char* name, const char* replace, uint64_t reclaim, const char* confirmed,
+                                          char* error, size_t error_size) {
+    if (!confirmed || !*confirmed || lfs_in_place()) {
+        std::snprintf(error, error_size, "Finish the active game and select the unfinished Switch 1 folder again.");
+        return false;
+    }
+    std::string reason;
+    if (Extract::StartSwitch(imported, destination, title, romfs_size, name, replace, reclaim, reason, confirmed))
+        return true;
+    std::snprintf(error, error_size, "%s", reason.c_str());
+    return false;
+}
+
 extern "C" void iz_layered_poll(IzLayeredProgress* result) {
     const Extract::Progress progress = Extract::Look();
     result->running = progress.running;

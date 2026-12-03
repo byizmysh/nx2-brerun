@@ -402,7 +402,8 @@ static void verify_contents(const char *imported, const char *prepared, uint64_t
         const char *name = e->d_name;
         if (dot(name) || !strcmp(name, "info.txt") || !strcmp(name, "exefs") || !strcmp(name, "romfs.bin") ||
             !strcmp(name, IZ_PREPARE_INTENT_NAME) || !strcmp(name, IZ_PREPARE_READY_NAME) ||
-            !strcmp(name, IZ_PREPARE_EXEFS_INVENTORY_NAME) || !strcmp(name, IZ_PREPARE_EXEFS_CONTENT_NAME))
+            !strcmp(name, IZ_PREPARE_EXEFS_INVENTORY_NAME) || !strcmp(name, IZ_PREPARE_EXEFS_CONTENT_NAME) ||
+            !strcmp(name, ".brerun-switch-intent"))
             continue;
         char a[PATH_CAP], b[PATH_CAP];
         ok = !strcmp(name, "control.nacp") && child(a, imported, name) && child(b, prepared, name) &&

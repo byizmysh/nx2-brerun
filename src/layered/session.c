@@ -569,9 +569,11 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
         } else if (!ready_folder(IZ_SHARED_DATA) || !ready_folder(IZ_SWITCH_STAGE_ROOT)) {
             snprintf(l->message, sizeof l->message, "Could not create the LayeredFS copy directory.");
         } else {
-            struct stat st;
-            if (!lstat(l->nsz_target, &st) || errno != ENOENT)
-                snprintf(l->message, sizeof l->message, "An incomplete LayeredFS copy is already present. Restore any previous donor session before retrying.");
+            if (l->screen == IZ_LFS_ARCHIVE_RECOVERY)
+                started = iz_layered_recover_switch(l->nsz_cache, l->nsz_target, l->id, l->unpack_bytes,
+                                                   l->name, l->replace_previous ? l->previous_copy.folder : "",
+                                                   l->previous_copy.bytes, l->archive_unfinished,
+                                                   l->message, sizeof l->message);
             else started = iz_layered_stage_switch(l->nsz_cache, l->nsz_target, l->id, l->unpack_bytes,
                                                   l->name, l->replace_previous ? l->previous_copy.folder : "",
                                                   l->previous_copy.bytes,
@@ -605,7 +607,7 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
 
 static void finish_unpack(IzLayeredSession *l, const char *app) {
     const char *step = l->nsz ? "Prepare LayeredFS copy" : "Unpack archive";
-    if (!l->nsz && l->extraction.recovery[0]) {
+    if (l->extraction.recovery[0]) {
         snprintf(l->archive_unfinished, sizeof l->archive_unfinished, "%s", l->extraction.recovery);
         iz_layered_log_step(l, app, step, l->extraction.error);
         l->screen = IZ_LFS_ARCHIVE_RECOVERY;

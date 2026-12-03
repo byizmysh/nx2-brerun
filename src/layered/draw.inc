@@ -484,7 +484,7 @@ static void draw_layered(const Browser *b) {
         unsigned color = TEAL;
         switch (l->screen) {
             case IZ_LFS_EXTRACT: title = l->nsz ? "Prepare game files?" : "Unpack this game?"; break;
-            case IZ_LFS_ARCHIVE_RECOVERY: title = ui_label("Archive preparation was interrupted"); break;
+            case IZ_LFS_ARCHIVE_RECOVERY: title = ui_label(l->nsz ? "Switch 1 preparation was interrupted" : "Archive preparation was interrupted"); break;
             case IZ_LFS_EXTRACTING: title = l->nsz && !l->extraction.total && !l->import_bytes && !l->nsz_cache[0] ?
                 "Checking storage" : l->nsz ? "Preparing Switch 1 files" : "Unpacking on the SD card"; break;
             case IZ_LFS_CONFIRM_SAVE: title = "Prepare the donor's save allocation"; color = GOLD; break;
@@ -512,7 +512,8 @@ static void draw_layered(const Browser *b) {
                 "This archive is unpacked once. The original file stays on the card.", MUTED);
         } else if (l->screen == IZ_LFS_ARCHIVE_RECOVERY) {
             layered_text(333, l->archive_unfinished, MUTED);
-            layered_text(420, ui_label("Keep the unfinished folder next to the game and retry from the original archive."), TEXT);
+            layered_text(420, ui_label(l->nsz ? "Keep the unfinished folder beside the prepared game and retry from the imported files." :
+                "Keep the unfinished folder next to the game and retry from the original archive."), TEXT);
         } else if (l->screen == IZ_LFS_EXTRACTING) {
             text(x, 328, ui_label(l->extraction.stage), MUTED, PANEL, BODY_TEXT, width);
             if (l->extraction.total) {

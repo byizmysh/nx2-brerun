@@ -103,6 +103,9 @@ bool iz_layered_recover_archive(const char *path, const char *destination, const
                                  const char *confirmed, char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
                              const char *name, const char *replace, uint64_t reclaim, char *error, size_t error_size);
+bool iz_layered_recover_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
+                               const char *name, const char *replace, uint64_t reclaim, const char *confirmed,
+                               char *error, size_t error_size);
 void iz_layered_poll(IzLayeredProgress *progress);
 void iz_layered_cancel(void);
 void iz_layered_clear(void);
