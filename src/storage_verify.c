@@ -238,7 +238,9 @@ static bool read_info(const char *file, uint64_t title, bool *borrowed, uint64_t
         *image_size = (uint64_t)parsed;
         p += n + 1;
     }
-    return !strncmp(p, "title=", 6) && p[strcspn(p, "\r\n")] == '\n' && !p[strcspn(p, "\r\n") + 1];
+    if (strncmp(p, "title=", 6) || p[strcspn(p, "\r\n")] != '\n') return false;
+    p += strcspn(p, "\r\n") + 1;
+    return !*p || !strcmp(p, IZ_PREPARE_EXEFS_INVENTORY_FIELD);
 }
 
 static bool image_open(Image *s, const char *root, bool siblings) {
@@ -398,7 +400,8 @@ static void verify_contents(const char *imported, const char *prepared, uint64_t
         }
         const char *name = e->d_name;
         if (dot(name) || !strcmp(name, "info.txt") || !strcmp(name, "exefs") || !strcmp(name, "romfs.bin") ||
-            !strcmp(name, IZ_PREPARE_INTENT_NAME) || !strcmp(name, IZ_PREPARE_READY_NAME))
+            !strcmp(name, IZ_PREPARE_INTENT_NAME) || !strcmp(name, IZ_PREPARE_READY_NAME) ||
+            !strcmp(name, IZ_PREPARE_EXEFS_INVENTORY_NAME))
             continue;
         char a[PATH_CAP], b[PATH_CAP];
         ok = !strcmp(name, "control.nacp") && child(a, imported, name) && child(b, prepared, name) &&
@@ -410,6 +413,8 @@ static void verify_contents(const char *imported, const char *prepared, uint64_t
         strcpy(r->message, "Unexpected or changed files in the prepared folder.");
     if (ok && !(ok = same_modules(&c, imported, prepared)) && !r->message[0])
         strcpy(r->message, "Prepared program files differ from the import, or contain extra files.");
+    if (ok && !staged)
+        ok = iz_layered_inventory_verify(prepared, r->message, sizeof r->message);
     if (ok && !(ok = check_images(&c, imported, prepared, r->borrowed, expected_image)) && !r->message[0])
         strcpy(r->message, "Game data is unreadable, incomplete or differs from the import.");
     free(c.buffers);

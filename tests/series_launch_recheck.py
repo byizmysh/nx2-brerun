@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-launch-recheck-") as temp:
     executable = root / "test"
     subprocess.run([
         "g++", "-std=gnu++20", "-O2", "-ffunction-sections", "-fdata-sections", "-Isrc",
-        str(root / "test.cpp"), "src/layered/bridge.cpp", "src/layered/direct_metadata.c",
+        str(root / "test.cpp"), "src/layered/bridge.cpp", "src/layered/prepared_exefs.cpp", "src/layered/direct_metadata.c",
         "-Wl,--gc-sections", "-lcrypto", "-o", str(executable),
     ], check=True, cwd=repo)
     subprocess.run([str(executable)], check=True, cwd=root)

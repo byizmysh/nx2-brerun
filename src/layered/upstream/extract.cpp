@@ -1130,6 +1130,11 @@ bool WriteNupIntent(const std::string& work, const std::string& source, const st
 
 bool PublishExtract(std::string& work, const std::string& into, std::string& error) {
     struct stat st{};
+    char inventory_error[192]{};
+    if (!iz_layered_inventory_publish(work.c_str(), inventory_error, sizeof inventory_error)) {
+        error = inventory_error;
+        return false;
+    }
     if (R_FAILED(fsdevCommitDevice("sdmc"))) {
         error = "The finished files could not be confirmed on the SD card. The source was kept.";
         return false;

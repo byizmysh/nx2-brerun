@@ -7,3 +7,5 @@
 #define IZ_PREPARE_READY_NAME ".brerun-ready-v2"
 #define IZ_PREPARE_READY_TEMP_NAME ".brerun-ready-v2.pending"
 #define IZ_PREPARE_RECORD "NX2-BRERUN-PREPARED-V2\n"
+#define IZ_PREPARE_EXEFS_INVENTORY_NAME ".brerun-exefs-inventory-v1"
+#define IZ_PREPARE_EXEFS_INVENTORY_FIELD "exefs_inventory=1\n"

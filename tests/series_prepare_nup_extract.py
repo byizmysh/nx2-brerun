@@ -233,7 +233,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     subprocess.run([
         "g++", "-std=gnu++20", "-O1", "-Wno-deprecated-declarations", "-ffunction-sections",
         "-fdata-sections", "-I" + str(root), "-Isrc", "-I" + str(stb),
-        str(root / "runner.cpp"), "src/layered/bridge.cpp", "src/layered/upstream/extract.cpp",
+        str(root / "runner.cpp"), "src/layered/bridge.cpp", "src/layered/prepared_exefs.cpp", "src/layered/upstream/extract.cpp",
         "src/layered/upstream/nup.cpp", *c_objects, "-Wl,--gc-sections", "-lzstd", "-lcrypto", "-pthread",
         "-Wl,--wrap=fsync", "-Wl,--wrap=renameat2", "-o", str(executable),
     ], check=True, cwd=repo)
@@ -276,6 +276,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     folder = work / "prepared/whole"
     ready_record = folder / ".brerun-ready-v2"
     original_record = ready_record.read_bytes()
+    assert original_record == b"NX2-BRERUN-PREPARED-V2\n"
+    assert (folder / ".brerun-exefs-inventory-v1").read_bytes().startswith(b"NX2-BRERUN-EXEFS-V1\n")
     ready_record.unlink()
     assert subprocess.run([str(executable), "Games/game.nup", "prepared/whole", "ready"],
                           check=True, cwd=work, capture_output=True, text=True).stdout.strip() == "blocked"
@@ -343,7 +345,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
             (1, "sync-intent-fail", False, "preparation record"),
             (3, "sync-main-fail", False, "exefs/main"),
             (17, "sync-info-fail", False, "info.txt"),
-            (18, "sync-ready-fail", True, "ready record")):
+            (20, "sync-ready-fail", True, "ready record")):
         env = dict(os.environ, BRERUN_TEST_FSYNC_FAIL_AT=str(fail_at))
         result = subprocess.run([str(executable), "Games/game.nup", "prepared/" + target, "sync-fail"],
                                 check=True, cwd=work, env=env, capture_output=True, text=True)

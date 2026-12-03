@@ -39,6 +39,7 @@ static int fsdevCommitDevice(const char *) {
 static uint64_t armGetSystemTick() { return 1; }
 static bool iz_switch_save_allocation_read(const char *, uint64_t *, uint64_t *) { return false; }
 static bool iz_layered_split_image(const char *, uint64_t *) { return false; }
+extern "C" bool iz_layered_inventory_publish(const char *, char *, size_t);
 namespace Extract {
 #include "prepared_copy.inc"
 

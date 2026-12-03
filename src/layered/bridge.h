@@ -68,6 +68,9 @@ extern "C" {
 bool iz_layered_split_image(const char *path, uint64_t *size);
 bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
 bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLayeredMetadata *metadata);
+/* A rollback-compatible receipt for newly prepared ExeFS files. Legacy folders have no receipt. */
+bool iz_layered_inventory_publish(const char *path, char *error, size_t error_size);
+bool iz_layered_inventory_verify(const char *path, char *error, size_t error_size);
 bool iz_layered_incomplete_preparation(const char *path);
 bool iz_layered_recoverable_nup(const char *source, const char *destination, uint64_t title);
 bool iz_layered_retire_published_nup(const char *source, const char *destination, uint64_t title,

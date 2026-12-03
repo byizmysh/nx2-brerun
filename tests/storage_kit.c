@@ -1,4 +1,5 @@
 #include "storage_verify.h"
+#include "layered/bridge.h"
 #include "layered/prepared_state.h"
 #include <assert.h>
 #include <errno.h>
@@ -121,6 +122,13 @@ int main(void) {
     IzKitCheck other;
     iz_storage_verify_kit(SRC, COPY, TID + 0x1000, NULL, NULL, &other);
     assert(!other.verified);
+    file(COPY "/" IZ_PREPARE_INTENT_NAME, IZ_PREPARE_RECORD);
+    file(COPY "/" IZ_PREPARE_READY_NAME, IZ_PREPARE_RECORD);
+    char error[256] = {0};
+    assert(iz_layered_inventory_publish(COPY, error, sizeof error));
+    check(true);
+    assert(!unlink(COPY "/" IZ_PREPARE_EXEFS_INVENTORY_NAME));
+    check(false);
     puts("Prepared kit: whole, split and shared data, publication records, wrong title, corruption, unmanaged files and cancellation "
          "passed.");
 }

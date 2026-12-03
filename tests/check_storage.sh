@@ -14,14 +14,17 @@ cc -std=gnu11 -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -I"$
     "$project/src/save_history.c" "$project/src/settings.c" "$project/src/layered/save_slot.c" "$d/space-modsets.o" -lstdc++ -Wl,--gc-sections -o "$d/space-check"
 mkdir "$d/space-fixture"
 (cd "$d/space-fixture" && "$d/space-check")
+c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -I"$project/src" \
+    -c "$project/src/layered/prepared_exefs.cpp" -o "$d/prepared-exefs.o"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" \
-    "$project/tests/storage_kit.c" "$project/src/storage_verify.c" -o "$d/kit"
+    "$project/tests/storage_kit.c" "$project/src/storage_verify.c" "$d/prepared-exefs.o" -lstdc++ -o "$d/kit"
 mkdir "$d/verify"
 (cd "$d/verify" && "$d/kit")
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" -c "$project/src/storage_verify.c" -o "$d/verify.o"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -I"$project/src" -c "$project/tests/storage_cleanup.c" -o "$d/harness.o"
 c++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$project/src" -I"$project/tests/save_audit_host" \
-    "$project/src/layered/storage_cleanup.cpp" "$d/verify.o" "$d/harness.o" -Wl,--wrap=rename,--wrap=unlink,--wrap=fsync -lcrypto -o "$d/cleanup"
+    "$project/src/layered/storage_cleanup.cpp" "$d/verify.o" "$d/harness.o" "$d/prepared-exefs.o" \
+    -Wl,--wrap=rename,--wrap=unlink,--wrap=fsync -lcrypto -o "$d/cleanup"
 for scenario in split borrowed pin session foreign links source space intent parked undo partial changed_receipt changed_source changed_copy parked_foreign newkit automatic; do
     mkdir "$d/$scenario"
     (cd "$d/$scenario" && "$d/cleanup" "$scenario")

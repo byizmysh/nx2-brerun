@@ -39,6 +39,7 @@ def build(tmp):
         subprocess.run(['cc', '-std=gnu11', *includes, '-c', filename, '-o', obj], cwd=ROOT, check=True)
         objects.append(obj)
     subprocess.run(['c++', '-std=gnu++20', *includes, 'tests/storage_replacement_host.cpp',
+                    'src/layered/prepared_exefs.cpp',
                     'src/layered/storage_cleanup.cpp', *objects,
                     '-Wl,--gc-sections,--wrap=open,--wrap=fsync,--wrap=unlink,--wrap=rename,--wrap=renameat2',
                     '-lcrypto', '-pthread', '-o', tmp / 'scenario'], cwd=ROOT, check=True)
