@@ -244,6 +244,9 @@ static void run_layered_work(void *argument) {
             work->result = iz_commit_return_snapshot(&b->return_snapshot, b->return_snapshot_message,
                                                       sizeof b->return_snapshot_message);
             break;
+        case LAYERED_IMPORT_SAVE:
+            iz_layered_import(l, work->self);
+            break;
         case LAYERED_BUILD_IMAGE:
             work->result = iz_prepare_romfs(l->folder,l->romfs_source,l->data,stop_image_work,
                                              layered_progress_line,work,l->message,sizeof l->message);
@@ -353,7 +356,8 @@ static void run_layered_work(void *argument) {
     work->ended = armGetSystemTick();
     char path[512];
     if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
-        work->action != LAYERED_RETURN_SNAPSHOT && !layered_work_opens_mod_list(work->action) &&
+        work->action != LAYERED_RETURN_SNAPSHOT && work->action != LAYERED_IMPORT_SAVE &&
+        !layered_work_opens_mod_list(work->action) &&
         iz_app_data_path(work->self, IZ_LAYERED_TIMING_LOG, path, sizeof path)) {
         FILE *log = fopen(path, "a");
         if (log) {
@@ -369,13 +373,14 @@ static void run_layered_work(void *argument) {
 
 static void start_layered_work(Browser *b, const char *self, LayeredAction action) {
     LayeredWork *work = &b->layered_work;
+    if (work->active) return;
     if (action == LAYERED_LAUNCH) {
         work->launch_focus = capture_launch_focus(b, b->layered.path);
         work->focus_revision = 0;
     }
     work->self = self;
     work->action = action;
-    work->compact_progress = layered_work_opens_mod_list(action) ||
+    work->compact_progress = action == LAYERED_IMPORT_SAVE || layered_work_opens_mod_list(action) ||
         (layered_donor_progress(action) && !b->original_global_settings.progress_screens);
     work->previous = b->dialog;
     work->back_requested = false;
@@ -390,10 +395,20 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     work->started = armGetSystemTick();
     atomic_init(&work->finished, false);
     atomic_init(&work->stop_preparing, false);
+    work->restore_sleep = false;
     Result rc = threadCreate(&work->thread, run_layered_work, b, NULL, 0x80000, 0x30, -2);
     if (R_SUCCEEDED(rc)) {
+        const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_HOME_CHANGE ||
+                                action == LAYERED_IMPORT_SAVE;
+        bool sleep_disabled;
+        work->restore_sleep = keep_awake && R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) &&
+                              !sleep_disabled && R_SUCCEEDED(appletSetAutoSleepDisabled(true));
         rc = threadStart(&work->thread);
-        if (R_FAILED(rc)) threadClose(&work->thread);
+        if (R_FAILED(rc)) {
+            if (work->restore_sleep) appletSetAutoSleepDisabled(false);
+            work->restore_sleep = false;
+            threadClose(&work->thread);
+        }
     }
     if (R_FAILED(rc)) {
         char message[160];
@@ -412,13 +427,13 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         return;
     }
     work->active = true;
-    if (action == LAYERED_MOD_INSTALL || action == LAYERED_HOME_CHANGE) appletSetAutoSleepDisabled(true);
     b->dialog = DIALOG_LAYERED_WAIT;
 }
 
 static void join_layered_work(LayeredWork *work) {
     threadWaitForExit(&work->thread);
-    if (work->action == LAYERED_MOD_INSTALL || work->action == LAYERED_HOME_CHANGE) appletSetAutoSleepDisabled(false);
+    if (work->restore_sleep) appletSetAutoSleepDisabled(false);
+    work->restore_sleep = false;
     threadClose(&work->thread);
     work->active = false;
 }
@@ -692,6 +707,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_RETURN_SNAPSHOT:
             b->return_snapshot_finished = work->result == IZ_SAVE_BACKUP_DONE || work->result == IZ_SAVE_BACKUP_EMPTY;
             b->dialog = DIALOG_RETURN_SNAPSHOT;
+            break;
+        case LAYERED_IMPORT_SAVE:
+            iz_layered_back(l);
+            iz_layered_show(l, IZ_LFS_MESSAGE);
             break;
         case LAYERED_BUILD_IMAGE:
             iz_layered_back(l);
@@ -1305,12 +1324,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             if (keys & HidNpadButton_X) delete_duplicates(b);
             break;
         case IZ_LFS_CONFIRM_IMPORT:
-            if (accept) {
-                appletSetAutoSleepDisabled(true);
-                iz_layered_import(l, self);
-                appletSetAutoSleepDisabled(false);
-                iz_layered_show(l, IZ_LFS_MESSAGE);
-            }
+            if (accept) start_layered_work(b, self, LAYERED_IMPORT_SAVE);
             break;
         case IZ_LFS_DEFAULTS:
             if (keys & HidNpadButton_ZR) {

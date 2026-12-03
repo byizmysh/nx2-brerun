@@ -116,7 +116,8 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES,
                LAYERED_MOD_SETS, LAYERED_MOD_PROFILES, LAYERED_MOD_INBOX, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL,
                LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE,
-               LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE, LAYERED_RETURN_SNAPSHOT } LayeredAction;
+               LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE,
+               LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE } LayeredAction;
 typedef struct {
     Thread thread;
     UEvent wake;
@@ -176,7 +177,7 @@ typedef struct {
     bool progress_changed, compact_progress;
     char last_line[512], visible_line[512];
     int result;
-    bool active, settings_only, back_requested;
+    bool active, settings_only, back_requested, restore_sleep;
     IzLibraryFocus launch_focus;
     uint64_t focus_revision;
     Entry entry;

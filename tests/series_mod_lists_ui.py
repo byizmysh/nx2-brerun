@@ -20,6 +20,12 @@ def section(source, start, end):
     return source[first:source.index(end, first)]
 
 
+def case(source, name):
+    first = source.index('        case ' + name + ':')
+    return source[first:min(end for end in (source.find('\n        case ', first + 1),
+                                            source.find('\n    }', first + 1)) if end >= 0)]
+
+
 with tempfile.TemporaryDirectory() as work:
     directory = Path(work)
     update = ui[ui.index('static bool update_layered_work('):]
@@ -28,20 +34,33 @@ with tempfile.TemporaryDirectory() as work:
     install_start = '        case LAYERED_MOD_INSTALL:'
     install_end = '        case LAYERED_RESTORE:'
     chunks = {
-        'types': section(browser, 'typedef enum { LAYERED_RESTORE,', 'typedef struct {') +
+        'types': section(browser, 'typedef enum { DIALOG_NONE,', 'enum { GAME_OPTION_SAVES,') +
+                 section(browser, 'typedef enum { LAYERED_RESTORE,', 'typedef struct {') +
                  section(browser, 'typedef struct {\n    Thread thread;\n    atomic_bool finished, stop_preparing;', '#endif'),
         'pages': section(session, 'void iz_layered_show(', 'void iz_layered_choose_archive(') +
                  section(ui, 'static void layered_note(', 'static void layered_end_clean('),
         'actions': section(draw, 'static const char *const layered_actions', 'static void draw_return_snapshot('),
         'reads': section(ui, lists_start, lists_end),
         'install': section(ui, install_start, install_end),
+        'import_save': case(ui, 'LAYERED_IMPORT_SAVE'),
         'complete_worker': section(ui, '    lfs_hooks(NULL, NULL, NULL);', '\n}\n\nstatic void start_layered_work('),
         'schedule': section(ui, 'static void start_layered_work(', 'static void layered_prepare(') +
                     section(ui, 'static void open_mod_inbox(', 'static bool layered_recovery_action('),
         'poll': section(update, '    if ((keys & HidNpadButton_B)', '    switch (work->action)'),
         'show_lists': section(update, lists_start, lists_end),
         'show_install': section(update, install_start, install_end),
+        'show_import': case(update, 'LAYERED_IMPORT_SAVE'),
         'mods_row': section(ui, '        case IZ_LAYERED_MODS_ROW:', '        case IZ_LAYERED_IMPORT_ROW:'),
+        'import_row': case(ui, 'IZ_LAYERED_IMPORT_ROW'),
+        'import_confirm': case(ui, 'IZ_LFS_CONFIRM_IMPORT'),
+        'import_back': section(ui, '    if ((keys & HidNpadButton_B) || ((l->screen == IZ_LFS_MESSAGE',
+                               '    if (layered_recovery_action(b, self, keys))'),
+        'dialog_dispatch': section(browser, '    if (b->dialog == DIALOG_LAYERED_WAIT)\n        return update_layered_work',
+                                   '    if (b->dialog == DIALOG_NUP_PREPARE)'),
+        'launcher_exit': section(browser, '        if (keys == HidNpadButton_Plus && b.dialog < DIALOG_LAYERED',
+                                  '        if ((!in_grid || library_idle) && poll_transfer'),
+        'worker_shutdown': section(browser, '    if (b.layered_work.active) {',
+                                    '    if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING)'),
         'profiles_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL))',
                                    '    if (l->screen == IZ_LFS_MODPROFILES)'),
     }
@@ -66,7 +85,8 @@ with tempfile.TemporaryDirectory() as work:
             (card / 'iz2s').mkdir(parents=True)
             (card / 'iz2s/iz2sciv-sd-manifest.json').write_text('{"format":"iz2sciv.sd.v1"}')
         game = card / install / 'nx2-brerun/nsz-0100000000001000-layeredfs'
-        for path in ('modsets/Translation/romfs', 'modsets/Textures/romfs', 'modsets.inbox', 'modsets.profiles/Default'):
+        for path in ('modsets/Translation/romfs', 'modsets/Textures/romfs', 'modsets.inbox',
+                     'modsets.profiles/Default', 'save-import'):
             (game / path).mkdir(parents=True)
         selection = '/slot=3\nTranslation\n'
         (game / 'modsets.enabled').write_text(selection)
@@ -77,3 +97,4 @@ with tempfile.TemporaryDirectory() as work:
         assert (game / 'modsets/NewPack/romfs/menu.txt').read_text() == 'translation resources'
         assert (game / 'modsets.enabled').read_text() == selection
 print('RomFS mod sets, profiles, ZIP inbox and import refresh use the worker. Back, failed reads, retry and unchanged selections passed in both SD layouts.')
+print('Direct save import uses the real confirmation and worker; blocked I/O, start failures, input suppression, sleep ownership and joined shutdown passed.')

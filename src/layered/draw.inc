@@ -103,6 +103,7 @@ static const char *const layered_actions[] = {
     [LAYERED_ENLARGE] = "Backing up and enlarging donor saves",
     [LAYERED_LAUNCH] = "Preparing the donor for launch",
     [LAYERED_SAVE_SWITCH_SETTINGS] = "Saving game settings",
+    [LAYERED_IMPORT_SAVE] = "Transferring the direct-loader save",
 };
 
 static void draw_return_snapshot(const Browser *b) {

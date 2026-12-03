@@ -17,8 +17,12 @@ typedef uint64_t u64;
 typedef int Result;
 typedef int Mutex;
 typedef IzLibraryEntry Entry;
-typedef enum { DIALOG_LAYERED, DIALOG_LAYERED_WAIT } Dialog;
-typedef struct { pthread_t id; void (*run)(void *); void *context; } Thread;
+typedef struct {
+    pthread_t id;
+    void (*run)(void *);
+    void *context;
+    bool created, started;
+} Thread;
 
 #include "types.inc"
 
@@ -27,19 +31,23 @@ typedef struct {
     IzLayeredSession layered;
     IzReturnSnapshot return_snapshot;
     char return_snapshot_message[128];
-    bool settings_error;
+    int mod_files;
+    bool settings_error, layered_exit, backup_queued;
     struct { bool progress_screens; } original_global_settings;
     Dialog dialog, layered_parent;
 } Browser;
 
-enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4 };
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8 };
 #define R_SUCCEEDED(rc) ((rc) == 0)
 #define R_FAILED(rc) ((rc) != 0)
 
 static pthread_t controller;
-static atomic_bool blocked, hold;
+static atomic_bool blocked, hold, joining;
+static atomic_uint imports;
+static atomic_uint_fast64_t extra_ticks;
 static const char *blocked_leaf, *unreadable_item;
-static bool sleep_disabled;
+static bool sleep_disabled, fail_create, fail_start;
+static unsigned creates, starts, joins, closes, disables, enables;
 
 static void poll_pause(void) {
     nanosleep(&(const struct timespec){.tv_nsec = 1000000}, NULL);
@@ -73,17 +81,30 @@ int __wrap_lstat(const char *path, struct stat *info) {
 static uint64_t armGetSystemTick(void) {
     struct timespec ts;
     assert(!clock_gettime(CLOCK_MONOTONIC, &ts));
-    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec + atomic_load(&extra_ticks);
 }
 static uint64_t armTicksToNs(uint64_t ticks) { return ticks; }
 static void mutexInit(Mutex *mutex) { (void)mutex; }
 static void mutexLock(Mutex *mutex) { (void)mutex; }
 static void mutexUnlock(Mutex *mutex) { (void)mutex; }
-static void appletSetAutoSleepDisabled(bool off) { sleep_disabled = off; }
+static Result appletIsAutoSleepDisabled(bool *disabled) {
+    *disabled = sleep_disabled;
+    return 0;
+}
+static Result appletSetAutoSleepDisabled(bool disabled) {
+    if (disabled) ++disables;
+    else ++enables;
+    sleep_disabled = disabled;
+    return 0;
+}
 
 static Result threadCreate(Thread *t, void (*run)(void *), void *context,
                            void *stack, size_t size, int priority, int core) {
     (void)stack; (void)size; (void)priority; (void)core;
+    assert(!t->created);
+    ++creates;
+    if (fail_create) return EIO;
+    t->created = true;
     t->run = run;
     t->context = context;
     return 0;
@@ -94,10 +115,25 @@ static void *launch(void *input) {
     return NULL;
 }
 static Result threadStart(Thread *t) {
-    return pthread_create(&t->id, NULL, launch, t);
+    assert(t->created && !t->started);
+    ++starts;
+    if (fail_start) return EIO;
+    const Result result = pthread_create(&t->id, NULL, launch, t);
+    t->started = R_SUCCEEDED(result);
+    return result;
 }
-static void threadWaitForExit(Thread *t) { assert(!pthread_join(t->id, NULL)); }
-static void threadClose(Thread *t) { (void)t; }
+static void threadWaitForExit(Thread *t) {
+    assert(t->started);
+    ++joins;
+    atomic_store(&joining, true);
+    assert(!pthread_join(t->id, NULL));
+    t->started = false;
+}
+static void threadClose(Thread *t) {
+    assert(t->created && !t->started);
+    ++closes;
+    t->created = false;
+}
 
 static bool layered_donor_progress(LayeredAction action) { (void)action; return false; }
 void lfs_hooks(void *work, void (*line)(void *, const char *), void (*file)(void *, const char *)) {
@@ -116,6 +152,19 @@ static void notice(Browser *b, const char *note) { (void)b; (void)note; assert(f
 static void layered_back(Browser *b) { assert(iz_layered_back(&b->layered)); }
 static bool refresh_home_packs(IzLayeredSession *l, const char *self) { (void)l; (void)self; assert(false); return false; }
 static void layered_progress_file(void *work, const char *path) { (void)work; (void)path; }
+static void cancel_modfiles_read(int *reader) { (void)reader; assert(false); }
+
+void iz_layered_import(IzLayeredSession *l, const char *self) {
+    assert(!pthread_equal(pthread_self(), controller));
+    assert(self && !strncmp(self, "sdmc:/", 6) && l->settings.slot == 3);
+    atomic_fetch_add(&imports, 1);
+    char path[512];
+    const int size = snprintf(path, sizeof path, "%s/save-import", l->data);
+    assert(size > 0 && (size_t)size < sizeof path);
+    DIR *dir = opendir(path);
+    assert(dir && !closedir(dir));
+    snprintf(l->message, sizeof l->message, "Import completed for slot %u.", l->settings.slot);
+}
 
 #include "pages.inc"
 #include "actions.inc"
@@ -127,6 +176,7 @@ static void run_layered_work(void *argument) {
     switch (work->action) {
 #include "reads.inc"
 #include "install.inc"
+#include "import_save.inc"
         default: assert(false);
     }
 #include "complete_worker.inc"
@@ -134,13 +184,15 @@ static void run_layered_work(void *argument) {
 
 #include "schedule.inc"
 
-static bool finish_work(Browser *b, u64 keys) {
+static bool update_layered_work(Browser *b, const char *self, u64 keys) {
+    (void)self;
     LayeredWork *work = &b->layered_work;
     IzLayeredSession *l = &b->layered;
 #include "poll.inc"
     switch (work->action) {
 #include "show_lists.inc"
 #include "show_install.inc"
+#include "show_import.inc"
         default: assert(false);
     }
     return true;
@@ -160,6 +212,54 @@ static bool request_profiles(Browser *b, const char *self, u64 keys) {
     return false;
 }
 
+static void request_import_row(Browser *b, u64 keys) {
+    IzLayeredSession *l = &b->layered;
+    switch (l->cursor) {
+#include "import_row.inc"
+        default: assert(false);
+    }
+}
+
+static bool update_layered(Browser *b, const char *self, u64 keys) {
+    IzLayeredSession *l = &b->layered;
+#include "import_back.inc"
+    const bool accept = keys & HidNpadButton_A;
+    switch (l->screen) {
+        case IZ_LFS_SETTINGS:
+            request_import_row(b, keys);
+            break;
+#include "import_confirm.inc"
+        default: return false;
+    }
+    return keys != 0;
+}
+
+static bool poll_import_dialog(Browser *b, const char *self, u64 keys) {
+#include "dialog_dispatch.inc"
+    return false;
+}
+
+static bool settings_dirty(const Browser *b) { (void)b; return false; }
+static void confirm_game_settings(Browser *b, bool leave) { (void)b; (void)leave; assert(false); }
+
+static bool launcher_requests_exit(Browser *fixture, u64 keys) {
+    bool dirty = false, exiting = true;
+#define b (*fixture)
+    do {
+#include "launcher_exit.inc"
+        exiting = false;
+    } while (false);
+#undef b
+    (void)dirty;
+    return exiting;
+}
+
+static void stop_fixture_work(Browser *fixture) {
+#define b (*fixture)
+#include "worker_shutdown.inc"
+#undef b
+}
+
 static void wait_for_read(void) {
     for (unsigned i = 0; i < 3000 && !atomic_load(&blocked); ++i) poll_pause();
     assert(atomic_load(&blocked));
@@ -167,7 +267,7 @@ static void wait_for_read(void) {
 
 static void wait_for_completion(Browser *b) {
     for (unsigned i = 0; i < 3000; ++i) {
-        finish_work(b, 0);
+        update_layered_work(b, b->layered_work.self, 0);
         if (!b->layered_work.active) return;
         poll_pause();
     }
@@ -178,6 +278,103 @@ static void stall(const char *leaf) {
     blocked_leaf = leaf;
     atomic_store(&blocked, false);
     atomic_store(&hold, true);
+}
+
+static void *release_during_join(void *unused) {
+    (void)unused;
+    for (unsigned i = 0; i < 3000 && !atomic_load(&joining); ++i) poll_pause();
+    assert(atomic_load(&joining) && atomic_load(&hold));
+    atomic_store(&hold, false);
+    return NULL;
+}
+
+static void open_import(Browser *b, const char *self) {
+    assert(b->dialog == DIALOG_LAYERED && b->layered.screen == IZ_LFS_SETTINGS);
+    assert(poll_import_dialog(b, self, HidNpadButton_A));
+    assert(b->layered.screen == IZ_LFS_CONFIRM_IMPORT);
+}
+
+static void check_import_work(Browser *b, const char *self) {
+    IzLayeredSession *l = &b->layered;
+    b->dialog = DIALOG_LAYERED;
+    l->screen = IZ_LFS_SETTINGS;
+    l->cursor = IZ_LAYERED_IMPORT_ROW;
+    l->history_count = 0;
+    l->settings.slot = 3;
+    l->message[0] = 0;
+    open_import(b, self);
+    assert(poll_import_dialog(b, self, HidNpadButton_B));
+    assert(l->screen == IZ_LFS_SETTINGS && atomic_load(&imports) == 0);
+
+    stall("/save-import");
+    open_import(b, self);
+    const unsigned start_before = starts, create_before = creates, join_before = joins;
+    const unsigned disable_before = disables, enable_before = enables;
+    assert(poll_import_dialog(b, self, HidNpadButton_A));
+    assert(b->dialog == DIALOG_LAYERED_WAIT && b->layered_work.active && b->layered_work.compact_progress);
+    assert(sleep_disabled && b->layered_work.restore_sleep);
+    wait_for_read();
+    start_layered_work(b, self, LAYERED_IMPORT_SAVE);
+    static const u64 held[] = {HidNpadButton_A, HidNpadButton_B, HidNpadButton_Plus,
+                               HidNpadButton_A | HidNpadButton_B, 0};
+    for (unsigned i = 0; i < 1000; ++i) {
+        const u64 keys = held[i % (sizeof held / sizeof *held)];
+        assert(!launcher_requests_exit(b, keys));
+        poll_import_dialog(b, self, keys);
+    }
+    atomic_fetch_add(&extra_ticks, UINT64_C(1000000000));
+    assert(poll_import_dialog(b, self, 0) && b->layered_work.seconds >= 1);
+    assert(atomic_load(&hold) && starts == start_before + 1 && creates == create_before + 1);
+    assert(atomic_load(&imports) == 1 && joins == join_before && !b->layered_work.back_requested);
+    assert(b->dialog == DIALOG_LAYERED_WAIT && l->screen == IZ_LFS_CONFIRM_IMPORT && l->settings.slot == 3);
+    atomic_store(&hold, false);
+    wait_for_completion(b);
+    assert(!sleep_disabled && disables == disable_before + 1 && enables == enable_before + 1);
+    assert(joins == join_before + 1 && b->dialog == DIALOG_LAYERED && l->screen == IZ_LFS_MESSAGE);
+    assert(!strcmp(l->message, "Import completed for slot 3."));
+    assert(poll_import_dialog(b, self, HidNpadButton_B));
+    assert(l->screen == IZ_LFS_SETTINGS && l->cursor == IZ_LAYERED_IMPORT_ROW && !l->history_count);
+
+    for (unsigned fail = 0; fail < 2; ++fail) {
+        const unsigned old_creates = creates, old_starts = starts, old_closes = closes;
+        const unsigned old_joins = joins, old_disables = disables, old_enables = enables;
+        open_import(b, self);
+        fail_create = fail == 0;
+        fail_start = fail == 1;
+        assert(poll_import_dialog(b, self, HidNpadButton_A));
+        fail_create = fail_start = false;
+        assert(creates == old_creates + 1 && starts == old_starts + fail && closes == old_closes + fail);
+        assert(joins == old_joins && disables == old_disables + fail && enables == old_enables + fail && !sleep_disabled);
+        assert(!b->layered_work.active && b->dialog == DIALOG_LAYERED && atomic_load(&imports) == 1);
+        assert(l->screen == IZ_LFS_MESSAGE && strstr(l->message, "Could not start"));
+        assert(poll_import_dialog(b, self, HidNpadButton_B) && l->screen == IZ_LFS_CONFIRM_IMPORT);
+        assert(poll_import_dialog(b, self, HidNpadButton_B) && l->screen == IZ_LFS_SETTINGS);
+    }
+
+    sleep_disabled = true; // An active transfer already owns this flag.
+    const unsigned shared_disables = disables, shared_enables = enables;
+    open_import(b, self);
+    assert(poll_import_dialog(b, self, HidNpadButton_A));
+    wait_for_completion(b);
+    assert(sleep_disabled && disables == shared_disables && enables == shared_enables);
+    assert(poll_import_dialog(b, self, HidNpadButton_A) && l->screen == IZ_LFS_SETTINGS);
+    sleep_disabled = false;
+
+    stall("/save-import");
+    open_import(b, self);
+    const unsigned shutdown_joins = joins, shutdown_closes = closes;
+    const unsigned shutdown_disables = disables, shutdown_enables = enables;
+    assert(poll_import_dialog(b, self, HidNpadButton_A));
+    wait_for_read();
+    atomic_store(&joining, false);
+    pthread_t release;
+    assert(!pthread_create(&release, NULL, release_during_join, NULL));
+    stop_fixture_work(b);
+    assert(!pthread_join(release, NULL));
+    assert(!b->layered_work.active && !b->layered_work.thread.created && atomic_load(&imports) == 3);
+    assert(joins == shutdown_joins + 1 && closes == shutdown_closes + 1);
+    assert(!sleep_disabled && disables == shutdown_disables + 1 && enables == shutdown_enables + 1);
+    assert(!strcmp(l->message, "Import completed for slot 3."));
 }
 
 int main(void) {
@@ -198,7 +395,7 @@ int main(void) {
     request_list(&b, self, HidNpadButton_A);
     assert(b.dialog == DIALOG_LAYERED_WAIT && b.layered_work.compact_progress);
     wait_for_read();
-    assert(finish_work(&b, HidNpadButton_B) && b.layered_work.back_requested);
+    assert(update_layered_work(&b, self, HidNpadButton_B) && b.layered_work.back_requested);
     assert(b.layered_work.active && l->screen == IZ_LFS_SETTINGS);
     atomic_store(&hold, false);
     wait_for_completion(&b);
@@ -225,7 +422,7 @@ int main(void) {
     assert(request_profiles(&b, self, HidNpadButton_ZL));
     assert(b.dialog == DIALOG_LAYERED_WAIT);
     wait_for_read();
-    finish_work(&b, 0);
+    update_layered_work(&b, self, 0);
     assert(b.layered_work.active);
     atomic_store(&hold, false);
     wait_for_completion(&b);
@@ -253,4 +450,5 @@ int main(void) {
     assert(!sleep_disabled && l->screen == IZ_LFS_MESSAGE && strstr(l->message, "pack was installed"));
     assert(iz_modsets_count() == 3 && !strcmp(iz_modset_name(1), "NewPack") && !iz_modset_selected(1));
     assert(iz_layered_back(l) && l->screen == IZ_LFS_MODSETS);
+    check_import_work(&b, self);
 }
