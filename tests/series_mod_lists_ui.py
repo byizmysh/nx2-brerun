@@ -105,3 +105,4 @@ with tempfile.TemporaryDirectory() as work:
 print('RomFS mod sets, profiles, ZIP inbox and import refresh use the worker. Back, failed reads, retry and unchanged selections passed in both SD layouts.')
 print('Direct save import uses the real confirmation and worker; blocked I/O, start failures, input suppression, sleep ownership and joined shutdown passed.')
 print('History save and restore-target jobs use the same scheduler; blocked I/O, no double start, wait input suppression, sleep ownership, failed starts and joined shutdown passed.')
+print('Manual file return and its retry hold the sleep flag until the worker joins; ordinary recovery retains its previous behavior.')

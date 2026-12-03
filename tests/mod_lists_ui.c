@@ -1,3 +1,4 @@
+#include "layered/file_return.h"
 #include "layered/return_snapshot.h"
 #include "layered/session.h"
 #include "library_cache.h"
@@ -51,6 +52,7 @@ static atomic_uint imports, history_saves, history_targets;
 static atomic_uint_fast64_t extra_ticks;
 static const char *blocked_leaf, *unreadable_item;
 static bool sleep_disabled, fail_create, fail_start;
+static bool return_pending;
 static unsigned creates, starts, joins, closes, disables, enables;
 
 static void poll_pause(void) {
@@ -101,6 +103,8 @@ static Result appletSetAutoSleepDisabled(bool disabled) {
     sleep_disabled = disabled;
     return 0;
 }
+
+bool iz_return_pending(void) { return return_pending; }
 
 static Result threadCreate(Thread *t, void (*run)(void *), void *context,
                            void *stack, size_t size, int priority, int core) {
@@ -216,6 +220,10 @@ static void run_layered_work(void *argument) {
 #include "import_save.inc"
 #include "history_save.inc"
 #include "history_targets.inc"
+        case LAYERED_RETURN_FILES:
+        case LAYERED_RESTORE:
+            assert(!pthread_equal(pthread_self(), controller));
+            break;
         default: assert(false);
     }
 #include "complete_worker.inc"
@@ -506,6 +514,19 @@ static void check_history_work(Browser *b, const char *self) {
     assert(b->dialog == DIALOG_LAYERED_WAIT && !strcmp(b->history_message, "History save completed."));
 }
 
+static void check_return_sleep(Browser *b, const char *self) {
+    const LayeredAction actions[] = {LAYERED_RESTORE, LAYERED_RESTORE, LAYERED_RETURN_FILES};
+    for (unsigned i = 0; i < sizeof actions / sizeof *actions; ++i) {
+        return_pending = i == 1;
+        const bool keep_awake = i != 0;
+        const unsigned before_disables = disables, before_enables = enables;
+        start_layered_work(b, self, actions[i]);
+        assert(b->layered_work.active && b->layered_work.restore_sleep == keep_awake && sleep_disabled == keep_awake);
+        join_layered_work(&b->layered_work);
+        assert(!sleep_disabled && disables == before_disables + keep_awake && enables == before_enables + keep_awake);
+    }
+}
+
 int main(void) {
     Browser b = {0};
     IzLayeredSession *l = &b.layered;
@@ -581,4 +602,5 @@ int main(void) {
     assert(iz_layered_back(l) && l->screen == IZ_LFS_MODSETS);
     check_import_work(&b, self);
     check_history_work(&b, self);
+    check_return_sleep(&b, self);
 }

@@ -7,6 +7,7 @@
 #include "bridge.h"
 #include "launch_observation.h"
 #include "../library_cache.h"
+#include "../save_backup.h"
 #include "../sd_rename.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -19,6 +20,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef __SWITCH__
+#include <openssl/evp.h>
+#endif
 
 #define CONTENT "sdmc:/kaihen/contents"
 #define GAMES IZ_SHARED_DATA "/games"
@@ -32,6 +36,12 @@ typedef struct {
     uint32_t mask, kept, overlay, serial;
     uint64_t nonce;
 } ReturnRecord;
+enum { RETURN_DIGEST_BYTES = 32 };
+typedef struct {
+    ReturnRecord record;
+    uint64_t part;
+    unsigned char digest[RETURN_DIGEST_BYTES];
+} ReturnPart;
 
 static bool join(char *out, size_t size, const char *parent, const char *name) {
     return snprintf(out, size, "%s/%s", parent, name) < (int)size;
@@ -424,28 +434,45 @@ static bool directory(const char *p) {
 static bool claim_name(char out[384], const ReturnRecord *r) {
     return snprintf(out, 384, "%s/.brerun-return-%016" PRIx64 "-%" PRIu32, r->home, r->donor, r->serial) < 384;
 }
-static bool read_record_bytes(const char *path, ReturnRecord *r) {
-    struct stat expected, actual;
-    if (lstat(path, &expected) || !S_ISREG(expected.st_mode)) return false;
-    int flags = O_RDONLY;
+static bool matching_entry(const struct stat *before, const struct stat *after) {
+    return (before->st_mode & S_IFMT) == (after->st_mode & S_IFMT) && before->st_dev == after->st_dev &&
+           before->st_ino == after->st_ino && before->st_size == after->st_size &&
+           before->st_mtime == after->st_mtime && before->st_ctime == after->st_ctime;
+}
+static FILE *open_return_file(const char *path, const struct stat *expected) {
+    int flags = O_RDONLY | O_NONBLOCK;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif
     const int fd = open(path, flags);
-    if (fd < 0) return false;
+    if (fd < 0) return NULL;
+    struct stat actual;
     FILE *f = NULL;
-    if (!fstat(fd, &actual) && S_ISREG(actual.st_mode) && actual.st_dev == expected.st_dev &&
-        actual.st_ino == expected.st_ino) f = fdopen(fd, "rb");
-    if (!f) {
-        close(fd);
-        return false;
-    }
+    if (!fstat(fd, &actual) && S_ISREG(actual.st_mode) && matching_entry(expected, &actual)) f = fdopen(fd, "rb");
+    if (!f) close(fd);
+    return f;
+}
+
+static size_t read_return_bytes(const char *path, void *bytes, size_t capacity) {
+    struct stat before, after;
+    if (lstat(path, &before) || !S_ISREG(before.st_mode)) return 0;
+    FILE *f = open_return_file(path, &before);
+    if (!f) return 0;
+    const size_t size = fread(bytes, 1, capacity, f);
+    const bool ok = fgetc(f) == EOF && !ferror(f) && !fstat(fileno(f), &after) && matching_entry(&before, &after);
+    return !fclose(f) && ok ? size : 0;
+}
+
+static bool sealed_return(const ReturnRecord *r) {
+    return !memcmp(r->magic, "NX2RET3", 8);
+}
+
+static bool read_record_bytes(const char *path, ReturnRecord *r) {
     *r = (ReturnRecord){0};
-    const size_t size = fread(r, 1, sizeof *r, f);
+    const size_t size = read_return_bytes(path, r, sizeof *r);
     const bool version = size == offsetof(ReturnRecord, nonce) ? !memcmp(r->magic, "NX2RET1", 8) :
-        size == sizeof *r && r->nonce && !memcmp(r->magic, "NX2RET2", 8);
-    const bool ok = version && fgetc(f) == EOF && !ferror(f);
-    return !fclose(f) && ok;
+        size == sizeof *r && r->nonce && (!memcmp(r->magic, "NX2RET2", 8) || sealed_return(r));
+    return version;
 }
 
 static bool sync_return_directory(const char *path) {
@@ -478,7 +505,9 @@ static bool record_matches(const char *path, const ReturnRecord *r) {
     return read_record_bytes(path, &written) && !memcmp(r, &written, sizeof *r);
 }
 
-static bool publish_record(const char *path, const ReturnRecord *r) {
+static bool publish_return_bytes(const char *path, const ReturnRecord *r, const void *bytes, size_t size) {
+    unsigned char checked[sizeof(ReturnPart)];
+    if (size > sizeof checked) return false;
     if (kind(path) != 0) return false;
     // Reserve a fresh name instead of removing a legacy temp or one owned
     // by another caller. The visible record is the only name acted on.
@@ -492,11 +521,16 @@ static bool publish_record(const char *path, const ReturnRecord *r) {
             if (errno == EEXIST) continue;
             return false;
         }
-        const bool ok = write(fd, r, sizeof *r) == (ssize_t)sizeof *r && !fsync(fd);
-        return !close(fd) && ok && record_matches(tmp, r) && iz_sd_rename_no_replace(tmp, path, false) &&
+        const bool ok = write(fd, bytes, size) == (ssize_t)size && !fsync(fd);
+        return !close(fd) && ok && read_return_bytes(tmp, checked, size) == size &&
+               !memcmp(checked, bytes, size) && iz_sd_rename_no_replace(tmp, path, false) &&
                sync_return_parent(path);
     }
     return false;
+}
+
+static bool publish_record(const char *path, const ReturnRecord *r) {
+    return publish_return_bytes(path, r, r, sizeof *r);
 }
 
 static bool return_proof_path(char path[512], const char *tree, const char *role, const ReturnRecord *r) {
@@ -588,6 +622,56 @@ static bool original_descriptor(const char *claim, const char *ex) {
     return true;
 }
 
+#include "file_return_digest.inc"
+
+static bool part_proof_path(char path[512], const char *claim, const ReturnRecord *r, unsigned part) {
+    const int size = snprintf(path, 512, "%s/.brerun-return-part-%u-%016" PRIx64, claim, part, r->nonce);
+    return size > 0 && size < 512;
+}
+
+static bool prepare_return_exefs(const char *claim, const char *from, const char *home, IzRestoreExecutables restore) {
+    if (!original_descriptor(claim, from) || !restore(from, home)) return false;
+#ifdef __SWITCH__
+    return sync_return_directory(claim);
+#else
+    return sync_return_directory(from) && sync_return_directory(claim) && sync_return_directory(home);
+#endif
+}
+
+static bool move_return_part(const ReturnRecord *r, const char *claim, unsigned index, const char *from, const char *to,
+                             IzRestoreExecutables restore, ReturnPart *proof) {
+    const int src = checked_kind(from), dst = checked_kind(to);
+    if (src < 0 || dst < 0 || (!!src) == (!!dst)) return false;
+    char receipt[512];
+    if (!part_proof_path(receipt, claim, r, index)) return false;
+    const int recorded = checked_kind(receipt);
+    unsigned char digest[RETURN_DIGEST_BYTES];
+    struct stat hashed, current;
+    if (recorded == 2) {
+        // Never reconstruct evidence from a destination that might have been substituted.
+        if (read_return_bytes(receipt, proof, sizeof *proof) != sizeof *proof ||
+            memcmp(&proof->record, r, sizeof *r) || proof->part != index ||
+            !hash_return_payload(src ? from : to, src ? src : dst, digest, &hashed) ||
+            memcmp(proof->digest, digest, sizeof digest))
+            return false;
+        if (!src) return true;
+        if (!sync_return_parent(receipt)) return false;
+    } else {
+        if (recorded || !src || (!index && src == 1 && !prepare_return_exefs(claim, from, r->home, restore))) return false;
+        *proof = (ReturnPart){.record = *r, .part = index};
+        if (!hash_return_payload(from, src, proof->digest, &hashed) ||
+            !publish_return_bytes(receipt, r, proof, sizeof *proof)) return false;
+    }
+    return !lstat(from, &current) && matching_entry(&hashed, &current) && iz_sd_rename_no_replace(from, to, src == 1);
+}
+
+static void discard_part_proof(const char *claim, const ReturnRecord *record, unsigned index, const ReturnPart *proof) {
+    char path[512];
+    ReturnPart visible;
+    if (part_proof_path(path, claim, record, index) && read_return_bytes(path, &visible, sizeof visible) == sizeof visible &&
+        !memcmp(proof, &visible, sizeof visible)) unlink(path);
+}
+
 static bool defer_return_for_open_donor(uint64_t donor, char *message, size_t size) {
     if (!iz_layered_donor_is_self(donor, iz_other_running_program())) return false;
     snprintf(message, size, "%s", IZ_RECOVERY_DONOR_OPEN);
@@ -602,6 +686,9 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     }
     if (defer_return_for_open_donor(r.donor, msg, size)) return false;
     char at[96], held[112], claim[384], from[512], to[512];
+    ReturnPart proofs[PARTS];
+    const bool sealed = sealed_return(&r);
+    const char *blocked_part = NULL;
     source_dir(at, r.donor);
     snprintf(held, sizeof held, "%s.kept", at);
     claim_name(claim, &r);
@@ -622,12 +709,18 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     for (unsigned i = 0; i < PARTS; ++i) {
         if (!(r.mask & (1U << i))) continue;
         const char *target = (i == 3 && r.overlay) ? "romfs-left-in-place" : parts[i];
+        blocked_part = target;
         if (!join(from, sizeof from, claim, parts[i]) || !join(to, sizeof to, r.home, target)) goto blocked;
         if (i == 2 && r.image[0]) strcpy(to, r.image);
         if (donor_returned && checked_kind(from) != 0) goto blocked;
-        if (i == 0 && kind(from) == 1 && (!original_descriptor(claim, from) || !restore(from, r.home))) goto blocked;
-        if (!move_once(from, to)) goto blocked;
+        if (sealed) {
+            if (!move_return_part(&r, claim, i, from, to, restore, &proofs[i])) goto blocked;
+        } else {
+            if (i == 0 && kind(from) == 1 && (!original_descriptor(claim, from) || !restore(from, r.home))) goto blocked;
+            if (!move_once(from, to)) goto blocked;
+        }
     }
+    blocked_part = NULL;
     if (r.kept) {
         const int backup = checked_kind(held), donor = checked_kind(at);
         if (backup == 1 && donor == 0) {
@@ -640,6 +733,10 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     if (!sync_return_payload(&r, claim) || !record_matches(RECORD, &r) || unlink(RECORD)) goto blocked;
     // Keep ownership proof if a cut could still bring back the journal.
     if (sync_return_parent(RECORD)) {
+        if (sealed) {
+            for (unsigned i = 0; i < PARTS; ++i)
+                if (r.mask & (1U << i)) discard_part_proof(claim, &r, i, &proofs[i]);
+        }
         if (r.nonce) {
             discard_return_proof(claim, "guest", &r);
             if (r.kept) discard_return_proof(at, "donor", &r);
@@ -649,9 +746,12 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     snprintf(msg, size, "Returned game files to %s. The donor's saved data was left in place.", r.home);
     return true;
 blocked:
-    snprintf(msg, size,
-             "File recovery paused for %s. Check for conflicting files or a card error, then reopen BreRun to resume.",
-             r.home);
+    if (blocked_part)
+        snprintf(msg, size, "File recovery paused for %s at %s. Check the file or folder before retrying.", r.home, blocked_part);
+    else
+        snprintf(msg, size,
+                 "File recovery paused for %s. Check for conflicting files or a card error, then reopen BreRun to resume.",
+                 r.home);
     return false;
 }
 static uint64_t return_nonce(void) {
@@ -669,7 +769,7 @@ static uint64_t return_nonce(void) {
 bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExecutables restore, char *msg,
                      size_t size) {
     char at[96], held[112], claim[384];
-    ReturnRecord r = {.magic = "NX2RET2", .donor = donor};
+    ReturnRecord r = {.magic = "NX2RET3", .donor = donor};
     source_dir(at, donor);
     snprintf(held, sizeof held, "%s.kept", at);
     snprintf(msg, size,

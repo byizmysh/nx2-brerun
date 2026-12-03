@@ -407,7 +407,8 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     Result rc = threadCreate(&work->thread, run_layered_work, b, NULL, 0x80000, 0x30, -2);
     if (R_SUCCEEDED(rc)) {
         const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_HOME_CHANGE ||
-                                action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE;
+                                action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
+                                action == LAYERED_RETURN_FILES || (action == LAYERED_RESTORE && iz_return_pending());
         bool sleep_disabled;
         work->restore_sleep = keep_awake && R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) &&
                               !sleep_disabled && R_SUCCEEDED(appletSetAutoSleepDisabled(true));

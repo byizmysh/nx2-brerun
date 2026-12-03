@@ -139,7 +139,10 @@ class LegacyRecord(C.Structure):
 class Record(LegacyRecord):
     _fields_ = [("nonce", C.c_uint64)]
 
-assert C.sizeof(LegacyRecord) == 800 and C.sizeof(Record) == 808
+class PartRecord(C.Structure):
+    _fields_ = [("operation", Record), ("index", C.c_uint64), ("digest", C.c_ubyte*32)]
+
+assert C.sizeof(LegacyRecord) == 800 and C.sizeof(Record) == 808 and C.sizeof(PartRecord) == 848
 
 with tempfile.TemporaryDirectory() as tmp:
     temp = Path(tmp)
@@ -149,7 +152,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-Wl,--wrap=renameat2,--wrap=unlink,--wrap=fsync",
                     # Export functions from the test library, drop unrelated cache functions.
                     "-fvisibility=default", "-o", str(libpath), str(ROOT/"src/layered/file_return.c"),
-                    str(ROOT/"src/library_cache.c"), str(temp/"shim.c"), "-I", str(ROOT/"src")],check=True)
+                    str(ROOT/"src/library_cache.c"), str(ROOT/"src/save_backup.c"), str(temp/"shim.c"),
+                    "-I", str(ROOT/"src"), "-lcrypto"],check=True)
     # Unused library_cache functions reference console APIs. They are never called here.
     lib = C.CDLL(str(libpath), mode=os.RTLD_LAZY)
     lib.iz_return_detect.argtypes = [C.c_uint64]
@@ -189,12 +193,12 @@ with tempfile.TemporaryDirectory() as tmp:
         write(Path("sdmc:/nx2-flow/save-lfs-1/profile/progress"),b"before")
         assert lib.iz_return_find()==DONOR
         assert lib.iz_return_choices(DONOR)
-    def begin(home, create=False):
+    def begin(home, create=False, restore=cleaner):
         buf.value = b""
-        return bool(lib.iz_return_begin(DONOR,os.fsencode(home),create,cleaner,buf,len(buf)))
-    def resume():
+        return bool(lib.iz_return_begin(DONOR,os.fsencode(home),create,restore,buf,len(buf)))
+    def resume(restore=cleaner):
         buf.value = b""
-        return bool(lib.iz_return_resume(cleaner,buf,len(buf)))
+        return bool(lib.iz_return_resume(restore,buf,len(buf)))
     def verify(home, image=None):
         assert (home/"exefs/main").read_bytes()==b"guest" and (image or home/"romfs.bin").read_bytes()==b"image"
         assert (CONTENT/"romfs.bin").read_bytes()==b"donor-mod" and not HELD.exists()
@@ -207,6 +211,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def ownership_marker(root, role, nonce):
         return root / f".brerun-return-{role}-{nonce:016x}"
+
+    def part_marker(claim, index, nonce):
+        return claim / f".brerun-return-part-{index}-{nonce:016x}"
 
     activity_message = b"The previous LayeredFS game is still open"
     active_alias = DONOR + 0x7ab
@@ -274,12 +281,12 @@ with tempfile.TemporaryDirectory() as tmp:
             verify(home)
             verify_layout_saves()
 
-    def cut_recovery(home, rename_target, after):
+    def cut_recovery(home, rename_target, after, restore=cleaner):
         pid = os.fork()
         if not pid:
             target = os.fsencode(rename_target)
             lib.cut_rename_at(target, after)
-            begin(home)
+            begin(home, restore=restore)
             os._exit(81)
         _, status = os.waitpid(pid, 0)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 80, (rename_target, after, status)
@@ -489,7 +496,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 cut_recovery(home, claim if role == "guest" else CONTENT, after)
                 raw = JOURNAL.read_bytes()
                 record = Record.from_buffer_copy(raw)
-                assert len(raw) == C.sizeof(Record) and record.magic == b"NX2RET2" and record.nonce
+                assert len(raw) == C.sizeof(Record) and record.magic == b"NX2RET3" and record.nonce
                 guest_root = CONTENT if role == "guest" and not after else claim
                 donor_root = CONTENT if role == "donor" and after else HELD
                 guest = ownership_marker(guest_root, "guest", record.nonce)
@@ -584,6 +591,187 @@ with tempfile.TemporaryDirectory() as tmp:
                 verify(home)
                 verify_layout_saves()
 
+    def check_v2_return_records():
+        for i, layout in enumerate(layouts):
+            for progress in ("unclaimed", "partially-moved", "donor-returned"):
+                home = fixture_layout(f"v2-record-{i}-{progress}", layout)
+                record = Record(magic=b"NX2RET2", home=os.fsencode(home), donor=DONOR,
+                                mask=(1 << 0) | (1 << 2), kept=1, nonce=0xabcd0123456789ef)
+                raw = bytes(record)
+                guest = ownership_marker(CONTENT, "guest", record.nonce)
+                donor = ownership_marker(HELD, "donor", record.nonce)
+                write(guest, raw)
+                write(donor, raw)
+                write(JOURNAL, raw)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                if progress != "unclaimed":
+                    CONTENT.rename(claim)
+                    (claim / "exefs").rename(home / "exefs")
+                if progress == "donor-returned":
+                    (claim / "romfs.bin").rename(home / "romfs.bin")
+                    HELD.rename(CONTENT)
+                assert resume(), (progress, buf.value)
+                verify(home)
+                verify_layout_saves()
+                assert not list(Path("sdmc:").rglob(".brerun-return-part-*"))
+                assert not list(Path("sdmc:").rglob(".brerun-return-guest-*"))
+                assert not list(Path("sdmc:").rglob(".brerun-return-donor-*"))
+
+    def assert_part_record(proof, raw, index):
+        stored = proof.read_bytes()
+        assert len(stored) == C.sizeof(PartRecord)
+        part = PartRecord.from_buffer_copy(stored)
+        assert bytes(part.operation) == raw and part.index == index and any(part.digest)
+        return stored
+
+    def check_moved_payloads():
+        parts = ("exefs", "exefs.nsp", "romfs.bin", "romfs", "romfs.whole", "romfs.layer.bin")
+        for i, layout in enumerate(layouts):
+            for index, leaf in enumerate(parts):
+                home = fixture_layout(f"payload-moved-{i}-{index}", layout)
+                # "romfs.bin" can be a split-image directory on FAT32.
+                image = CONTENT / "romfs.bin"
+                image.unlink()
+                write(image / "0", b"image")
+                write(image / "1", b"tail")
+                write(CONTENT / "exefs.nsp", b"package")
+                write(CONTENT / "romfs" / "overlay", b"loose files")
+                write(CONTENT / "romfs.whole", b"wh")
+                write(CONTENT / "romfs.layer.bin", b"layer")
+                for directory in ("exefs", "romfs"):
+                    (CONTENT / directory / "empty").mkdir()
+
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                destination = home / ("romfs-left-in-place" if leaf == "romfs" else leaf)
+                cut_recovery(home, destination, True)
+                assert not (claim / leaf).exists() and destination.exists() and HELD.exists()
+                raw = JOURNAL.read_bytes()
+                nonce = Record.from_buffer_copy(raw).nonce
+                proof = part_marker(claim, index, nonce)
+                proof_raw = assert_part_record(proof, raw, index)
+                proof.unlink()
+                assert_conflict_retry_keeps_everything()
+                write(proof, proof_raw[:-1])
+                assert_conflict_retry_keeps_everything()
+                write(proof, proof_raw[:-1] + bytes([proof_raw[-1] ^ 1]))
+                assert_conflict_retry_keeps_everything()
+                wrong_part = PartRecord.from_buffer_copy(proof_raw)
+                wrong_part.index = (index + 1) % len(parts)
+                write(proof, bytes(wrong_part))
+                assert_conflict_retry_keeps_everything()
+                write(proof, proof_raw)
+
+                # Absence and externally occupied paths are both ambiguous on replay.
+                aside = Path("original-payload")
+                destination.rename(aside)
+                assert_conflict_retry_keeps_everything()
+                if aside.is_dir():
+                    write(destination, b"wrong type")
+                    assert_conflict_retry_keeps_everything()
+                    destination.unlink()
+                    shutil.copytree(aside, destination)
+                    payload = next(p for p in destination.rglob("*") if p.is_file())
+                    empty = destination / "empty"
+                    if empty.is_dir():
+                        empty.rmdir()
+                        assert_conflict_retry_keeps_everything()
+                        empty.mkdir()
+                else:
+                    destination.mkdir()
+                    assert_conflict_retry_keeps_everything()
+                    destination.rmdir()
+                    shutil.copy2(aside, destination)
+                    payload = destination
+                original = payload.read_bytes()
+                times = payload.stat()
+                payload.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                os.utime(payload, ns=(times.st_atime_ns, times.st_mtime_ns))
+                assert_conflict_retry_keeps_everything()
+                if destination.is_dir():
+                    shutil.rmtree(destination)
+                else:
+                    destination.unlink()
+                aside.rename(destination)
+                assert resume(), (leaf, buf.value)
+                verify(home, home / "romfs.bin" / "0")
+                verify_layout_saves()
+                assert (home / "romfs.bin" / "1").read_bytes() == b"tail"
+                assert (home / "romfs-left-in-place" / "empty").is_dir()
+                assert not list(claim.glob(".brerun-return-part-*"))
+
+    def check_borrowed_moved_image():
+        fixture("borrowed-image-proof", PREP)
+        write(PREP / "info.txt", b"title_id=0100000000008000\nborrow_romfs=1\n")
+        CACHE.mkdir(parents=True)
+        write(CONTENT / "nx2.ini", b"[romfs]\nimage = /Games/One.nxbrerun/romfs.bin\n")
+        assert lib.iz_return_choices(DONOR)
+        destination = CACHE / "romfs.bin"
+        cut_recovery(PREP, destination, True)
+        raw = JOURNAL.read_bytes()
+        record = Record.from_buffer_copy(raw)
+        assert os.fsdecode(record.image) == str(destination)
+        claim = PREP / f".brerun-return-{DONOR:016x}-0"
+        assert_part_record(part_marker(claim, 2, record.nonce), raw, 2)
+        destination.write_bytes(b"other")
+        assert_conflict_retry_keeps_everything()
+        destination.write_bytes(b"image")
+        assert resume(), buf.value
+        verify(PREP, destination)
+
+    def check_payload_before_rename_and_sync():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"payload-source-{i}", layout)
+            claim = home / f".brerun-return-{DONOR:016x}-0"
+            source, destination = claim / "romfs.bin", home / "romfs.bin"
+            cut_recovery(home, destination, False)
+            raw = JOURNAL.read_bytes()
+            nonce = Record.from_buffer_copy(raw).nonce
+            assert_part_record(part_marker(claim, 2, nonce), raw, 2)
+            assert source.is_file() and not destination.exists()
+            source.write_bytes(b"other")
+            assert_conflict_retry_keeps_everything()
+            source.write_bytes(b"image")
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+
+            home = fixture_layout(f"payload-fsync-{i}", layout)
+            claim = home / f".brerun-return-{DONOR:016x}-0"
+            target = claim / ".brerun-return-part-2-"
+            lib.fail_sync_at(os.fsencode(target), True, None)
+            assert not begin(home) and lib.sync_fault_count() == 1
+            raw = JOURNAL.read_bytes()
+            nonce = Record.from_buffer_copy(raw).nonce
+            assert_part_record(part_marker(claim, 0, nonce), raw, 0)
+            assert not part_marker(claim, 2, nonce).exists()
+            assert (claim / "romfs.bin").read_bytes() == b"image" and not (home / "romfs.bin").exists()
+            assert HELD.is_dir() and not CONTENT.exists()
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+
+    def check_sealed_exefs_callback():
+        fixture("payload-normalized")
+        calls = Path("exe-cleanup-count")
+        def normalize(path, _):
+            # A second call would change the bytes sealed at the first return attempt.
+            with calls.open("ab") as log:
+                log.write(b"x")
+            (Path(os.fsdecode(path)) / "main").write_bytes(b"guest" if calls.stat().st_size == 1 else b"again")
+            return True
+
+        restore = type(cleaner)(normalize)
+        claim = HOME / f".brerun-return-{DONOR:016x}-0"
+        write(CONTENT / "exefs" / "main", b"prior")
+        cut_recovery(HOME, HOME / "exefs", False, restore)
+        raw = JOURNAL.read_bytes()
+        record = Record.from_buffer_copy(raw)
+        assert_part_record(part_marker(claim, 0, record.nonce), raw, 0)
+        assert (claim / "exefs" / "main").read_bytes() == b"guest" and calls.read_bytes() == b"x"
+        assert resume(restore), buf.value
+        verify(HOME)
+        assert calls.read_bytes() == b"x"
+
     def check_ownership_proof_flush_failures():
         for i, layout in enumerate(layouts):
             for role, source in (("guest", CONTENT), ("donor", HELD)):
@@ -622,6 +810,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not resume() and lib.sync_fault_count() == 1
             assert JOURNAL.read_bytes() == raw and guest.read_bytes() == raw and donor.read_bytes() == raw
             assert (home / "romfs.bin").read_bytes() == b"image" and not HELD.exists()
+            write(home / "exefs" / "main", b"other")
+            assert_conflict_retry_keeps_everything()
+            write(home / "exefs" / "main", b"guest")
 
             lib.fail_sync_at(journal_parent, False, journal_name)
             assert resume() and lib.sync_fault_count() == 1
@@ -670,8 +861,13 @@ with tempfile.TemporaryDirectory() as tmp:
         check_wrong_ownership_proofs()
         check_no_ownership_on_replacement()
         check_legacy_return_records()
+        check_v2_return_records()
         check_ownership_proof_flush_failures()
         check_durable_journal_cleanup()
+        check_moved_payloads()
+        check_borrowed_moved_image()
+        check_payload_before_rename_and_sync()
+        check_sealed_exefs_callback()
         fixture("collision")
         write(HOME/"exefs.nsp",b"existing")
         assert not begin(HOME) and (HOME/"exefs.nsp").read_bytes()==b"existing"
@@ -732,6 +928,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS file return: eight roots, inferred/selected/new folders, cancel, save isolation, mods, no overwrite, unsafe paths, four restart points, shared image and preserved extras")
         print("PASS live file return guard: both layouts, no live-start writes, second probe, process cuts, unchanged files and journals, invalid records, and safe retry")
         print("PASS no-replace file return: both layouts, journal and temporary files, claim, resources, descriptors, donor directory, replaced record and safe retry")
-        print("PASS owned file return: both layouts, proof cuts, missing and foreign marks, replacement directories, v1 recovery, ENOSPC and durable journal cleanup")
+        print("PASS owned file return: both layouts, proof cuts, missing and foreign marks, replacement directories, v1/v2 recovery, ENOSPC and durable journal cleanup")
+        print("PASS file return contents: all six parts, modified and missing proofs, same-size replacements, different types, empty folders, borrowed and overlaid paths, interruption before rename and ENOSPC")
     finally:
         os.chdir(previous)
