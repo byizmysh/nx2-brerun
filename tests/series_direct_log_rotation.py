@@ -1,4 +1,4 @@
-"""Exercise the generated direct-loader runtime log rotation on ordinary files."""
+"""Exercise the generated runtime's content-bound log rotation under FAT-style faults."""
 from pathlib import Path
 import os
 import subprocess as sp
@@ -6,6 +6,21 @@ import tempfile
 
 source = Path(__file__).resolve().parents[1]
 relink = Path(os.environ.get("NX2_RELINK_SOURCE", Path.home() / ".local/opt/nx2-relink-0.1.12"))
+
+SHA = r'''
+#define OPENSSL_SUPPRESS_DEPRECATED
+#include <openssl/sha.h>
+#define SHA256_HASH_SIZE SHA256_DIGEST_LENGTH
+typedef SHA256_CTX Sha256Context;
+static void sha256ContextCreate(Sha256Context *sha) { assert(SHA256_Init(sha)); }
+static void sha256ContextUpdate(Sha256Context *sha, const void *bytes, size_t size) {
+    assert(SHA256_Update(sha, bytes, size));
+}
+static void sha256ContextGetHash(Sha256Context *sha, void *result) { assert(SHA256_Final(result, sha)); }
+static void sha256CalculateHash(void *result, const void *bytes, size_t size) {
+    assert(SHA256(bytes, size, result) == result);
+}
+'''
 
 HOST = r'''
 #define _GNU_SOURCE
@@ -20,16 +35,27 @@ HOST = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #include <linux/fs.h>
+typedef uint64_t u64;
 typedef struct { int unused; } FsFileSystem;
+#define FS_MAX_PATH 0x301
 #define R_SUCCEEDED(rc) (!(rc))
-static const char *names[] = {"log.txt", "log.prev.txt", "log.prev.hold", "log.prev.hold.owner"};
-static char paths[4][512];
+static char current[FS_MAX_PATH], previous[FS_MAX_PATH];
 static unsigned moves, commits, unlinks;
+static int receipt_fd = -1;
+static bool at(const char *variable, unsigned event) {
+    const char *point = getenv(variable);
+    return point && event == strtoul(point, NULL, 10);
+}
 static const char *path_for(const char *name) {
-    for (unsigned i = 0; i < 4; ++i) if (!strcmp(name, names[i])) return paths[i];
+    if (!strcmp(name, "log.txt")) return current;
+    if (!strcmp(name, "log.prev.txt")) return previous;
     abort();
 }
 #define NX2_F(name) path_for(name)
+static u64 randomGet64(void) {
+    const char *value = getenv("TOKEN");
+    return value ? strtoull(value, NULL, 10) : 1;
+}
 static FsFileSystem *fsdevGetDeviceFileSystem(const char *name) {
     static FsFileSystem sd;
     assert(!strcmp(name, "sdmc"));
@@ -38,49 +64,64 @@ static FsFileSystem *fsdevGetDeviceFileSystem(const char *name) {
 static int fsdevCommitDevice(const char *name) {
     assert(!strcmp(name, "sdmc"));
     ++commits;
-    const char *fault = getenv("FAIL_COMMIT");
-    if (fault && commits == strtoul(fault, NULL, 10)) { errno = EIO; return 1; }
-    const char *cut = getenv("CUT_COMMIT");
-    if (cut && commits == strtoul(cut, NULL, 10)) _exit(70);
+    if (at("FAIL_COMMIT", commits)) { errno = EIO; return 1; }
+    if (at("CUT_COMMIT", commits)) _exit(70);
     return 0;
 }
 static int fsFsRenameFile(FsFileSystem *sd, const char *from, const char *to) {
     assert(sd && *from == '/' && *to == '/');
     ++moves;
-    const char *fault = getenv("FAIL_MOVE");
-    if (fault && moves == strtoul(fault, NULL, 10)) { errno = EIO; return 1; }
-    const char *fault2 = getenv("FAIL_MOVE_2");
-    if (fault2 && moves == strtoul(fault2, NULL, 10)) { errno = EIO; return 1; }
-    char a[512], b[512];
+    if (at("FAIL_MOVE", moves) || at("FAIL_RESTORE", moves)) { errno = EIO; return 1; }
+    char a[FS_MAX_PATH], b[FS_MAX_PATH];
     assert(snprintf(a, sizeof a, "sdmc:%s", from) < (int)sizeof a);
     assert(snprintf(b, sizeof b, "sdmc:%s", to) < (int)sizeof b);
-    if (moves == 1 && getenv("RACE_HOLD")) {
+    if (at("OCCUPY_MOVE", moves) || at("OCCUPY_IDENTICAL", moves)) {
+        const char *foreign = at("OCCUPY_IDENTICAL", moves) ? "PREVIOUS TAIL\n" : "FOREIGN FILE!\n";
+        const size_t size = strlen(foreign);
         int fd = open(b, O_WRONLY | O_CREAT | O_EXCL, 0600);
-        assert(fd >= 0 && write(fd, "FOREIGN HOLD\n", 13) == 13 && !close(fd));
+        assert(fd >= 0 && write(fd, foreign, size) == (ssize_t)size && !close(fd));
     }
     int result = renameat2(AT_FDCWD, a, AT_FDCWD, b, RENAME_NOREPLACE);
-    const char *cut = getenv("CUT_MOVE");
-    if (!result && cut && moves == strtoul(cut, NULL, 10)) _exit(70);
+    if (result && errno == EEXIST && at("CUT_COLLISION", moves)) _exit(70);
+    if (!result && at("CUT_MOVE", moves)) _exit(70);
     return result;
 }
 static int checked_unlink(const char *path) {
-    ++unlinks;
-    if (getenv("FAIL_UNLINK")) { errno = EIO; return -1; }
+    if (at("FAIL_UNLINK", ++unlinks)) { errno = EIO; return -1; }
     return unlink(path);
 }
 static ssize_t checked_write(int fd, const void *bytes, size_t count) {
-    if (getenv("FAIL_OWNER_WRITE")) { errno = EIO; return -1; }
+    receipt_fd = fd;
+    if (getenv("FAIL_WRITE")) { errno = ENOSPC; return -1; }
+    if (getenv("TORN_WRITE")) {
+        assert(write(fd, bytes, count / 2) == (ssize_t)(count / 2));
+        _exit(70);
+    }
+    if (getenv("SHORT_WRITE")) count /= 2;
     return write(fd, bytes, count);
+}
+static int checked_fsync(int fd) {
+    assert(fd == receipt_fd);
+    if (getenv("FAIL_FSYNC")) { errno = EIO; return -1; }
+    return fsync(fd);
+}
+static int checked_close(int fd) {
+    const int result = close(fd);
+    if (fd == receipt_fd) {
+        receipt_fd = -1;
+        if (getenv("FAIL_CLOSE")) { errno = EIO; return -1; }
+    }
+    return result;
 }
 #define unlink checked_unlink
 #define write checked_write
+#define fsync checked_fsync
+#define close checked_close
 #include "log_rotation.inc"
-#undef unlink
-#undef write
 int main(int argc, char **argv) {
     assert(argc == 2);
-    for (unsigned i = 0; i < 4; ++i)
-        assert(snprintf(paths[i], sizeof paths[i], "%s/%s", argv[1], names[i]) < (int)sizeof paths[i]);
+    assert(snprintf(current, sizeof current, "%s/log.txt", argv[1]) < (int)sizeof current);
+    assert(snprintf(previous, sizeof previous, "%s/log.prev.txt", argv[1]) < (int)sizeof previous);
     printf("%d\n", iz_log_rotate());
 }
 '''
@@ -93,125 +134,172 @@ with tempfile.TemporaryDirectory(prefix="brerun-log-rotation-") as temp_name:
     assert '#include "log_rotation.inc"' in log_source
     assert "const bool rotated = iz_log_rotate();" in log_source
     assert 'remove(NX2_F("log.prev.txt"));' not in log_source
+    sha = temp / "switch/crypto/sha256.h"
+    sha.parent.mkdir(parents=True)
+    sha.write_text(SHA)
     (temp / "host.c").write_text(HOST)
     binary = temp / "host"
-    sp.run(["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-no-pie", "-I", generated,
-            temp / "host.c", "-o", binary], check=True)
+    sp.run(["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-no-pie",
+            "-I", temp, "-I", generated, temp / "host.c", "-o", binary, "-lcrypto"], check=True)
+
+    current_bytes = b"CURRENT TAIL\n"
+    previous_bytes = b"PREVIOUS TAIL\n"
+    foreign_bytes = b"FOREIGN FILE!\n"
+    assert len(previous_bytes) == len(foreign_bytes)
+    current, previous = "log.txt", "log.prev.txt"
+    receipt = previous + ".rotate"
+    staged = receipt + ".0000000000000001.new"
+    held = receipt + ".0000000000000001.hold"
+    legacy, owner = "log.prev.hold", "log.prev.hold.owner"
 
     for layout in ("switch/nx2-brerun", "iz2s/modules/nx2-brerun"):
         game_folder = f"sdmc:/{layout}/nup-0400486024dec000"
 
-        def case(name, current=b"CURRENT TAIL\n", previous=b"PREVIOUS TAIL\n", held=None):
+        def case(name, initial_current=current_bytes, initial_previous=previous_bytes):
             root = temp / f'{layout.split("/")[0]}-{name}'
             folder = root / game_folder
             folder.mkdir(parents=True)
-            if current is not None: (folder / "log.txt").write_bytes(current)
-            if previous is not None: (folder / "log.prev.txt").write_bytes(previous)
-            if held is not None: (folder / "log.prev.hold").write_bytes(held)
+            if initial_current is not None:
+                (folder / current).write_bytes(initial_current)
+            if initial_previous is not None:
+                (folder / previous).write_bytes(initial_previous)
             return root, folder
 
         def run(root, **fault):
             seen = sp.run([binary, game_folder], cwd=root, capture_output=True, text=True,
                           env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "halt_on_error=1",
-                                  **{k: str(v) for k, v in fault.items()}})
+                               **{k: str(v) for k, v in fault.items()}})
             assert seen.returncode in (0, 70), (seen.returncode, seen.stderr)
-            return seen.returncode, seen.stdout.strip()
+            return 70 if seen.returncode == 70 else int(seen.stdout.strip())
 
         def value(folder, name):
             path = folder / name
             return path.read_bytes() if path.is_file() else None
 
-        root, folder = case("missing-current", current=None)
-        assert run(root) == (0, "1")
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        root, folder = case("empty-current", current=b"")
-        assert run(root) == (0, "1")
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        root, folder = case("normal")
-        assert run(root) == (0, "1")
-        assert value(folder, "log.prev.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.hold") is None
-        root, folder = case("no-previous", previous=None)
-        assert run(root) == (0, "1")
-        assert value(folder, "log.prev.txt") == b"CURRENT TAIL\n"
-        root, folder = case("no-previous-commit", previous=None)
-        assert run(root, FAIL_COMMIT=1)[1] == "0"
-        assert b"CURRENT TAIL\n" in (value(folder, "log.txt"), value(folder, "log.prev.txt"))
+        def canonical(folder, new, old):
+            assert value(folder, current) == new and value(folder, previous) == old
 
-        for fault in ({"FAIL_MOVE": 1}, {"FAIL_COMMIT": 1}):
-            root, folder = case("first-" + next(iter(fault)))
-            assert run(root, **fault)[1] == "0"
-            assert value(folder, "log.txt") == b"CURRENT TAIL\n"
-            assert b"PREVIOUS TAIL\n" in (value(folder, "log.prev.txt"), value(folder, "log.prev.hold"))
-            assert run(root)[1] == "1"
-            assert value(folder, "log.prev.txt") == b"CURRENT TAIL\n"
+        def completed(folder, old=current_bytes):
+            canonical(folder, None, old)
+            assert not (folder / receipt).exists() and not (folder / held).exists()
 
-        root, folder = case("second-move")
-        assert run(root, FAIL_MOVE=2)[1] == "0"
-        assert value(folder, "log.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
+        for label, inactive in (("missing", None), ("empty", b"")):
+            root, folder = case(label, initial_current=inactive)
+            assert run(root) == 1
+            canonical(folder, inactive, previous_bytes)
+        for label, initial_previous in (("normal", previous_bytes), ("no-previous", None), ("empty-previous", b"")):
+            root, folder = case(label, initial_previous=initial_previous)
+            assert run(root) == 1
+            completed(folder)
+        root, folder = case("identical-normal", initial_current=previous_bytes)
+        assert run(root) == 1
+        completed(folder, old=previous_bytes)
+        root, folder = case("no-previous-commit", initial_previous=None)
+        assert run(root, FAIL_COMMIT=1) == 0
+        assert current_bytes in (value(folder, current), value(folder, previous))
+
+        for event, total in (("FAIL_MOVE", 3), ("FAIL_COMMIT", 5), ("CUT_MOVE", 3), ("CUT_COMMIT", 5),
+                             ("FAIL_UNLINK", 2)):
+            for point in range(1, total + 1):
+                root, folder = case(f"{event}-{point}")
+                assert run(root, **{event: point}) == (70 if event.startswith("CUT") else 0)
+                assert current_bytes in (value(folder, current), value(folder, previous))
+                if value(folder, previous) != current_bytes:
+                    assert previous_bytes in (value(folder, previous), value(folder, held))
+                assert run(root, TOKEN=2) == 1
+                completed(folder)
+
         root, folder = case("failed-restore")
-        assert run(root, FAIL_MOVE=2, FAIL_MOVE_2=3)[1] == "0"
-        assert value(folder, "log.prev.hold") == b"PREVIOUS TAIL\n"
-        assert run(root)[1] == "0"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        root, folder = case("second-commit")
-        assert run(root, FAIL_COMMIT=3)[1] == "0"
-        assert value(folder, "log.prev.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.hold") == b"PREVIOUS TAIL\n"
-        assert run(root)[1] == "1"
-        assert value(folder, "log.prev.hold") is None
-        root, folder = case("owner-commit")
-        assert run(root, FAIL_COMMIT=2)[1] == "0"
-        assert value(folder, "log.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        assert run(root)[1] == "1"
-        root, folder = case("retire-commit")
-        assert run(root, FAIL_COMMIT=4)[1] == "0"
-        assert value(folder, "log.prev.txt") == b"CURRENT TAIL\n"
-        assert run(root)[1] == "1"
-        root, folder = case("cut-first")
-        assert run(root, CUT_MOVE=1)[0] == 70
-        assert run(root)[1] == "0"
-        assert value(folder, "log.prev.hold") == b"PREVIOUS TAIL\n"
-        assert value(folder, "log.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.hold.owner") is None
-        root, folder = case("cut-after-proof")
-        assert run(root, CUT_COMMIT=2)[0] == 70
-        assert run(root)[1] == "0"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        root, folder = case("cut-second")
-        assert run(root, CUT_MOVE=2)[0] == 70
-        assert run(root)[1] == "1"
-        assert value(folder, "log.prev.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.hold") is None
-        root, folder = case("cleanup-fail")
-        assert run(root, FAIL_UNLINK=1)[1] == "0"
-        assert value(folder, "log.prev.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.hold") == b"PREVIOUS TAIL\n"
-        assert run(root)[1] == "1"
-        root, folder = case("occupied-hold", held=b"OLDER TAIL\n")
-        assert run(root)[1] == "0"
-        assert value(folder, "log.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        assert value(folder, "log.prev.hold") == b"OLDER TAIL\n"
-        root, folder = case("occupied-hold-directory")
-        (folder / "log.prev.hold").mkdir()
-        assert run(root)[1] == "0"
-        assert value(folder, "log.txt") == b"CURRENT TAIL\n"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        assert (folder / "log.prev.hold").is_dir()
-        root, folder = case("ftp-race")
-        assert run(root, RACE_HOLD=1)[1] == "0"
-        assert value(folder, "log.prev.hold") == b"FOREIGN HOLD\n"
-        assert value(folder, "log.prev.hold.owner") is None
-        assert run(root)[1] == "0"
-        assert value(folder, "log.prev.hold") == b"FOREIGN HOLD\n"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        root, folder = case("marker-write")
-        assert run(root, FAIL_OWNER_WRITE=1)[1] == "0"
-        assert value(folder, "log.prev.txt") == b"PREVIOUS TAIL\n"
-        assert value(folder, "log.prev.hold") is None
-        assert value(folder, "log.prev.hold.owner") is None
-        assert run(root)[1] == "1"
-    print("direct raw log rotation: missing/empty, FAT no-replace, faults and cuts passed in both SD layouts with ASan/UBSan")
+        assert run(root, FAIL_MOVE=3, FAIL_RESTORE=4) == 0
+        canonical(folder, current_bytes, None)
+        assert value(folder, held) == previous_bytes
+        assert run(root, TOKEN=2) == 1
+        completed(folder)
+
+        for event in ("FAIL_WRITE", "SHORT_WRITE", "FAIL_FSYNC", "FAIL_CLOSE"):
+            root, folder = case(event)
+            assert run(root, **{event: 1}) == 0
+            canonical(folder, current_bytes, previous_bytes)
+            assert (not (folder / receipt).exists() and not (folder / held).exists()
+                    and not (folder / staged).exists())
+            assert run(root) == 1
+            completed(folder)
+
+        root, folder = case("torn-stage")
+        assert run(root, TORN_WRITE=1) == 70
+        before = value(folder, staged)
+        assert before and len(before) < 128 and not (folder / receipt).exists()
+        assert run(root) == 0  # Reusing the token also refuses to replace the torn private file.
+        canonical(folder, current_bytes, previous_bytes)
+        assert run(root, TOKEN=2) == 1 and value(folder, staged) == before
+        completed(folder)
+
+        for legacy_owner in (b"NX2-BRERUN-LOG-ROTATION-V1\n", b"NX2-BRE", b""):
+            root, folder = case(f"legacy-{len(legacy_owner)}")
+            (folder / legacy).write_bytes(foreign_bytes)
+            (folder / owner).write_bytes(legacy_owner)
+            assert run(root) == 1
+            completed(folder)
+            assert value(folder, legacy) == foreign_bytes and value(folder, owner) == legacy_owner
+        root, folder = case("legacy-directory", initial_previous=None)
+        (folder / legacy).mkdir()
+        assert run(root) == 1 and (folder / legacy).is_dir()
+        completed(folder)
+
+        for point, destination in ((1, receipt), (2, held), (3, previous)):
+            root, folder = case(f"occupied-{point}")
+            assert run(root, OCCUPY_MOVE=point) == 0
+            assert run(root, TOKEN=2) == 0
+            assert value(folder, destination) == foreign_bytes
+            assert previous_bytes in (value(folder, previous), value(folder, held))
+            assert value(folder, current) == current_bytes
+
+        root, folder = case("identical-collision-cut", initial_current=previous_bytes)
+        assert run(root, OCCUPY_IDENTICAL=2, CUT_COLLISION=2) == 70
+        canonical(folder, previous_bytes, previous_bytes)
+        assert value(folder, held) == previous_bytes and (folder / receipt).is_file()
+        assert run(root, TOKEN=2) == 1
+        canonical(folder, None, previous_bytes)
+        assert value(folder, held) == previous_bytes and not (folder / receipt).exists()
+
+        root, folder = case("distinct-foreign-collision-cut", initial_current=previous_bytes)
+        assert run(root, OCCUPY_MOVE=2, CUT_COLLISION=2) == 70
+        assert run(root, TOKEN=2) == 0
+        canonical(folder, previous_bytes, previous_bytes)
+        assert value(folder, held) == foreign_bytes and (folder / receipt).is_file()
+
+        root, folder = case("identical-cut-after-publication", initial_current=previous_bytes)
+        assert run(root, CUT_MOVE=3) == 70
+        canonical(folder, None, previous_bytes)
+        assert value(folder, held) == previous_bytes and (folder / receipt).is_file()
+        assert run(root, TOKEN=2) == 1
+        canonical(folder, None, previous_bytes)
+        assert value(folder, held) == previous_bytes and not (folder / receipt).exists()
+
+        root, folder = case("altered-hold", initial_previous=b"a" * 70000)
+        assert run(root, CUT_MOVE=2) == 70
+        changed = b"a" * 69999 + b"b"
+        (folder / held).write_bytes(changed)
+        assert run(root, TOKEN=2) == 0
+        canonical(folder, current_bytes, None)
+        assert value(folder, held) == changed
+
+        root, folder = case("altered-publication")
+        assert run(root, CUT_MOVE=3) == 70
+        changed = current_bytes[:-2] + b"!\n"
+        assert len(changed) == len(current_bytes)
+        (folder / previous).write_bytes(changed)
+        assert run(root, TOKEN=2) == 0
+        canonical(folder, None, changed)
+        assert value(folder, held) == previous_bytes
+
+        root, folder = case("torn-canonical")
+        assert run(root, CUT_MOVE=2) == 70
+        good = value(folder, receipt)
+        for bad in (good[:19], good[:40] + bytes([good[40] ^ 1]) + good[41:], good + b"!"):
+            (folder / receipt).write_bytes(bad)
+            assert run(root, TOKEN=2) == 0
+            assert value(folder, receipt) == bad and value(folder, held) == previous_bytes
+            canonical(folder, current_bytes, None)
+
+    print("log rotation: complete receipts, legacy files, FAT collisions, cuts and data mismatches passed (both layouts)")
