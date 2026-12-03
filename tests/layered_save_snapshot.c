@@ -14,7 +14,8 @@
 static const char uid[] = "0123456789abcdef0123456789abcdef";
 static int fail_flush, corrupt_flush;
 static const char *sync_fault_path, *required_sidecar, *watched_target;
-static const char *removed_guard;
+static const char *removed_guard, *allowed_file_flush;
+static const char *change_after_sync, *change_file;
 static bool sync_fault_after_rename, target_renamed, fail_file_flush;
 static enum { RENAME_NORMAL, RENAME_OCCUPIED, RENAME_CUT_BEFORE, RENAME_CUT_AFTER } rename_fault;
 #define SNAPSHOT_SEAL ".brerun-snapshot-seal"
@@ -33,13 +34,18 @@ static bool fd_names_path(int fd, const char *path) {
     return !strcmp(absolute, actual);
 }
 
+static void write_file(const char *p, const void *bytes, size_t count);
 int __real_fsync(int fd);
 int __wrap_fsync(int fd) {
     if (fail_flush) { fail_flush = 0; errno = ENOSPC; return -1; }
     if (fail_file_flush) {
         struct stat st;
         assert(!fstat(fd, &st));
-        if (S_ISREG(st.st_mode)) { fail_file_flush = false; errno = ENOSPC; return -1; }
+        if (S_ISREG(st.st_mode) && (!allowed_file_flush || !fd_names_path(fd, allowed_file_flush))) {
+            fail_file_flush = false;
+            errno = ENOSPC;
+            return -1;
+        }
     }
     if (sync_fault_path && target_renamed == sync_fault_after_rename &&
         (!required_sidecar || !access(required_sidecar, F_OK)) &&
@@ -52,6 +58,10 @@ int __wrap_fsync(int fd) {
     if (!rc && corrupt_flush) {
         corrupt_flush = 0;
         assert(pwrite(fd, "!", 1, 0) == 1);
+    }
+    if (!rc && change_after_sync && fd_names_path(fd, change_after_sync)) {
+        change_after_sync = NULL;
+        write_file(change_file, "different-save", 14);
     }
     return rc;
 }
@@ -108,17 +118,22 @@ static void check_payload(const char *snapshot) {
     expect_file(file, "confirmed-save", 14);
 }
 
-static void cut_snapshot(const char *slot, const char *attempt, bool after_rename) {
+static void cut_snapshot_with(const char *slot, const char *attempt, bool after_rename, bool prelaunch) {
     const pid_t child = fork();
     assert(child >= 0);
     if (!child) {
         char output[512];
         rename_fault = after_rename ? RENAME_CUT_AFTER : RENAME_CUT_BEFORE;
-        iz_snapshot_layered_saves(slot, attempt, output, sizeof output);
+        if (prelaunch) iz_prepare_prelaunch_snapshot(slot, attempt, output, sizeof output, NULL);
+        else iz_snapshot_layered_saves(slot, attempt, output, sizeof output);
         _exit(87);
     }
     int status;
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 86);
+}
+
+static void cut_snapshot(const char *slot, const char *attempt, bool after_rename) {
+    cut_snapshot_with(slot, attempt, after_rename, false);
 }
 
 static void test_durability(const char *root) {
@@ -542,6 +557,247 @@ static void test_prelaunch_ineligible(const char *root) {
     check_payload(output);
 }
 
+typedef struct {
+    char backups[512], stage[512], target[512], seal[512], guard[512], proof[512], file[512];
+} PreparedSnapshot;
+
+static void prepared_paths(PreparedSnapshot *p, const char *slot, const char *attempt) {
+    char name[64], hidden[80], profile[512];
+    const int n = snprintf(name, sizeof name, "%s-000", attempt);
+    assert(n > 0 && n < (int)sizeof name);
+    const int m = snprintf(hidden, sizeof hidden, ".pending-%s", name);
+    assert(m > 0 && m < (int)sizeof hidden);
+    side_path(p->backups, slot, ".backups");
+    path(p->stage, p->backups, hidden);
+    path(p->target, p->backups, name);
+    path(p->seal, p->stage, SNAPSHOT_SEAL);
+    path(p->guard, p->stage, LEGACY_PENDING);
+    side_path(p->proof, p->target, ".managed");
+    path(profile, p->stage, uid);
+    path(p->file, profile, "save.bin");
+}
+
+static void expect_sealed_stage(const PreparedSnapshot *p) {
+    const char guard[] = "BreRun sealed snapshot guard v1\n";
+    assert(exists(p->seal));
+    expect_file(p->guard, guard, sizeof guard - 1);
+    check_payload(p->stage);
+}
+
+static void cut_preparation(const char *slot, const char *attempt, PreparedSnapshot *p, bool prelaunch) {
+    prepared_paths(p, slot, attempt);
+    watched_target = p->target;
+    cut_snapshot_with(slot, attempt, false, prelaunch);
+    watched_target = NULL;
+    assert(!exists(p->target));
+    expect_sealed_stage(p);
+}
+
+static void test_prelaunch_resume(const char *root) {
+    char slot[512], profile[512], live[512], out[512];
+    PreparedSnapshot p;
+    slot_file(root, "resume-prelaunch", slot, profile, live);
+    cut_preparation(slot, "0000000000004001", &p, false);
+    struct stat saved, published;
+    assert(!stat(p.file, &saved));
+    watched_target = p.target;
+    bool reused = true;
+    target_renamed = sync_fault_after_rename = false;
+    sync_fault_path = p.backups;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004002", out, sizeof out, &reused) == IZ_SAVE_BACKUP_ERROR);
+    assert(!reused && !out[0] && !sync_fault_path && !exists(p.target));
+    expect_sealed_stage(&p);
+
+    fail_file_flush = true;
+    allowed_file_flush = p.proof;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004002", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(out, p.target) && target_renamed && fail_file_flush);
+    fail_file_flush = false;
+    allowed_file_flush = NULL;
+    watched_target = NULL;
+    assert(!exists(p.stage) && exists(p.proof) && !iz_save_snapshot_unconfirmed(out));
+    char copy_profile[512], copy[512];
+    path(copy_profile, out, uid);
+    path(copy, copy_profile, "save.bin");
+    assert(!stat(copy, &published) && saved.st_ino == published.st_ino && saved.st_dev == published.st_dev);
+    expect_file(copy, "confirmed-save", 14);
+    expect_file(live, "confirmed-save", 14);
+
+    PreparedSnapshot later;
+    cut_preparation(slot, "0000000000004003", &later, false);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004004", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(out, p.target) && !exists(later.target));
+    expect_sealed_stage(&later);
+
+    slot_file(root, "resume-late-commit", slot, profile, live);
+    cut_preparation(slot, "0000000000004005", &p, true);
+    watched_target = p.target;
+    target_renamed = false;
+    sync_fault_after_rename = true;
+    sync_fault_path = p.backups;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004006", out, sizeof out, &reused) ==
+           IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED);
+    assert(!reused && !strcmp(out, p.target) && target_renamed && !sync_fault_path);
+    assert(!exists(p.stage) && !exists(p.proof) && iz_save_snapshot_unconfirmed(out));
+    check_payload(out);
+    watched_target = NULL;
+    assert(iz_confirm_layered_snapshot(slot, "0000000000004005-000") == IZ_SAVE_BACKUP_DONE);
+    assert(!iz_save_snapshot_unconfirmed(out));
+}
+
+static void test_prelaunch_resume_collisions(const char *root) {
+    char slot[512], profile[512], live[512], out[512], race_file[512];
+    PreparedSnapshot occupied, sibling, fresh;
+    slot_file(root, "resume-collisions", slot, profile, live);
+    cut_preparation(slot, "0000000000004101", &occupied, false);
+    watched_target = occupied.target;
+    rename_fault = RENAME_OCCUPIED;
+    bool reused = true;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004102", out, sizeof out, &reused) == IZ_SAVE_BACKUP_ERROR);
+    assert(!reused && !out[0] && rename_fault == RENAME_NORMAL);
+    watched_target = NULL;
+    path(race_file, occupied.target, "original");
+    expect_file(race_file, "foreign snapshot", 16);
+    expect_sealed_stage(&occupied);
+
+    cut_preparation(slot, "0000000000004103", &sibling, false);
+    write_file(sibling.proof, "foreign proof", 13);
+    prepared_paths(&fresh, slot, "0000000000004104");
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004104", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused && !strcmp(out, fresh.target));
+    assert(!exists(sibling.target));
+    expect_file(sibling.proof, "foreign proof", 13);
+    expect_file(race_file, "foreign snapshot", 16);
+    expect_sealed_stage(&occupied);
+    expect_sealed_stage(&sibling);
+    check_payload(out);
+}
+
+static void test_prelaunch_preparation_errors(const char *root) {
+    char slot[512], profile[512], live[512], out[512], race_file[512];
+    PreparedSnapshot p;
+    const char first[] = "0000000000004201";
+    slot_file(root, "prepare-interrupted-auto", slot, profile, live);
+    prepared_paths(&p, slot, first);
+    watched_target = p.target;
+    target_renamed = sync_fault_after_rename = false;
+    sync_fault_path = p.guard;
+    bool reused = true;
+    assert(iz_prepare_prelaunch_snapshot(slot, first, out, sizeof out, &reused) == IZ_SAVE_BACKUP_ERROR);
+    assert(!reused && !out[0] && !sync_fault_path && !exists(p.stage) && !exists(p.target));
+    sync_fault_path = p.backups;
+    assert(iz_prepare_prelaunch_snapshot(slot, first, out, sizeof out, &reused) == IZ_SAVE_BACKUP_ERROR);
+    assert(!reused && !out[0] && !sync_fault_path && !exists(p.target));
+    expect_sealed_stage(&p);
+
+    assert(iz_snapshot_layered_saves(slot, "manual-0000000000004202", out, sizeof out) == IZ_SAVE_BACKUP_DONE);
+    assert(strcmp(out, p.target) && !exists(p.target));
+    expect_sealed_stage(&p);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004203", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(out, p.target));
+    watched_target = NULL;
+
+    const char second[] = "0000000000004204";
+    slot_file(root, "prepare-failed-auto-rename", slot, profile, live);
+    prepared_paths(&p, slot, second);
+    watched_target = p.target;
+    rename_fault = RENAME_OCCUPIED;
+    assert(iz_prepare_prelaunch_snapshot(slot, second, out, sizeof out, &reused) == IZ_SAVE_BACKUP_ERROR);
+    assert(!reused && !out[0] && rename_fault == RENAME_NORMAL);
+    watched_target = NULL;
+    path(race_file, p.target, "original");
+    expect_file(race_file, "foreign snapshot", 16);
+    expect_sealed_stage(&p);
+}
+
+static void test_prelaunch_refuses_bad_stages(const char *root) {
+    enum Refusal { BAD_SEAL, BAD_GUARD, UNSEALED, FOREIGN_FILE, WRONG_SLOT, WRONG_NAME, EDITED_STAGE, EDITED_SLOT, EXTRA_PROFILE };
+    static const struct { const char *dir; enum Refusal reason; } cases[] = {
+        {"resume-bad-seal", BAD_SEAL}, {"resume-bad-guard", BAD_GUARD}, {"resume-unsealed", UNSEALED},
+        {"resume-extra-file", FOREIGN_FILE}, {"resume-wrong-slot", WRONG_SLOT}, {"resume-wrong-name", WRONG_NAME},
+        {"resume-edited-stage", EDITED_STAGE}, {"resume-edited-slot", EDITED_SLOT}, {"resume-extra-profile", EXTRA_PROFILE},
+    };
+    const char attempt[] = "0000000000004301";
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        char slot[512], profile[512], live[512], out[512], extra[512];
+        PreparedSnapshot p, fresh;
+        slot_file(root, cases[i].dir, slot, profile, live);
+        const enum Refusal reason = cases[i].reason;
+        if (reason == WRONG_SLOT) {
+            char other[512], other_profile[512], other_file[512];
+            PreparedSnapshot moved;
+            slot_file(root, "resume-source-slot", other, other_profile, other_file);
+            cut_preparation(other, attempt, &moved, false);
+            prepared_paths(&p, slot, attempt);
+            folder(p.backups);
+            assert(!rename(moved.stage, p.stage));
+        } else if (reason == WRONG_NAME) {
+            PreparedSnapshot moved;
+            cut_preparation(slot, "0000000000004300", &moved, false);
+            prepared_paths(&p, slot, attempt);
+            assert(!rename(moved.stage, p.stage));
+        } else {
+            cut_preparation(slot, attempt, &p, false);
+        }
+        path(extra, p.stage, "foreign-file");
+        switch (reason) {
+            case BAD_SEAL: write_file(p.seal, "broken seal", 11); break;
+            case BAD_GUARD: write_file(p.guard, "foreign guard", 13); break;
+            case UNSEALED: assert(!unlink(p.seal) && !unlink(p.guard)); break;
+            case FOREIGN_FILE: write_file(extra, "foreign", 7); break;
+            case EDITED_STAGE: write_file(p.file, "different-save", 14); break;
+            case EDITED_SLOT: write_file(live, "different-save", 14); break;
+            case EXTRA_PROFILE:
+                path(extra, slot, "abcdefabcdefabcdefabcdefabcdefab");
+                folder(extra);
+                break;
+            case WRONG_SLOT:
+            case WRONG_NAME: break;
+        }
+        struct stat original, current;
+        assert(!stat(p.file, &original));
+        prepared_paths(&fresh, slot, "0000000000004302");
+        bool reused = true;
+        assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004302", out, sizeof out, &reused) == IZ_SAVE_BACKUP_DONE);
+        assert(!reused && !strcmp(out, fresh.target) && !exists(p.target));
+        assert(!stat(p.file, &current) && original.st_ino == current.st_ino && original.st_dev == current.st_dev);
+        expect_file(p.file, reason == EDITED_STAGE ? "different-save" : "confirmed-save", 14);
+        if (reason == BAD_SEAL) expect_file(p.seal, "broken seal", 11);
+        if (reason == BAD_GUARD) expect_file(p.guard, "foreign guard", 13);
+        if (reason == UNSEALED) assert(!exists(p.seal) && !exists(p.guard));
+        if (reason == FOREIGN_FILE) expect_file(extra, "foreign", 7);
+        if (reason == EDITED_SLOT) {
+            char saved_profile[512], saved_file[512];
+            path(saved_profile, out, uid);
+            path(saved_file, saved_profile, "save.bin");
+            expect_file(saved_file, "different-save", 14);
+        } else check_payload(out);
+        if (reason == EXTRA_PROFILE) {
+            path(extra, out, "abcdefabcdefabcdefabcdefabcdefab");
+            assert(exists(extra));
+        }
+    }
+}
+
+static void test_prelaunch_resume_revalidates(const char *root) {
+    const char *const names[] = {"resume-change-slot-on-sync", "resume-change-stage-on-sync"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
+        char slot[512], profile[512], live[512], out[512];
+        PreparedSnapshot p;
+        slot_file(root, names[i], slot, profile, live);
+        cut_preparation(slot, "0000000000004401", &p, false);
+        change_after_sync = p.stage;
+        change_file = i ? p.file : live;
+        bool reused = true;
+        assert(iz_prepare_prelaunch_snapshot(slot, "0000000000004402", out, sizeof out, &reused) == IZ_SAVE_BACKUP_ERROR);
+        assert(!change_after_sync && !reused && !out[0] && !exists(p.target));
+        expect_file(change_file, "different-save", 14);
+        expect_file(i ? live : p.file, "confirmed-save", 14);
+        assert(exists(p.seal) && exists(p.guard));
+        change_file = NULL;
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2); folder(argv[1]);
     char slot[512], user[512], file[512], output[512], backup[512], other[512];
@@ -607,9 +863,15 @@ int main(int argc, char **argv) {
     test_prelaunch_reuse(argv[1]);
     test_prelaunch_roster_and_tree(argv[1]);
     test_prelaunch_ineligible(argv[1]);
+    test_prelaunch_resume(argv[1]);
+    test_prelaunch_resume_collisions(argv[1]);
+    test_prelaunch_preparation_errors(argv[1]);
+    test_prelaunch_refuses_bad_stages(argv[1]);
+    test_prelaunch_resume_revalidates(argv[1]);
     puts("Layered save snapshots: full-tree readback, empty/missing slots, collisions, symlinks, full-card and corruption failures passed");
     puts("Layered save snapshots: staged and final sync faults, proof, no-replace, process cuts and retention passed");
     puts("Layered save snapshots: sealed and v166 confirmation, repeated commit faults, changed source, malformed proof and foreign bytes passed");
     puts("Layered save snapshots: pre-launch reuse, newest verified copy, same-size changes, roster, empty directories, ENOSPC and ineligible candidates passed");
+    puts("Layered save snapshots: sealed preparation cuts and reuse, commit faults, collisions, tampering and revalidation passed");
     return 0;
 }

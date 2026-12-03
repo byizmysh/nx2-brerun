@@ -1042,6 +1042,12 @@ IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, un
 
 static const char snapshot_seal_header[] = "BreRun pending snapshot v1";
 static const char snapshot_rollback_guard[] = "BreRun sealed snapshot guard v1\n";
+static const char snapshot_stage_prefix[] = ".pending-";
+
+static bool snapshot_guard_valid(const char *tree) {
+    char guard[PATH_SIZE];
+    return join(guard, tree, SNAPSHOT_PENDING) && retention_text(guard, snapshot_rollback_guard);
+}
 
 static bool write_snapshot_pending(const char *tree, const char *slot, const char *name) {
     char pending[PATH_SIZE], guard[PATH_SIZE];
@@ -1122,10 +1128,8 @@ IzSaveBackupResult iz_confirm_layered_snapshot(const char *slot, const char *nam
     const char *pending = sealed ? SNAPSHOT_SEAL : SNAPSHOT_PENDING;
     if (!read_snapshot_pending(tree, slot, name, pending, expected)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     if (sealed) {
-        char guard[PATH_SIZE];
-        if (!join(guard, tree, SNAPSHOT_PENDING)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
         const bool guarded = snapshot_marker_may_exist(tree, SNAPSHOT_PENDING);
-        const bool genuine = guarded ? retention_text(guard, snapshot_rollback_guard) : snapshot_record(tree, name, false);
+        const bool genuine = guarded ? snapshot_guard_valid(tree) : snapshot_record(tree, name, false);
         if (!genuine || !save_tree_digest(tree, actual, guarded ? 2 : 1) || strcmp(actual, expected))
             return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     } else {
@@ -1141,6 +1145,16 @@ IzSaveBackupResult iz_confirm_layered_snapshot(const char *slot, const char *nam
     if (!read_snapshot_pending(tree, slot, name, pending, actual) || strcmp(actual, expected))
         return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     return finish_snapshot(slot, folder, tree, name, pending);
+}
+
+static IzSaveBackupResult publish_snapshot(const char *slot, const char *folder, const char *stage,
+                                          const char *target, const char *name, char *out_path) {
+    if (!publish_new_directory(stage, target)) return IZ_SAVE_BACKUP_ERROR;
+    strcpy(out_path, target);
+    // The seal travels with the directory. A cut after rename or a failed
+    // final commit must never look like an old unmarked snapshot.
+    if (!sync_save_directory(folder)) return IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+    return finish_snapshot(slot, folder, target, name, SNAPSHOT_SEAL);
 }
 
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,
@@ -1159,7 +1173,7 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
     for (unsigned counter = 0; counter < 1000; ++counter) {
         char name[64], pending[80];
         snprintf(name, sizeof name, "%s-%03u", attempt, counter);
-        snprintf(pending, sizeof pending, ".pending-%s", name);
+        snprintf(pending, sizeof pending, "%s%s", snapshot_stage_prefix, name);
         if (!join(target, folder, name) || !join(stage, folder, pending) || strlen(target) >= capacity)
             return IZ_SAVE_BACKUP_ERROR;
         // Exclusive pending directories serialize attempts using this name.
@@ -1175,16 +1189,14 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
             return IZ_SAVE_BACKUP_ERROR;
         }
         const IzSaveBackupResult result = copy_and_verify_accounts(slot, stage, false);
-        if (result != IZ_SAVE_BACKUP_DONE || !write_snapshot_pending(stage, slot, name) ||
-            !sync_snapshot_preparation(stage, folder) || !publish_new_directory(stage, target)) {
+        if (result != IZ_SAVE_BACKUP_DONE || !write_snapshot_pending(stage, slot, name)) {
             clear_save_stage(stage);
             return result == IZ_SAVE_BACKUP_EMPTY ? result : IZ_SAVE_BACKUP_ERROR;
         }
-        strcpy(out_path, target);
-        // The seal travels with the directory. A cut after rename or a
-        // failed final commit must never look like an old unmarked snapshot.
-        if (!sync_save_directory(folder)) return IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
-        return finish_snapshot(slot, folder, target, name, SNAPSHOT_SEAL);
+        const IzSaveBackupResult published = sync_snapshot_preparation(stage, folder) ?
+            publish_snapshot(slot, folder, stage, target, name, out_path) : IZ_SAVE_BACKUP_ERROR;
+        if (published == IZ_SAVE_BACKUP_ERROR && !auto_name(name)) clear_save_stage(stage);
+        return published;
     }
     return IZ_SAVE_BACKUP_ERROR;
 }
@@ -1211,6 +1223,46 @@ static bool newest_automatic_snapshot(const char *folder, char name[21]) {
     return !closedir(dir) && complete && newest > 0;
 }
 
+static bool snapshot_target_free(const char *target) {
+    char marker[PATH_SIZE];
+    struct stat st;
+    return lstat(target, &st) && errno == ENOENT && retention_path(marker, target, ".managed") &&
+           lstat(marker, &st) && errno == ENOENT;
+}
+
+static bool find_matching_snapshot_stage(const char *slot, const char *folder, char stage[PATH_SIZE],
+                                         char target[PATH_SIZE], char name[21], size_t capacity) {
+    uint64_t remaining;
+    DIR *dir = iz_open_save_directory(folder, &remaining);
+    if (!dir) return false;
+    bool complete = true, found = false;
+    char live[65] = {0};
+    while (complete) {
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &complete);
+        if (!entry) break;
+        const size_t prefix = sizeof snapshot_stage_prefix - 1;
+        if (strncmp(entry->d_name, snapshot_stage_prefix, prefix)) continue;
+        const char *leaf = entry->d_name + prefix;
+        char expected[65], actual[65];
+        if (!auto_name(leaf) || !join(target, folder, leaf) || strlen(target) >= capacity ||
+            !snapshot_target_free(target) || !join(stage, folder, entry->d_name) ||
+            !read_snapshot_pending(stage, slot, leaf, SNAPSHOT_SEAL, expected) || !snapshot_guard_valid(stage)) continue;
+        if (!live[0] && !save_tree_digest(slot, live, 0)) break;
+        if (strcmp(live, expected) || !save_tree_digest(stage, actual, 2) || strcmp(actual, expected)) continue;
+        memcpy(name, leaf, 21);
+        found = true;
+        break;
+    }
+    return !closedir(dir) && found;
+}
+
+static bool snapshot_stage_still_matches(const char *slot, const char *stage, const char *name) {
+    char live[65], saved[65], expected[65];
+    return save_tree_digest(slot, live, 0) && save_tree_digest(stage, saved, 2) && !strcmp(live, saved) &&
+           read_snapshot_pending(stage, slot, name, SNAPSHOT_SEAL, expected) && !strcmp(saved, expected) &&
+           snapshot_guard_valid(stage);
+}
+
 IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *attempt,
                                                char *out_path, size_t capacity, bool *reused) {
     if (reused) *reused = false;
@@ -1218,10 +1270,11 @@ IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *a
     if (!slot || !*slot || !attempt || strlen(attempt) != 16 || strspn(attempt, "0123456789abcdefABCDEF") != 16 ||
         !out_path || !capacity) return IZ_SAVE_BACKUP_ERROR;
 
-    char folder[PATH_SIZE], tree[PATH_SIZE], name[21];
-    if (return_directory(slot) && !iz_save_snapshot_unconfirmed(slot) &&
-        retention_path(folder, slot, ".backups") && return_directory(folder) &&
-        newest_automatic_snapshot(folder, name) && join(tree, folder, name) && strlen(tree) < capacity) {
+    char folder[PATH_SIZE], tree[PATH_SIZE], name[21], stage[PATH_SIZE];
+    if (!return_directory(slot) || iz_save_snapshot_unconfirmed(slot) ||
+        !retention_path(folder, slot, ".backups") || !return_directory(folder))
+        return iz_snapshot_layered_saves(slot, attempt, out_path, capacity);
+    if (newest_automatic_snapshot(folder, name) && join(tree, folder, name) && strlen(tree) < capacity) {
         unsigned char *buffers = malloc(2 * BUFFER_SIZE);
         bool has_files = false;
         const bool same = buffers &&
@@ -1234,6 +1287,13 @@ IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *a
             if (reused) *reused = true;
             return IZ_SAVE_BACKUP_DONE;
         }
+    }
+    if (find_matching_snapshot_stage(slot, folder, stage, tree, name, capacity)) {
+        if (!sync_snapshot_preparation(stage, folder) || !snapshot_stage_still_matches(slot, stage, name) ||
+            !snapshot_target_free(tree)) return IZ_SAVE_BACKUP_ERROR;
+        const IzSaveBackupResult result = publish_snapshot(slot, folder, stage, tree, name, out_path);
+        if (reused) *reused = result == IZ_SAVE_BACKUP_DONE;
+        return result;
     }
     return iz_snapshot_layered_saves(slot, attempt, out_path, capacity);
 }
