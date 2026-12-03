@@ -4311,6 +4311,11 @@ static bool open_entry(Browser *b, Scan *scan, const char *self) {
     const Entry *entry = &b->items[b->selected];
     const bool saves = b->view == VIEW_SAVES;
     if (saves && !entry->directory) return true;
+    if (!saves) {
+        // A new library/file selection must not inherit another game's dialogs.
+        b->options_from_layered = b->layered_options.active = false;
+        b->profile_launch_return = DIALOG_NONE;
+    }
     char path[512];
     const bool joined = saves ? iz_save_child_path(b->save_root, b->save_path, entry->name,
                                                   b->switch_saves_active, path, sizeof(path)) :

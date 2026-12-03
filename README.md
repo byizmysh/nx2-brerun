@@ -74,6 +74,8 @@ After you close a game and reopen BreRun, the library selects the same copy and 
 
 For Switch 2 ExeFS + RomFS folders supported by the direct loader, **A** starts the game directly in **Automatic** mode. To use LayeredFS for that copy, open **Y → Launch and donor** and select **LayeredFS** as its launch method.
 
+If a direct launch request fails, closing the error returns to the screen that issued it. Opening another game from the library or Files starts with that game's own menu context.
+
 Before a direct Switch 2 launch, BreRun forwards the confirmed profile supplied by the homebrew session. If no confirmed profile is available, it opens the system user selector before starting the game. Canceling keeps the library open without scheduling a game. **Y → Maintenance → Launch with a fallback profile** offers an explicit choice, and a matching **Diagnostics → Loader crash report** also offers **Y → Retry with profile**. Choose your usual Switch profile. The selection applies to one launch when the system has no profile for the game. BreRun keeps using that game's existing direct save folder.
 
 - In both Homebrew Menu and IZ2S, the library scans `SD:/Games/`, `SD:/nx2-relink/`, `SD:/iz2s/modules/nx2-brerun/`, `SD:/nx2-flow/games/`, `SD:/nx2-brerun/games/`, `SD:/nx2/`, `SD:/switch/nx2-brerun/`, and `SD:/switch/nx2-relink/`, including subfolders. `SD:/nx2-flow/games/` can hold one shared set of NUPs for both launchers.

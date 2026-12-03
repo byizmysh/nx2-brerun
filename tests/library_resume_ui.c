@@ -14,7 +14,8 @@
 typedef IzLibraryEntry Entry;
 typedef uint64_t u64;
 enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES };
-enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES, DIALOG_LAYERED_WAIT, DIALOG_LAYERED };
+enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES, DIALOG_LAYERED_WAIT, DIALOG_LAYERED,
+       DIALOG_GAME_LOG, DIALOG_NUP_PREPARE };
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
        HidNpadButton_Minus=16, HidNpadButton_L=32, HidNpadButton_R=64, HidNpadButton_Left=128,
        HidNpadButton_Right=256, HidNpadButton_StickLLeft=512, HidNpadButton_StickLRight=1024,
@@ -35,11 +36,11 @@ typedef struct {
     size_t *archive_indices, archive_count, archive_cursor, archive_excluded_count;
     IzArchiveExcluded *archive_excluded;
     bool archive_return;
-    bool profile_picker_returned;
-    int layered_parent;
+    bool profile_picker_returned, options_from_layered;
+    int layered_parent, profile_launch_return;
     Entry layered_entry;
     IzLayeredSession layered;
-    struct { bool refresh_donors; } layered_options;
+    struct { bool refresh_donors, active; } layered_options;
     struct { Entry entry; bool settings_only; char path[512]; } layered_work;
 } Browser;
 typedef struct { void *coordinator; } Scan;
@@ -226,6 +227,31 @@ int main(int argc, char **argv) {
     launch_accepted = false;
     assert(browse(&b, &scan, self, HidNpadButton_A) && !b.exit_requested && b.dialog == DIALOG_LAUNCH_ERROR);
     expect_saved_focus(cache, target, (uint32_t)original_margin);
+
+    // Inspect unfinished work leaves the old options origin behind when it
+    // returns to Files. An error opening another game must not revive it.
+    b.dialog = DIALOG_NONE;
+    b.options_from_layered = true;
+    assert(browse(&b, &scan, self, HidNpadButton_A) && b.dialog == DIALOG_LAUNCH_ERROR);
+    assert(!dismiss_error(&b, 0) && b.dialog == DIALOG_LAUNCH_ERROR);
+    assert(dismiss_error(&b, HidNpadButton_B) && b.dialog == DIALOG_NONE);
+    const Entry intact = b.items[b.selected];
+    b.items[b.selected].incomplete = true;
+    b.options_from_layered = true;
+    assert(browse(&b, &scan, self, HidNpadButton_A) && b.dialog == DIALOG_LAUNCH_ERROR);
+    assert(dismiss_error(&b, HidNpadButton_A) && b.dialog == DIALOG_NONE);
+    b.items[b.selected] = intact;
+
+    // A failed direct request issued from a dialog returns to that exact
+    // dialog, without guessing from options opened for an earlier title.
+    const int parents[] = {DIALOG_LAYERED, DIALOG_OPTIONS, DIALOG_NUP_PREPARE, DIALOG_GAME_LOG};
+    for (size_t i = 0; i < sizeof parents / sizeof *parents; ++i) {
+        b.dialog = parents[i];
+        assert(!queue_direct(&b, self, "sdmc:/Games/retry.nup", intact.title_id, NULL));
+        assert(b.dialog == DIALOG_LAUNCH_ERROR && !b.exit_requested);
+        assert(dismiss_error(&b, HidNpadButton_B) && b.dialog == parents[i]);
+    }
+    puts("Launch errors return to the originating screen; a fresh game ignores previous options context.");
     free(b.items);
 
     // The target may be absent from the startup index, but present in the later scan.

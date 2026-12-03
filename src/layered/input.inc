@@ -32,6 +32,7 @@ static bool queue_direct(Browser *b, const char *self, const char *path, uint64_
         return true;
     }
     iz_log_launch_error(self, error);
+    b->profile_launch_return = b->dialog;
     b->dialog = DIALOG_LAUNCH_ERROR;
     return false;
 }

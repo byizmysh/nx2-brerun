@@ -48,6 +48,11 @@ functions = [
     function(browser, 'static bool open_entry('),
     function(browser, 'static bool browse('),
 ]
+dispatch = browser[browser.index('static bool update_dialog('):]
+start = dispatch.index('    if (b->dialog == DIALOG_LAUNCH_ERROR) {')
+end = dispatch.index('    if (b->dialog == DIALOG_SAVE_BACKUP) {', start)
+functions.append('static bool dismiss_error(Browser *b, u64 keys) {\n' +
+                 dispatch[start:end] + '    return false;\n}\n')
 
 # Execute the same startup sequence that precedes the controller loop.
 startup = browser[browser.index('int iz_browser('):]

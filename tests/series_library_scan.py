@@ -79,7 +79,9 @@ static void waitSingle(UEvent *e,uint64_t t){
 typedef struct {uint64_t title;char path[512];const char *stage,*reason;} IzLaunchError;
 typedef struct {
     Entry *items;size_t count,capacity,selected,first,library_column,cover_warm,scan_count;
-    bool library_cache_filtered,library_scan_complete,scanning,restore_game,card_ready,exit_requested;
+    bool library_cache_filtered,library_scan_complete,scanning,restore_game,card_ready,exit_requested,options_from_layered;
+    int profile_launch_return;
+    struct { bool active; } layered_options;
     IzLibraryFocus launch_focus;
     struct {uint64_t epoch;} cover_worker;
     struct {bool wanted;unsigned recent_count,next_recent,generation;} card;
