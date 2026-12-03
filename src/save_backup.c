@@ -350,14 +350,16 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     return ok;
 }
 
-/* The Switch FS rename service fails if the destination exists. The Linux
- * host checks use the equivalent no-replace operation, including empty dirs. */
-static bool publish_new_directory(const char *stage, const char *target) {
+/* The console and host use no-replace renames, including for empty dirs. */
+static bool publish_new_entry(const char *stage, const char *target, bool directory) {
 #ifdef __SWITCH__
     FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
-    return sd && !strncmp(stage, "sdmc:/", 6) && !strncmp(target, "sdmc:/", 6) &&
-           R_SUCCEEDED(fsFsRenameDirectory(sd, stage + 5, target + 5));
-#elif defined(__linux__)
+    if (!sd || strncmp(stage, "sdmc:/", 6) || strncmp(target, "sdmc:/", 6)) return false;
+    return R_SUCCEEDED(directory ? fsFsRenameDirectory(sd, stage + 5, target + 5) :
+                       fsFsRenameFile(sd, stage + 5, target + 5));
+#else
+    (void)directory;
+#if defined(__linux__)
     return !renameat2(AT_FDCWD, stage, AT_FDCWD, target, RENAME_NOREPLACE);
 #elif defined(__APPLE__)
     return !renamex_np(stage, target, RENAME_EXCL);
@@ -365,6 +367,11 @@ static bool publish_new_directory(const char *stage, const char *target) {
     (void)stage; (void)target;
     return false;
 #endif
+#endif
+}
+
+static bool publish_new_directory(const char *stage, const char *target) {
+    return publish_new_entry(stage, target, true);
 }
 
 static bool sync_save_directory(const char *path) {
@@ -427,6 +434,8 @@ static bool new_save_destination(const char *source, const char *root, const cha
 #define RESTORE_RECEIPT_V1 "BreRun save restore staging v1\nTarget: save-lfs-"
 #define RESTORE_RECEIPT_V2 "BreRun save restore staging v2\nTarget: save-lfs-"
 #define RESTORE_READY "ready"
+#define RESTORE_PUBLICATION ".brerun-restore-publication"
+#define RESTORE_PUBLICATION_HEADER "BreRun restore publication v1"
 
 static bool restore_stage_name(const char *name) {
     const size_t prefix = sizeof RESTORE_STAGE_PREFIX - 1;
@@ -458,6 +467,60 @@ static unsigned read_restore_receipt(const char *attempt, unsigned *slot) {
     else if (!memcmp(raw, RESTORE_RECEIPT_V1, prefix)) version = 1;
     if (version) *slot = raw[prefix] - '0';
     return version;
+}
+
+typedef struct {
+    char name[IZ_RESTORE_NAME_SIZE], digest[65];
+} RestorePublication;
+
+static bool write_restore_publication(const char *tree, const char *source, const char *target,
+                                      const char *attempt, const char *digest) {
+    char path[PATH_SIZE];
+    if (strpbrk(source, "\r\n") || strpbrk(target, "\r\n") || !join(path, tree, RESTORE_PUBLICATION)) return false;
+    const char *name = strrchr(attempt, '/') + 1;
+    FILE *f = fopen(path, "wx");
+    if (!f) return false;
+    bool ok = fprintf(f, "%s\n%s\n%s\n%s\n%s\n", RESTORE_PUBLICATION_HEADER, name, source, target, digest) > 0 &&
+              !fflush(f) && !fsync(fileno(f));
+    if (fclose(f)) ok = false;
+    return ok;
+}
+
+static bool restore_proof_line(FILE *f, char *line, size_t capacity) {
+    if (!fgets(line, capacity, f)) return false;
+    const size_t size = strlen(line);
+    if (!size || line[size - 1] != '\n') return false;
+    line[size - 1] = 0;
+    return true;
+}
+
+static bool read_restore_publication(const char *tree, const char *source, const char *target,
+                                     RestorePublication *proof) {
+    char path[PATH_SIZE], line[PATH_SIZE + 1];
+    if (!return_directory(tree) || !join(path, tree, RESTORE_PUBLICATION)) return false;
+    FILE *f = snapshot_open_read(path);
+    if (!f) return false;
+    bool ok = restore_proof_line(f, line, sizeof line) && !strcmp(line, RESTORE_PUBLICATION_HEADER) &&
+              restore_proof_line(f, line, sizeof line) && restore_stage_name(line);
+    if (ok) {
+        strcpy(proof->name, line);
+        ok = restore_proof_line(f, line, sizeof line) && !strcmp(line, source) &&
+             restore_proof_line(f, line, sizeof line) && !strcmp(line, target) &&
+             restore_proof_line(f, line, sizeof line) && strlen(line) == 64 &&
+             strspn(line, "0123456789abcdef") == 64 && fgetc(f) == EOF && !ferror(f);
+        if (ok) strcpy(proof->digest, line);
+    }
+    return !fclose(f) && ok;
+}
+
+static bool restore_tree_digest(const char *tree, char digest[65], bool with_proof) {
+    ExportInventory inventory = {0};
+    unsigned char *buffer = malloc(BUFFER_SIZE);
+    const bool ok = buffer && return_directory(tree) && return_digest(tree, &inventory, buffer, digest) &&
+        (!with_proof || exact_save_root(tree, &inventory, 1));
+    free_export_inventory(&inventory);
+    free(buffer);
+    return ok;
 }
 
 typedef enum { RESTORE_UNRECOGNIZED, RESTORE_INCOMPLETE, RESTORE_PREPARED } RestoreStage;
@@ -589,7 +652,8 @@ static bool sync_restore_parents(const char *attempt, const char *root) {
 
 static IzSaveBackupResult publish_prepared_restore(const char *ready, const char *target, const char *attempt,
                                                     const char *root) {
-    if (!sync_save_directory(attempt) || !publish_new_directory(ready, target)) return IZ_SAVE_BACKUP_ERROR;
+    if (!sync_save_directory(ready) || !sync_save_directory(attempt) || !publish_new_directory(ready, target))
+        return IZ_SAVE_BACKUP_ERROR;
     return sync_restore_parents(attempt, root) ? IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
 }
 
@@ -600,6 +664,12 @@ static IzSaveBackupResult restore_accounts(const char *source, const char *stage
     if ((result == IZ_SAVE_BACKUP_DONE || result == IZ_SAVE_BACKUP_EMPTY) &&
         !restored_snapshot_matches_seal(stage, digest)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     if (result != IZ_SAVE_BACKUP_DONE) return result;
+    char published_digest[65];
+    if (*digest) strcpy(published_digest, digest);
+    else if (!restore_tree_digest(stage, published_digest, false)) return IZ_SAVE_BACKUP_ERROR;
+    // The proof travels with the directory. A losing no-replace rename
+    // cannot leave proof in the slot that won, even if its files are identical.
+    if (!write_restore_publication(stage, source, target, attempt, published_digest)) return IZ_SAVE_BACKUP_ERROR;
     // A ready tree is immutable. No copying process has open output files
     // once the no-replace rename makes it visible to another attempt.
     if (!sync_prepared_save(stage, attempt) || !publish_new_directory(stage, ready)) return IZ_SAVE_BACKUP_ERROR;
@@ -611,9 +681,65 @@ static void finish_restore_stage(const char *attempt, const char *ready, const c
     struct stat st;
     uint64_t count;
     if (lstat(ready, &st) && errno == ENOENT && expected_entry_count(attempt, &count) && count == 1) {
-        unlink(marker);
-        rmdir(attempt);
+        if (!unlink(marker)) rmdir(attempt);
     }
+}
+
+static void finish_restore_publication(const char *source, const char *target, const char *attempt,
+                                      const char *ready, const char *marker, const char *root) {
+    char path[PATH_SIZE];
+    RestorePublication proof;
+    if (read_restore_publication(target, source, target, &proof) &&
+        !strcmp(proof.name, strrchr(attempt, '/') + 1) && join(path, target, RESTORE_PUBLICATION) && !unlink(path)) {
+        finish_restore_stage(attempt, ready, marker);
+        // The slot has already been committed. A failed cleanup flush can
+        // bring back the evidence, which is safe to verify again.
+        sync_save_directory(target);
+        sync_save_directory(root);
+    }
+}
+
+static bool restore_publication_paths(const char *source, const char *root, unsigned slot, char target[PATH_SIZE],
+                                      char attempt[PATH_SIZE], char ready[PATH_SIZE], RestorePublication *proof) {
+    char leaf[20];
+    unsigned recorded = 0;
+    uint64_t entries;
+    struct stat st;
+    if (slot < 1 || slot > 9 || !return_directory(root)) return false;
+    snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
+    return join(target, root, leaf) && read_restore_publication(target, source, target, proof) &&
+        join(attempt, root, proof->name) && read_restore_receipt(attempt, &recorded) == 2 && recorded == slot &&
+        expected_entry_count(attempt, &entries) && entries == 1 && join(ready, attempt, RESTORE_READY) &&
+        lstat(ready, &st) && errno == ENOENT;
+}
+
+unsigned iz_save_restore_confirmable(const char *source, const char *root) {
+    unsigned slots = 0;
+    for (unsigned slot = 1; slot <= 9; ++slot) {
+        char target[PATH_SIZE], attempt[PATH_SIZE], ready[PATH_SIZE];
+        RestorePublication proof;
+        if (restore_publication_paths(source, root, slot, target, attempt, ready, &proof))
+            slots |= 1u << slot;
+    }
+    return slots;
+}
+
+IzSaveBackupResult iz_confirm_save_restore(const char *source, const char *root, unsigned slot) {
+    char target[PATH_SIZE], attempt[PATH_SIZE], ready[PATH_SIZE], marker[PATH_SIZE];
+    char sealed[65], actual[65];
+    RestorePublication proof, current;
+    if (!restore_publication_paths(source, root, slot, target, attempt, ready, &proof) ||
+        !join(marker, attempt, RESTORE_STAGE_RECEIPT) || !read_restore_snapshot_seal(source, sealed) ||
+        (*sealed && strcmp(proof.digest, sealed)) ||
+        !restore_tree_digest(source, actual, false) || strcmp(proof.digest, actual) ||
+        !restore_tree_digest(target, actual, true) || strcmp(proof.digest, actual) ||
+        !read_restore_publication(target, source, target, &current) || strcmp(current.name, proof.name) ||
+        strcmp(current.digest, proof.digest)) return IZ_SAVE_BACKUP_ERROR;
+
+    if (!sync_save_directory(target) || !sync_restore_parents(attempt, root))
+        return IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+    finish_restore_publication(source, target, attempt, ready, marker, root);
+    return IZ_SAVE_BACKUP_DONE;
 }
 
 static void report_restore_retry(const char *attempt, const char *ready, const char *target,
@@ -623,6 +749,19 @@ static void report_restore_retry(const char *attempt, const char *ready, const c
     if (retry_name && leaf && strlen(leaf + 1) < IZ_RESTORE_NAME_SIZE &&
         lstat(target, &st) && errno == ENOENT && !lstat(ready, &st) && S_ISDIR(st.st_mode))
         snprintf(retry_name, IZ_RESTORE_NAME_SIZE, "%s", leaf + 1);
+}
+
+static bool seal_legacy_restore(const char *source, const char *ready, const char *proof_path,
+                                const char *target, const char *attempt, const char *root, const char *sealed) {
+    char scratch[PATH_SIZE], file[PATH_SIZE], digest[65];
+    if (!*sealed && !restore_tree_digest(ready, digest, false)) return false;
+    // A cut while writing the receipt leaves the old ready tree usable.
+    if (!create_staging_directory(scratch, root, ".restore-proof-")) return false;
+    const bool sealed_ready = join(file, scratch, RESTORE_PUBLICATION) &&
+        write_restore_publication(scratch, source, target, attempt, *sealed ? sealed : digest) &&
+        publish_new_entry(file, proof_path, false);
+    clear_save_stage(scratch);
+    return sealed_ready;
 }
 
 static bool resume_restore(const char *source, const char *root, const char *leaf, const char *target,
@@ -639,20 +778,39 @@ static bool resume_restore(const char *source, const char *root, const char *lea
             read_restore_receipt(attempt, &slot) != 2 || slot != (unsigned)(leaf[9] - '0') ||
             restore_stage(attempt, 2, ready) != RESTORE_PREPARED || !join(marker, attempt, RESTORE_STAGE_RECEIPT))
             continue;
-        unsigned char *buffers = malloc(2 * BUFFER_SIZE);
-        bool has_files = false;
-        const bool matches = buffers &&
-            snapshot_accounts(source, ready, buffers, buffers + BUFFER_SIZE, false, &has_files) && has_files;
-        free(buffers);
-        if (!matches) continue;
-        if (!restored_snapshot_matches_seal(ready, digest)) {
+        char proof_path[PATH_SIZE], actual[65];
+        struct stat st;
+        RestorePublication proof;
+        if (!join(proof_path, ready, RESTORE_PUBLICATION)) continue;
+        const bool marked = !lstat(proof_path, &st);
+        if (marked) {
+            if (!read_restore_publication(ready, source, target, &proof) || strcmp(proof.name, entry->d_name) ||
+                !restore_tree_digest(source, actual, false)) continue;
+            if (*digest && strcmp(digest, actual)) {
+                *result = IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
+                continue;
+            }
+            if (strcmp(proof.digest, actual) ||
+                !restore_tree_digest(ready, actual, true) || strcmp(proof.digest, actual)) continue;
+        } else {
+            if (errno != ENOENT) continue;
+            unsigned char *buffers = malloc(2 * BUFFER_SIZE);
+            bool has_files = false;
+            const bool matches = buffers &&
+                snapshot_accounts(source, ready, buffers, buffers + BUFFER_SIZE, false, &has_files) && has_files;
+            free(buffers);
+            if (!matches) continue;
+        }
+        if (marked ? (*digest && strcmp(proof.digest, digest)) : !restored_snapshot_matches_seal(ready, digest)) {
             *result = IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
             continue;
         }
         found = true;
-        *result = publish_prepared_restore(ready, target, attempt, root);
+        *result = marked || seal_legacy_restore(source, ready, proof_path, target, attempt, root, digest) ?
+            publish_prepared_restore(ready, target, attempt, root) : IZ_SAVE_BACKUP_ERROR;
         if (*result == IZ_SAVE_BACKUP_ERROR) report_restore_retry(attempt, ready, target, retry_name);
-        else finish_restore_stage(attempt, ready, marker);
+        else if (*result == IZ_SAVE_BACKUP_DONE)
+            finish_restore_publication(source, target, attempt, ready, marker, root);
         break;
     }
     closedir(dir);
@@ -682,7 +840,8 @@ IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *roo
         // After the ready rename only the successful publisher removes the
         // receipt. A competing attempt may have taken responsibility by now.
         if (prepared && result == IZ_SAVE_BACKUP_ERROR) report_restore_retry(attempt, ready, target, retry_name);
-        else finish_restore_stage(attempt, ready, marker);
+        else if (result == IZ_SAVE_BACKUP_DONE) finish_restore_publication(source, target, attempt, ready, marker, root);
+        else if (result != IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) finish_restore_stage(attempt, ready, marker);
     } else {
         if (named) unlink(marker);
         rmdir(attempt);

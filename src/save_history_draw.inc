@@ -26,9 +26,12 @@ static void draw_save_history(const Browser *b) {
         return;
     }
     if (b->history_target) {
-        text(524, 236, ui_label("Restore a copy to an unused slot"), TEXT, PANEL, BODY_TEXT, 872);
-        snprintf(line, sizeof line, "Slot %u", b->history_target);
-        game_menu_row(312, line, ui_label("D-pad to choose a destination. The current active slot is kept."), true, false);
+        const bool confirming = b->history_confirmable & (1u << b->history_target);
+        text(524, 236, ui_label(confirming ? "Confirm a restored copy" : "Restore a copy to an unused slot"),
+             TEXT, PANEL, BODY_TEXT, 872);
+        snprintf(line, sizeof line, ui_label(confirming ? "Confirm write to slot %u" : "Slot %u"), b->history_target);
+        game_menu_row(312, line, ui_label(confirming ? "Verify the current copy and confirm the card write." :
+                      "D-pad to choose a destination. The current active slot is kept."), true, false);
         if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
         return;
     }

@@ -2,6 +2,7 @@ static bool poll_history_reader(Browser *b, const char *self);
 
 static void clear_history_page(Browser *b) {
     b->history_cursor = b->history_profile = b->history_target = 0;
+    b->history_confirmable = 0;
     invalidate_history_read(&b->history_reader);
     b->history_details = b->history_loading = b->history_menu = b->history_policy = false;
     b->history_message[0] = 0;
@@ -176,6 +177,21 @@ static void history_run_job(Browser *b, const char *self) {
         size_t count;
         const unsigned target = b->history_target;
         b->history_target = 0;
+        if (target >= 1 && target <= 9 && (b->history_confirmable & (1u << target))) {
+            IzSaveBackupResult status = IZ_SAVE_BACKUP_ERROR;
+            if (iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count))
+                status = iz_confirm_save_restore(path, roots[0], target);
+            if (status == IZ_SAVE_BACKUP_DONE) {
+                b->history_slot = target;
+                history_refresh(b, self);
+            }
+            b->history_menu = false;
+            const char *message = status == IZ_SAVE_BACKUP_DONE ? "Card write confirmed for slot %u." :
+                                  status == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED ? "Slot %u is visible. Card write unconfirmed." :
+                                  "Could not verify the restored copy in slot %u.";
+            snprintf(b->history_message, sizeof b->history_message, ui_label(message), target);
+            return;
+        }
         if (target < 1 || target > 9 ||
             !iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
             !iz_save_free_slots(roots, count, &free_slots) || !(free_slots & (1u << target))) {
@@ -207,8 +223,11 @@ static void history_run_job(Browser *b, const char *self) {
             strcpy(b->history_message, "Restore failed. Check free space and the SD card.");
             return;
         }
-        b->history_slot = target;
-        history_refresh(b, self);
+        if (restored == IZ_SAVE_BACKUP_DONE) {
+            b->history_slot = target;
+            history_refresh(b, self);
+        }
+        b->history_menu = false;
         const char *message = restored == IZ_SAVE_BACKUP_DONE ? "Verified copy restored to slot %u." :
             "Slot %u is visible. Card write unconfirmed.";
         snprintf(b->history_message, sizeof b->history_message, ui_label(message), target);
@@ -332,7 +351,8 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
             } while (!(b->history_available & (1u << b->history_target)));
         } else if ((keys & HidNpadButton_A) && history_writable(b)) {
             b->history_job = HISTORY_RESTORE;
-            strcpy(b->history_message, "Restoring and verifying all profiles...");
+            strcpy(b->history_message, ui_label(b->history_confirmable & (1u << b->history_target) ?
+                   "Verifying the restored copy..." : "Restoring and verifying all profiles..."));
         }
         return true;
     }
@@ -352,15 +372,22 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
                 return true;
             }
             if (action == HISTORY_RESTORE) {
-                char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+                char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], source[IZ_HISTORY_PATH];
                 size_t count;
-                if (!iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
+                if (!iz_save_history_path(&b->history, b->history_cursor, source) ||
+                    !iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
                     !iz_save_free_slots(roots, count, &b->history_available)) {
                     strcpy(b->history_message, "Could not check the destination slots.");
-                } else if (!b->history_available) strcpy(b->history_message, "All nine slots are already in use.");
-                else {
+                } else {
+                    b->history_confirmable = iz_save_restore_confirmable(source, roots[0]);
+                    b->history_available |= b->history_confirmable;
+                    if (!b->history_available) {
+                        strcpy(b->history_message, "All nine slots are already in use.");
+                        return true;
+                    }
+                    const unsigned first = b->history_confirmable ? b->history_confirmable : b->history_available;
                     b->history_target = 1;
-                    while (!(b->history_available & (1u << b->history_target))) ++b->history_target;
+                    while (!(first & (1u << b->history_target))) ++b->history_target;
                     b->history_message[0] = 0;
                 }
                 return true;

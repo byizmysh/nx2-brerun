@@ -66,7 +66,7 @@ typedef struct {
     HistoryReader history_reader;
     HistoryAction history_job;
     size_t history_action;
-    unsigned history_target, history_available;
+    unsigned history_target, history_available, history_confirmable;
     unsigned history_keep;
     bool history_policy;
     char history_message[180];
@@ -95,6 +95,7 @@ static const char *rename_during_write;
 static unsigned stop_after_sync;
 static bool resume_on_input;
 static bool low_space, stop_after_ready, pause_after_ready, fail_ready_move;
+static bool cut_after_publish, forbid_restore_publication;
 static enum { SYNC_NO_FAULT, SYNC_STAGED_DIRECTORY, SYNC_PUBLISHED_SLOT } restore_sync_fault;
 static char restore_game_root[IZ_HISTORY_PATH], restore_game_target[IZ_HISTORY_PATH];
 
@@ -150,13 +151,17 @@ int __wrap_statvfs(const char *path, struct statvfs *space) {
 
 int __real_renameat2(int, const char *, int, const char *, unsigned);
 int __wrap_renameat2(int old_dir, const char *old_path, int new_dir, const char *new_path, unsigned flags) {
-    if (fail_ready_move && strstr(old_path, "/.restore-") &&
-        !strcmp(strrchr(old_path, '/'), "/ready") && !strncmp(strrchr(new_path, '/'), "/save-lfs-", 10)) {
+    const char *old_leaf = strrchr(old_path, '/'), *new_leaf = strrchr(new_path, '/');
+    const bool publishing = old_leaf && new_leaf && strstr(old_path, "/.restore-") &&
+        !strcmp(old_leaf, "/ready") && !strncmp(new_leaf, "/save-lfs-", 10);
+    if (publishing) assert(!forbid_restore_publication);
+    if (publishing && fail_ready_move) {
         fail_ready_move = false;
         errno = EIO;
         return -1;
     }
     const int result = __real_renameat2(old_dir, old_path, new_dir, new_path, flags);
+    if (!result && publishing && cut_after_publish) _exit(86);
     if (!result && stop_after_ready && strstr(old_path, "/.restore-") &&
         !strcmp(strrchr(old_path, '/'), "/tmp") && !strcmp(strrchr(new_path, '/'), "/ready")) {
         stop_after_ready = false;
@@ -323,6 +328,7 @@ static int run_profile_action(char **argv) {
     Browser b = {.options_game={UINT64_C(0x0100000000001000),true}};
     const char *app=argv[1], *selected=argv[2], *fault=argv[4];
     const unsigned target=(unsigned)atoi(argv[3]);
+    const bool confirm = !strcmp(fault,"confirm") || !strcmp(fault,"confirm-sync");
     open_and_wait(&b,app);
     assert(b.history_active==1);
     char path[IZ_HISTORY_PATH];
@@ -336,18 +342,20 @@ static int run_profile_action(char **argv) {
     update_save_history(&b,app,HidNpadButton_A);
     if (target) {
         assert(b.history_target);
-        if (!(b.history_available & (1u<<target))) {
+        if (!((b.history_available | b.history_confirmable) & (1u<<target))) {
             puts("Occupied");
             stop_history_reader(&b.history_reader);
             iz_save_history_free(&b.history);
             return 0;
         }
+        if (confirm) assert(b.history_confirmable & (1u<<target));
         while (b.history_target!=target) update_save_history(&b,app,grid_down);
         update_save_history(&b,app,HidNpadButton_A);
     }
     assert(b.history_job==(target?HISTORY_RESTORE:HISTORY_SNAPSHOT));
     fail_sync=!strcmp(fault,"ENOSPC");
-    low_space=!strcmp(fault,"low-space") || !strcmp(fault,"low-space-publish");
+    low_space=!strcmp(fault,"low-space") || !strcmp(fault,"low-space-publish") || confirm;
+    forbid_restore_publication=confirm;
     fail_ready_move=!strcmp(fault,"publish-ready") || !strcmp(fault,"low-space-publish");
     if (!strcmp(fault,"cut-claim")) stop_after_sync=1;
     else if (!strcmp(fault,"cut-copy") || !strcmp(fault,"pause-copy")) {
@@ -357,7 +365,9 @@ static int run_profile_action(char **argv) {
     } else if (!strcmp(fault,"cut-ready") || !strcmp(fault,"pause-ready")) {
         stop_after_ready=true;
         pause_after_ready=!strcmp(fault,"pause-ready");
-    } else if (!strcmp(fault,"sync-stage") || !strcmp(fault,"sync-published")) {
+    } else if (!strcmp(fault,"cut-published")) {
+        cut_after_publish=true;
+    } else if (!strcmp(fault,"sync-stage") || !strcmp(fault,"sync-published") || !strcmp(fault,"confirm-sync")) {
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
         size_t count;
         assert(target && iz_save_history_roots(app,b.options_game.title_id,b.options_game.switch1,roots,&count));
@@ -367,7 +377,7 @@ static int run_profile_action(char **argv) {
         restore_sync_fault = !strcmp(fault,"sync-stage") ? SYNC_STAGED_DIRECTORY : SYNC_PUBLISHED_SLOT;
     } else if (*fault && !fail_sync && !low_space && !fail_ready_move) skip_save_entry=fault;
     update_save_history(&b,app,0);
-    assert(!restore_sync_fault && !stop_after_ready && !fail_ready_move);
+    assert(!restore_sync_fault && !stop_after_ready && !fail_ready_move && !cut_after_publish);
     puts(b.history_message);
     assert(b.history_active==1);
     stop_history_reader(&b.history_reader);

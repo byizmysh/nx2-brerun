@@ -27,6 +27,10 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
 enum { IZ_RESTORE_NAME_SIZE = 16 };
 IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy,
                                             char retry_name[IZ_RESTORE_NAME_SIZE]);
+/* Find matching publication records without reading the account data. A
+ * confirmation verifies the original source and visible slot before flushing. */
+unsigned iz_save_restore_confirmable(const char *source, const char *root);
+IzSaveBackupResult iz_confirm_save_restore(const char *source, const char *root, unsigned slot);
 typedef struct {
     char name[IZ_RESTORE_NAME_SIZE];
     unsigned slot;

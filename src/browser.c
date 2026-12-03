@@ -257,7 +257,7 @@ typedef struct {
 #endif
     HistoryAction history_job;
     size_t history_action;
-    unsigned history_target, history_available;
+    unsigned history_target, history_available, history_confirmable;
     unsigned history_keep;
     bool history_policy;
     char history_message[180];
@@ -888,7 +888,7 @@ static void draw_footer(const Browser *b) {
         if (b->history_policy) {
             next = shortcut(next, "A", "Save policy");
         } else if (b->history_target) {
-            next = shortcut(next, "A", "Restore");
+            next = shortcut(next, "A", b->history_confirmable & (1u << b->history_target) ? "Confirm" : "Restore");
         } else if (b->history_menu) {
             next = shortcut(next, "A", "Select");
         } else if (!b->history_details) {

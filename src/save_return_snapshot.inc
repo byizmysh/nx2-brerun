@@ -168,9 +168,8 @@ static bool returned_history_time(const char *path, const char *name, time_t *wh
     return read_returned_history_seal(path, name, digest, when);
 }
 
-static bool return_exact_root(const char *root, const ExportInventory *list, bool with_receipt) {
-    uint64_t expected = 0, actual = 0;
-    if (with_receipt) expected = return_ready(root, NULL) ? 2 : 1;
+static bool exact_save_root(const char *root, const ExportInventory *list, uint64_t expected) {
+    uint64_t actual = 0;
     for (size_t i = 0; i < list->count; ++i)
         if (!strchr(list->entries[i].relative, '/')) ++expected;
     return expected_entry_count(root, &actual) && actual == expected;
@@ -179,7 +178,8 @@ static bool return_exact_root(const char *root, const ExportInventory *list, boo
 static bool return_check_tree(const char *root, const char *digest, unsigned char *buf, bool with_receipt) {
     ExportInventory list = {0};
     char actual[65];
-    bool ok = return_digest(root, &list, buf, actual) && return_exact_root(root, &list, with_receipt) &&
+    const unsigned metadata = with_receipt ? (return_ready(root, NULL) ? 2 : 1) : 0;
+    bool ok = return_digest(root, &list, buf, actual) && exact_save_root(root, &list, metadata) &&
               !strcmp(actual, digest);
     free_export_inventory(&list);
     return ok;

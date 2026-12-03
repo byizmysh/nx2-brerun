@@ -10,6 +10,7 @@ import tempfile
 exe=Path(sys.argv[1]).resolve()
 a='0123456789abcdef0123456789abcdef'
 b='fedcba9876543210fedcba9876543210'
+publication_proof = '.brerun-restore-publication'
 files={f'{a}/.hidden':bytes(range(256))*513, f'{a}/глава/進行 100%.bin':b'\x00\xff',
        f'{b}/пустой файл.bin':b'', f'{b}/chapter/save.bin':b'player two\x00'}
 empty=f'{b}/пустая папка'
@@ -17,6 +18,11 @@ empty=f'{b}/пустая папка'
 def inventory(root):
     return {f.relative_to(root).as_posix(): hashlib.sha256(f.read_bytes()).digest() if f.is_file() else None
             for f in root.rglob('*')}
+
+def pending_payload(root):
+    entries = inventory(root)
+    assert entries.pop(publication_proof) is not None
+    return entries
 
 def populate(root, value):
     for rel,data in files.items():
@@ -87,13 +93,12 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
         finally:
             if work.poll() is None:
                 work.kill()
-    assert inventory(working_stage/'ready') == source_files
+    assert pending_payload(working_stage/'ready') == source_files
     owned.add(working_stage)
     assert inventory(root/'save-lfs-6') == inventory(another_snapshot)
     assert inventory(snapshot) == source_files and inventory(target) == source_files
 
-    # Fail the actual nested-directory flush before publishing, then fail the
-    # destination-parent flush after publishing a different free slot.
+    # Fail the actual nested-directory flush before publishing.
     before_flush = root/'save-lfs-7'
     warning = action(card, app, snapshot, 7, 'sync-stage')
     assert any(stage.name in warning for stage in owned)
@@ -101,11 +106,7 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
     assert action(card, app, snapshot, 7) == 'Verified copy restored to slot 7.'
     assert inventory(before_flush) == source_files
 
-    after_flush = root/'save-lfs-8'
-    assert action(card, app, snapshot, 8, 'sync-published') == 'Slot 8 is visible. Card write unconfirmed.'
-    assert inventory(after_flush) == source_files
-    assert action(card, app, another_snapshot, 8) == 'Occupied'
-    assert inventory(after_flush) == source_files and inventory(snapshot) == source_files
+    assert inventory(snapshot) == source_files
     assert (root/'save-lfs-1').is_dir() and (root/'save-lfs-2').is_dir()
     assert set(root.glob('.restore-*')) == owned | {ambiguous}
 
@@ -180,7 +181,7 @@ def prepared_restores(card, iz):
     assert len(stages) == 1
     attempt = stages.pop()
     ready = attempt/'ready'
-    assert inventory(ready) == source_files and not (attempt/'tmp').exists()
+    assert pending_payload(ready) == source_files and not (attempt/'tmp').exists()
     inode = ready.stat().st_ino
     inspect = f'Restore stopped. Check {attempt.name} for slot 3 on a PC.'
     retry = f'Prepared copy {attempt.name}. Retry its snapshot for slot 3.'
@@ -189,7 +190,7 @@ def prepared_restores(card, iz):
     another_snapshot, = (entry for entry in active.with_suffix('.backups').iterdir() if entry.is_dir())
     assert inventory(another_snapshot) != source_files
     assert action(card, app, another_snapshot, 3, 'low-space') == inspect
-    assert not target.exists() and inventory(ready) == source_files
+    assert not target.exists() and pending_payload(ready) == source_files
 
     changed = next(path for path in ready.rglob('*') if path.is_file() and path.stat().st_size)
     original = changed.read_bytes()
@@ -199,14 +200,14 @@ def prepared_restores(card, iz):
     assert not target.exists() and changed.read_bytes() == tampered
     changed.write_bytes(original)
     assert action(card, app, source, 3, 'low-space-publish') == retry
-    assert not target.exists() and inventory(ready) == source_files
+    assert not target.exists() and pending_payload(ready) == source_files
     assert action(card, app, source, 3, 'low-space') == 'Verified copy restored to slot 3.'
     assert target.stat().st_ino == inode and inventory(target) == source_files and not attempt.exists()
 
     failed = action(card, app, source, 7, 'publish-ready')
     fresh, = set(root.glob('.restore-*')) - set(foreign)
     assert failed == f'Prepared copy {fresh.name}. Retry its snapshot for slot 7.'
-    assert not (root/'save-lfs-7').exists() and inventory(fresh/'ready') == source_files
+    assert not (root/'save-lfs-7').exists() and pending_payload(fresh/'ready') == source_files
     assert action(card, app, source, 7, 'low-space') == 'Verified copy restored to slot 7.'
     assert not fresh.exists() and inventory(root/'save-lfs-7') == source_files
 
@@ -234,17 +235,132 @@ def prepared_restores(card, iz):
     assert {folder: inventory(folder) for folder in foreign} == foreign
     assert inventory(source) == source_files and inventory(occupied) == occupied_files
 
-def check_fat32(work,slot):
-    if not shutil.which('mkfs.fat') or not shutil.which('mcopy'): return
+def publication_confirmation(card, iz):
+    active, source, occupied, app = card_fixture(card, iz)
+    root = active.parent
+    assert action(card, app, active) == 'Snapshot created and verified.'
+    another_snapshot, = (entry for entry in active.with_suffix('.backups').iterdir() if entry.is_dir())
+    protected = {directory: inventory(directory) for directory in (active, source, occupied, another_snapshot)}
+    source_files = protected[source]
+    assert protected[another_snapshot] != source_files
+
+    def payload_identity(slot):
+        result = {}
+        for uid in (a, b):
+            profile = slot/uid
+            for path in (profile, *profile.rglob('*')):
+                st = path.stat()
+                result[path.relative_to(slot)] = st.st_ino, st.st_mtime_ns
+        return result
+
+    def publish_interrupted(slot, fault):
+        before = set(root.glob('.restore-*'))
+        if fault == 'sync-published':
+            assert action(card, app, source, slot, fault) == f'Slot {slot} is visible. Card write unconfirmed.'
+        else:
+            stopped = subprocess.run(restore_command(card, app, source, slot, fault), cwd=card, timeout=5)
+            assert stopped.returncode == 86
+        stage, = set(root.glob('.restore-*')) - before
+        target = root/f'save-lfs-{slot}'
+        assert pending_payload(target) == source_files and not (stage/'ready').exists()
+        return target, stage
+
+    target, stage = publish_interrupted(3, 'sync-published')
+    original, proof, identities = inventory(target), inventory(stage), payload_identity(target)
+    with tempfile.TemporaryDirectory(prefix='fat32-publication-', dir=card.parent) as folder:
+        work = Path(folder)
+        extracted = work/'card'
+        layout = 'iz2s' if iz else 'switch'
+        if fat32_roundtrip(work, card/'sdmc:'/layout, extracted/'sdmc:'):
+            copied_source = extracted/source.relative_to(card)
+            copied_target = extracted/target.relative_to(card)
+            copied_stage = extracted/stage.relative_to(card)
+            assert inventory(copied_source) == source_files
+            assert inventory(copied_target) == original and inventory(copied_stage) == proof
+            copied_identities = payload_identity(copied_target)
+            assert action(extracted, app, copied_source, 3, 'confirm') == 'Card write confirmed for slot 3.'
+            assert inventory(copied_target) == source_files and payload_identity(copied_target) == copied_identities
+            assert inventory(copied_source) == source_files and not copied_stage.exists()
+            print(f'FAT32 {layout} round trip preserved the pending restore and its source; History confirmed it without copying.')
+    assert action(card, app, another_snapshot, 3, 'confirm') == 'Occupied'
+    assert action(card, app, source, 3, 'confirm-sync') == 'Slot 3 is visible. Card write unconfirmed.'
+    assert inventory(target) == original and inventory(stage) == proof and payload_identity(target) == identities
+    assert action(card, app, source, 3, 'confirm') == 'Card write confirmed for slot 3.'
+    assert inventory(target) == source_files and payload_identity(target) == identities and not stage.exists()
+    assert action(card, app, source, 3) == 'Occupied'
+
+    target, stage = publish_interrupted(4, 'cut-published')
+    changed = target/b/'chapter/save.bin'
+    original = changed.read_bytes()
+    tampered = bytes([original[0] ^ 1]) + original[1:]
+    changed.write_bytes(tampered)
+    before_target, proof = inventory(target), inventory(stage)
+    assert action(card, app, source, 4, 'confirm') == 'Could not verify the restored copy in slot 4.'
+    assert inventory(target) == before_target and inventory(stage) == proof
+    source_file = source/changed.relative_to(target)
+    assert source_file.read_bytes() == original
+    source_file.write_bytes(tampered)
+    assert action(card, app, source, 4, 'confirm') == 'Could not verify the restored copy in slot 4.'
+    assert source_file.read_bytes() == tampered
+    assert inventory(target) == before_target and inventory(stage) == proof
+    source_file.write_bytes(original)
+    changed.write_bytes(original)
+    identities = payload_identity(target)
+    assert action(card, app, source, 4, 'confirm') == 'Card write confirmed for slot 4.'
+    assert inventory(target) == source_files and payload_identity(target) == identities and not stage.exists()
+
+    target, stage = publish_interrupted(5, 'cut-published')
+    kept = card/'original-slot-5'
+    target.rename(kept)
+    shutil.copytree(another_snapshot, target)
+    before_target, proof, kept_files = inventory(target), inventory(stage), inventory(kept)
+    assert action(card, app, source, 5, 'confirm') == 'Occupied'
+    assert action(card, app, another_snapshot, 5, 'confirm') == 'Occupied'
+    assert inventory(target) == before_target and inventory(stage) == proof and inventory(kept) == kept_files
+
+    stopped = subprocess.run(restore_command(card, app, source, 6, 'cut-ready'), cwd=card, timeout=5)
+    assert stopped.returncode == 86
+    unpublished, = (attempt for attempt in root.glob('.restore-*') if (attempt/'ready').is_dir())
+    target = root/'save-lfs-6'
+    assert not target.exists()
+    shutil.copytree(source, target)
+    before_target, proof, identities = inventory(target), inventory(unpublished), payload_identity(target)
+    assert action(card, app, source, 6, 'confirm') == 'Occupied'
+    assert inventory(target) == before_target and inventory(unpublished) == proof and payload_identity(target) == identities
+
+    before = set(root.glob('.restore-*'))
+    stopped = subprocess.run(restore_command(card, app, source, 7, 'cut-ready'), cwd=card, timeout=5)
+    assert stopped.returncode == 86
+    legacy, = set(root.glob('.restore-*')) - before
+    ready = legacy/'ready'
+    assert pending_payload(ready) == source_files
+    (ready/publication_proof).unlink()  # A verified v2 tree left by an earlier release.
+    identities, inode = payload_identity(ready), ready.stat().st_ino
+    target = root/'save-lfs-7'
+    assert action(card, app, source, 7, 'sync-published') == 'Slot 7 is visible. Card write unconfirmed.'
+    assert target.stat().st_ino == inode and pending_payload(target) == source_files
+    assert payload_identity(target) == identities and set(root.glob('.restore-*')) == before | {legacy}
+    assert action(card, app, source, 7, 'confirm') == 'Card write confirmed for slot 7.'
+    assert target.stat().st_ino == inode and inventory(target) == source_files
+    assert payload_identity(target) == identities and set(root.glob('.restore-*')) == before
+    assert {directory: inventory(directory) for directory in protected} == protected
+
+def fat32_roundtrip(work, source, destination):
+    if not shutil.which('mkfs.fat') or not shutil.which('mcopy'):
+        return False
     image=work/'sd-fat32.img'
     with image.open('wb') as f: f.truncate(64*1024*1024)
     subprocess.run(['mkfs.fat','-F','32',image],check=True,stdout=subprocess.DEVNULL)
-    subprocess.run(['mcopy','-s','-i',image,slot,'::/'],check=True)
+    subprocess.run(['mcopy','-s','-i',image,source,'::/'],check=True)
+    destination.mkdir(parents=True)
+    subprocess.run(['mcopy','-s','-i',image,'::/'+source.name,destination],check=True)
+    return True
+
+def check_fat32(work,slot):
     target=work/'roundtrip'
-    target.mkdir()
-    subprocess.run(['mcopy','-s','-i',image,'::/'+slot.name,target],check=True)
-    assert inventory(slot)==inventory(target/slot.name)
-    print('FAT32 image preserved restored file names, empty directories, sizes and hashes on a round trip.')
+    if fat32_roundtrip(work,slot,target):
+        assert inventory(slot)==inventory(target/slot.name)
+        print('FAT32 image preserved restored file names, empty directories, sizes and hashes on a round trip.')
 
 def restore_returned_snapshot(card, iz):
     active, old, occupied, app = card_fixture(card, iz)
@@ -315,10 +431,12 @@ with tempfile.TemporaryDirectory() as work:
         restore_returned_snapshot(work/f'returned-{name}', iz)
         restored=exercise(work/name,iz)
         prepared_restores(work/(name+'-ready'), iz)
+        publication_confirmation(work/(name+'-publication'), iz)
     check_fat32(work,restored)
 print('Both History UIs restored two complete profiles from active and legacy sources. ENOSPC, omitted entries, retry, occupied destinations, Unicode and empty files passed.')
 print('Both History UIs recovered after real process cuts at the receipt and file flush, preserved old staging, and kept the winner of concurrent restores.')
 print('Both History UIs retried after a failed nested-directory flush and kept complete slot data after an unconfirmed publication.')
+print('Both History UIs confirmed the same visible restore after a cut or fsync failure and preserved tampered and foreign occupied slots.')
 print('Both History UIs resumed sealed copies with no free payload space, rejected changed and foreign data, and preserved a no-replace winner.')
 print('Only a matching prepared copy for a free slot gets the retry message, including after a fresh publication failure.')
 print('Both History UIs checked returned-slot digests on new and resumed restores, refused missing and altered files and receipts, and restored the complete snapshot on retry.')
