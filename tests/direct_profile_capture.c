@@ -1,0 +1,88 @@
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "preselected.h"
+
+typedef uint64_t u64;
+typedef int Result;
+typedef struct { u64 uid[2]; } AccountUid;
+typedef struct { unsigned handle; } Service;
+typedef struct { bool in_send_pid; unsigned out_num_objects; Service *out_objects; } Params;
+static const AccountUid *context;
+static int deny_service, deny_init, deny_profile, empty_profile;
+static unsigned sm_calls, init_calls, profile_calls, open_sessions;
+
+#define R_FAILED(rc) ((rc) != 0)
+#define R_SUCCEEDED(rc) ((rc) == 0)
+#define serviceDispatchIn(service, command, input, ...) \
+    fake_dispatch((service), (command), &(input), sizeof(input), (Params){__VA_ARGS__})
+
+static const AccountUid *envGetUserIdStorage(void) { return context; }
+static bool accountUidIsValid(const AccountUid *uid) { return uid->uid[0] || uid->uid[1]; }
+static Result smGetService(Service *out, const char *name) {
+    assert(!strcmp(name, "acc:u0"));
+    ++sm_calls;
+    if (deny_service) return 1;
+    out->handle = 1;
+    ++open_sessions;
+    return 0;
+}
+static bool serviceIsActive(Service *service) { return service->handle != 0; }
+static void serviceClose(Service *service) {
+    if (!service->handle) return;
+    assert(open_sessions);
+    --open_sessions;
+    service->handle = 0;
+}
+static Result fake_dispatch(Service *s, unsigned command, const void *input, size_t size, Params params) {
+    assert(s->handle == 1);
+    if (command == 140) {
+        ++init_calls;
+        assert(size == sizeof(u64) && params.in_send_pid && !params.out_num_objects);
+        assert(!*(const u64 *)input);
+        return deny_init;
+    }
+    assert(command == 5 && size == sizeof(AccountUid) && params.out_num_objects == 1);
+    ++profile_calls;
+    assert(!memcmp(context, input, sizeof(AccountUid)));
+    if (deny_profile) return 1;
+    if (!empty_profile) {
+        params.out_objects->handle = 2;
+        ++open_sessions;
+    }
+    return 0;
+}
+
+#include "preselected_host.inc"
+
+int main(void) {
+    const AccountUid zero = {0}, verified = {{0x12, 0x34}};
+    nx2_preselected_set(1, 2);
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && !sm_calls);
+    context = &zero;
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && !sm_calls);
+    context = &verified;
+    deny_service = 1;
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && sm_calls == 1 && !init_calls && !profile_calls && !open_sessions);
+    deny_service = 0;
+    deny_init = 1;
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && init_calls == 1 && !profile_calls && !open_sessions);
+    deny_init = 0;
+    deny_profile = 1;
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && profile_calls == 1 && !open_sessions);
+    deny_profile = 0;
+    empty_profile = 1;
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && profile_calls == 2 && !open_sessions);
+    empty_profile = 0;
+    capture_preselected_user();
+    assert(nx2_preselected_has() && profile_calls == 3 && !open_sessions);
+    puts("Passed confirmed profile, absent cache, failed service/init/profile, and closed sessions");
+}

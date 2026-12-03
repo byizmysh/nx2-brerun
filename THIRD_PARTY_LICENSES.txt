@@ -88,7 +88,9 @@ derived from Olmectron's nx2-flow v0.3.2 (31751b7). The nx2-flow menu
 sources carry GPL-2.0-or-later notices. Its shared lfs_core.h and
 lfs_donor.h are derived from nx2-layered and covered by the Olmectron
 MIT notice above. The runtime additions under src/runtime-upstream and
-the two NUP helpers originate from nx2-flow's MIT-licensed loader.
+the two NUP helpers originate from nx2-flow's MIT-licensed loader. The
+preselected profile compatibility helper comes from nx2-flow v0.6.5,
+from work contributed by ptichalouf in nx2-flow pull request #18.
 
 The full GNU GPL version 2 text is in licenses/common/GPL-2.0.txt.
 See THIRD_PARTY_NOTICES.md for the component and build dependency inventory.

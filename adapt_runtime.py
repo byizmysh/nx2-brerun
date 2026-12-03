@@ -49,7 +49,14 @@ replace("main.c", "const u64 keep = heap_given ? size : 512ull << 20, most = (u6
         "    const u64 most = (u64)NX2_GAME_MB << 20;")
 replace("main.c", "int main(int argc, char **argv) {",
         "void iz_restore_host_heap(void) { heap_back(); }\n\nint nx2_game_main(int argc, char **argv) {")
-replace("main.c", '#include "nx2.h"', '#include "nx2.h"\n#include "settings.h"')
+replace("main.c", '#include "nx2.h"',
+        '#include "nx2.h"\n#include "settings.h"\n#include "preselected.h"\n#include "preselected_host.inc"')
+replace("main.c", "    // The system gives a program one applet session",
+        '    if (!nx2_ownapplet) {\n'
+        '        capture_preselected_user();\n'
+        '        if (!nx2_preselected_has()) nx2_log("[applet] no verified cached launch profile\\n");\n'
+        '    }\n'
+        "    // The system gives a program one applet session")
 replace("main.c", "    nx2_log_start();",
         '    nx2_log_start();\n'
         '    nx2_log("[nx2] requested loader room: %u MiB\\n", (u64)iz_loader_room_mib());\n'
@@ -393,13 +400,14 @@ replace("gl2.c", "        if (watch) return watch;",
         "            return iz_create_cache_storage;")
 
 replace("svc.c", "static u32 applet_sdk, applet_host, applet_proxy;",
-        'static u32 applet_sdk, applet_host, applet_proxy;\n#include "language_ipc.inc"')
+        'static u32 applet_sdk, applet_host, applet_proxy;\n#include "language_ipc.inc"\n#include "preselected.h"')
 replace("svc.c", "static void session_forget(u32 h) {",
         "static void language_ns_forget(u32 handle, u32 object);\n"
         "static void session_forget(u32 h) {\n"
         "    if (iz_game_language_override) language_ns_forget(h, 0);")
 replace("svc.c", "    applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;",
         """    applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;
+    nx2_preselected_reset(0);
     if (iz_game_language_override || iz_game_display_version[0]) {
         Service *functions = appletGetServiceSession_Functions();
         language_host_functions = serviceIsActive(functions) && functions->session == applet_host ?
@@ -416,7 +424,18 @@ replace("svc.c", "    const u32 rc = forced ? 0 : svcSendSyncRequest(h);",
         return;
     }
     const u32 rc = forced ? 0 : svcSendSyncRequest(h);
-    language_reply(m, language, (u32)r[0], rc);""")
+    language_reply(m, language, (u32)r[0], rc);
+    if (!rc && presel_inflight && nx2_preselected_after(m, presel_inflight))
+        nx2_log("[applet] restored the verified launch profile after result 0x480\\n");""")
+replace("svc.c", "    static u32 applet_said;",
+        """    if (applet_sdk && h == applet_sdk && nx2_preselected_has() &&
+        nx2_preselected_before(m, applet_proxy, &presel_inflight)) {
+        r[0] = 0;
+        return;
+    }
+    static u32 applet_said;""")
+replace("svc.c", "    char save_paths[2][0x301];",
+        "    int presel_inflight = NX2_PRESEL_INFLIGHT_NONE;\n    char save_paths[2][0x301];")
 replace("svc.c", '    const u8 *q = payload(m, "SFCI");\n    const u32 type = rd32(m) & 0xFFFF;',
         '    const u32 type = rd32(m) & 0xFFFF;\n'
         '    const u8 *q = type >= 16 ? NULL : payload(m, "SFCI");')
