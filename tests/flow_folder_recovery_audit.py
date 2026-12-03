@@ -93,3 +93,101 @@ def audit_folder_recovery(work, exe, synthetic):
             assert receipt.read_bytes() == complete
             modern_finished(card)
             print(f'{role}: interrupted recovery at {mode} preserved the files, receipt and snapshot offer.')
+
+    for old_root in ('nx2', 'nx2-relink'):
+        legacy = sd/old_root/'.layered'
+        legacy_home = sd/old_root/'fixture'
+        original_record = b'fixture 0000000000001000 1\n'
+        donor_file = Path('romfs/donor-mod')
+        nested = Path('romfs', *(f'd{i}' for i in range(24))) / 'empty'
+
+        def verify_legacy_files(card, where):
+            assert (card/legacy_home/'exefs/main').read_bytes() == guest
+            assert (card/legacy_home/'romfs.bin').read_bytes() == image
+            assert (card/where/donor_file).read_bytes() == original
+            assert (card/where/nested).is_dir()
+
+        for mode, cut, code in (
+            ('partial', 'legacy-partial-proof', 96),
+            ('prepared', 'legacy-proof-committed', 97),
+            ('proof-write', 'legacy-proof-commit-denied', 1),
+            ('rename', 'donor-returned', 90),
+            ('return-write', 'legacy-rename-commit-denied', 1),
+        ):
+            card = work/f'audit-{old_root}-{mode}'
+            (card/legacy_home).mkdir(parents=True)
+            put(card, legacy, original_record)
+            put(card, parked/donor_file, original)
+            (card/parked/nested).mkdir(parents=True)
+            put(card, donor/'exefs/main', guest)
+            put(card, donor/'romfs.bin', image)
+            run(card, 'restore', legacy_home, code, CUT=cut, EXPECT_LEGACY_PROOF='1')
+
+            location = donor if mode in ('rename', 'return-write') else parked
+            other = parked if location == donor else donor
+            verify_legacy_files(card, location)
+            assert not (card/other).exists()
+            note = (card/legacy).read_bytes()
+            assert note.startswith(original_record) and b'!BreRun legacy donor return v1 ' in note
+            assert note.endswith(b'\n') == (mode != 'partial')
+            if mode in ('prepared', 'rename'):
+                data = card/location/donor_file
+                damaged = b'X' + original[1:]
+                data.write_bytes(damaged)
+                run(card, 'restore', legacy_home, 1)
+                assert (card/legacy).read_bytes() == note and not (card/other).exists()
+                assert data.read_bytes() == damaged
+                data.write_bytes(original)
+                (card/location/nested).rmdir()
+                run(card, 'restore', legacy_home, 1)
+                assert (card/legacy).read_bytes() == note and not (card/other).exists()
+                (card/location/nested).mkdir()
+            if mode == 'prepared':
+                alien = donor/'exefs/main'
+                put(card, alien, b'new unrelated code')
+                run(card, 'restore', legacy_home, 1)
+                verify_legacy_files(card, parked)
+                assert (card/alien).read_bytes() == b'new unrelated code'
+                (card/alien).unlink()
+                (card/alien.parent).rmdir()
+                (card/donor).rmdir()
+            if mode == 'rename':
+                other_root = 'nx2-relink' if old_root == 'nx2' else 'nx2'
+                other_journal = sd/other_root/'.layered'
+                other_home = sd/other_root/'fixture'
+                put(card, other_journal, note)
+                put(card, other_home/'exefs/main', guest)
+                put(card, other_home/'romfs.bin', image)
+                (card/legacy).unlink()
+                run(card, 'restore', other_home, 1)
+                assert (card/other_journal).read_bytes() == note
+                (card/other_journal).unlink()
+                put(card, legacy, note)
+            run(card, 'restore', legacy_home, EXPECT_LEGACY_PROOF='1')
+            assert not (card/legacy).exists() and not (card/parked).exists()
+            verify_legacy_files(card, donor)
+            run(card, 'restore', legacy_home)
+            verify_legacy_files(card, donor)
+
+        orphan = work/f'audit-{old_root}-orphan'
+        put(orphan, legacy, original_record)
+        put(orphan, legacy_home/'exefs/main', guest)
+        put(orphan, legacy_home/'romfs.bin', image)
+        put(orphan, donor/donor_file, original)
+        (orphan/donor/nested).mkdir(parents=True)
+        run(orphan, 'restore', legacy_home, 1)
+        assert (orphan/legacy).read_bytes() == original_record and not (orphan/parked).exists()
+        verify_legacy_files(orphan, donor)
+
+        for fields in (b' 0000000000001000 0\n', b' 0000000000001000 0 1\n'):
+            card = work/f'audit-{old_root}-fields-{fields.count(b" ")}'
+            (card/legacy_home).mkdir(parents=True)
+            put(card, legacy, original_record.rstrip() + fields)
+            put(card, parked/donor_file, original)
+            (card/parked/nested).mkdir(parents=True)
+            put(card, donor/'exefs/main', guest)
+            put(card, donor/'romfs.bin', image)
+            run(card, 'restore', legacy_home)
+            verify_legacy_files(card, donor)
+            assert not (card/legacy).exists() and not (card/parked).exists()
+        print(f'{old_root}: three-field resume passed partial writes, reboots, changed donor trees and orphaned records.')

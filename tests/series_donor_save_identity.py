@@ -16,9 +16,10 @@ def compile_harness(temp):
     for name in ('save_directory', 'sync_close', 'clear_state', 'rm_tree', 'remove_generated_dir'):
         source += function(CORE, f'static {"int" if name == "save_directory" else "bool"} {name}(')
     source += function(CORE, 'static void slot_dir_at(')
-    source += section(CORE, 'enum { SAVE_DIGEST_SIZE', '\n// -----')
+    source += section(CORE, 'enum { SAVE_DIGEST_SIZE', 'static bool legacy_digest_file(')
+    source += function(CORE, 'static void copy_dir(')
     source += function(CORE, 'static void copy_in(')
-    for name in ('save_tree_digest', 'copy_verified_save'):
+    for name in ('native_save_tree_digest', 'save_tree_digest', 'copy_verified_save'):
         source += function(CORE, f'static int {name}(')
     source += CORE[CORE.index('// the donor\'s account saves (one per user)'):]
     for name in ('state_write', 'state_read', 'move_back', 'flow_clear_state', 'flow_restore_files', 'stage_error', 'swap_in'):

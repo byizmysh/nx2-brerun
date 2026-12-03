@@ -15,7 +15,19 @@ def compile_stock_harness(tmp, cc):
 #include "layered/return_snapshot.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
+#include "save_backup.h"
 #include "settings.h"
+#define OPENSSL_SUPPRESS_DEPRECATED
+#include <openssl/sha.h>
+typedef SHA256_CTX Sha256Context;
+static void sha256ContextCreate(Sha256Context *sha) { if (!SHA256_Init(sha)) abort(); }
+static void sha256ContextUpdate(Sha256Context *sha, const void *data, size_t size) {
+    if (!SHA256_Update(sha, data, size)) abort();
+}
+static void sha256ContextGetHash(Sha256Context *sha, unsigned char *digest) {
+    if (!SHA256_Final(digest, sha)) abort();
+}
+static unsigned char buf[128];
 #define FLOW_STATE "sdmc:/nx2-flow/test-state"
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
 #define SAVES_ROOT "saves"
@@ -36,17 +48,30 @@ static bool cut_at(const char *point) {
     return cut && !strcmp(cut, point);
 }
 #define R_FAILED(rc) ((rc) != 0)
+#define R_SUCCEEDED(rc) ((rc) == 0)
 static int fsdevCommitDevice(const char *device) {
     if (strcmp(device, "sdmc")) abort();
     if (cut_at("finish-commit-denied")) return 1;
+    if (cut_at("legacy-proof-commit-denied") ||
+        (cut_at("legacy-rename-commit-denied") && completed_return_committed)) return 1;
     completed_return_committed = true;
     if (cut_at("finish-commit")) _Exit(95);
+    if (cut_at("legacy-proof-committed")) _Exit(97);
     return 0;
+}
+size_t __real_fwrite(const void *data, size_t size, size_t count, FILE *file);
+size_t __wrap_fwrite(const void *data, size_t size, size_t count, FILE *file) {
+    if (cut_at("legacy-partial-proof") && size == 1 && count > 16 && !memcmp(data, "!BreRun ", 8)) {
+        if (__real_fwrite(data, size, count - 8, file) != count - 8 || fflush(file)) abort();
+        _Exit(96);
+    }
+    return __real_fwrite(data, size, count, file);
 }
 int __real_rename(const char *from, const char *to);
 int __wrap_rename(const char *from, const char *to) {
     const bool donor_return = !strcmp(from, CONTENTS "/0000000000001000.kept") &&
                               !strcmp(to, CONTENTS "/0000000000001000");
+    if (donor_return && getenv("EXPECT_LEGACY_PROOF") && !completed_return_committed) abort();
     if (donor_return && cut_at("donor-return-denied")) {
         errno = EIO;
         return -1;
@@ -115,6 +140,9 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
         src += function(CORE,'static int '+name+'(')
     src += function(CORE,'static bool clear_state(')
     src += function(CORE,'static int legacy_state_donor(')
+    src += section(CORE,'static const char legacy_return_tag[]', 'static int put_back_at(')
+    src += function(CORE,'static int save_directory(')
+    src += section(CORE,'typedef struct {\n    size_t count, capacity;', '\n// With no destination, read the same native tree')
     src += function(CORE,'static int put_back_at(')
     src += function(CORE,'static int put_back(')
     src += section(CORE,'static int state_left(void)', '\n// nx2-flow')

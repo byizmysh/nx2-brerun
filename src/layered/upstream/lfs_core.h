@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <switch.h>
 
 #define ROOT "sdmc:/nx2"                    // (the games' folders, their saves, the donors' saves, the state)
@@ -193,6 +194,93 @@ static bool stand_in_out(const char *exefs, const char *home) {
         }
     }
 }
+static const char legacy_return_tag[] = "!BreRun legacy donor return v1 ";
+enum { LEGACY_RETURN_PROOF_SIZE = sizeof legacy_return_tag + 64 };
+static bool legacy_kept_digest(const char *tree, unsigned char digest[32]);
+
+static bool legacy_home_ready(const char *home) {
+    char code[300], package[300], image[300], loose[300];
+    snprintf(code, sizeof code, "%s/exefs/main", home);
+    snprintf(package, sizeof package, "%s/exefs.nsp", home);
+    snprintf(image, sizeof image, "%s/romfs.bin", home);
+    snprintf(loose, sizeof loose, "%s/romfs", home);
+    return (exists(code) || exists(package)) && (exists(image) || is_dir(loose));
+}
+
+static FILE *legacy_open_regular(const char *path, const struct stat *expected, bool append) {
+    if (!S_ISREG(expected->st_mode)) return NULL;
+    int flags = append ? O_RDWR | O_APPEND : O_RDONLY;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = open(path, flags);
+    if (fd < 0) return NULL;
+    struct stat st;
+    FILE *file = NULL;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_dev == expected->st_dev &&
+        st.st_ino == expected->st_ino && st.st_size == expected->st_size)
+        file = fdopen(fd, append ? "a+b" : "rb");
+    if (!file) close(fd);
+    return file;
+}
+
+/* Preserve the original three fields. Old readers stop their optional donor
+ * field at '!'. A partial append can be finished only while .kept is present. */
+static bool legacy_return_proof(const char *state, const char *game, unsigned long long folder,
+                                const char *tree, bool prepare) {
+    struct stat expected;
+    if (lstat(state, &expected)) return false;
+    FILE *file = legacy_open_regular(state, &expected, prepare);
+    if (!file) return false;
+    char label[64], prior[LEGACY_RETURN_PROOF_SIZE + 1], proof[LEGACY_RETURN_PROOF_SIZE];
+    unsigned long long id;
+    int kept;
+    bool ok = !fseek(file, 0, SEEK_SET) && fscanf(file, "%63s %llx %d ", label, &id, &kept) == 3 &&
+              !strcmp(game, label) && id == folder && kept == 1;
+    const size_t size = ok ? fread(prior, 1, sizeof prior, file) : 0;
+    ok = ok && feof(file) && !ferror(file) && size <= sizeof proof && (prepare || size == sizeof proof);
+    unsigned char tree_hash[32], digest[32];
+    if (ok) ok = legacy_kept_digest(tree, tree_hash);
+    if (ok) {
+        Sha256Context sha;
+        sha256ContextCreate(&sha);
+        sha256ContextUpdate(&sha, state, strlen(state) + 1);
+        sha256ContextUpdate(&sha, game, strlen(game) + 1);
+        sha256ContextUpdate(&sha, &folder, sizeof folder);
+        sha256ContextUpdate(&sha, tree_hash, sizeof tree_hash);
+        sha256ContextGetHash(&sha, digest);
+        const char hex[] = "0123456789abcdef";
+        const size_t start = sizeof legacy_return_tag - 1;
+        memcpy(proof, legacy_return_tag, start);
+        for (size_t i = 0; i < sizeof digest; ++i) {
+            proof[start + i * 2] = hex[digest[i] >> 4];
+            proof[start + i * 2 + 1] = hex[digest[i] & 15];
+        }
+        proof[sizeof proof - 1] = '\n';
+        ok = !memcmp(proof, prior, size);
+    }
+    if (ok && prepare) {
+        ok = !fseek(file, 0, SEEK_END) && (size || fputc('\n', file) != EOF) &&
+             fwrite(proof + size, 1, sizeof proof - size, file) == sizeof proof - size &&
+             !fflush(file) && !fsync(fileno(file));
+    }
+    if (fclose(file)) ok = false;
+    return ok && (!prepare || R_SUCCEEDED(fsdevCommitDevice("sdmc")));
+}
+
+static int legacy_return_donor(const char *state, const char *game, unsigned long long folder,
+                               const char *home, const char *from, const char *to) {
+    if (!legacy_home_ready(home) || !legacy_return_proof(state, game, folder, from, true)) {
+        say("%s: could not record the donor's original folder; the backup and journal were kept\n", game);
+        return -1;
+    }
+    if (listed_path(to) != 0 || rename(from, to)) {
+        say("  the donor's own mods, %s, not put back as %s\n", from, to);
+        return -1;
+    }
+    return R_SUCCEEDED(fsdevCommitDevice("sdmc")) && clear_state(state) ? 0 : -1;
+}
+
 static int put_back_at(const char *state, const char *root) {
     FILE *f = fopen(state, "r");
     if (!f) return errno == ENOENT ? 0 : -1;
@@ -202,6 +290,7 @@ static int put_back_at(const char *state, const char *root) {
     // (game, its folder in kaiHEN's, the donor's mods set aside, the donor, saves swapped, the save slot; the last three and the
     // last one were added later: a state without them is read as no saves, and slot 1)
     const int got = fscanf(f, "%63s %llx %d %llx %d %d", game, &folder, &kept, &donor, &saves, &slot);
+    const bool proof_started = got == 3 && fgetc(f) == '!';
     fclose(f);
     if ((got != 3 && got != 5 && got != 6) || (kept != 0 && kept != 1) ||
         (saves != 0 && saves != 1) || (saves && !donor) || slot < 1 || slot > 9) {
@@ -209,6 +298,8 @@ static int put_back_at(const char *state, const char *root) {
         return -1;
     }
     if (got == 3) donor = folder, saves = 0;  // (a state written before saves were swapped)
+    const bool prove_return = got == 3 && kept && folder && folder == folder_of(folder) &&
+                              !strpbrk(game, "/\\:") && strcmp(game, ".") && strcmp(game, "..");
     char at[256], home[256], from[256], to[256];
     snprintf(at, sizeof at, CONTENTS "/%016llx", folder);
     snprintf(home, sizeof home, "%s/%s", root, game);
@@ -221,18 +312,25 @@ static int put_back_at(const char *state, const char *root) {
         return -1;
     }
     if (!present && !saved_mods) {
-        snprintf(from, sizeof from, "%s/exefs/main", home);
-        snprintf(to, sizeof to, "%s/exefs.nsp", home);
-        if (!exists(from) && !exists(to)) return -1;
-        snprintf(from, sizeof from, "%s/romfs.bin", home);
-        snprintf(to, sizeof to, "%s/romfs", home);
-        if (!exists(from) && !is_dir(to)) return -1;
+        if (!legacy_home_ready(home)) return -1;
         say("%s: the game's files are home and the legacy journal records no save swap\n", game);
         return clear_state(state) ? 0 : -1;
     }
     if (kept && present && !saved_mods) {
+        if (prove_return && legacy_home_ready(home) && legacy_return_proof(state, game, folder, at, false)) {
+            if (R_FAILED(fsdevCommitDevice("sdmc"))) return -1;
+            say("%s: verified the donor's returned folder\n", game);
+            return clear_state(state) ? 0 : -1;
+        }
         say("%s: could not verify which files belong to the donor; leaving files and saves in place\n", game);
         return -1;
+    }
+    if (prove_return && proof_started && saved_mods) {
+        if (present) {
+            say("%s: the donor's destination was occupied during recovery; retaining the original backup\n", game);
+            return -1;
+        }
+        return legacy_return_donor(state, game, folder, home, from, at);
     }
     int bad = 0;
     say("%s: restoring ExeFS and RomFS\n", game);
@@ -266,6 +364,7 @@ static int put_back_at(const char *state, const char *root) {
     if (rmdir(at) && errno != ENOENT) return -1;
     if (saved_mods) {
         snprintf(from, sizeof from, "%s.kept", at);
+        if (prove_return) return legacy_return_donor(state, game, folder, home, from, at);
         if (rename(from, at)) {
             say("  the donor's own mods, %s, not put back as %s\n", from, at);
             return -1;
@@ -528,6 +627,57 @@ static void save_contents_finish(SaveContents *contents, unsigned char digest[SA
         sha256ContextUpdate(&sha, contents->entries, contents->count * sizeof *contents->entries);
     sha256ContextGetHash(&sha, digest);
     free(contents->entries);
+}
+
+static bool legacy_digest_file(const char *path, const struct stat *expected, Sha256Context *sha) {
+    FILE *file = legacy_open_regular(path, expected, false);
+    if (!file) return false;
+    sha256ContextCreate(sha);
+    off_t left = expected->st_size;
+    bool ok = left >= 0;
+    while (ok && left > 0) {
+        const size_t size = (uint64_t)left < sizeof buf ? (size_t)left : sizeof buf;
+        ok = fread(buf, 1, size, file) == size;
+        if (ok) sha256ContextUpdate(sha, buf, size);
+        left -= (off_t)size;
+    }
+    ok = ok && fgetc(file) == EOF && !ferror(file);
+    return !fclose(file) && ok;
+}
+
+static bool legacy_digest_entries(char path[FS_MAX_PATH], size_t root, SaveContents *contents) {
+    const size_t length = strlen(path);
+    uint64_t remaining;
+    DIR *dir = iz_open_save_directory(path, &remaining);
+    if (!dir) return false;
+    bool ok = true;
+    while (ok) {
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
+        if (!entry) break;
+        const int size = snprintf(path + length, FS_MAX_PATH - length, "/%s", entry->d_name);
+        struct stat status;
+        if (size < 0 || (size_t)size >= FS_MAX_PATH - length || lstat(path, &status)) ok = false;
+        else if (S_ISDIR(status.st_mode))
+            ok = save_contents_add(contents, path + root, NULL) && legacy_digest_entries(path, root, contents);
+        else {
+            Sha256Context sha;
+            ok = S_ISREG(status.st_mode) && legacy_digest_file(path, &status, &sha) &&
+                 save_contents_add(contents, path + root, &sha);
+        }
+        path[length] = 0;
+    }
+    return !closedir(dir) && ok;
+}
+
+static bool legacy_kept_digest(const char *tree, unsigned char digest[32]) {
+    char path[FS_MAX_PATH];
+    const size_t length = strlen(tree);
+    if (length >= sizeof path || save_directory(tree) != 1) return false;
+    strcpy(path, tree);
+    SaveContents contents = {0};
+    const bool ok = legacy_digest_entries(path, length, &contents);
+    save_contents_finish(&contents, digest);
+    return ok;
 }
 
 // With no destination, read the same native tree for verification without touching the SD card.
