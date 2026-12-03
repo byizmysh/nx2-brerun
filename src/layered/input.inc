@@ -834,6 +834,14 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             l->cursor = iz_return_suggested() ? 1 : 0;
             break;
         case LAYERED_RETURN_FILES:
+            if (work->result < 0 && !strcmp(l->message, IZ_RECOVERY_DONOR_OPEN)) {
+                if (iz_return_pending()) {
+                    iz_return_clear();
+                    b->transfer_refresh = true;
+                    recovery_interrupted(b, self, l->message);
+                }
+                break;
+            }
             iz_return_clear();
             b->dialog = b->layered_parent;
             b->transfer_refresh = true;

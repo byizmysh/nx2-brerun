@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 // Filesystem-only recovery of a game left in a donor without a launch record.
+#define IZ_RECOVERY_DONOR_OPEN "The previous LayeredFS game is still open. Close it from HOME with X, then retry."
 bool iz_layered_import_stage(const char *imported, char target[256]);
 bool iz_find_prepared_import(const char *prepared, char imported[256]);
 bool iz_return_pending(void);

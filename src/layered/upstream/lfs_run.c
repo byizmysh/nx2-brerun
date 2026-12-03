@@ -736,7 +736,7 @@ static int check_recovery_journals(char *msg, size_t size) {
                                 (state.report_nonce && (folder_of(state.report_donor) == active ||
                                                         folder_of(state.report_program) == active)))) ||
                        (layered && current == active) || (legacy && old == active))) {
-            snprintf(msg, size, "The previous LayeredFS game is still open. Close it from HOME with X, then retry.");
+            snprintf(msg, size, "%s", IZ_RECOVERY_DONOR_OPEN);
             return -1;
         }
     }

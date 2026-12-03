@@ -213,6 +213,7 @@ static void draw_layered(const Browser *b) {
         if (l->screen == IZ_LFS_RETURN_CONFIRM) {
             layered_text(304, l->return_home, TEXT);
             layered_text(468, "A returns the game files to this folder and puts the donor's original mods back. The donor's saves stay in place.", MUTED);
+            if (l->message[0]) layered_text(600, ui_label(l->message), GOLD);
         } else {
             const size_t first = (size_t)l->cursor / 7 * 7;
             for (size_t i = first; i <= iz_return_count() && i < first + 7; ++i) {
@@ -221,7 +222,7 @@ static void draw_layered(const Browser *b) {
             }
             const char *selected = l->cursor ? iz_return_choice((size_t)l->cursor-1) : IZ_SHARED_DATA "/games";
             if (selected) layered_text(770, selected, MUTED);
-            if (l->message[0]) layered_text(860, l->message, GOLD);
+            if (l->message[0]) layered_text(860, ui_label(l->message), GOLD);
         }
         return;
     }

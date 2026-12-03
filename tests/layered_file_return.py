@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual FAT-style rename and recovery paths on an isolated directory."""
 import ctypes as C
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -20,10 +21,24 @@ SHIM = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <unistd.h>
 int __real_rename(const char*,const char*);
 int __real_unlink(const char*);
 static const char *fault;
+static const char *cut_rename;
+static bool cut_after_rename;
+static uint64_t first_program, following_program;
+static unsigned probes;
 void fail_at(const char *text) { fault=text; }
+void cut_rename_at(const char *path, bool after) { cut_rename = path; cut_after_rename = after; }
+void set_running_programs(uint64_t first, uint64_t following) {
+    first_program = first;
+    following_program = following;
+    probes = 0;
+}
+unsigned running_program_probes(void) { return probes; }
+uint64_t iz_other_running_program(void) { return probes++ ? following_program : first_program; }
 static int fail(const char *p, bool deleting) {
     if (fault && !strncmp(fault,"unlink:",7)) {
         if (!deleting) return 0;
@@ -32,7 +47,13 @@ static int fail(const char *p, bool deleting) {
     if (!fault || !strstr(p,fault)) return 0;
     fault=NULL; errno=EIO; return 1;
 }
-int __wrap_rename(const char *a,const char *b) { return fail(b,false)?-1:__real_rename(a,b); }
+int __wrap_rename(const char *a,const char *b) {
+    const bool cut = cut_rename && !strcmp(b, cut_rename);
+    if (cut && !cut_after_rename) _exit(80);
+    const int result = fail(b,false) ? -1 : __real_rename(a,b);
+    if (!result && cut && cut_after_rename) _exit(80);
+    return result;
+}
 int __wrap_unlink(const char *a) { return fail(a,true)?-1:__real_unlink(a); }
 // In production this result is derived from the source/update hash and game ID.
 bool iz_layered_import_stage(const char *p,char stage[256]) {
@@ -69,30 +90,156 @@ with tempfile.TemporaryDirectory() as tmp:
     lib.iz_return_choice.argtypes = [C.c_size_t]
     lib.iz_return_choice.restype = C.c_char_p
     lib.iz_return_new_home.argtypes = [C.c_char_p, C.c_void_p]
+    lib.set_running_programs.argtypes = [C.c_uint64, C.c_uint64]
+    lib.set_running_programs.restype = None
+    lib.running_program_probes.restype = C.c_uint
+    lib.cut_rename_at.argtypes = [C.c_char_p, C.c_bool]
+    lib.cut_rename_at.restype = None
     cleaner = C.CFUNCTYPE(C.c_bool,C.c_char_p,C.c_char_p)(lambda ex, home: True)
     lib.iz_return_begin.argtypes = [C.c_uint64,C.c_char_p,C.c_bool,type(cleaner),C.c_void_p,C.c_size_t]
     lib.iz_return_resume.argtypes = [type(cleaner),C.c_void_p,C.c_size_t]
     buf = C.create_string_buffer(768)
     previous = Path.cwd()
-    def fixture(case):
+    def fixture(case, home=HOME):
         os.chdir(temp); folder=temp/case; folder.mkdir(); os.chdir(folder)
+        lib.set_running_programs(0, 0)
         write(CONTENT/"exefs/main",b"guest")
         write(CONTENT/"romfs.bin",b"image")
-        write(CONTENT/"nx2.ini",b"[romfs]\nimage = /Games/Favorites/Example/romfs.bin\n")
+        target = str(home).removeprefix("sdmc:")
+        write(CONTENT/"nx2.ini",f"[romfs]\nimage = {target}/romfs.bin\n".encode())
         write(HELD/"romfs.bin",b"donor-mod")
-        write(HOME/"info.txt",b"title_id=0100000000008000\n")
+        write(home/"info.txt",b"title_id=0100000000008000\n")
         write(Path("sdmc:/nx2-flow/save-lfs-1/profile/progress"),b"before")
         assert lib.iz_return_find()==DONOR
         assert lib.iz_return_choices(DONOR)
     def begin(home, create=False):
+        buf.value = b""
         return bool(lib.iz_return_begin(DONOR,os.fsencode(home),create,cleaner,buf,len(buf)))
     def resume():
+        buf.value = b""
         return bool(lib.iz_return_resume(cleaner,buf,len(buf)))
     def verify(home, image=None):
         assert (home/"exefs/main").read_bytes()==b"guest" and (image or home/"romfs.bin").read_bytes()==b"image"
         assert (CONTENT/"romfs.bin").read_bytes()==b"donor-mod" and not HELD.exists()
         assert Path("sdmc:/nx2-flow/save-lfs-1/profile/progress").read_bytes()==b"before"
         assert not JOURNAL.exists()
+    def state_hashes():
+        sd = Path("sdmc:")
+        return {p: None if p.is_dir() else hashlib.sha256(p.read_bytes()).digest()
+                for p in sd.rglob("*")}
+
+    activity_message = b"The previous LayeredFS game is still open"
+    active_alias = DONOR + 0x7ab
+    layouts = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
+
+    def fixture_layout(case, layout):
+        home = Path("sdmc:", layout, "Nested", "Example")
+        fixture(case, home)
+        for root in layouts:
+            write(Path("sdmc:", root, "nsz-0100000000008000-layeredfs", "save-lfs-1", "profile", "save.bin"),
+                  f"progress in {root}".encode())
+        return home
+
+    def verify_layout_saves():
+        for root in layouts:
+            save = Path("sdmc:", root, "nsz-0100000000008000-layeredfs", "save-lfs-1", "profile", "save.bin")
+            assert save.read_bytes() == f"progress in {root}".encode()
+
+    def refuse_resume_while_active():
+        before = state_hashes()
+        lib.set_running_programs(active_alias, active_alias)
+        assert not resume() and activity_message in buf.value
+        assert lib.running_program_probes() == 1 and state_hashes() == before
+
+    def check_live_start():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"live-start-{i}", layout)
+            new = Path("sdmc:/nx2-brerun/games/New")
+            new.parent.mkdir(parents=True)
+            before = state_hashes()
+            lib.set_running_programs(active_alias, active_alias)
+            assert not begin(home) and activity_message in buf.value
+            assert lib.running_program_probes() == 1
+            assert not begin(new, True) and activity_message in buf.value
+            assert not new.exists() and not JOURNAL.exists() and state_hashes() == before
+
+            # Same low bits in a different program family cannot veto this recovery.
+            unrelated = 0x04000000000017ab if i else DONOR + 0x1000
+            lib.set_running_programs(unrelated, unrelated)
+            assert begin(home), buf.value
+            verify(home)
+            verify_layout_saves()
+
+    def check_live_between_probes():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"live-second-probe-{i}", layout)
+            before = state_hashes()
+            lib.set_running_programs(0, active_alias)
+            assert not begin(home) and activity_message in buf.value
+            assert lib.running_program_probes() == 2 and JOURNAL.is_file()
+            unchanged = state_hashes()
+            del unchanged[JOURNAL]
+            assert unchanged == before
+            record = Record.from_buffer_copy(JOURNAL.read_bytes())
+            assert record.donor == DONOR and os.fsdecode(record.home) == str(home)
+
+            refuse_resume_while_active()
+            lib.set_running_programs(0, 0)
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+
+    def cut_recovery(home, rename_target, after):
+        pid = os.fork()
+        if not pid:
+            target = os.fsencode(rename_target)
+            lib.cut_rename_at(target, after)
+            begin(home)
+            os._exit(81)
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 80, (rename_target, after, status)
+
+    def check_live_after_cuts():
+        for i, layout in enumerate(layouts):
+            for label, after in (("claim", False), ("claim", True), ("romfs", False), ("romfs", True)):
+                home = fixture_layout(f"live-cut-{i}-{label}-{after}", layout)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                part = home / "romfs.bin"
+                cut_recovery(home, claim if label == "claim" else part, after)
+                assert JOURNAL.is_file() and HELD.is_dir()
+                assert CONTENT.exists() == (label == "claim" and not after)
+                assert claim.exists() == (label != "claim" or after)
+                assert (home / "exefs/main").exists() == (label == "romfs")
+                assert part.exists() == (label == "romfs" and after)
+                refuse_resume_while_active()
+                unrelated = 0 if after else DONOR + 0x1000
+                lib.set_running_programs(unrelated, unrelated)
+                assert resume(), (label, after, buf.value)
+                verify(home)
+                verify_layout_saves()
+
+    def check_invalid_live_journals():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"live-invalid-journal-{i}", layout)
+            cut_recovery(home, home / "romfs.bin", False)
+            raw = JOURNAL.read_bytes()
+            no_donor = Record.from_buffer_copy(raw)
+            no_donor.donor = 0
+            bad_magic = Record.from_buffer_copy(raw)
+            bad_magic.magic = b"UNKNOWN"
+            for invalid in (raw[:-1], raw + b"\0", bytes(no_donor), bytes(bad_magic)):
+                JOURNAL.write_bytes(invalid)
+                before = state_hashes()
+                lib.set_running_programs(active_alias, active_alias)
+                assert not resume() and b"Could not verify the file recovery record" in buf.value
+                assert lib.running_program_probes() == 0 and state_hashes() == before
+            JOURNAL.write_bytes(raw)
+            refuse_resume_while_active()
+            lib.set_running_programs(0, 0)
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+
     try:
         # Discovery never writes. Both launch layouts and nested game folders participate.
         fixture("discovery")
@@ -113,6 +260,10 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not begin(HOME) and JOURNAL.exists(), (stop,buf.value)
             assert resume(), (stop,buf.value)
             verify(HOME)
+        check_live_start()
+        check_live_between_probes()
+        check_live_after_cuts()
+        check_invalid_live_journals()
         fixture("collision")
         write(HOME/"exefs.nsp",b"existing")
         assert not begin(HOME) and (HOME/"exefs.nsp").read_bytes()==b"existing"
@@ -171,5 +322,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 finally:
                     os.chdir(temp)
         print("PASS file return: eight roots, inferred/selected/new folders, cancel, save isolation, mods, no overwrite, unsafe paths, four restart points, shared image and preserved extras")
+        print("PASS live file return guard: both layouts, no live-start writes, second probe, process cuts, unchanged files and journals, invalid records, and safe retry")
     finally:
         os.chdir(previous)

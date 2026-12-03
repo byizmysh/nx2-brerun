@@ -1,6 +1,8 @@
 #include "../install_layout.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "file_return.h"
+#include "bridge.h"
+#include "launch_observation.h"
 #include "../library_cache.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -484,12 +486,20 @@ static bool original_descriptor(const char *claim, const char *ex) {
     }
     return true;
 }
+
+static bool defer_return_for_open_donor(uint64_t donor, char *message, size_t size) {
+    if (!iz_layered_donor_is_self(donor, iz_other_running_program())) return false;
+    snprintf(message, size, "%s", IZ_RECOVERY_DONOR_OPEN);
+    return true;
+}
+
 bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     ReturnRecord r;
     if (!read_record(&r)) {
         snprintf(msg, size, "Could not verify the file recovery record. Check the microSD before retrying.");
         return false;
     }
+    if (defer_return_for_open_donor(r.donor, msg, size)) return false;
     char at[96], held[112], claim[384], from[512], to[512];
     source_dir(at, r.donor);
     snprintf(held, sizeof held, "%s.kept", at);
@@ -532,7 +542,8 @@ bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExe
     snprintf(held, sizeof held, "%s.kept", at);
     snprintf(msg, size,
              "Recovery could not start. Check the source, destination and microSD; no game files were moved.");
-    if (!donor || !home || iz_return_pending() || iz_return_detect(donor) != 1) return false;
+    if (!donor || !home || iz_return_pending() || defer_return_for_open_donor(donor, msg, size) ||
+        iz_return_detect(donor) != 1) return false;
     if (create) {
         if (!under(home, GAMES) || strchr(home + sizeof GAMES, '/') || !component(home + sizeof GAMES) ||
             !directory(IZ_SHARED_DATA) || !directory(GAMES) || !home_path(home, true) || mkdir(home, 0777))
