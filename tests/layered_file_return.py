@@ -4,6 +4,7 @@ import ctypes as C
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -20,6 +21,7 @@ SHIM = r"""
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,12 +31,15 @@ SHIM = r"""
 #include <unistd.h>
 int __real_renameat2(int,const char*,int,const char*,unsigned);
 int __real_unlink(const char*);
+int __real_fsync(int);
 static const char *fault;
 static const char *cut_rename;
 static const char *collision;
 static const char *replace_after, *replacement_file, *replacement_record;
+static const char *sync_fault, *sync_wait_missing;
 static bool cut_after_rename, collision_directory;
-static unsigned collisions;
+static bool sync_prefix;
+static unsigned collisions, sync_faults;
 static uint64_t first_program, following_program;
 static unsigned probes;
 void fail_at(const char *text) { fault=text; }
@@ -50,6 +55,13 @@ void replace_record_after(const char *target, const char *replacement, const cha
     replacement_file = replacement;
     replacement_record = record;
 }
+void fail_sync_at(const char *path, bool prefix, const char *missing) {
+    sync_fault = path;
+    sync_prefix = prefix;
+    sync_wait_missing = missing;
+    sync_faults = 0;
+}
+unsigned sync_fault_count(void) { return sync_faults; }
 void set_running_programs(uint64_t first, uint64_t following) {
     first_program = first;
     following_program = following;
@@ -58,11 +70,12 @@ void set_running_programs(uint64_t first, uint64_t following) {
 unsigned running_program_probes(void) { return probes; }
 uint64_t iz_other_running_program(void) { return probes++ ? following_program : first_program; }
 static int fail(const char *p, bool deleting) {
-    if (fault && !strncmp(fault,"unlink:",7)) {
+    const char *target = fault;
+    if (target && !strncmp(target,"unlink:",7)) {
         if (!deleting) return 0;
-        fault+=7;
+        target+=7;
     }
-    if (!fault || !strstr(p,fault)) return 0;
+    if (!target || (!strncmp(target,"exact:",6) ? strcmp(p,target+6) : !strstr(p,target))) return 0;
     fault=NULL; errno=EIO; return 1;
 }
 int __wrap_renameat2(int from, const char *a, int to, const char *b, unsigned flags) {
@@ -89,6 +102,23 @@ int __wrap_renameat2(int from, const char *a, int to, const char *b, unsigned fl
     return result;
 }
 int __wrap_unlink(const char *a) { return fail(a,true)?-1:__real_unlink(a); }
+int __wrap_fsync(int fd) {
+    if (sync_fault && (!sync_wait_missing || access(sync_wait_missing, F_OK))) {
+        char link[64], path[PATH_MAX];
+        snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+        const ssize_t length = readlink(link, path, sizeof path - 1);
+        assert(length >= 0);
+        path[length] = 0;
+        const char *sd = strstr(path, "/sdmc:/");
+        if (sd && (sync_prefix ? !strncmp(sd + 1, sync_fault, strlen(sync_fault)) : !strcmp(sd + 1, sync_fault))) {
+            sync_fault = NULL;
+            ++sync_faults;
+            errno = ENOSPC;
+            return -1;
+        }
+    }
+    return __real_fsync(fd);
+}
 // In production this result is derived from the source/update hash and game ID.
 bool iz_layered_import_stage(const char *p,char stage[256]) {
     if (!strstr(p,"One.nxbrerun")) return false;
@@ -101,17 +131,22 @@ def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
-class Record(C.Structure):
+class LegacyRecord(C.Structure):
     _fields_ = [("magic", C.c_char*8), ("home", C.c_char*256), ("image", C.c_char*512),
                 ("donor",C.c_uint64), ("mask",C.c_uint32), ("kept",C.c_uint32),
                 ("overlay",C.c_uint32), ("serial",C.c_uint32)]
+
+class Record(LegacyRecord):
+    _fields_ = [("nonce", C.c_uint64)]
+
+assert C.sizeof(LegacyRecord) == 800 and C.sizeof(Record) == 808
 
 with tempfile.TemporaryDirectory() as tmp:
     temp = Path(tmp)
     (temp/"shim.c").write_text(SHIM)
     libpath = temp/"test.so"
     subprocess.run(["cc","-Wall","-Wextra","-Werror","-fPIC","-shared","-fvisibility=hidden",
-                    "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-Wl,--wrap=renameat2,--wrap=unlink",
+                    "-ffunction-sections","-fdata-sections","-Wl,--gc-sections","-Wl,--wrap=renameat2,--wrap=unlink,--wrap=fsync",
                     # Export functions from the test library, drop unrelated cache functions.
                     "-fvisibility=default", "-o", str(libpath), str(ROOT/"src/layered/file_return.c"),
                     str(ROOT/"src/library_cache.c"), str(temp/"shim.c"), "-I", str(ROOT/"src")],check=True)
@@ -134,6 +169,9 @@ with tempfile.TemporaryDirectory() as tmp:
     lib.rename_collisions.restype = C.c_uint
     lib.replace_record_after.argtypes = [C.c_char_p, C.c_char_p, C.c_char_p]
     lib.replace_record_after.restype = None
+    lib.fail_sync_at.argtypes = [C.c_char_p, C.c_bool, C.c_char_p]
+    lib.fail_sync_at.restype = None
+    lib.sync_fault_count.restype = C.c_uint
     cleaner = C.CFUNCTYPE(C.c_bool,C.c_char_p,C.c_char_p)(lambda ex, home: True)
     lib.iz_return_begin.argtypes = [C.c_uint64,C.c_char_p,C.c_bool,type(cleaner),C.c_void_p,C.c_size_t]
     lib.iz_return_resume.argtypes = [type(cleaner),C.c_void_p,C.c_size_t]
@@ -166,6 +204,9 @@ with tempfile.TemporaryDirectory() as tmp:
         sd = Path("sdmc:")
         return {p: None if p.is_dir() else hashlib.sha256(p.read_bytes()).digest()
                 for p in sd.rglob("*")}
+
+    def ownership_marker(root, role, nonce):
+        return root / f".brerun-return-{role}-{nonce:016x}"
 
     activity_message = b"The previous LayeredFS game is still open"
     active_alias = DONOR + 0x7ab
@@ -216,11 +257,16 @@ with tempfile.TemporaryDirectory() as tmp:
             lib.set_running_programs(0, active_alias)
             assert not begin(home) and activity_message in buf.value
             assert lib.running_program_probes() == 2 and JOURNAL.is_file()
-            unchanged = state_hashes()
-            del unchanged[JOURNAL]
-            assert unchanged == before
-            record = Record.from_buffer_copy(JOURNAL.read_bytes())
+            raw = JOURNAL.read_bytes()
+            record = Record.from_buffer_copy(raw)
             assert record.donor == DONOR and os.fsdecode(record.home) == str(home)
+            guest = ownership_marker(CONTENT, "guest", record.nonce)
+            donor = ownership_marker(HELD, "donor", record.nonce)
+            assert guest.read_bytes() == raw and donor.read_bytes() == raw
+            unchanged = state_hashes()
+            for added in (JOURNAL, guest, donor):
+                del unchanged[added]
+            assert unchanged == before
 
             refuse_resume_while_active()
             lib.set_running_programs(0, 0)
@@ -264,9 +310,14 @@ with tempfile.TemporaryDirectory() as tmp:
             raw = JOURNAL.read_bytes()
             no_donor = Record.from_buffer_copy(raw)
             no_donor.donor = 0
+            no_nonce = Record.from_buffer_copy(raw)
+            no_nonce.nonce = 0
             bad_magic = Record.from_buffer_copy(raw)
             bad_magic.magic = b"UNKNOWN"
-            for invalid in (raw[:-1], raw + b"\0", bytes(no_donor), bytes(bad_magic)):
+            legacy_magic = Record.from_buffer_copy(raw)
+            legacy_magic.magic = b"NX2RET1"
+            for invalid in (raw[:-1], raw + b"\0", bytes(no_donor), bytes(no_nonce),
+                            bytes(bad_magic), bytes(legacy_magic)):
                 JOURNAL.write_bytes(invalid)
                 before = state_hashes()
                 lib.set_running_programs(active_alias, active_alias)
@@ -323,7 +374,12 @@ with tempfile.TemporaryDirectory() as tmp:
             inject_collision(home, claim, True)
             assert JOURNAL.exists()
             after = state_hashes()
-            assert set(after) - set(before) == {JOURNAL, claim}
+            raw = JOURNAL.read_bytes()
+            record = Record.from_buffer_copy(raw)
+            guest = ownership_marker(CONTENT, "guest", record.nonce)
+            donor = ownership_marker(HELD, "donor", record.nonce)
+            assert guest.read_bytes() == raw and donor.read_bytes() == raw
+            assert set(after) - set(before) == {JOURNAL, claim, guest, donor}
             assert all(after[p] == digest for p, digest in before.items())
             claim_inode = claim.stat().st_ino
             assert_conflict_retry_keeps_everything()
@@ -425,6 +481,161 @@ with tempfile.TemporaryDirectory() as tmp:
             verify(home)
             verify_layout_saves()
 
+    def check_ownership_proofs_follow_renames():
+        for i, layout in enumerate(layouts):
+            for role, after in (("guest", False), ("guest", True), ("donor", False), ("donor", True)):
+                home = fixture_layout(f"proof-cut-{i}-{role}-{after}", layout)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                cut_recovery(home, claim if role == "guest" else CONTENT, after)
+                raw = JOURNAL.read_bytes()
+                record = Record.from_buffer_copy(raw)
+                assert len(raw) == C.sizeof(Record) and record.magic == b"NX2RET2" and record.nonce
+                guest_root = CONTENT if role == "guest" and not after else claim
+                donor_root = CONTENT if role == "donor" and after else HELD
+                guest = ownership_marker(guest_root, "guest", record.nonce)
+                donor = ownership_marker(donor_root, "donor", record.nonce)
+                assert guest.read_bytes() == raw and donor.read_bytes() == raw
+                assert not ownership_marker(claim if guest_root == CONTENT else CONTENT, "guest", record.nonce).exists()
+                assert not ownership_marker(HELD if donor_root == CONTENT else CONTENT, "donor", record.nonce).exists()
+                assert resume(), (role, after, buf.value)
+                verify(home)
+                verify_layout_saves()
+                assert not ownership_marker(claim, "guest", record.nonce).exists()
+                assert not ownership_marker(CONTENT, "donor", record.nonce).exists()
+
+    def check_wrong_ownership_proofs():
+        for i, layout in enumerate(layouts):
+            for phase in ("claimed-guest", "returned-guest", "returned-donor"):
+                home = fixture_layout(f"wrong-proof-{i}-{phase}", layout)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                cut_recovery(home, claim if phase == "claimed-guest" else CONTENT, True)
+                raw = JOURNAL.read_bytes()
+                record = Record.from_buffer_copy(raw)
+                role = "donor" if phase == "returned-donor" else "guest"
+                root = CONTENT if role == "donor" else claim
+                proof = ownership_marker(root, role, record.nonce)
+                assert proof.read_bytes() == raw
+
+                proof.unlink()
+                assert_conflict_retry_keeps_everything()
+                foreign = Record.from_buffer_copy(raw)
+                foreign.nonce ^= 0x8000000000000000
+                if not foreign.nonce:
+                    foreign.nonce = 1
+                write(proof, bytes(foreign))
+                assert_conflict_retry_keeps_everything()
+                assert proof.read_bytes() == bytes(foreign)
+
+                wrong_role = ownership_marker(root, "donor" if role == "guest" else "guest", record.nonce)
+                proof.unlink()
+                write(wrong_role, raw)
+                assert_conflict_retry_keeps_everything()
+                assert wrong_role.read_bytes() == raw
+                write(proof, raw)
+                assert resume(), (phase, buf.value)
+                verify(home)
+                verify_layout_saves()
+                assert not ownership_marker(claim, "guest", record.nonce).exists()
+                assert not ownership_marker(CONTENT, "donor", record.nonce).exists()
+                assert wrong_role.read_bytes() == raw
+
+    def check_no_ownership_on_replacement():
+        for i, layout in enumerate(layouts):
+            for role, source in (("guest", CONTENT), ("donor", HELD)):
+                home = fixture_layout(f"foreign-source-{i}-{role}", layout)
+                cut_recovery(home, JOURNAL, True)
+                raw = JOURNAL.read_bytes()
+                record = Record.from_buffer_copy(raw)
+                proof = ownership_marker(source, role, record.nonce)
+                assert proof.read_bytes() == raw
+                held_by_fixture = source.with_name(source.name + ".original-for-test")
+                source.rename(held_by_fixture)
+                shutil.copytree(held_by_fixture, source, ignore=shutil.ignore_patterns(proof.name))
+
+                assert not proof.exists()
+                assert_conflict_retry_keeps_everything()
+                assert JOURNAL.read_bytes() == raw
+                assert not (home / "exefs").exists() and not (home / "romfs.bin").exists()
+                shutil.rmtree(source)
+                held_by_fixture.rename(source)
+                assert resume(), (role, buf.value)
+                verify(home)
+                verify_layout_saves()
+
+    def check_legacy_return_records():
+        for i, layout in enumerate(layouts):
+            for progress in ("unclaimed", "partially-moved", "donor-returned"):
+                home = fixture_layout(f"legacy-record-{i}-{progress}", layout)
+                record = LegacyRecord(magic=b"NX2RET1", home=os.fsencode(home), donor=DONOR,
+                                      mask=(1 << 0) | (1 << 2), kept=1)
+                raw = bytes(record)
+                assert len(raw) == 800
+                write(JOURNAL, raw)
+                claim = home / f".brerun-return-{DONOR:016x}-0"
+                if progress != "unclaimed":
+                    CONTENT.rename(claim)
+                    (claim / "exefs").rename(home / "exefs")
+                if progress == "donor-returned":
+                    (claim / "romfs.bin").rename(home / "romfs.bin")
+                    HELD.rename(CONTENT)
+                assert not list(Path("sdmc:").rglob(".brerun-return-guest-*"))
+                assert not list(Path("sdmc:").rglob(".brerun-return-donor-*"))
+                assert resume(), (progress, buf.value)
+                verify(home)
+                verify_layout_saves()
+
+    def check_ownership_proof_flush_failures():
+        for i, layout in enumerate(layouts):
+            for role, source in (("guest", CONTENT), ("donor", HELD)):
+                home = fixture_layout(f"proof-flush-{i}-{role}", layout)
+                before = state_hashes()
+                target = os.fsencode(source / f".brerun-return-{role}-")
+                lib.fail_sync_at(target, True, None)
+                assert not begin(home) and lib.sync_fault_count() == 1
+                assert not JOURNAL.exists()
+                assert not (home / "exefs").exists() and not (home / "romfs.bin").exists()
+                after = state_hashes()
+                assert all(p in after and after[p] == digest for p, digest in before.items())
+                assert not [path for path in source.glob(f".brerun-return-{role}-*") if ".tmp-" not in path.name]
+                assert begin(home), (role, buf.value)
+                verify(home)
+                verify_layout_saves()
+
+    def check_durable_journal_cleanup():
+        for i, layout in enumerate(layouts):
+            home = fixture_layout(f"durable-record-{i}", layout)
+            claim = home / f".brerun-return-{DONOR:016x}-0"
+            cut_recovery(home, JOURNAL, True)
+            raw = JOURNAL.read_bytes()
+            record = Record.from_buffer_copy(raw)
+            guest = ownership_marker(claim, "guest", record.nonce)
+            donor = ownership_marker(CONTENT, "donor", record.nonce)
+            journal_parent, journal_name = os.fsencode(JOURNAL.parent), os.fsencode(JOURNAL)
+            before = state_hashes()
+
+            lib.fail_sync_at(journal_parent, False, None)
+            assert not resume() and lib.sync_fault_count() == 1
+            assert state_hashes() == before and not claim.exists()
+
+            destination = os.fsencode(home / "exefs")
+            lib.fail_sync_at(destination, False, None)
+            assert not resume() and lib.sync_fault_count() == 1
+            assert JOURNAL.read_bytes() == raw and guest.read_bytes() == raw and donor.read_bytes() == raw
+            assert (home / "romfs.bin").read_bytes() == b"image" and not HELD.exists()
+
+            lib.fail_sync_at(journal_parent, False, journal_name)
+            assert resume() and lib.sync_fault_count() == 1
+            verify(home)
+            verify_layout_saves()
+            assert guest.read_bytes() == raw and donor.read_bytes() == raw
+
+            # Model the unsynced journal directory entry reappearing after a restart.
+            write(JOURNAL, raw)
+            assert resume(), buf.value
+            verify(home)
+            verify_layout_saves()
+            assert not guest.exists() and not donor.exists()
+
     try:
         # Discovery never writes. Both launch layouts and nested game folders participate.
         fixture("discovery")
@@ -439,7 +650,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert lib.iz_return_detect(DONOR)==0  # donor image, without game code
         write(CONTENT/"romfs.whole",b""); assert lib.iz_return_detect(DONOR)==0
 
-        for i, stop in enumerate((b"/exefs",b"/Example/romfs.bin",os.fsencode(CONTENT),b"unlink:"+os.fsencode(JOURNAL))):
+        for i, stop in enumerate((b"/exefs",b"/Example/romfs.bin",b"exact:"+os.fsencode(CONTENT),b"unlink:"+os.fsencode(JOURNAL))):
             fixture("interrupt"+str(i))
             lib.fail_at(stop)
             assert not begin(HOME) and JOURNAL.exists(), (stop,buf.value)
@@ -455,6 +666,12 @@ with tempfile.TemporaryDirectory() as tmp:
         check_descriptor_collisions()
         check_replaced_journal_is_preserved()
         check_returned_donor_needs_full_claim()
+        check_ownership_proofs_follow_renames()
+        check_wrong_ownership_proofs()
+        check_no_ownership_on_replacement()
+        check_legacy_return_records()
+        check_ownership_proof_flush_failures()
+        check_durable_journal_cleanup()
         fixture("collision")
         write(HOME/"exefs.nsp",b"existing")
         assert not begin(HOME) and (HOME/"exefs.nsp").read_bytes()==b"existing"
@@ -515,5 +732,6 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS file return: eight roots, inferred/selected/new folders, cancel, save isolation, mods, no overwrite, unsafe paths, four restart points, shared image and preserved extras")
         print("PASS live file return guard: both layouts, no live-start writes, second probe, process cuts, unchanged files and journals, invalid records, and safe retry")
         print("PASS no-replace file return: both layouts, journal and temporary files, claim, resources, descriptors, donor directory, replaced record and safe retry")
+        print("PASS owned file return: both layouts, proof cuts, missing and foreign marks, replacement directories, v1 recovery, ENOSPC and durable journal cleanup")
     finally:
         os.chdir(previous)

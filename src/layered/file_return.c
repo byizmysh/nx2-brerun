@@ -30,6 +30,7 @@ typedef struct {
     char magic[8], home[256], image[512];
     uint64_t donor;
     uint32_t mask, kept, overlay, serial;
+    uint64_t nonce;
 } ReturnRecord;
 
 static bool join(char *out, size_t size, const char *parent, const char *name) {
@@ -424,21 +425,67 @@ static bool claim_name(char out[384], const ReturnRecord *r) {
     return snprintf(out, 384, "%s/.brerun-return-%016" PRIx64 "-%" PRIu32, r->home, r->donor, r->serial) < 384;
 }
 static bool read_record_bytes(const char *path, ReturnRecord *r) {
-    if (kind(path) != 2) return false;
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    const bool ok = fread(r, 1, sizeof *r, f) == sizeof *r && fgetc(f) == EOF && !ferror(f);
+    struct stat expected, actual;
+    if (lstat(path, &expected) || !S_ISREG(expected.st_mode)) return false;
+    int flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = open(path, flags);
+    if (fd < 0) return false;
+    FILE *f = NULL;
+    if (!fstat(fd, &actual) && S_ISREG(actual.st_mode) && actual.st_dev == expected.st_dev &&
+        actual.st_ino == expected.st_ino) f = fdopen(fd, "rb");
+    if (!f) {
+        close(fd);
+        return false;
+    }
+    *r = (ReturnRecord){0};
+    const size_t size = fread(r, 1, sizeof *r, f);
+    const bool version = size == offsetof(ReturnRecord, nonce) ? !memcmp(r->magic, "NX2RET1", 8) :
+        size == sizeof *r && r->nonce && !memcmp(r->magic, "NX2RET2", 8);
+    const bool ok = version && fgetc(f) == EOF && !ferror(f);
     return !fclose(f) && ok;
 }
 
-static bool publish(const ReturnRecord *r) {
-    if (!directory("sdmc:/nx2-flow") || kind(RECORD) != 0) return false;
+static bool sync_return_directory(const char *path) {
+#ifdef __SWITCH__
+    (void)path;
+    return R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+#else
+    const int fd = open(path, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return false;
+    const bool synced = !fsync(fd);
+    return !close(fd) && synced;
+#endif
+}
+
+static bool sync_return_parent(const char *path) {
+#ifdef __SWITCH__
+    return sync_return_directory(path);
+#else
+    char folder[512];
+    const char *leaf = strrchr(path, '/');
+    if (!leaf || (size_t)(leaf - path) >= sizeof folder) return false;
+    memcpy(folder, path, leaf - path);
+    folder[leaf - path] = 0;
+    return sync_return_directory(folder);
+#endif
+}
+
+static bool record_matches(const char *path, const ReturnRecord *r) {
+    ReturnRecord written;
+    return read_record_bytes(path, &written) && !memcmp(r, &written, sizeof *r);
+}
+
+static bool publish_record(const char *path, const ReturnRecord *r) {
+    if (kind(path) != 0) return false;
     // Reserve a fresh name instead of removing a legacy temp or one owned
     // by another caller. The visible record is the only name acted on.
     for (unsigned attempt = 0; attempt < 128; ++attempt) {
-        char tmp[96];
-        const int length = snprintf(tmp, sizeof tmp, RECORD ".tmp-%016" PRIx64 "-%" PRIu32 "-%u",
-                                    r->donor, r->serial, attempt);
+        char tmp[576];
+        const int length = snprintf(tmp, sizeof tmp, "%s.tmp-%016" PRIx64 "-%" PRIu32 "-%u",
+                                    path, r->donor, r->serial, attempt);
         if (length < 0 || (size_t)length >= sizeof tmp) return false;
         const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0666);
         if (fd < 0) {
@@ -446,11 +493,44 @@ static bool publish(const ReturnRecord *r) {
             return false;
         }
         const bool ok = write(fd, r, sizeof *r) == (ssize_t)sizeof *r && !fsync(fd);
-        ReturnRecord written;
-        return !close(fd) && ok && read_record_bytes(tmp, &written) && !memcmp(r, &written, sizeof *r) &&
-               iz_sd_rename_no_replace(tmp, RECORD, false);
+        return !close(fd) && ok && record_matches(tmp, r) && iz_sd_rename_no_replace(tmp, path, false) &&
+               sync_return_parent(path);
     }
     return false;
+}
+
+static bool return_proof_path(char path[512], const char *tree, const char *role, const ReturnRecord *r) {
+    const int length = snprintf(path, 512, "%s/.brerun-return-%s-%016" PRIx64, tree, role, r->nonce);
+    return length > 0 && length < 512;
+}
+
+static bool prepare_return_proof(const char *tree, const char *role, const ReturnRecord *r) {
+    char path[512];
+    if (!return_proof_path(path, tree, role, r)) return false;
+    return kind(path) == 0 ? publish_record(path, r) : record_matches(path, r) && sync_return_parent(path);
+}
+
+static bool verify_return_proof(const char *tree, const char *role, const ReturnRecord *r) {
+    char path[512];
+    return return_proof_path(path, tree, role, r) && record_matches(path, r);
+}
+
+static void discard_return_proof(const char *tree, const char *role, const ReturnRecord *r) {
+    char path[512];
+    if (return_proof_path(path, tree, role, r) && record_matches(path, r)) unlink(path);
+}
+
+static bool sync_return_payload(const ReturnRecord *r, const char *claim) {
+#ifdef __SWITCH__
+    (void)r;
+    return sync_return_directory(claim);
+#else
+    char exefs[512];
+    if ((r->mask & 1) && (!join(exefs, sizeof exefs, r->home, "exefs") || !sync_return_directory(exefs)))
+        return false;
+    return sync_return_directory(CONTENT) && sync_return_directory(claim) && sync_return_directory(r->home) &&
+           (!r->image[0] || sync_return_parent(r->image));
+#endif
 }
 static bool borrowed(const char *home) {
     char p[320], line[128];
@@ -480,7 +560,7 @@ static bool valid_image_target(const ReturnRecord *r) {
     return iz_layered_import_stage(parent, stage) && !strcmp(stage, r->home);
 }
 static bool read_record(ReturnRecord *r) {
-    return read_record_bytes(RECORD, r) && !memcmp(r->magic, "NX2RET1", 8) &&
+    return read_record_bytes(RECORD, r) &&
            memchr(r->home, 0, sizeof r->home) && home_path(r->home, false) &&
            valid_image_target(r) && r->donor && (r->mask & 3) && !(r->mask >> PARTS) && r->serial < 10000 &&
            r->kept <= 1 && r->overlay <= 1;
@@ -525,16 +605,20 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     source_dir(at, r.donor);
     snprintf(held, sizeof held, "%s.kept", at);
     claim_name(claim, &r);
+    if (!sync_return_parent(RECORD)) goto blocked;
     // Claim the entire source with one same-volume rename. The claim stays present until
     // we have durably finished, so a retry never mistakes the donor's returned mods for the game.
     const int staged = checked_kind(claim), active = checked_kind(at), kept = checked_kind(held);
     const bool donor_returned = staged == 1 && r.kept && active == 1 && kept == 0;
+    if (r.nonce && r.kept && !verify_return_proof(donor_returned ? at : held, "donor", &r)) goto blocked;
     if (staged == 0) {
         if (active != 1 || kept != (int)r.kept || iz_return_detect(r.donor) != 1 ||
+            (r.nonce && !verify_return_proof(at, "guest", &r)) ||
             !iz_sd_rename_no_replace(at, claim, true)) goto blocked;
     } else if (staged != 1 || (!donor_returned && (active != 0 || kept != (int)r.kept))) {
         goto blocked;
     }
+    if (r.nonce && !verify_return_proof(claim, "guest", &r)) goto blocked;
     for (unsigned i = 0; i < PARTS; ++i) {
         if (!(r.mask & (1U << i))) continue;
         const char *target = (i == 3 && r.overlay) ? "romfs-left-in-place" : parts[i];
@@ -545,15 +629,23 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
         if (!move_once(from, to)) goto blocked;
     }
     if (r.kept) {
-        int backup = checked_kind(held), donor = checked_kind(at);
-        if (!((backup == 1 && donor == 0 && iz_sd_rename_no_replace(held, at, true)) ||
-              (backup == 0 && donor == 1))) goto blocked;
+        const int backup = checked_kind(held), donor = checked_kind(at);
+        if (backup == 1 && donor == 0) {
+            if ((r.nonce && !verify_return_proof(held, "donor", &r)) ||
+                !iz_sd_rename_no_replace(held, at, true)) goto blocked;
+        } else if (backup != 0 || donor != 1) goto blocked;
+        if (r.nonce && !verify_return_proof(at, "donor", &r)) goto blocked;
     } else if (checked_kind(at) != 0 || checked_kind(held) != 0)
         goto blocked;
-    ReturnRecord current;
-    if (!read_record_bytes(RECORD, &current) || memcmp(&current, &r, sizeof r) || unlink(RECORD)) goto blocked;
-    // Unidentified metadata remains preserved inside the claim. An empty claim can be discarded.
-    rmdir(claim);
+    if (!sync_return_payload(&r, claim) || !record_matches(RECORD, &r) || unlink(RECORD)) goto blocked;
+    // Keep ownership proof if a cut could still bring back the journal.
+    if (sync_return_parent(RECORD)) {
+        if (r.nonce) {
+            discard_return_proof(claim, "guest", &r);
+            if (r.kept) discard_return_proof(at, "donor", &r);
+        }
+        rmdir(claim);
+    }
     snprintf(msg, size, "Returned game files to %s. The donor's saved data was left in place.", r.home);
     return true;
 blocked:
@@ -562,16 +654,30 @@ blocked:
              r.home);
     return false;
 }
+static uint64_t return_nonce(void) {
+#ifdef __SWITCH__
+    return randomGet64();
+#else
+    uint64_t value = 0;
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return 0;
+    const bool ok = fread(&value, sizeof value, 1, f) == 1;
+    return !fclose(f) && ok ? value : 0;
+#endif
+}
+
 bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExecutables restore, char *msg,
                      size_t size) {
     char at[96], held[112], claim[384];
-    ReturnRecord r = {.magic = "NX2RET1", .donor = donor};
+    ReturnRecord r = {.magic = "NX2RET2", .donor = donor};
     source_dir(at, donor);
     snprintf(held, sizeof held, "%s.kept", at);
     snprintf(msg, size,
              "Recovery could not start. Check the source, destination and microSD; no game files were moved.");
     if (!donor || !home || iz_return_pending() || defer_return_for_open_donor(donor, msg, size) ||
         iz_return_detect(donor) != 1) return false;
+    r.nonce = return_nonce();
+    if (!r.nonce) return false;
     if (create) {
         if (!under(home, GAMES) || strchr(home + sizeof GAMES, '/') || !component(home + sizeof GAMES) ||
             !directory(IZ_SHARED_DATA) || !directory(GAMES) || !home_path(home, true) || mkdir(home, 0777))
@@ -603,6 +709,10 @@ bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExe
         if (occupied < 0) return false;
         if (!occupied) break;
     }
-    if (r.serial == 10000 || !publish(&r)) return false;
+    // Bind both original directories before publishing the operation. A retry
+    // must not grant ownership to whichever directory occupies a path later.
+    if (r.serial == 10000 || !directory("sdmc:/nx2-flow") ||
+        !prepare_return_proof(at, "guest", &r) || (r.kept && !prepare_return_proof(held, "donor", &r)) ||
+        !publish_record(RECORD, &r)) return false;
     return iz_return_resume(restore, msg, size);
 }
