@@ -1189,6 +1189,55 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
     return IZ_SAVE_BACKUP_ERROR;
 }
 
+static bool newest_automatic_snapshot(const char *folder, char name[21]) {
+    uint64_t remaining;
+    DIR *dir = iz_open_save_directory(folder, &remaining);
+    if (!dir) return false;
+    bool complete = true;
+    time_t newest = 0;
+    name[0] = 0;
+    while (complete) {
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &complete);
+        if (!entry) break;
+        if (!auto_name(entry->d_name)) continue;
+        char path[PATH_SIZE];
+        time_t when;
+        if (!join(path, folder, entry->d_name) || !return_directory(path) ||
+            !iz_save_snapshot_publication(path, entry->d_name, &when) || !when) continue;
+        if (when < newest || (when == newest && strcmp(entry->d_name, name) <= 0)) continue;
+        newest = when;
+        memcpy(name, entry->d_name, 21);
+    }
+    return !closedir(dir) && complete && newest > 0;
+}
+
+IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *attempt,
+                                               char *out_path, size_t capacity, bool *reused) {
+    if (reused) *reused = false;
+    if (out_path && capacity) out_path[0] = 0;
+    if (!slot || !*slot || !attempt || strlen(attempt) != 16 || strspn(attempt, "0123456789abcdefABCDEF") != 16 ||
+        !out_path || !capacity) return IZ_SAVE_BACKUP_ERROR;
+
+    char folder[PATH_SIZE], tree[PATH_SIZE], name[21];
+    if (return_directory(slot) && !iz_save_snapshot_unconfirmed(slot) &&
+        retention_path(folder, slot, ".backups") && return_directory(folder) &&
+        newest_automatic_snapshot(folder, name) && join(tree, folder, name) && strlen(tree) < capacity) {
+        unsigned char *buffers = malloc(2 * BUFFER_SIZE);
+        bool has_files = false;
+        const bool same = buffers &&
+            snapshot_accounts(slot, tree, buffers, buffers + BUFFER_SIZE, false, &has_files, NULL) && has_files;
+        free(buffers);
+        time_t when;
+        if (same && sync_snapshot_preparation(tree, folder) && return_directory(tree) &&
+            iz_save_snapshot_publication(tree, name, &when) && when) {
+            strcpy(out_path, tree);
+            if (reused) *reused = true;
+            return IZ_SAVE_BACKUP_DONE;
+        }
+    }
+    return iz_snapshot_layered_saves(slot, attempt, out_path, capacity);
+}
+
 /* The library can inspect existing Switch 1 logs in every build. */
 bool iz_switch1_data_location(const char *self, uint64_t title, char *out, size_t capacity) {
     return iz_title_data_path(self, title, "nsz-", "", false, out, capacity);

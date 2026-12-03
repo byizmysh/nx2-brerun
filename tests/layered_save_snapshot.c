@@ -15,7 +15,7 @@ static const char uid[] = "0123456789abcdef0123456789abcdef";
 static int fail_flush, corrupt_flush;
 static const char *sync_fault_path, *required_sidecar, *watched_target;
 static const char *removed_guard;
-static bool sync_fault_after_rename, target_renamed;
+static bool sync_fault_after_rename, target_renamed, fail_file_flush;
 static enum { RENAME_NORMAL, RENAME_OCCUPIED, RENAME_CUT_BEFORE, RENAME_CUT_AFTER } rename_fault;
 #define SNAPSHOT_SEAL ".brerun-snapshot-seal"
 #define LEGACY_PENDING ".brerun-snapshot-pending"
@@ -36,6 +36,11 @@ static bool fd_names_path(int fd, const char *path) {
 int __real_fsync(int fd);
 int __wrap_fsync(int fd) {
     if (fail_flush) { fail_flush = 0; errno = ENOSPC; return -1; }
+    if (fail_file_flush) {
+        struct stat st;
+        assert(!fstat(fd, &st));
+        if (S_ISREG(st.st_mode)) { fail_file_flush = false; errno = ENOSPC; return -1; }
+    }
     if (sync_fault_path && target_renamed == sync_fault_after_rename &&
         (!required_sidecar || !access(required_sidecar, F_OK)) &&
         (!removed_guard || access(removed_guard, F_OK)) && fd_names_path(fd, sync_fault_path)) {
@@ -406,12 +411,146 @@ static void test_legacy_confirmation(const char *root) {
     expect_file(live, "confirmed-save", 14);
 }
 
+static void set_date(const char *path, time_t date) {
+    const struct timespec dates[2] = {{.tv_sec = date}, {.tv_sec = date}};
+    assert(!utimensat(AT_FDCWD, path, dates, 0));
+}
+
+static void test_prelaunch_reuse(const char *root) {
+    char slot[512], profile[512], live[512], backups[512], older[512], newest[512], output[512], fresh[512];
+    slot_file(root, "prelaunch-reuse", slot, profile, live);
+    side_path(backups, slot, ".backups");
+    bool reused = true;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003008", older, sizeof older, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused);
+    pending_snapshot(slot, "0000000000003002", newest);
+    assert(iz_confirm_layered_snapshot(slot, "0000000000003002-000") == IZ_SAVE_BACKUP_DONE);
+
+    char copied_profile[512], copied_file[512], proof[512], older_proof[512];
+    path(copied_profile, newest, uid);
+    path(copied_file, copied_profile, "save.bin");
+    side_path(proof, newest, ".managed");
+    side_path(older_proof, older, ".managed");
+    set_date(older, 1800000000);
+    set_date(newest, 1500000000);
+    set_date(older_proof, 1600000000);
+    set_date(proof, 1700000000);
+    struct stat saved, current, marked, marker;
+    assert(!stat(copied_file, &saved) && !stat(proof, &marked));
+    path(fresh, backups, "0000000000003003-000");
+    watched_target = fresh;
+    rename_fault = RENAME_OCCUPIED;
+    fail_file_flush = true;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003003", output, sizeof output, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(output, newest) && fail_file_flush && rename_fault == RENAME_OCCUPIED);
+    assert(!exists(fresh));
+    rename_fault = RENAME_NORMAL;
+    watched_target = NULL;
+    assert(!stat(copied_file, &current) && saved.st_ino == current.st_ino && saved.st_dev == current.st_dev);
+    assert(!stat(proof, &marker) && marked.st_ino == marker.st_ino && marked.st_mtime == marker.st_mtime);
+    check_payload(older);
+    check_payload(newest);
+
+    set_date(older_proof, 1700000000);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003003", output, sizeof output, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(output, older));
+    set_date(older_proof, 1600000000);
+
+    // Both files remain the same size, but their contents require a fresh backup.
+    write_file(live, "different-save", 14);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003003", output, sizeof output, &reused) == IZ_SAVE_BACKUP_ERROR);
+    assert(!reused && !output[0] && !fail_file_flush && !exists(fresh));
+    check_payload(newest);
+    expect_file(live, "different-save", 14);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003003", output, sizeof output, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused && !strcmp(output, fresh));
+    path(copied_profile, output, uid);
+    path(copied_file, copied_profile, "save.bin");
+    expect_file(copied_file, "different-save", 14);
+
+    // The newest eligible snapshot now differs even though older copies match.
+    write_file(live, "confirmed-save", 14);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003004", output, sizeof output, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused && strcmp(output, older) && strcmp(output, newest));
+    check_payload(output);
+}
+
+static void test_prelaunch_roster_and_tree(const char *root) {
+    static const char second_uid[] = "abcdefabcdefabcdefabcdefabcdefab";
+    char slot[512], profile[512], live[512], original[512], second[512], output[512];
+    slot_file(root, "prelaunch-roster", slot, profile, live);
+    bool reused;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003101", original, sizeof original, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused);
+    path(second, slot, second_uid);
+    folder(second);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003102", output, sizeof output, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused && strcmp(output, original));
+    path(second, output, second_uid);
+    assert(exists(second));
+    char path_before[512];
+    strcpy(path_before, output);
+    path(second, profile, "empty-chapter");
+    folder(second);
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003103", output, sizeof output, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused && strcmp(output, path_before));
+    char copied_profile[512], copied_dir[512];
+    path(copied_profile, output, uid);
+    path(copied_dir, copied_profile, "empty-chapter");
+    assert(exists(copied_dir));
+    set_date(live, 1500000000); // Metadata alone does not determine equality.
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003104", path_before, sizeof path_before, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(reused && !strcmp(path_before, output));
+}
+
+static void test_prelaunch_ineligible(const char *root) {
+    char slot[512], profile[512], live[512], backups[512], pending[512], legacy[512], foreign[512], manual[512];
+    char other_slot[512], other_profile[512], other_file[512], other_copy[512];
+    char old_profile[512], old_save[512], proof[512], foreign_proof[512], output[512], fresh[512];
+    slot_file(root, "prelaunch-ineligible", slot, profile, live);
+    side_path(backups, slot, ".backups");
+    pending_snapshot(slot, "0000000000003201", pending);
+    side_path(proof, pending, ".managed");
+    const char auto_proof[] = "BreRun automatic snapshot v1\n";
+    write_file(proof, auto_proof, sizeof auto_proof - 1);
+    assert(iz_save_snapshot_unconfirmed(pending));
+    slot_file(backups, "0000000000003202-000", legacy, old_profile, old_save);
+    slot_file(backups, "0000000000003203-000", foreign, old_profile, old_save);
+    side_path(foreign_proof, foreign, ".managed");
+    write_file(foreign_proof, "foreign proof", 13);
+    assert(iz_snapshot_layered_saves(slot, "manual-0000000000003204", manual, sizeof manual) == IZ_SAVE_BACKUP_DONE);
+    slot_file(root, "other-prelaunch-slot", other_slot, other_profile, other_file);
+    assert(iz_snapshot_layered_saves(other_slot, "0000000000003205", other_copy, sizeof other_copy) == IZ_SAVE_BACKUP_DONE);
+
+    bool reused = true;
+    path(fresh, backups, "0000000000003206-000");
+    fail_flush = 1;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003206", output, sizeof output, &reused) == IZ_SAVE_BACKUP_ERROR);
+    assert(!reused && !output[0] && !fail_flush && !exists(fresh));
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003206", output, sizeof output, &reused) == IZ_SAVE_BACKUP_DONE);
+    assert(!reused && !strcmp(output, fresh));
+    assert(iz_save_snapshot_unconfirmed(pending));
+    check_payload(pending);
+    check_payload(legacy);
+    check_payload(foreign);
+    check_payload(manual);
+    check_payload(other_copy);
+    expect_file(foreign_proof, "foreign proof", 13);
+
+    assert(iz_snapshot_layered_saves(slot, "manual-0000000000003207", output, sizeof output) == IZ_SAVE_BACKUP_DONE);
+    assert(strcmp(output, fresh) && strcmp(output, manual));
+    check_payload(output);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2); folder(argv[1]);
     char slot[512], user[512], file[512], output[512], backup[512], other[512];
     path(slot, argv[1], "missing");
     assert(iz_snapshot_layered_saves(slot, "attempt", output, sizeof output) == IZ_SAVE_BACKUP_EMPTY);
     assert(!*output);
+    bool reused = true;
+    assert(iz_prepare_prelaunch_snapshot(slot, "0000000000003000", output, sizeof output, &reused) == IZ_SAVE_BACKUP_EMPTY);
+    assert(!reused && !*output);
     folder(slot); path(user, slot, uid); folder(user);
     assert(iz_snapshot_layered_saves(slot, "attempt", output, sizeof output) == IZ_SAVE_BACKUP_EMPTY);
     assert(!*output);
@@ -465,8 +604,12 @@ int main(int argc, char **argv) {
     test_sealed_confirmation(argv[1]);
     test_invalid_seal(argv[1]);
     test_legacy_confirmation(argv[1]);
+    test_prelaunch_reuse(argv[1]);
+    test_prelaunch_roster_and_tree(argv[1]);
+    test_prelaunch_ineligible(argv[1]);
     puts("Layered save snapshots: full-tree readback, empty/missing slots, collisions, symlinks, full-card and corruption failures passed");
     puts("Layered save snapshots: staged and final sync faults, proof, no-replace, process cuts and retention passed");
     puts("Layered save snapshots: sealed and v166 confirmation, repeated commit faults, changed source, malformed proof and foreign bytes passed");
+    puts("Layered save snapshots: pre-launch reuse, newest verified copy, same-size changes, roster, empty directories, ENOSPC and ineligible candidates passed");
     return 0;
 }

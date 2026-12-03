@@ -30,6 +30,7 @@ PREAMBLE = r'''
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,7 +61,17 @@ static int is_self(u64 donor) {return donor==G->title;}
 static const char *donor_services = "fsp-srv ldr:ro sm: 12345678 too-long-name  ";
 static const char *title_services(u64 donor) { assert(donor == 42); return donor_services; }
 static void sha256CalculateHash(void *out, const void *in, size_t n) { SHA256(in, n, out); }
-#define say(...) ((void)0)
+static char say_log[1024];
+static void fixture_say(const char *format, ...) {
+    size_t used = strlen(say_log);
+    if (used + 1 >= sizeof say_log) return;
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(say_log + used, sizeof say_log - used, format, args);
+    va_end(args);
+    assert(n >= 0);
+}
+#define say(...) fixture_say(__VA_ARGS__)
 static int fail_write, fail_flush, corrupt_write;
 static ssize_t test_write(int fd, const void *p, size_t n) {
     if (fail_write) { errno = ENOSPC; return write(fd, p, n / 2); }
@@ -79,7 +90,7 @@ static int test_fsync(int fd) {
 '''
 
 PRELAUNCH = r'''
-static bool uses_card, prepare_ok, audit_ok;
+static bool uses_card, prepare_ok, audit_ok, snapshot_reused;
 static IzSaveBackupResult snapshot_result;
 static unsigned prelaunch_step;
 
@@ -96,10 +107,12 @@ static bool fixture_prepare(const LfsGame *game, char *message, size_t capacity)
 }
 
 static IzSaveBackupResult fixture_snapshot(const char *slot, const char *attempt,
-                                           char *path, size_t capacity) {
+                                           char *path, size_t capacity, bool *reused) {
     assert(prelaunch_step == 1 && !strcmp(slot, "fixture/save-lfs-1"));
     assert(!strcmp(attempt, "0000000000000001"));
+    assert(reused && !*reused);
     ++prelaunch_step;
+    *reused = snapshot_reused;
     if (snapshot_result == IZ_SAVE_BACKUP_DONE || snapshot_result == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED)
         snprintf(path, capacity, "fixture/.backups/0000000000000001-001");
     return snapshot_result;
@@ -116,7 +129,7 @@ static bool fixture_donor_audit(const char *slot, u64 donor, u64 attempt,
 
 #define card_saves_for fixture_card_saves
 #define sd_prepare_slot fixture_prepare
-#define iz_snapshot_layered_saves fixture_snapshot
+#define iz_prepare_prelaunch_snapshot fixture_snapshot
 #define iz_donor_save_audit_before fixture_donor_audit
 static bool fixture_prelaunch(const LfsGame *g, u64 donor, char *msg, size_t size) {
 '''
@@ -128,7 +141,7 @@ end:
 }
 #undef card_saves_for
 #undef sd_prepare_slot
-#undef iz_snapshot_layered_saves
+#undef iz_prepare_prelaunch_snapshot
 #undef iz_donor_save_audit_before
 
 static void check_prelaunch_gate(void) {
@@ -141,8 +154,10 @@ static void check_prelaunch_gate(void) {
     uses_card = prepare_ok = audit_ok = true;
     for (size_t i = 0; i < sizeof outcomes / sizeof *outcomes; ++i) {
         snapshot_result = outcomes[i];
+        snapshot_reused = false;
         const bool may_launch = snapshot_result == IZ_SAVE_BACKUP_DONE || snapshot_result == IZ_SAVE_BACKUP_EMPTY;
         prelaunch_step = 0;
+        say_log[0] = 0;
         msg[0] = 0;
         assert(fixture_prelaunch(&game, 42, msg, sizeof msg) == may_launch);
         assert(prelaunch_step == (may_launch ? 3 : 2));
@@ -152,7 +167,27 @@ static void check_prelaunch_gate(void) {
             assert(strstr(msg, "The game was not started"));
         else
             assert(!msg[0]);
+        if (snapshot_result == IZ_SAVE_BACKUP_DONE)
+            assert(strstr(say_log, "pre-launch save snapshot: fixture/.backups/0000000000000001-001") &&
+                   !strstr(say_log, "reused verified pre-launch save snapshot:"));
+        else if (snapshot_result == IZ_SAVE_BACKUP_EMPTY)
+            assert(strstr(say_log, "pre-launch save snapshot: the account save slot is empty"));
     }
+    snapshot_result = IZ_SAVE_BACKUP_DONE;
+    snapshot_reused = true;
+    prelaunch_step = 0;
+    say_log[0] = msg[0] = 0;
+    assert(fixture_prelaunch(&game, 42, msg, sizeof msg));
+    assert(prelaunch_step == 3 && !msg[0]);
+    assert(strstr(say_log, "reused verified pre-launch save snapshot: fixture/.backups/0000000000000001-001"));
+    assert(strstr(say_log, "donor save audit baseline:"));
+    audit_ok = false;
+    prelaunch_step = 0;
+    msg[0] = 0;
+    assert(!fixture_prelaunch(&game, 42, msg, sizeof msg));
+    assert(prelaunch_step == 3 && !strcmp(msg, "Audit failed"));
+    audit_ok = true;
+    snapshot_reused = false;
     prepare_ok = false;
     prelaunch_step = 0;
     assert(!fixture_prelaunch(&game, 42, msg, sizeof msg));
