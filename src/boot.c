@@ -180,14 +180,21 @@ static bool open_nup(SdNup *source, const char *path) {
 
 static bool sha256_matches(const void *bytes, size_t size, const unsigned char *expected);
 
-bool iz_probe_nup(const char *path, NupPreview *preview) {
+bool iz_probe_nup_parts(const char *path, NupPreview *preview, unsigned *parts) {
     SdNup source;
     if (!open_nup(&source, path)) return false;
     const NupSource archive = {nup_parts_read, sha256_matches, &source.parts, nup_parts_size(&source.parts)};
     const bool valid = nup_preview(archive, preview);
-    if (valid) preview->split = source.parts.count > 1;
+    if (valid) {
+        if (parts) *parts = source.parts.count;
+        preview->split = source.parts.count > 1;
+    }
     close_nup(&source);
     return valid;
+}
+
+bool iz_probe_nup(const char *path, NupPreview *preview) {
+    return iz_probe_nup_parts(path, preview, NULL);
 }
 
 bool iz_read_nup_cover(const char *path, uint64_t offset, void *buffer, size_t bytes) {

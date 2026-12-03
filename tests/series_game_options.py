@@ -44,7 +44,7 @@ typedef struct {
     View view;
     unsigned game_option, game_setting, history_job, history_target;
     size_t count;
-    bool options_from_layered, game_options_tools, backup_queued, exit_requested;
+    bool options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return;
     bool history_policy, history_menu, history_details;
     char path[512], save_path[512];
     Entry options_game, layered_entry;
@@ -303,7 +303,7 @@ static void page_matrix(void) {
     check_pages(&incomplete, incomplete_common, COUNT(incomplete_common), incomplete_tools, COUNT(incomplete_tools));
     incomplete = nup;
     incomplete.incomplete = true;
-    const char *const incomplete_nup[] = {"Saved data", "Launch settings", "Maintenance"};
+    const char *const incomplete_nup[] = {"Saved data", "Maintenance"};
     check_pages(&incomplete, incomplete_nup, COUNT(incomplete_nup), direct_tools, COUNT(direct_tools));
     incomplete = archive;
     incomplete.incomplete = true;

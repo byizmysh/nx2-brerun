@@ -85,7 +85,7 @@ typedef struct {
     struct {bool used;struct {void *pixels;} image;} covers[2];
     IzLaunchError launch_error;
     int view,save_return_view,dialog;const char *self;uint64_t cache_generation;
-    bool show_all,switch_saves_active;size_t library_first;double scroll,scroll_from,scroll_to;
+    bool show_all,switch_saves_active,archive_return;size_t library_first;double scroll,scroll_from,scroll_to;
     char path[512],save_root[512];
     char notice[256],return_game[512],cache_dir[512],switch_keys[512],save_path[512];
 } Browser;

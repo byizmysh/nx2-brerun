@@ -1,6 +1,7 @@
 #include "boot.h"
 #include "cover.h"
 #include "game_card.h"
+#include "archive_inventory.h"
 #include "diagnostic_log.h"
 #include "layered/bridge.h"
 #include "layered/launch_observation.h"
@@ -61,7 +62,7 @@ enum {
 };
 enum { BODY_TEXT = 1, TITLE_TEXT = 2, FOOTER_TEXT = 3 };
 typedef enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES } View;
-typedef enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANSFER,
+typedef enum { DIALOG_NONE, DIALOG_ARCHIVES, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANSFER,
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_CONFIRM_COMPATIBILITY, DIALOG_LAUNCH_ERROR,
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
@@ -295,6 +296,8 @@ typedef struct {
     char host_dialog_title[128];
     Entry options_game;
     bool options_from_layered, game_options_tools, layered_recovery_tools;
+    size_t *archive_indices, archive_count, archive_cursor;
+    bool archive_return;
     unsigned game_option;
     char address[sizeof("http://255.255.255.255:65535")], code[9];
     IzTransferStatus transfer_status;
@@ -383,7 +386,7 @@ static bool game_option_available(const Entry *game, unsigned option) {
     switch (option) {
         case GAME_OPTION_SAVES: case GAME_OPTION_STORAGE: case GAME_OPTION_DELETE_ALL_SAVES:
             return known;
-        case GAME_OPTION_LAUNCH: return (layered && !game->incomplete) || (known && game->nup);
+        case GAME_OPTION_LAUNCH: return !game->incomplete && (layered || (known && game->nup));
         case GAME_OPTION_MODS: return known && layered && !game->incomplete;
         case GAME_OPTION_UPDATES: return known && !game->incomplete && (game->switch1 || game->nup);
         case GAME_OPTION_SETTINGS: return known && !game->nup;
@@ -420,12 +423,27 @@ static void show_game_options_page(Browser *b, bool tools, unsigned selected) {
 static void open_game_options(Browser *b, const Entry *game, bool from_layered) {
     b->options_game = *game;
     b->options_from_layered = from_layered;
+    b->archive_return = false;
     show_game_options_page(b, false, GAME_OPTION_SAVES);
     b->dialog = DIALOG_OPTIONS;
 }
 
 static bool layered_donor_confirmation(IzLayeredScreen screen) {
     return screen == IZ_LFS_CONFIRM_SAVE || screen == IZ_LFS_CONFIRM_BITS || screen == IZ_LFS_CONFIRM_SERVICES || screen == IZ_LFS_CONFIRM_ROUTE;
+}
+#endif
+
+#ifndef IZ_PREVIEW
+static void open_archives(Browser *b) {
+    free(b->archive_indices);
+    b->archive_indices = b->count ? malloc(b->count * sizeof(*b->archive_indices)) : NULL;
+    b->archive_count = b->archive_indices ?
+        iz_archive_inventory_collect(b->items, b->count, b->archive_indices, b->count) : 0;
+    b->archive_cursor = 0;
+    for (size_t i = 0; i < b->archive_count; ++i)
+        if (b->archive_indices[i] == b->selected) { b->archive_cursor = i; break; }
+    b->archive_return = false;
+    b->dialog = DIALOG_ARCHIVES;
 }
 #endif
 
@@ -990,6 +1008,14 @@ static void draw_footer(const Browser *b) {
         shortcut(next, "B", "Cancel");
         return;
     }
+    if (b->dialog == DIALOG_ARCHIVES) {
+        int next = shortcut(64, "A", "Options");
+        next = shortcut(next, "B", "Back");
+        next = shortcut(next, "L/R", "Page");
+        next = shortcut(next, "Y", "Files");
+        shortcut(next, "X", "Refresh");
+        return;
+    }
     if (b->dialog != DIALOG_NONE) {
         const bool confirm_delete = b->dialog == DIALOG_DELETE || b->dialog == DIALOG_DELETE_IMAGE ||
             b->dialog == DIALOG_DELETE_ALL_SAVES;
@@ -1415,6 +1441,46 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
 }
 
 static void draw_dialog(const Browser *b, const Entry *current) {
+    if (b->dialog == DIALOG_ARCHIVES) {
+        rounded_panel(68, 127, 1784, 830, 24, PANEL, 0x111a2a);
+        text(105, 154, ui_label("Archives and preparation"), TEXT, PANEL, TITLE_TEXT, 1450);
+        char heading[120];
+        snprintf(heading, sizeof heading, "%zu %s", b->archive_count, ui_label("source files in eight folders"));
+        text(106, 207, heading, MUTED, PANEL, BODY_TEXT, 1450);
+        const size_t page = 7, first = b->archive_cursor / page * page;
+        if (!b->archive_count) text(106, 293, ui_label("No source files found. Press X to refresh the library."), MUTED, PANEL, BODY_TEXT, 1600);
+        for (size_t row = 0; row < page && first + row < b->archive_count; ++row) {
+            const Entry *entry = &b->items[b->archive_indices[first + row]];
+            const int y = 250 + (int)row * 91;
+            const bool selected = first + row == b->archive_cursor;
+            const unsigned bg = selected ? CARD : PANEL;
+            rounded_panel(100, y, 1720, 83, 12, bg, bg);
+            text(122, y + 6, entry->title[0] ? entry->title : entry->name, selected ? TEXT : MUTED, bg, BODY_TEXT, 1100);
+            char size[32], summary[192];
+            bytes_label(size, sizeof size, entry->bytes);
+            const IzArchiveState state = iz_archive_inventory_state(entry);
+            const char *status = state == IZ_ARCHIVE_INCOMPLETE ? "Incomplete" :
+                state == IZ_ARCHIVE_PREPARED ? "Prepared" : state == IZ_ARCHIVE_NEEDS_IMPORT ? "Prepare in options" : "Ready";
+            char parts[32];
+            if (entry->parts) snprintf(parts, sizeof parts, "%u %s", entry->parts, ui_label("parts"));
+            else snprintf(parts, sizeof parts, "%s", ui_label("parts unknown"));
+            snprintf(summary, sizeof summary, "%s  ·  %s  ·  %s  ·  %s",
+                     iz_archive_inventory_format(entry), size, parts, ui_label(status));
+            text(122, y + 39, summary, state == IZ_ARCHIVE_INCOMPLETE ? GOLD : TEAL, bg, FOOTER_TEXT, 1100);
+            text(1260, y + 8, entry->name, MUTED, bg, FOOTER_TEXT, 520);
+            const int root = iz_archive_inventory_root(entry->name);
+            if (root >= 0) text(1260, y + 39, iz_library_roots[root], TEAL, bg, FOOTER_TEXT, 520);
+        }
+        if (b->transfer_name[0]) {
+            char transfer[380];
+            if (b->transfer_status == IZ_TRANSFER_RECEIVING && b->total)
+                snprintf(transfer, sizeof transfer, "%s %u%%: %s", ui_label(transfer_label(b->transfer_status)),
+                         (unsigned)(100 * b->received / b->total), b->transfer_name);
+            else snprintf(transfer, sizeof transfer, "%s: %s", ui_label(transfer_label(b->transfer_status)), b->transfer_name);
+            text(107, 906, transfer, b->transfer_status >= IZ_TRANSFER_INVALID ? GOLD : TEAL, PANEL, FOOTER_TEXT, 1620);
+        } else text(107, 906, ui_label("Choose a source to inspect, import or prepare it."), MUTED, PANEL, FOOTER_TEXT, 1620);
+        return;
+    }
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_RETURN_SNAPSHOT) {
         draw_return_snapshot(b);
@@ -1914,7 +1980,10 @@ static void draw(Browser *b) {
     if (library && b->scanning && b->count) snprintf(count, sizeof(count), "%zu games  /  Refreshing...", b->count);
     else snprintf(count, sizeof(count), b->scanning ? "%zu found  /  Scanning..." :
         library ? "%zu games" : "%zu entries", library && b->scanning ? b->scan_count : b->count);
-    if (library) text(88, 166, count, MUTED, PANEL, FOOTER_TEXT, 650);
+    if (library) {
+        text(88, 166, count, MUTED, PANEL, FOOTER_TEXT, 650);
+        text(841, 166, ui_label("L Stick  Archives"), TEAL, PANEL, FOOTER_TEXT, 340);
+    }
     else {
         const int count_width = text_width(count, FOOTER_TEXT);
         text(88, 166, view_path(b), TEXT, PANEL, BODY_TEXT, 1095 - count_width);
@@ -2359,7 +2428,7 @@ static void remember_launch_focus(Browser *b, const char *path) {
 static bool same_game(const Entry *x, const Entry *y) {
     return !strcmp(x->name, y->name) && !strcmp(x->title, y->title) && x->bytes == y->bytes && x->title_id == y->title_id &&
         !strcmp(x->display_version, y->display_version) && x->package_version == y->package_version &&
-        x->cover_offset == y->cover_offset && x->cover_size == y->cover_size && x->source_key == y->source_key &&
+        x->cover_offset == y->cover_offset && x->cover_size == y->cover_size && x->parts == y->parts && x->source_key == y->source_key &&
         x->art_key == y->art_key && x->nup == y->nup && x->loose == y->loose && x->split == y->split &&
         x->needs_exefs == y->needs_exefs && x->incomplete == y->incomplete &&
         x->layered_prepared == y->layered_prepared &&
@@ -2573,14 +2642,17 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     const bool switch1_candidate = archive_first && size && (tagged >> 56) != 4 &&
         !(tagged & 0xfff) && iz_switch1_source(path);
     NupPreview preview;
-    const bool nup_with_archive_name = switch1_candidate && iz_probe_nup(path, &preview);
+    unsigned nup_parts = 0;
+    const bool nup_with_archive_name = switch1_candidate && iz_probe_nup_parts(path, &preview, &nup_parts);
     uint64_t part_stamp = 0;
+    unsigned archive_parts = split_archive ? 0 : 1;
     bool archive_incomplete = false;
     if ((switch1_candidate || archive) && !nup_with_archive_name && split_archive) {
         IzSwitchArchive input;
         if (iz_archive_open(&input, path)) {
             size = iz_archive_size(&input);
             part_stamp = input.stamp;
+            archive_parts = input.parts.count;
         } else archive_incomplete = true;
     }
     uint64_t switch_title = tagged;
@@ -2589,7 +2661,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
         Entry *item = new_entry(b, scan);
         if (!item) return;
         *item = (Entry){.bytes = size, .switch1 = true, .title_id = switch_title,
-            .split = split_archive, .incomplete = archive_incomplete};
+            .split = split_archive, .incomplete = archive_incomplete, .parts = archive_parts};
         strcpy(item->name, name);
         const char *tag = strchr(row->name, '[');
         size_t title_length = tag && tagged ? (size_t)(tag - row->name) : archive_length - 4;
@@ -2630,23 +2702,24 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     const bool first_part = !directory && nup_part_start(row->name, &part);
     const Entry *cached = library && !directory ? find_game(b->items, b->count, name) : NULL;
     uint64_t key = 0;
-    if (cached && cached->nup && !cached->split && !cached->incomplete) {
+    if (cached && cached->nup && cached->parts && !cached->split && !cached->incomplete) {
         key = source_key(scan->sd, path, size);
         if (key && key == cached->source_key) {
             Entry *item = new_entry(b, scan);
             if (item) {
                 *item = *cached;
+                if (item->title_id) item->layered_prepared = iz_layered_extraction_ready(item->title_id);
                 set_art_key(item, path, false);
             }
             return;
         }
     }
     const bool candidate = !directory && (size >= 128 || first_part);
-    const bool nup = nup_with_archive_name || (!switch1_candidate && candidate && iz_probe_nup(path, &preview));
+    const bool nup = nup_with_archive_name || (!switch1_candidate && candidate && iz_probe_nup_parts(path, &preview, &nup_parts));
     const bool named_nup = !directory && has_nup_name(row->name, first_part);
-    if (library && (!nup && !archive)) {
-        if (named_nup) scan_reject(scan, path, "NUP header or index could not be read");
-        else if (archive_first && !size) scan_reject(scan, path, "Switch archive is empty");
+    if (library && named_nup && !nup) scan_reject(scan, path, "NUP header or index could not be read");
+    if (library && (!nup && !archive && !named_nup)) {
+        if (archive_first && !size) scan_reject(scan, path, "Switch archive is empty");
         return;
     }
     if (!library && !directory && !b->show_all && !nup && !named_nup && !archive) return;
@@ -2654,8 +2727,10 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     if (!item) return;
     *item = (Entry){.bytes = nup ? preview.size : size, .directory = directory,
         .nup = nup || named_nup, .split = nup ? preview.split : (archive ? split_archive : named_nup && first_part),
-        .incomplete = nup ? preview.incomplete : archive_incomplete, .archive = archive && !nup, .layered_only = archive && !nup,
-        .title_id = nup ? preview.title_id : archive ? tagged : 0};
+        .incomplete = nup ? preview.incomplete : named_nup || archive_incomplete,
+        .archive = archive && !nup, .layered_only = archive && !nup,
+        .title_id = nup ? preview.title_id : archive ? tagged : 0,
+        .parts = nup ? nup_parts : archive ? archive_parts : 0};
     strcpy(item->name, name);
     if (archive) {
         if (library) {
@@ -2673,6 +2748,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
         memcpy(item->title, preview.title, sizeof(item->title));
         memcpy(item->display_version, preview.display_version, sizeof(item->display_version));
         item->package_version = preview.package_version;
+        if (library && item->title_id) item->layered_prepared = iz_layered_extraction_ready(item->title_id);
         if (!item->title[0] && first_part && part.bare) {
             const char *folder = strrchr(scan->path, '/');
             if (folder) snprintf(item->title, sizeof(item->title), "%.*s", (int)sizeof(item->title) - 1, folder + 1);
@@ -2801,7 +2877,7 @@ static NavigationPage navigation_page(const Browser *b) {
             p.page = b->game_options_tools;
             p.axes = vertical;
             break;
-        case DIALOG_SETTINGS: case DIALOG_GLOBAL_SETTINGS:
+        case DIALOG_ARCHIVES: case DIALOG_SETTINGS: case DIALOG_GLOBAL_SETTINGS:
         case DIALOG_SWITCH_SAVES: case DIALOG_DIAGNOSTICS:
             p.axes = vertical;
             break;
@@ -2969,6 +3045,7 @@ static bool poll_transfer(const NetworkTransfer *network, Browser *b) {
 }
 
 static void switch_view(Browser *b, Scan *scan, View view) {
+    if (view != VIEW_LIBRARY) b->archive_return = false;
     if (b->view != view) {
         if (library_game(b)) {
             strcpy(b->return_game, b->items[b->selected].name);
@@ -3846,7 +3923,7 @@ static bool update_game_options(Browser *b, const char *self, u64 keys) {
                 b->layered_options.refresh_donors = false;
                 start_layered_work(b, self, LAYERED_DONORS);
             }
-        } else b->dialog = DIALOG_NONE;
+        } else b->dialog = b->archive_return ? DIALOG_ARCHIVES : DIALOG_NONE;
         return true;
     }
     if (keys & (grid_up | grid_down)) {
@@ -3909,6 +3986,37 @@ static bool update_compatibility_confirmation(Browser *b, const char *self, u64 
 }
 
 static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
+    if (b->dialog == DIALOG_ARCHIVES) {
+        if (keys & HidNpadButton_B) b->dialog = DIALOG_NONE;
+        else if (keys & HidNpadButton_X) {
+            b->dialog = DIALOG_NONE;
+            scan_begin(b, scan);
+        } else if (b->archive_count) {
+            if (keys & grid_up) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, -1);
+            else if (keys & grid_down) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, 1);
+            else if (keys & HidNpadButton_L) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, -7);
+            else if (keys & HidNpadButton_R) b->archive_cursor = iz_archive_inventory_move(b->archive_cursor, b->archive_count, 7);
+            else if (keys & HidNpadButton_A) {
+                open_game_options(b, &b->items[b->archive_indices[b->archive_cursor]], false);
+                b->archive_return = true;
+            } else if (keys & HidNpadButton_Y) {
+                const Entry *entry = &b->items[b->archive_indices[b->archive_cursor]];
+                char path[512];
+                if (join_path(path, sd_root, entry->name)) {
+                    char *slash = strrchr(path, '/');
+                    if (slash && slash >= path + sizeof sd_root - 2) {
+                        if (slash == path + sizeof sd_root - 2) slash[1] = 0;
+                        else *slash = 0;
+                        strcpy(b->path, path);
+                        b->archive_return = false;
+                        b->dialog = DIALOG_NONE;
+                        switch_view(b, scan, VIEW_FILES);
+                    }
+                }
+            }
+        }
+        return !!keys;
+    }
     if (b->dialog == DIALOG_RETURN_SNAPSHOT) return update_return_snapshot(b, self, keys);
     if (b->dialog == DIALOG_HOST_REQUIRED) {
         if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
@@ -4273,6 +4381,9 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         if (b.dialog != DIALOG_NONE) {
             if (update_dialog(&b, &scan, &network, self, keys)) dirty = true;
             if (b.exit_requested) break;
+        } else if ((keys & HidNpadButton_StickL) && b.view == VIEW_LIBRARY) {
+            open_archives(&b);
+            dirty = true;
         } else if (keys & HidNpadButton_StickR) {
             open_global_settings(&b);
             dirty = true;
@@ -4388,6 +4499,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     free(b.log.text);
     free(b.tiles);
     free(b.duplicates);
+    free(b.archive_indices);
     framebufferClose(&fb);
     free(b.items);
     free(pixels);

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,7 @@ typedef struct {
     uint64_t bytes, title_id, cover_offset, source_key, art_key;
     uint32_t cover_size, flags;
     char display_version[NUP_DISPLAY_VERSION_SIZE];
-    uint32_t package_version;
+    uint32_t package_version, parts;
 } Record;
 typedef struct { char magic[8]; uint64_t key; uint32_t width, height; } ArtHeader;
 
@@ -124,7 +125,9 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
     if (fread(&head, sizeof(head), 1, file) != 1) goto done;
     const bool legacy = !memcmp(head.magic, "BRERIDX1", 8);
     const bool old_archive_routes = legacy || !memcmp(head.magic, "BRERIDX2", 8);
-    if (!old_archive_routes && memcmp(head.magic, "BRERIDX3", 8)) goto done;
+    const bool old_record = !memcmp(head.magic, "BRERIDX3", 8);
+    if (!old_archive_routes && !old_record && memcmp(head.magic, "BRERIDX4", 8)) goto done;
+    /* v4 stores the part count in the four bytes that padded v3 records. */
     const size_t record_size = legacy ? offsetof(Record, display_version) : sizeof(Record);
     if (head.count > SIZE_MAX / sizeof(*list) || head.count > (LONG_MAX - sizeof(head)) / record_size ||
         !head.generation || fseek(file, 0, SEEK_END) ||
@@ -148,11 +151,13 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
         if (old_archive_routes && (record.flags & ARCHIVE) &&
             (kind == IZ_ARCHIVE_XCI || kind == IZ_ARCHIVE_NSP) &&
             (record.title_id >> 56) != 4 && (iz_library_archive_tag(record.name) >> 56) != 4) continue;
+        if (old_archive_routes || old_record) record.parts = 0;
+        if (record.parts > 10000) goto done;
         list[kept] = (IzLibraryEntry){.bytes = record.bytes, .title_id = record.title_id, .cover_offset = record.cover_offset,
             /* Show legacy cards immediately and refresh their metadata during the next scan. */
             .source_key = legacy && (record.flags & NUP) ? 0 : record.source_key,
             .art_key = record.art_key, .cover_size = record.cover_size,
-            .package_version = record.package_version,
+            .package_version = record.package_version, .parts = record.parts,
             .nup = record.flags & NUP, .loose = record.flags & LOOSE, .needs_exefs = record.flags & NEEDS_EXEFS,
             .split = record.flags & SPLIT, .incomplete = record.flags & INCOMPLETE,
             .archive = record.flags & ARCHIVE, .layered_only = record.flags & LAYERED_ONLY,
@@ -296,7 +301,7 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
                                     bool (*current)(void *), void *context) {
     if (!*dir || *generation == UINT64_MAX) return false;
     char path[544], temporary[544];
-    const IndexHeader head = {{'B','R','E','R','I','D','X','3'}, *generation + 1, count};
+    const IndexHeader head = {{'B','R','E','R','I','D','X','4'}, *generation + 1, count};
     snprintf(path, sizeof(path), "%s/index.%u", dir, (unsigned)(head.generation % 2));
     snprintf(temporary, sizeof(temporary), "%s/index.tmp", dir);
     FILE *file = fopen(temporary, "wb");
@@ -306,7 +311,7 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
         const IzLibraryEntry *entry = &entries[i];
         Record record = {.bytes = entry->bytes, .title_id = entry->title_id, .cover_offset = entry->cover_offset,
             .source_key = entry->source_key, .art_key = entry->art_key, .cover_size = entry->cover_size,
-            .package_version = entry->package_version,
+            .package_version = entry->package_version, .parts = entry->parts,
             .flags = (entry->nup ? NUP : 0) | (entry->loose ? LOOSE : 0) | (entry->needs_exefs ? NEEDS_EXEFS : 0) |
                      (entry->split ? SPLIT : 0) | (entry->incomplete ? INCOMPLETE : 0) |
                      (entry->archive ? ARCHIVE : 0) | (entry->layered_only ? LAYERED_ONLY : 0) |

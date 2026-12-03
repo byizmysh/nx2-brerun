@@ -1,0 +1,59 @@
+#include "archive_inventory.h"
+#include "switch_archive.h"
+#include <string.h>
+#include <strings.h>
+
+size_t iz_archive_inventory_collect(const IzLibraryEntry *entries, size_t count, size_t *indices, size_t capacity) {
+    size_t found = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const IzLibraryEntry *entry = &entries[i];
+        if (!(entry->nup || entry->archive || entry->switch1) ||
+            iz_archive_inventory_root(entry->name) < 0) continue;
+        if (found < capacity) indices[found] = i;
+        ++found;
+    }
+    return found;
+}
+
+int iz_archive_inventory_root(const char *relative_path) {
+    if (!iz_library_game_path(relative_path)) return -1;
+    int root = -1;
+    size_t longest = 0;
+    for (int i = 0; iz_library_roots[i]; ++i) {
+        const size_t n = strlen(iz_library_roots[i]);
+        if (n > longest && !strncasecmp(relative_path, iz_library_roots[i], n) &&
+            (relative_path[n] == '/' || !relative_path[n])) {
+            root = i;
+            longest = n;
+        }
+    }
+    return root;
+}
+
+const char *iz_archive_inventory_format(const IzLibraryEntry *entry) {
+    if (entry->nup) return "NUP";
+    switch (iz_archive_kind(entry->name, NULL)) {
+        case IZ_ARCHIVE_NSP: return "NSP";
+        case IZ_ARCHIVE_NSZ: return "NSZ";
+        case IZ_ARCHIVE_XCI: return "XCI";
+        default: return "Archive";
+    }
+}
+
+IzArchiveState iz_archive_inventory_state(const IzLibraryEntry *entry) {
+    if (entry->incomplete) return IZ_ARCHIVE_INCOMPLETE;
+    if (entry->layered_prepared) return IZ_ARCHIVE_PREPARED;
+    if (entry->needs_exefs || entry->archive || entry->switch1) return IZ_ARCHIVE_NEEDS_IMPORT;
+    return IZ_ARCHIVE_READY;
+}
+
+size_t iz_archive_inventory_move(size_t selected, size_t count, int delta) {
+    if (!count) return 0;
+    if (selected >= count) selected = count - 1;
+    if (delta < 0) {
+        const size_t back = (size_t)-(long long)delta;
+        return back > selected ? 0 : selected - back;
+    }
+    const size_t forward = (size_t)delta;
+    return forward >= count - selected ? count - 1 : selected + forward;
+}

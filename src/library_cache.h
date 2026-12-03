@@ -9,7 +9,7 @@ typedef struct {
     char name[512];
     char title[128], display_version[NUP_DISPLAY_VERSION_SIZE];
     uint64_t bytes, title_id, cover_offset, source_key, art_key;
-    uint32_t cover_size, package_version;
+    uint32_t cover_size, package_version, parts;
     bool directory, loose, needs_exefs, nup, split, incomplete, archive, layered_only, switch1, layered_prepared;
     bool switch2_edition;
 } IzLibraryEntry;

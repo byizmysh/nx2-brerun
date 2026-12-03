@@ -11,7 +11,7 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=0.9.0-126
+version=0.9.0-127
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
@@ -182,7 +182,7 @@ fi
 iza="$build/$name.iza"
 node "$project/package.cjs" "$platform" "$nro" "$iza" "$build/verify" "$version"
 
-cc -O2 -Wall -Wextra -DIZ_PREVIEW "${app_flags[@]}" -I"$build" -isystem "$stb" "$project/src/browser.c" \
+cc -O2 -Wall -Wextra -DIZ_PREVIEW "${app_flags[@]}" -I"$build" -isystem "$stb" "$project/src/browser.c" "$project/src/archive_inventory.c" "$project/src/library_cache.c" \
     "$project/src/cover.c" "$project/src/settings.c" "$project/src/launch_error.c" \
     "$project/src/switch_archive.c" "$project/src/nup_parts.c" "$project/src/nup.c" "$project/src/nup_lz4b.c" \
     "$project/src/font_atlas.s" -Wa,-I"$build" -lzstd -lm -o "$build/preview"

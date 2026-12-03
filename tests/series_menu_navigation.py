@@ -182,7 +182,13 @@ static void guarded_pages(void) {
         for(unsigned i=0;i<8;i++) assert(!!frame(&b,&p,0,0,neutral,down)==(i==0));
     }
 }
-int main(void) {files_and_dialog();donor_and_mods();guarded_pages();startup_and_empty_list();}
+static void archives_navigation(void) {
+    Browser b={.dialog=DIALOG_ARCHIVES}; Pad p={0};
+    for(unsigned i=0;i<5;i++) assert(!!frame(&b,&p,0,0,neutral,down)==(i==0 || i>=3));
+    release(&b,&p);
+    assert(frame(&b,&p,HidNpadButton_Down,HidNpadButton_Down,neutral,neutral)==HidNpadButton_Down);
+}
+int main(void) {files_and_dialog();donor_and_mods();guarded_pages();archives_navigation();startup_and_empty_list();}
 '''
 with tempfile.TemporaryDirectory() as work:
     src,exe=Path(work)/'test.c',Path(work)/'test'

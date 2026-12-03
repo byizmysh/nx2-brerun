@@ -40,6 +40,7 @@ unsigned iz_rom_addon_count(void);
 unsigned iz_rom_addon_index(unsigned addon);
 bool iz_rom_addons_disabled(void);
 bool iz_probe_nup(const char *, NupPreview *);
+bool iz_probe_nup_parts(const char *, NupPreview *, unsigned *parts);
 bool iz_read_nup_cover(const char *, uint64_t, void *, size_t);
 uint64_t iz_probe_exefs_title(const char *folder);
 bool iz_probe_loose(const char *, uint64_t *, uint64_t *);

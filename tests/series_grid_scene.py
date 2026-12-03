@@ -44,7 +44,8 @@ def library(work,assets,original):
     if original and 'TileCache' not in content: cmd.append('-DORIGINAL_RENDERER')
     if start >= 0: cmd.append('-DLEGACY_PRESENT')
     subprocess.run([*cmd,'-I'+str(generated),'-I'+str(include),'-I'+str(src),'-I'+str(assets),'tests/library_scene.c',
-                    'src/settings.c','src/launch_error.c','src/switch_archive.c','src/nup.c','src/nup_lz4b.c',
+                    'src/settings.c','src/launch_error.c','src/switch_archive.c','src/archive_inventory.c',
+                    'src/library_cache.c','src/nup.c','src/nup_lz4b.c',
                     'src/nup_parts.c',str(work/'font.s'),'-Wa,-I'+str(assets),'-Wl,--gc-sections',
                     '-Wl,-z,defs','-lm','-lzstd','-o',so],cwd=repo,check=True)
     lib=C.CDLL(str(so))
@@ -56,6 +57,15 @@ def library(work,assets,original):
     return lib
 
 def main(tmp):
+    def comparable(pointer, w, h, stride):
+        # v127 adds one library shortcut in the header; the remainder of the
+        # scene must still match the old renderer pixel for pixel.
+        image=bytearray(C.string_at(pointer,stride*h))
+        for y in range(150*h//height,215*h//height):
+            start=y*stride+810*w//width*4
+            end=y*stride+1220*w//width*4
+            image[start:end]=b'\0'*(end-start)
+        return image
     assets=args.font_dir.resolve() if args.font_dir else tmp
     if not args.font_dir:
         fonts=[os.getenv(k,v) for k,v in (
@@ -66,9 +76,6 @@ def main(tmp):
     (tmp/'font.s').write_text('.section .rodata\n.globl iz_font\n.hidden iz_font\niz_font:\n'
                               '.incbin "nx2-brerun-atlas.bin"\n.section .note.GNU-stack,"",%progbits\n')
     before,after=library(tmp,assets,True),library(tmp,assets,False)
-    compare=C.CDLL(None).memcmp
-    compare.argtypes=[C.c_void_p,C.c_void_p,C.c_size_t]
-    compare.restype=C.c_int
     rounds=[[],[]]
     for iteration in range(4):
         sizes=((width,height,width*4),(1280,720,1280*4+32),(width,height,width*4+48),(1280,720,1280*4))
@@ -85,8 +92,8 @@ def main(tmp):
             reference=before.scene_pixels(instances[0][1])
             scanout=before.scene_present(instances[0][1])
             for lib,scene in instances[1:]:
-                assert not compare(reference,lib.scene_pixels(scene),width*height*4),(iteration,frame)
-                assert not compare(scanout,lib.scene_present(scene),stride*h),(iteration,frame,w,h,stride)
+                assert comparable(reference,width,height,width*4)==comparable(lib.scene_pixels(scene),width,height,width*4),(iteration,frame)
+                assert comparable(scanout,w,h,stride)==comparable(lib.scene_present(scene),w,h,stride),(iteration,frame,w,h,stride)
         for group,values in zip(rounds,times): group.extend(values)
         for lib,scene in instances: lib.scene_free(scene)
     assert after.scene_allocations()==5  # also includes the one deliberately failed allocation
