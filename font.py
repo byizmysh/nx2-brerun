@@ -44,6 +44,7 @@ for size, points, face, characters in (
     (25, latin_cyrillic | cjk, main_path, main_chars),
     (46, latin_cyrillic, main_path, main_chars),
     (25, latin_cyrillic, regular_path, regular_chars),
+    (22, latin_cyrillic, regular_path, regular_chars),
 ):
     fonts = [ImageFont.truetype(str(font), size, layout_engine=ImageFont.Layout.BASIC) for font in (face, asian_path)]
     table = []
@@ -64,6 +65,7 @@ for size, points, face, characters in (
     tables.append(table)
 assert set(map(ord, "Покемон — Café 新しい冒険.")) <= {entry[0] for entry in tables[0]}
 assert set(map(ord, "Выбрать Ёжик · Café — …")) <= {entry[0] for entry in tables[2]}
+assert set(map(ord, "Slot 1 · Checking progress…")) <= {entry[0] for entry in tables[3]}
 record = struct.Struct("<IIbbBBB3x")
 data_at = sum(len(table) * record.size for table in tables)
 with atlas.open("wb") as output:
@@ -73,9 +75,10 @@ with atlas.open("wb") as output:
     output.write(image)
 header.write_text(
     f"enum {{ FONT_SMALL_COUNT = {len(tables[0])}, FONT_BIG_COUNT = {len(tables[1])}, "
-    f"FONT_FOOTER_COUNT = {len(tables[2])}, FONT_RECORD = {record.size}, "
+    f"FONT_FOOTER_COUNT = {len(tables[2])}, FONT_DETAIL_COUNT = {len(tables[3])}, FONT_RECORD = {record.size}, "
     f"FONT_BIG_OFFSET = {len(tables[0]) * record.size}, "
-    f"FONT_FOOTER_OFFSET = {(len(tables[0]) + len(tables[1])) * record.size} }};\n"
+    f"FONT_FOOTER_OFFSET = {(len(tables[0]) + len(tables[1])) * record.size}, "
+    f"FONT_DETAIL_OFFSET = {sum(len(table) for table in tables[:3]) * record.size} }};\n"
     "extern const unsigned char iz_font[];\n",
     encoding="ascii",
 )

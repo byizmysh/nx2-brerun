@@ -64,7 +64,7 @@ enum {
     SWITCH1_BG = 0x4a3040, SWITCH1_INK = 0xffb7bd,
     SWITCH2_BG = 0x233b57, SWITCH2_INK = 0xb3dcff, FORMAT_BG = 0x182438
 };
-enum { BODY_TEXT = 1, TITLE_TEXT = 2, FOOTER_TEXT = 3 };
+enum { BODY_TEXT = 1, TITLE_TEXT = 2, FOOTER_TEXT = 3, DETAIL_TEXT = 4 };
 typedef enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES } View;
 typedef enum { DIALOG_NONE, DIALOG_ARCHIVES, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANSFER,
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
@@ -613,9 +613,9 @@ static unsigned font_u32(const unsigned char *p) {
 }
 
 static const unsigned char *font_find(unsigned code, int scale) {
-    const bool large = scale == TITLE_TEXT, footer = scale == FOOTER_TEXT;
-    const unsigned char *table = iz_font + (footer ? FONT_FOOTER_OFFSET : large ? FONT_BIG_OFFSET : 0);
-    size_t lo = 0, hi = footer ? FONT_FOOTER_COUNT : large ? FONT_BIG_COUNT : FONT_SMALL_COUNT;
+    const bool large = scale == TITLE_TEXT, footer = scale == FOOTER_TEXT, detail = scale == DETAIL_TEXT;
+    const unsigned char *table = iz_font + (detail ? FONT_DETAIL_OFFSET : footer ? FONT_FOOTER_OFFSET : large ? FONT_BIG_OFFSET : 0);
+    size_t lo = 0, hi = detail ? FONT_DETAIL_COUNT : footer ? FONT_FOOTER_COUNT : large ? FONT_BIG_COUNT : FONT_SMALL_COUNT;
     const size_t count = hi;
     while (lo < hi) {
         const size_t mid = lo + (hi - lo) / 2;
@@ -640,7 +640,7 @@ static int text_width(const char *label, int scale) {
 static void glyph(int x, int y, const unsigned char *entry, unsigned ink, int scale, int right) {
     if (!entry) return;
     x += (int8_t)entry[8];
-    y += (scale == TITLE_TEXT ? 44 : 23) + (int8_t)entry[9];
+    y += (scale == TITLE_TEXT ? 44 : scale == DETAIL_TEXT ? 20 : 23) + (int8_t)entry[9];
     const unsigned char *alpha = iz_font + font_u32(entry + 4);
     const unsigned red = (ink >> 16) & 255, green = (ink >> 8) & 255, blue = ink & 255;
     for (int j = 0; j < entry[11]; ++j) {
@@ -1354,8 +1354,11 @@ static void game_menu_icon_row(int y, const char *label, const char *detail, boo
             menu_icon(1352, y + 12, MENU_ICON_CHEVRON_RIGHT, 32, active ? accent : MUTED);
     }
     const int left = illustrated ? 600 : 544, width = illustrated ? 738 : 824;
+    const int previous_clip = clip_bottom;
+    if (clip_bottom > y + GAME_MENU_ROW_HEIGHT) clip_bottom = y + GAME_MENU_ROW_HEIGHT;
     text(left, y + (!*detail ? 14 : 4), label, active || danger ? accent : TEXT, background, BODY_TEXT, width);
-    text(left, y + 30, detail, danger ? ALERT_INK : MUTED, background, FOOTER_TEXT, width);
+    text(left, y + 30, detail, danger ? ALERT_INK : MUTED, background, DETAIL_TEXT, width);
+    clip_bottom = previous_clip;
 }
 
 static void game_menu_row(int y, const char *label, const char *detail, bool active, bool danger) {
@@ -2160,12 +2163,12 @@ static void draw_file_list(const Browser *b, size_t end) {
         else package_icon(107, y + 10, entry->nup ? TEAL : MUTED, background);
         text(157, y + 15, entry->name, TEXT, background, BODY_TEXT, 690);
         const bool blocked = b->view == VIEW_FILES && host_blocks_game(b, entry);
-        text(876, y + 15, entry_type(entry), blocked || entry->incomplete ? GOLD : MUTED, background, FOOTER_TEXT, 165);
+        text(876, y + 16, entry_type(entry), blocked || entry->incomplete ? GOLD : MUTED, background, DETAIL_TEXT, 165);
         if (!entry->directory) {
             char size[40];
             bytes_label(size, sizeof(size), entry->bytes);
-            const int width = text_width(size, FOOTER_TEXT);
-            text(1190 - width, y + 15, size, active ? TEAL : MUTED, background, FOOTER_TEXT, width + 2);
+            const int width = text_width(size, DETAIL_TEXT);
+            text(1190 - width, y + 16, size, active ? TEAL : MUTED, background, DETAIL_TEXT, width + 2);
         }
     }
 }

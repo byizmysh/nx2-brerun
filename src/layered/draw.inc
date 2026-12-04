@@ -70,9 +70,9 @@ static void mod_card(int position, const char *label, const char *detail, const 
     mod_state_badge(x + 22, y + 18, width - 44, badge, state);
     menu_icon(x + 22, y + 74, state == MOD_CARD_ADD ? MENU_ICON_ARCHIVE : MENU_ICON_FOLDER_OPEN,
               32, state == MOD_CARD_ON ? 0xa3c9b9 : state == MOD_CARD_NOTICE ? 0xcdb795 : 0x8999af);
-    text(x + 66, y + 77, kind, MUTED, background, FOOTER_TEXT, width - 88);
+    text(x + 66, y + 78, kind, MUTED, background, DETAIL_TEXT, width - 88);
     wrapped_title(x + 22, y + 117, label, BODY_TEXT, width - 44);
-    text(x + 22, y + 200, detail, MUTED, background, FOOTER_TEXT, width - 44);
+    text(x + 22, y + 200, detail, MUTED, background, DETAIL_TEXT, width - 44);
 }
 
 static const char *mod_atmosphere_status(const IzAtmosphereMods *a) {

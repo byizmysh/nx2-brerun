@@ -11,7 +11,7 @@ parser.add_argument('--font-dir', type=Path, help='Reuse font.h and nx2-brerun-a
 args=parser.parse_args()
 repo=Path(__file__).resolve().parents[1]
 out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
-if args.font_dir:
+if args.font_dir and 'FONT_DETAIL_OFFSET' in (args.font_dir/'font.h').read_text():
  for name in ['font.h','nx2-brerun-atlas.bin']:
   source=(args.font_dir/name).resolve()
   if source != out/name: shutil.copyfile(source,out/name)

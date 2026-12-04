@@ -71,8 +71,9 @@ def main(tmp):
             end=y*stride+1856*w//width*4
             image[start:end]=b'\0'*(end-start)
         return image
-    assets=args.font_dir.resolve() if args.font_dir else tmp
-    if not args.font_dir:
+    cached=args.font_dir and 'FONT_DETAIL_OFFSET' in (args.font_dir/'font.h').read_text()
+    assets=args.font_dir.resolve() if cached else tmp
+    if not cached:
         fonts=[os.getenv(k,v) for k,v in (
             ('IZ2S_UI_FONT','/usr/share/fonts/noto/NotoSans-Bold.ttf'),
             ('IZ2S_CJK_FONT','/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc'),
