@@ -47,6 +47,20 @@ with tempfile.TemporaryDirectory(prefix='brerun-auto-mods-') as tmp:
     (manual/'modsets/Tex/romfs/own').write_bytes(b'user')
     assert 'already exists' in run(manual,code=1)
     assert (manual/'modsets/Tex/romfs/own').read_bytes()==b'user'
+    # Upgrade from 191: recognize a complete owned pack without the new source
+    # receipt. Refuse modified resources, extra files and symlinks; never overwrite.
+    case=root/'legacy';put(case);run(case,'install')
+    legacy=case/'modsets/Tex';(legacy/'.brerun-source-zip').unlink()
+    shutil.rmtree(case/'modsets.inbox/.brerun-installed')
+    resource=legacy/'romfs/ObjectData/Mario.szs';ownership=(legacy/'.brerun-resource-id').read_bytes()
+    resource.write_bytes(b'edited');run(case,code=1);assert resource.read_bytes()==b'edited'
+    resource.write_bytes(b'model');(legacy/'romfs/extra').write_bytes(b'keep')
+    run(case,code=1);assert (legacy/'romfs/extra').read_bytes()==b'keep';(legacy/'romfs/extra').unlink()
+    resource.unlink();resource.symlink_to(manual/'modsets/Tex/romfs/own')
+    run(case,code=1);resource.unlink();resource.write_bytes(b'model')
+    assert 'result 0' in run(case) and (legacy/'.brerun-resource-id').read_bytes()==ownership
+    assert not (legacy/'.brerun-source-zip').exists() and resource.read_bytes()==b'model'
+    assert 'result 0' in run(case,fault={'BRERUN_CARD_FULL':'1'})
     # Every importer publication boundary is recoverable without duplicate installs.
     for cut in ['stage','file','before-publish','published','before-remember','remembered']:
         case=root/cut;source=put(case)

@@ -376,6 +376,59 @@ bool remember_installed(const std::string &path, const std::string &record, Erro
     return (ensure(path) && resume_owner_marker(path,record) == OwnerMarker::complete) ||
         err.fail("Pack installed, but its ZIP record could not be saved. Reopen Mods to finish.");
 }
+// Builds before automatic installation have only the ownership receipt. Adopt
+// those packs by checking every resource and the entire tree, without rewriting
+// the pack, its selection, or any profile. Edited and manual packs stay untouched.
+bool legacy_pack_matches(const std::string &root, const std::vector<Entry> &entries,
+                         bool (*stop)(void*), void *ctx) {
+    std::map<std::string,const Entry *> files;
+    std::set<std::string> directories;
+    for (const auto &item : entries) {
+        if (item.path.empty()) continue;
+        if (item.dir) directories.insert(item.path);
+        else files.emplace(item.path,&item);
+        for (size_t at = item.path.find('/'); at != std::string::npos; at = item.path.find('/',at+1))
+            directories.insert(item.path.substr(0,at));
+    }
+    size_t seen_files = 0, seen_dirs = 0;
+    std::vector<unsigned char> buffer(64*1024);
+    auto walk = [&](auto &&self, const std::string &relative) -> bool {
+        const auto path = root + (relative.empty() ? "" : "/" + relative);
+        if (stop && stop(ctx)) return false;
+        if (relative == Receipt+1) return kind(path) == Kind::file && receipt(root);
+        const auto entry = files.find(relative);
+        if (entry != files.end()) {
+            struct stat st{};
+            if (lstat(path.c_str(),&st) || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+                static_cast<uint64_t>(st.st_size) != entry->second->size) return false;
+            FILE *file = std::fopen(path.c_str(),"rb");
+            if (!file) return false;
+            uint64_t size = 0; uLong crc = crc32(0,Z_NULL,0); bool ok = true;
+            for (size_t n; (n = std::fread(buffer.data(),1,buffer.size(),file));) {
+                if ((stop && stop(ctx)) || n > entry->second->size-size) { ok = false; break; }
+                size += n; crc = crc32(crc,buffer.data(),n);
+            }
+            ok = ok && !std::ferror(file) && size == entry->second->size && crc == entry->second->crc;
+            if (std::fclose(file) || !ok) return false;
+            ++seen_files; return true;
+        }
+        if ((!relative.empty() && !directories.count(relative)) || kind(path) != Kind::dir) return false;
+        DIR *dir = opendir(path.c_str());
+        if (!dir) return false;
+        bool ok = true;
+        for (;;) {
+            errno = 0; const dirent *entry = readdir(dir);
+            if (!entry) { ok = !errno; break; }
+            const std::string name(entry->d_name);
+            if (name == "." || name == "..") continue;
+            if (!self(self,relative.empty() ? name : relative + "/" + name)) { ok = false; break; }
+        }
+        if (closedir(dir) || !ok) return false;
+        if (!relative.empty()) ++seen_dirs;
+        return true;
+    };
+    return walk(walk,"") && seen_files == files.size() && seen_dirs == directories.size();
+}
 } // namespace
 
 bool iz_modarchives_list(const char *data,char *error,size_t room) {
@@ -479,6 +532,11 @@ int iz_modarchive_auto(const char *data,const char *archive,uint64_t program,boo
         // Also completes a publication interrupted before recording success.
         if (kind(destination) == Kind::dir && receipt(destination) && read_text(destination + SourceReceipt) == record)
             return remember_installed(remembered,record,err) ? 0 : -1;
+        if (kind(destination) == Kind::dir && receipt(destination) && kind(destination + SourceReceipt) == Kind::missing) {
+            if (progress) progress(ctx,archive);
+            if (legacy_pack_matches(destination,entries,stop,ctx))
+                return remember_installed(remembered,record,err) ? 0 : -1;
+        }
         err.fail("A pack with this name already exists. Open ZIP files to review a replacement.");
         return -1;
     }
