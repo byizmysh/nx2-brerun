@@ -9,7 +9,8 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 MANIFEST_NAME = "nx2-brerun-package.json"
 LEGACY_SCHEMA = 1
-PACKAGE_SCHEMA = 2
+NOTICES_SCHEMA = 2
+PACKAGE_SCHEMA = 3
 IZ2S_ROOT = "iz2s/modules/nx2-brerun"
 KAIHEN_ROOT = "switch/nx2-brerun"
 SHARED_FILES = (
@@ -34,10 +35,12 @@ def package_paths(switch1: bool = True, schema: int = PACKAGE_SCHEMA) -> set:
     paths = {f"{root}/{name}" for root in (IZ2S_ROOT, KAIHEN_ROOT) for name in SHARED_FILES}
     names = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
     names.extend("licenses/common/" + name for name in COMMON_LICENSES)
+    if schema >= 3:
+        names.append("licenses/common/ftpsrv-MIT.txt")
     if switch1:
         names.extend(("LICENSE-NX-BreRun", "LICENSE-SeedSwap"))
         names.extend("licenses/switch1/" + name for name in SWITCH1_LICENSES)
-    if schema == PACKAGE_SCHEMA:
+    if schema >= NOTICES_SCHEMA:
         names.append("THIRD_PARTY_LICENSES.txt")
         paths.update(f"{KAIHEN_ROOT}/{name}" for name in names)
     paths.update(f"{IZ2S_ROOT}/{name}" for name in names)
@@ -49,7 +52,7 @@ def validate_manifest(doc) -> None:
     if not isinstance(doc, dict) or set(doc) != {"schema", "version", "files"}:
         raise ValueError("Invalid BreRun package manifest")
     schema = doc["schema"]
-    if type(schema) is not int or schema not in (LEGACY_SCHEMA, PACKAGE_SCHEMA):
+    if type(schema) is not int or schema not in (LEGACY_SCHEMA, NOTICES_SCHEMA, PACKAGE_SCHEMA):
         raise ValueError("Unsupported BreRun package schema")
     version = doc["version"]
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-[0-9]{1,6})?", version):

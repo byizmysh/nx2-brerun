@@ -4,7 +4,9 @@
 
 Homebrew launcher for Nintendo Switch 2. Run Switch 2 backups in NUP format and Switch 1 backups in NSZ, NSP, and XCI formats from the microSD card.
 
-The current test interface uses English for all console locales. Game language is configured separately.
+The interface uses English for all console locales. Game language is configured separately.
+
+**Version 0.9.5:** [Detailed release notes and usage guide](docs/releases/0.9.5.en.md) · [Полный перевод и инструкция на русском](docs/releases/0.9.5.ru.md). These cover mods, ZIP/7z uploads, code patches, game updates, save slots and upgrading older data layouts.
 
 Press **Y** on a game for launch settings, mods, supported updates and saved data, in that order. **Saved data** opens the slots and **X** opens their history. **Launch and donor** contains the LayeredFS donor and save-route settings. For a direct NUP, **Launch settings** opens its language, graphics and memory options. **Maintenance** contains SD storage, source archives, diagnostics, backup and removal where available.
 
@@ -37,7 +39,7 @@ If the updater stops while it is still preparing files, `rollback` frees the spa
 
 If a launcher or another package file goes missing after a successful update, run `install` again with the same ZIP. The updater restores missing files for either menu and keeps the original rollback point. A file you edited is left in place and the updater reports its path. Every `rollback` checks the resulting files. If a previous file is missing from both the card and the backup, the command reports which file needs the previous release package.
 
-If you last launched a game through LayeredFS, close the game and reopen the current BreRun build to restore the donor before replacing the NRO. Leave existing game folders in place, including the matching `.nxbrerun` imports beside their archives. BreRun checks both standard installation folders for existing per-game data and reuses the folder containing saved progress. When both layouts already hold saves for the game, the layout selected by the marker takes priority. BreRun copies data from the older NX BreRun location when it first accesses a Switch game without a local data folder.
+If you last launched a game through LayeredFS, close the game and reopen the current BreRun build to restore the donor before replacing the NRO. Keep game archives, matching `.nxbrerun` imports and save backups. Version 0.9.5 uses `contents/<TitleID>/` under the selected installation's data root and numbered Direct loader slots. It does not search old game-data aliases or copy saves from another installation automatically. Updating program files does not migrate saved data. Before upgrading an older layout, back it up and review the [data upgrade instructions](docs/releases/0.9.5.en.md#13-updating-and-migrating-existing-data).
 
 ### [IZ2S](https://github.com/byizmysh/IZ2S-Platform) Launcher
 
@@ -86,7 +88,7 @@ For Switch 2 ExeFS + RomFS folders supported by the direct loader, **A** starts 
 
 If a direct launch request fails, closing the error returns to the screen that issued it. Opening another game from the library or Files starts with that game's own menu context.
 
-Before a direct Switch 2 launch, BreRun forwards the confirmed profile supplied by the homebrew session. If no confirmed profile is available, it opens the system user selector before starting the game. Canceling keeps the library open without scheduling a game. **Y → Maintenance → Launch with a fallback profile** offers an explicit choice, and a matching **Diagnostics → Loader crash report** also offers **Y → Retry with profile**. Choose your usual Switch profile. The selection applies to one launch when the system has no profile for the game. BreRun keeps using that game's existing direct save folder.
+Before a direct Switch 2 launch, BreRun forwards the confirmed profile supplied by the homebrew session. If no confirmed profile is available, it opens the system user selector before starting the game. Canceling keeps the library open without scheduling a game. **Y → Maintenance → Launch with a fallback profile** offers an explicit choice, and a matching **Diagnostics → Loader crash report** also offers **Y → Retry with profile**. Choose your usual Switch profile. The selection applies to one launch when the system has no profile for the game. BreRun keeps using that game's selected Direct loader slot.
 
 - In both Homebrew Menu and IZ2S, the library scans `SD:/Games/`, `SD:/nx2-relink/`, `SD:/iz2s/modules/nx2-brerun/`, `SD:/nx2-flow/games/`, `SD:/nx2-brerun/games/`, `SD:/nx2/`, `SD:/switch/nx2-brerun/`, and `SD:/switch/nx2-relink/`, including subfolders. `SD:/nx2-flow/games/` can hold one shared set of NUPs for both launchers.
 - Keep consecutive parts of a split dump together and use the same naming pattern for every part. Supported examples include `game.nup.001`, `game.nup.aa`, `game.nup.part1`, `game.part1.nup`, `game.001.nup`, `game.nu0`, and `00`, `01` in a game folder.
@@ -134,7 +136,7 @@ WinRAR's volume option creates an archive. If the original NUP is inside a multi
 | **Without an IZ2S marker** | `SD:/switch/nx2-brerun/contents/<TitleID>/saves/direct/slot-1/` |
 | **With a valid IZ2S marker** | `SD:/iz2s/modules/nx2-brerun/contents/<TitleID>/saves/direct/slot-1/` |
 
-`<TitleID>` is the uppercase, 16-digit base game ID, shared by the direct loader, Switch 1 settings, saves and mod tools. The hardware-test build uses `nx2-brerun-test` in place of `nx2-brerun`. Each game has one canonical directory; old game-data paths are not used. Apply the verified one-time migration before opening existing games in test 193.
+`<TitleID>` is the uppercase, 16-digit base game ID, shared by the direct loader, Switch 1 settings, saves and mod tools. The hardware-test build uses `nx2-brerun-test` in place of `nx2-brerun`. Each game has one canonical directory; old game-data paths are not used. Existing older layouts need a backed-up migration before their games are opened in 0.9.5.
 
 For example, the test data for Super Mario Odyssey is organized as:
 
@@ -156,9 +158,7 @@ SD:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/
 
 This adopts Atmosphere's `contents/<TitleID>/romfs/` resource layout; BreRun's save slots and recovery records retain their own format. It does not convert system save containers or make them interchangeable by renaming a folder. Original game dumps and internal prepared executable/image copies keep their existing locations and donor recovery rules.
 
-`tools/migrate_game_layout.py` prepares a full SHA-256-verified backup and concrete plan for the test data roots over FTP. Its `--apply` mode requires verified test version 193 and clear donor journals. The requested cleanup preserves every Zelda save and snapshot and removes old saves for the other identified test games. Other game data, original ZIPs, resource packs and selections are retained. The stable installation is outside its scope. Each new tree is uploaded and verified before publication; original trees are removed only after verification from a fresh FTP connection. A pending marker prevents the new application from opening a partially migrated library. The complete original backup stays on the PC.
-
-Test 195 supports only numbered Direct loader slots. `tools/migrate_direct_slots.py` backs up every current test Direct save tree and moves its complete contents into `saves/direct/slot-1/` after the verified 195 installation. Its restartable FTP transaction checks source, staged and published files by SHA-256, preserves local and SD backups, and finishes with a fresh connection. Flat Direct saves are refused; there is no runtime fallback. Stable installations, LayeredFS slots, games and mods are outside this migration's write scope.
+The historical `tools/migrate_game_layout.py` and `tools/migrate_direct_slots.py` scripts are scoped to particular test installations and versions. The former also contains cleanup requested for that test console. They are not general release migration commands. See the [0.9.5 upgrade guide](docs/releases/0.9.5.en.md#13-updating-and-migrating-existing-data) before moving existing data. Already migrated test 195 data needs no further layout conversion for 0.9.5. Flat Direct saves are refused; there is no runtime fallback.
 
 Games that use CacheStorage keep it in `contents/<TitleID>/cache/<index>/`, next to `saves/direct/`. The index is written as four hexadecimal digits, for example `cache/0000/`.
 
@@ -179,7 +179,7 @@ Press **−** in the game library to open **Files**. The file browser uses a lis
 ## Transfer over the local network
 
 1. In the game library or **Files**, press **ZR** to open **Transfers**.
-2. Open the displayed address in a browser on the same network. Enter the four-digit code, select `.nup`, `.nsp`, or `.nsz` files, and press **Send files**. For a previously split NSP or NSZ, select all its numbered parts together. Select one file or queue several files. The browser sends one archive at a time.
+2. Open the displayed address in a browser on the same network. Enter the four-digit code, select `.nup`, `.nsp`, `.nsz`, or `.xci` files, and press **Send files**. For a previously split archive, select all its numbered parts together. Select one file or queue several files. The browser sends one archive at a time.
 3. Press **B** to hide **Transfers** while the receiver runs in BreRun. Press **ZR** to see progress. Games appear in the library after their transfer completes.
 
 To pause and keep the received data, press **X** during a transfer on the console or **Pause** in the browser. To free the space taken by a partial transfer, press **Y**, then **A** on the console, or select the file and use **Cancel transfer** in the browser. Completed uploads stay in `SD:/Games/`.
@@ -198,7 +198,7 @@ Open **ExeFS budget** in **Game settings** to set a separate per-game limit for 
 
 Press **B** to go back one screen. When leaving **Game settings** with pending changes, choose **Save changes** or **Discard changes**. Saved values take effect at the next launch. BreRun stores them in `contents/<TitleID>/loader.cfg` under the selected data root.
 
-Choose **Reset to defaults** to restore all settings for the selected game. Press **B**, then choose **Save changes** to apply the reset.
+Choose **Reset to defaults** to restore the launch settings shown for the selected game; its selected Direct loader slot is retained. Press **B**, then choose **Save changes** to apply the reset.
 
 ### Game-reported memory
 
@@ -253,7 +253,7 @@ If files from an earlier game remain in a donor and the launch record is missing
 
 If preparation fails, the error screen identifies the operation that failed and shows the path to the LayeredFS log when available. For a Switch 1 game, **Choose another donor** opens the installed games list. If the game closes immediately after launch with **Service stand-in** enabled, you can turn it off for that game and retry. This also turns off direct microSD account saves for that launch.
 
-The selected library card shows the configured save route, the profiles already present in the microSD slot and the selected RomFS packs. A bound mod-profile slot takes precedence over the normal game slot. The card identifies a named mod profile only when its saved order and slot uniquely match. For an installed game's own donor it shows the separate self-slot or system save setting. Direct NUPs display their own save folder. Account names identify folders already on the card. The console can still prompt for a different account at launch. Press **X** in the library to refresh after editing files externally.
+The selected library card shows the configured save route, the profiles already present in the microSD slot and the selected RomFS packs. A bound mod-profile slot takes precedence over the normal game slot. The card identifies a named mod profile only when its saved order and slot uniquely match. For an installed game's own donor it shows the separate self-slot or system save setting. Direct NUPs display their selected Direct loader slot. Account names identify folders already on the card. The console can still prompt for a different account at launch. Press **X** in the library to refresh after editing files externally.
 
 On a LayeredFS preparation or launch error, **R** checks the original file for this attempt. **ZR** opens confirmation for one retry without user mods. **ZL** opens the selected game's save history at the relevant slot. Select a verified snapshot to restore it to a free slot. Closing diagnostics or history returns to the same error. A retry rechecks the donor and save route.
 
@@ -279,7 +279,7 @@ Under the game's data folder, put each set in its own directory, for example `mo
 
 BreRun automatically includes `SD:/atmosphere/contents/<Program ID>/romfs/` for the matching game's **LayeredFS** launches. Use the exact 16-digit ID of the game being launched, not the donor. Keep the game's internal resource paths inside `romfs/`. No copying into a BreRun folder is needed. Open **Y → Mods**, select **Atmosphère** and press **A** to disable or enable this source for that game; the preference is saved immediately. **X** opens its details; **X** on that details screen refreshes the status and **B** returns. The preference is separate from mod profiles and save slots.
 
-Atmosphere resources are applied first, followed by `contents/<TitleID>/romfs/` in the game data root and then the game's selected BreRun sets , so local resources win when paths overlap. BreRun reads the Atmosphere source without changing it and respects `flags/fsmitm_disable.flag` in that title's directory. A prepared resource image is checked against the current source; editing or disabling the source prevents reuse of an outdated image. This option supports loose **RomFS resources only**. It does not import `romfs.bin`, `exefs/`, `exefs.nsp`, IPS patches, cheats or `manual_html`, and it is not used by direct NUP/RomFS launches. Detected unsupported components are noted on the source screen. See the [Atmosphere loader documentation](https://github.com/Atmosphere-NX/Atmosphere/blob/master/docs/components/modules/loader.md) for its separate code replacement and patch formats.
+Atmosphere resources are applied first, followed by `contents/<TitleID>/romfs/` in the game data root and then the game's selected BreRun sets, so local resources win when paths overlap. BreRun reads the Atmosphere source without changing it and respects `flags/fsmitm_disable.flag` in that title's directory. A prepared resource image is checked against the current source; editing or disabling the source prevents reuse of an outdated image. This option supports loose **RomFS resources only**. It does not import `romfs.bin`, `exefs/`, `exefs.nsp`, IPS patches, cheats or `manual_html`, and it is not used by direct NUP/RomFS launches. Detected unsupported components are noted on the source screen. See the [Atmosphere loader documentation](https://github.com/Atmosphere-NX/Atmosphere/blob/master/docs/components/modules/loader.md) for its separate code replacement and patch formats.
 
 The mod sets, profiles and archive inbox show their loading status while BreRun reads the card. Press **B** to return once the current check finishes.
 
@@ -335,7 +335,7 @@ For a Switch 1 game the usual path is `contents/<TitleID>/saves/slot-<slot>/<pro
 
 The ZIP includes the same `standin.nso` in both layouts. The module runs in the game and writes account saves to the selected slot during play. It writes no BreRun diagnostic log during gameplay.
 
-**Service stand-in** defaults to On for 64-bit Switch 1 games. Switch 2 games and Switch 2 Editions launched through LayeredFS default to Off. To try direct saves for one of them, turn on both **Service stand-in** and **Saves on the card**. The module is unavailable for 32-bit games. Turning it off disables direct SD account saves for that launch.
+**Service stand-in** defaults to On for 64-bit Switch 1 games. Switch 2 games and Switch 2 Editions launched through LayeredFS default to Off. To try SD account saves for one of them, turn on **Service stand-in** and open **Saved data → Save handling → Direct to SD card** in its launch settings. The module is unavailable for 32-bit games. Turning it off disables direct SD account saves for that launch. This LayeredFS route is separate from Direct loader slots.
 
 A game running over a different donor uses the selected microSD slot for account saves when both options and the module are available. Other save requests can reach the donor's system saves. If the requested SD route becomes unavailable, BreRun shows the reason. Press **A** to recheck, **Y** to change settings, or **X** to allow the displayed donor's system-save swap for this launch. With direct saves switched off, the existing donor swap and recovery apply. Over the game's own installed copy, its system-save or self-slot setting applies. The direct NUP loader uses its own save path.
 

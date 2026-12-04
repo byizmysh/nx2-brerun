@@ -88,7 +88,7 @@ int main(void){
     digest = hashlib.sha256(text).hexdigest()
     filename = 'sample.ips'  # Deliberately invalid patch filename and body.
     def prepare(base, tid=title):
-        data = base/f'nsz-{tid}-layeredfs'
+        data = base/'contents'/tid
         local = data/'exefs_patches'; local.mkdir(parents=True)
         (local/filename).write_bytes(text)
         return data
@@ -106,6 +106,10 @@ int main(void){
         assert scan(name) == [f'{state}|{sha}',*records]
     (other/notes).write_text(row('Adjacent game','not this title'))
     (b/notes).write_text(row('IZ2S','IZ source'))
+    legacy = kai/f'nsz-{title}-layeredfs'
+    (legacy/'exefs_patches').mkdir(parents=True)
+    (legacy/'exefs_patches'/filename).write_bytes(text)
+    (legacy/notes).write_text(row('Old alias','must not be used'))
     eq('absent')
     (a/notes).write_text(row('First','A') + row('First','A',digest.upper()) + '\r\n' +
                           row('Пакет','https://invalid.example/source').replace('\n','\r\n'))

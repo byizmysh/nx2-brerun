@@ -50,7 +50,7 @@ def make_zip(entries):
 def seal(files, schema=package.PACKAGE_SCHEMA):
     buf = io.BytesIO(make_zip(files.items()))
     with ZipFile(buf, "a") as archive:
-        if schema == package.LEGACY_SCHEMA:
+        if schema != package.PACKAGE_SCHEMA:
             manifest = {
                 "schema": schema, "version": VERSION,
                 "files": {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -80,7 +80,7 @@ class ReleaseManifestTests(unittest.TestCase):
         return make_zip([*members.items(), (NAME, json.dumps(doc).encode())])
 
     def test_round_trip_with_both_build_configurations(self):
-        for schema in (package.LEGACY_SCHEMA, package.PACKAGE_SCHEMA):
+        for schema in (package.LEGACY_SCHEMA, package.NOTICES_SCHEMA, package.PACKAGE_SCHEMA):
             for full in (False, True):
                 with self.subTest(schema=schema, full=full):
                     raw, doc = seal(release_files(full, schema), schema)
@@ -96,7 +96,7 @@ class ReleaseManifestTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 verify(self.bundle(dict(self.files, **{path: b"bad"})))
         for key in (f"{KAI}/nx2-brerun.nro", f"{IZ}/licenses/switch1/sirit-BSD-3-Clause.txt",
-                    f"{KAI}/LICENSE", f"{KAI}/THIRD_PARTY_LICENSES.txt"):
+                     f"{KAI}/LICENSE", f"{KAI}/THIRD_PARTY_LICENSES.txt", f"{KAI}/licenses/common/ftpsrv-MIT.txt"):
             with self.subTest(key=key):
                 files = self.files.copy()
                 del files[key]

@@ -1,25 +1,40 @@
-NX2 BreRun — Checking account saves on microSD
+NX2 BreRun 0.9.5 — Checking saved data on the console
 
-1. Select a Switch 1 game in the library and press A. On the first launch,
-   choose a donor manually. BreRun remembers this choice for the game.
-   After a preparation error, press A on the error screen to choose another.
-2. Open Y → Launch and donor and choose a compatible donor other than the
-   game itself. Check Saves on the card and the slot number. Press X to save
-   your settings.
-3. Launch the game, make recognizable progress and wait for it to save.
-   Close it with HOME → X. Open BreRun, wait for the library and
-   launch the same game with the same profile and slot. Check that the most
-   recent progress loads. A console reboot is not needed for this check.
+Direct loader (including Switch 2)
 
-After you reopen BreRun, the direct-save donor comparison is recorded in
-/nx2-flow/layered-restore.txt. The nx2-flow module writes no BreRun log while
-the game is running. On an error, reopen BreRun so recovery can finish.
+1. Highlight the game and open Y → Saved data → Y → Direct slot.
+   Select Slot 1 and use A → Use slot. Existing data from an older layout
+   must already have been backed up and migrated to saves/direct/slot-1/.
+2. Launch, make recognizable progress, wait for the game to save and close
+   it with HOME → X. Reopen BreRun and launch the same game with Slot 1.
+   Confirm the progress loads.
+3. Select an unused Slot 2 and repeat with different progress. Switch back
+   to Slot 1 and check that its original progress is still present.
+   Selecting a slot does not move or delete files. A BreRun slot contains
+   all of the game's own internal save cells.
 
-For a Switch 2 game or Switch 2 Edition, select LayeredFS and a different
-compatible donor. In that game's settings, turn on Service stand-in and
-Saves on the card. Remember the profile and slot, save recognizable progress,
-close the game and reopen BreRun. Launch again with the same settings and
-check that the new progress loads.
+LayeredFS account saves
 
-When the module is disabled, the launcher uses the donor save swap. Reopen
-BreRun after closing the game and before launching the donor itself.
+1. Open Y → Launch and donor and choose a compatible donor other than
+   the game itself. Open Saved data, select the Slot and set Save handling
+   to Direct to SD card. Service stand-in must be available and enabled.
+   Press X to save settings.
+2. Launch, make recognizable progress, wait for the game to save and close
+   it with HOME → X. Open the same BreRun installation and wait for its
+   library so donor recovery can finish.
+3. Launch with the same profile and slot. Confirm the latest progress loads.
+   Check the verified snapshot in Y → Saved data → X (history) after return.
+
+For Switch 2 games or Switch 2 Editions launched through LayeredFS,
+Service stand-in defaults to Off. Enable it and Direct to SD card only
+when testing that route with a compatible donor. Direct loader slots
+are a separate route and do not require this LayeredFS setting.
+
+After reopening BreRun, the direct-SD donor comparison is recorded in
+/nx2-flow/layered-restore.txt. The nx2-flow module writes no BreRun log
+while the game runs. Reopen BreRun after an error so recovery can finish.
+When using Through donor, the donor-save exchange and recovery apply.
+Reopen BreRun after closing the game and before launching the donor itself.
+
+A successful local test or FTP checksum does not verify game save loading.
+Record the game version, route, donor, profile and slot for hardware results.
