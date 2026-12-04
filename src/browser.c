@@ -1318,7 +1318,7 @@ static void draw_transfer(const Browser *b) {
 #include "menu_icons.inc"
 
 // Shared geometry for settings, selectors, saved data and file lists.
-enum { GAME_MENU_ROW_HEIGHT = 56, GAME_MENU_ROW_GAP = 2,
+enum { GAME_MENU_ROW_HEIGHT = 56, GAME_MENU_ROW_GAP = 4,
        GAME_MENU_ROW_STEP = GAME_MENU_ROW_HEIGHT + GAME_MENU_ROW_GAP, GAME_MENU_BODY_Y = 248,
        GAME_MENU_X = 524, GAME_MENU_WIDTH = 872, GAME_MENU_TITLE_Y = 100,
        GAME_MENU_SUBTITLE_Y = 172, GAME_MENU_CONTEXT_Y = 217, GAME_MENU_SECTION_GAP = 24 };
