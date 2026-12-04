@@ -177,6 +177,9 @@ static void notice(Browser *b, const char *note) { (void)b; (void)note; assert(f
 static void layered_back(Browser *b) { assert(iz_layered_back(&b->layered)); }
 static bool refresh_home_packs(IzLayeredSession *l, const char *self) { (void)l; (void)self; assert(false); return false; }
 static void layered_progress_file(void *work, const char *path) { (void)work; (void)path; }
+static void layered_progress_line(void *work, const char *line) {
+    (void)work; assert(line && *line && !pthread_equal(pthread_self(), controller));
+}
 static void cancel_modfiles_read(int *reader) { (void)reader; assert(false); }
 static const char *ui_label(const char *text) { return text; }
 
@@ -734,6 +737,19 @@ int main(void) {
     assert(iz_modprofiles_count() == 1 && iz_modprofile_slot(0) == 3);
     assert(iz_layered_back(l));
 
+    // An external FTP upload becomes visible only once it is complete. Opening
+    // Mods installs it on the worker, retaining the existing selection and slot.
+    char pending_zip[1024], ready_zip[1024];
+    snprintf(pending_zip,sizeof pending_zip,"%s/modsets.inbox/NewPack.zip.ready",l->data);
+    snprintf(ready_zip,sizeof ready_zip,"%s/modsets.inbox/NewPack.zip",l->data);
+    assert(!rename(pending_zip,ready_zip));
+    stall("/modsets.inbox");
+    start_layered_work(&b,self,LAYERED_MOD_SETS);
+    assert(sleep_disabled);wait_for_read();
+    atomic_store(&hold,false);wait_for_completion(&b);
+    assert(!sleep_disabled && l->screen==IZ_LFS_MODSETS && iz_modsets_count()==3);
+    assert(!strcmp(iz_modset_name(1),"NewPack") && !iz_modset_selected(1));
+    assert(iz_modset_selected(0) && iz_modsets_edit_binding()==3);
     stall("/modsets.inbox");
     open_mod_inbox(&b, self);
     assert(b.dialog == DIALOG_LAYERED_WAIT);

@@ -27,6 +27,11 @@ constexpr size_t MaxCount = 4096;
 constexpr char Receipt[] = "/.brerun-resource-id";
 constexpr char Work[] = IZ_MODIMPORT_WORK;
 std::vector<std::string> inbox;
+std::vector<std::string> inbox_status;
+constexpr char SourceReceipt[] = "/.brerun-source-zip";
+std::string source_record(const char *archive, const IzModArchive &info) {
+    return std::string("BreRun installed ZIP 1\n") + hex(info.program) + " " + hex(info.catalog) + "\n" + archive + "\n";
+}
 struct Entry {
     std::string path;
     bool dir;
@@ -243,11 +248,13 @@ bool catalog(unzFile z, std::vector<Entry> &entries, IzModArchive &info, Error e
     }
     return resources || err.fail("The ZIP has no RomFS resource files.");
 }
-bool extract(unzFile z,const std::vector<Entry> &list,const std::string &stage,void (*progress)(void*,const char*),void *ctx,Error err) {
+bool extract(unzFile z,const std::vector<Entry> &list,const std::string &stage,void (*progress)(void*,const char*),void *ctx,Error err,
+             bool (*stop)(void*) = nullptr) {
     if (unzGoToFirstFile(z) != UNZ_OK) return err.fail("Could not rewind the ZIP.");
     std::vector<unsigned char> bytes(64*1024);
     std::set<std::string> directories;
     for (size_t i = 0; i < list.size(); ++i) {
+        if (stop && stop(ctx)) return err.fail("ZIP saved. Installation will resume when you open Mods.");
         const auto &item = list[i];
         if (i && unzGoToNextFile(z) != UNZ_OK) return err.fail("The ZIP changed during extraction.");
         if (item.path.empty()) {
@@ -286,6 +293,7 @@ bool extract(unzFile z,const std::vector<Entry> &list,const std::string &stage,v
         uLong checksum = crc32(0, Z_NULL, 0);
         unsigned char header[20]; size_t used = 0;
         while (ok) {
+            if (stop && stop(ctx)) { ok = false; break; }
             const int n = unzReadCurrentFile(z,bytes.data(),bytes.size());
             if (!n) break;
             if (n < 0 || count + static_cast<unsigned>(n) > item.size) { ok = false; break; }
@@ -301,9 +309,10 @@ bool extract(unzFile z,const std::vector<Entry> &list,const std::string &stage,v
         if (!verify) return err.fail("Could not read back a staged resource.");
         checksum = crc32(0, Z_NULL, 0); count = 0;
         for (size_t n; (n = std::fread(bytes.data(), 1, bytes.size(), verify));) {
+            if (stop && stop(ctx)) { ok = false; break; }
             count += n; checksum = crc32(checksum, bytes.data(), n);
         }
-        ok = !std::ferror(verify) && count == item.size && checksum == item.crc;
+        ok = ok && !std::ferror(verify) && count == item.size && checksum == item.crc;
         if (std::fclose(verify) || !ok) return err.fail("The staged resource failed read-back verification.");
         if (progress) progress(ctx,item.path.c_str());
         checkpoint("file");
@@ -348,10 +357,29 @@ bool source_path(const std::string &data,const char *archive,std::string &path,E
     return (!lstat(path.c_str(),&st) && S_ISREG(st.st_mode) && st.st_size > 0) ||
         err.fail("Choose a non-empty regular ZIP file.");
 }
+bool installed_record(const std::string &data, const std::string &record, std::string &path, Error err) {
+    const auto root = data + "/modsets.inbox/.brerun-installed";
+    const std::string owner = "BreRun installed ZIP records 1\n";
+    if (!ensure(root) || (read_text(root + "/owner") != owner &&
+        resume_owner_marker(root, owner) != OwnerMarker::complete))
+        return err.fail("Could not open the installed ZIP records. Existing files were preserved.");
+    uint64_t key = UINT64_C(14695981039346656037);
+    hash(key, record);
+    path = root + "/" + hex(key);
+    const auto type = kind(path);
+    if (type != Kind::missing && type != Kind::dir)
+        return err.fail("An installed ZIP record changed type. Existing files were preserved.");
+    return true;
+}
+bool remember_installed(const std::string &path, const std::string &record, Error err) {
+    if (read_text(path + "/owner") == record) return true;
+    return (ensure(path) && resume_owner_marker(path,record) == OwnerMarker::complete) ||
+        err.fail("Pack installed, but its ZIP record could not be saved. Reopen Mods to finish.");
+}
 } // namespace
 
 bool iz_modarchives_list(const char *data,char *error,size_t room) {
-    const Error err{error,room}; inbox.clear();
+    const Error err{error,room}; inbox.clear(); inbox_status.clear();
     if (!data || !*data || !ensure(data)) return err.fail("Could not open the game data folder.");
     const auto parent = std::string(data) + "/modsets.inbox";
     if (!recover(data,err)) return false;
@@ -368,10 +396,12 @@ bool iz_modarchives_list(const char *data,char *error,size_t room) {
         if (inbox.size() > 128) { ok = false; break; }
     }
     std::sort(inbox.begin(),inbox.end());
+    inbox_status.resize(inbox.size(), "Saved ZIP");
     return (!closedir(d) && ok) || err.fail("The inbox is unreadable or has more than 128 ZIP files.");
 }
 int iz_modarchives_count() { return static_cast<int>(inbox.size()); }
 const char *iz_modarchive_name(int row) { return inbox[row].c_str(); }
+const char *iz_modarchive_status(int row) { return inbox_status[row].c_str(); }
 bool iz_modarchive_recover(const char *data,char *error,size_t room) {
     return data && *data && recover(data,{error,room});
 }
@@ -382,8 +412,8 @@ bool iz_modarchive_inspect(const char *data,const char *archive,uint64_t program
     *info = {}; info->program = program; Zip z(path); std::vector<Entry> files;
     return inspect(data,archive,z.handle,files,*info,err);
 }
-bool iz_modarchive_install(const char *data,const char *archive,uint64_t program,const IzModArchive *reviewed,
-                           void (*progress)(void*,const char*),void *ctx,char *message,size_t room) {
+static bool install_archive(const char *data,const char *archive,uint64_t program,const IzModArchive *reviewed,
+                           void (*progress)(void*,const char*),void *ctx,char *message,size_t room, bool (*stop)(void*)) {
     Error err{message,room}; std::string path;
     if (message && room) message[0] = 0;
     if (!data || !reviewed || !source_path(data,archive,path,err) || !recover(data,err)) return false;
@@ -393,6 +423,10 @@ bool iz_modarchive_install(const char *data,const char *archive,uint64_t program
     if (!inspect(data,archive,z.handle,files,info,err)) return false;
     if (std::strcmp(info.name,reviewed->name) || info.previous != reviewed->previous || info.catalog != reviewed->catalog ||
         info.bytes != reviewed->bytes || info.files != reviewed->files) return err.fail("The ZIP or installed pack changed. Review it again.");
+    const auto source = source_record(archive, info);
+    std::string remembered;
+    if (!installed_record(data,source,remembered,err)) return false;
+    if (stop && stop(ctx)) return err.fail("ZIP saved. Installation will resume when you open Mods.");
     const auto work = std::string(data) + Work, fresh = work + "/new", old = work + "/old";
     const auto dest = std::string(data) + "/modsets/" + info.name;
     if (mkdir(work.c_str(),0777)) return err.fail("Another import is already active.");
@@ -402,7 +436,9 @@ bool iz_modarchive_install(const char *data,const char *archive,uint64_t program
     const auto temp = work + "/transaction.tmp", journal = work + "/transaction";
     bool ok = create_text(temp,record) && move_new(temp,journal) && !mkdir(fresh.c_str(),0777);
     checkpoint("stage");
-    if (ok) ok = extract(z.handle,files,fresh,progress,ctx,err) && create_text(fresh + Receipt,hex(id));
+    if (ok) ok = extract(z.handle,files,fresh,progress,ctx,err,stop) && create_text(fresh + Receipt,hex(id)) &&
+                 create_text(fresh + SourceReceipt, source);
+    if (ok && stop && stop(ctx)) ok = false;
     if (ok && info.previous) ok = receipt(dest) == info.previous && move_new(dest,old);
     checkpoint("before-publish");
     if (ok) ok = move_new(fresh,dest);
@@ -411,6 +447,67 @@ bool iz_modarchive_install(const char *data,const char *archive,uint64_t program
     if (!ok) {
         if (message && room && *message) return false;
         return err.fail("The import could not be committed. The previous pack was preserved.");
+    }
+    checkpoint("before-remember");
+    if (!remember_installed(remembered,source,err)) return false;
+    checkpoint("remembered");
+    return true;
+}
+
+bool iz_modarchive_install(const char *data,const char *archive,uint64_t program,const IzModArchive *reviewed,
+                           void (*progress)(void*,const char*),void *ctx,char *message,size_t room) {
+    return install_archive(data,archive,program,reviewed,progress,ctx,message,room,nullptr);
+}
+
+int iz_modarchive_auto(const char *data,const char *archive,uint64_t program,bool uploaded,bool (*stop)(void*),
+                       void (*progress)(void*,const char*),void *ctx,char *message,size_t room) {
+    const Error err{message,room};
+    if (message && room) message[0] = 0;
+    std::string path;
+    if (!data || !source_path(data,archive,path,err) || !recover(data,err)) return -1;
+    // Check the catalog before consulting receipts, but do not demand room for
+    // another extracted copy of an already installed (or deliberately deleted) pack.
+    IzModArchive info{}; info.program = program;
+    Zip zip(path); std::vector<Entry> entries;
+    if (!catalog(zip.handle,entries,info,err)) return -1;
+    const auto record = source_record(archive,info);
+    std::string remembered;
+    if (!installed_record(data,record,remembered,err)) return -1;
+    const auto destination = std::string(data) + "/modsets/" + std::string(archive).substr(0,std::strlen(archive)-4);
+    if (read_text(remembered + "/owner") == record && (!uploaded || kind(destination) == Kind::dir)) return 0;
+    if (kind(destination) != Kind::missing) {
+        // Also completes a publication interrupted before recording success.
+        if (kind(destination) == Kind::dir && receipt(destination) && read_text(destination + SourceReceipt) == record)
+            return remember_installed(remembered,record,err) ? 0 : -1;
+        err.fail("A pack with this name already exists. Open ZIP files to review a replacement.");
+        return -1;
+    }
+    if (progress) progress(ctx,archive);
+    if (!iz_modarchive_inspect(data,archive,program,&info,message,room)) return -1;
+    if (info.previous) { err.fail("The destination changed. Open ZIP files to review a replacement."); return -1; }
+    if (!install_archive(data,archive,program,&info,progress,ctx,message,room,stop)) return -1;
+    return 1;
+}
+
+bool iz_modarchives_auto(const char *data,uint64_t program,void (*progress)(void*,const char*),void *ctx,char *message,size_t room) {
+    if (message && room) message[0] = 0;
+    if (!iz_modarchives_list(data,message,room)) return false;
+    unsigned installed = 0, failed = 0;
+    std::string first_error;
+    for (size_t i = 0; i < inbox.size(); ++i) {
+        char why[256] = "";
+        const int result = iz_modarchive_auto(data,inbox[i].c_str(),program,false,nullptr,progress,ctx,why,sizeof why);
+        if (result < 0) {
+            if (!failed++) first_error = inbox[i] + ": " + why;
+            inbox_status[i] = why;
+        } else {
+            installed += result;
+            inbox_status[i] = result ? "Installed. Choose it in Mods to enable." : "Previously installed. Reinstall is optional.";
+        }
+    }
+    if (message && room) {
+        if (failed) std::snprintf(message,room,"%u installed; %u need attention. %s",installed,failed,first_error.c_str());
+        else if (installed) std::snprintf(message,room,"%u mods installed. Choose which to enable.",installed);
     }
     return true;
 }

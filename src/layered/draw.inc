@@ -357,7 +357,7 @@ static void draw_layered(const Browser *b) {
         return;
     }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
-        text(x, 227, "Import a RomFS resource ZIP", TEAL, PANEL, BODY_TEXT, width);
+        text(x, 227, "ZIP files", TEAL, PANEL, BODY_TEXT, width);
         if (l->screen == IZ_LFS_MODZIP_CONFIRM) {
             char summary[240];
             snprintf(summary, sizeof summary, "%s  ·  %u files  ·  %llu bytes", l->mod_archive.name, l->mod_archive.files, (unsigned long long)l->mod_archive.bytes);
@@ -368,9 +368,9 @@ static void draw_layered(const Browser *b) {
         }
         const int first = l->cursor / 5 * 5;
         for (int i = first; i < iz_modarchives_count() && i < first + 5; ++i)
-            game_menu_row(296 + (i-first)*63, iz_modarchive_name(i), "", i == l->cursor, false);
-        layered_text(685, ui_label("Send ZIP packs through Transfers, then review and install them here."), MUTED);
-        layered_text(824, l->message, GOLD);
+            game_menu_row(296 + (i-first)*63, iz_modarchive_name(i), iz_modarchive_status(i), i == l->cursor, false);
+        layered_text(655, "ZIPs install automatically. Use A only to retry or review a replacement.", MUTED);
+        layered_text(760, iz_modarchives_count() ? iz_modarchive_status(l->cursor) : l->message, GOLD);
         return;
     }
     if (l->screen == IZ_LFS_PREPARE_IMAGE) {
@@ -440,14 +440,14 @@ static void draw_layered(const Browser *b) {
         text(x, 227, ui_label("More"), TEAL, PANEL, BODY_TEXT, width);
         static const char *const labels[] = {
             [IZ_MODS_SETS] = "Refresh mod library", [IZ_MODS_ATMOSPHERE] = "Atmosphere details",
-            [IZ_MODS_IMPORT] = "Import ZIP", [IZ_MODS_PROFILES] = "Profiles",
+            [IZ_MODS_IMPORT] = "ZIP files", [IZ_MODS_PROFILES] = "Profiles",
             [IZ_MODS_PATCHES] = "Code patches", [IZ_MODS_CLEAN] = "Launch without mods",
             [IZ_MODS_PREPARE] = "Prepare full image", [IZ_MODS_HOME] = "Apply to HOME game",
             [IZ_MODS_DELETE] = "Delete selected mod"};
         static const char *const details[] = {
             [IZ_MODS_SETS] = "Read this game's folders again after uploading files.",
             [IZ_MODS_ATMOSPHERE] = "Inspect the source folder and its restrictions.",
-            [IZ_MODS_IMPORT] = "Install a resource pack from the inbox",
+            [IZ_MODS_IMPORT] = "Original ZIPs, installation issues and manual replacement",
             [IZ_MODS_PROFILES] = "Save or apply a mod selection",
             [IZ_MODS_PATCHES] = "Advanced: executable patches must match the game version.",
             [IZ_MODS_CLEAN] = "Skip user mods for one launch",
@@ -550,13 +550,14 @@ static void draw_layered(const Browser *b) {
             mod_info_text(486, ui_label(note), TEXT, 5);
             mod_info_text(681, ui_label("Local packs take priority over this source."), MUTED, 3);
         } else {
-            mod_info_text(486, ui_label("Open Transfers and send mod ZIPs from your browser."), TEXT, 5);
+            mod_info_text(486, "Send ZIPs through Transfers. They are checked and installed automatically.", TEXT, 5);
             mod_info_text(681, ui_label("Translations and texture packs can be enabled separately."), MUTED, 3);
         }
         char page[64]; snprintf(page, sizeof page, ui_label("Page %d / %d"), first / IZ_CONTENT_PAGE + 1,
                                (total + IZ_CONTENT_PAGE - 1) / IZ_CONTENT_PAGE);
-        text(x, 866, page, MUTED, PANEL, FOOTER_TEXT, 500);
-        text(x, 909, ui_label("Only this game's mods. Changes apply on the next launch."), MUTED, PANEL, FOOTER_TEXT, width);
+        text(x, 854, page, MUTED, PANEL, FOOTER_TEXT, 500);
+        const char *note = l->message[0] ? l->message : "Only this game's mods. Changes apply on the next launch.";
+        wrapped_title(x, 892, note, FOOTER_TEXT, width);
         return;
     }
     if (l->screen == IZ_LFS_DUPLICATES) {

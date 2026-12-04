@@ -37,3 +37,5 @@ This inventory covers the NX2 BreRun 0.9 release. Individual source headers and 
 Bash, Python, Pillow, Make, Patch, and the SDK host tools run on the build machine. The release includes the generated font atlas and icon, plus the NRO. Host executables and Python packages are not shipped with it.
 
 The repository tree contains NX2 BreRun's source and build scripts. A complete corresponding-source distribution for the combined NRO also needs the exact incorporated NX BreRun and SeedSwap sources, the modified shader compiler inputs, and the sources and patches matching the linked Switch FFmpeg build and applicable SDK components. This inventory and the ZIP's notices document the inputs. The local release export has not been verified as a complete corresponding-source bundle.
+
+The local mod ZIP workflow uses the existing minizip/zlib importer for automatic verification and installation after a completed transfer. Original author ZIPs are preserved; per-game completion records prevent repeated automatic imports. No third-party mod assets are embedded in the application.

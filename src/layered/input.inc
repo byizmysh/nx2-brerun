@@ -241,7 +241,7 @@ static bool prepare_home_packs(IzLayeredSession *l, const char *self, const IzHo
         snprintf(l->message, sizeof l->message, "Could not open this game's data folder.");
         return false;
     }
-    if (!iz_modarchive_recover(l->data, l->message, sizeof l->message)) return false;
+    if (!iz_modarchives_auto(l->data, row->program, NULL, NULL, l->message, sizeof l->message)) return false;
     l->id = l->home_application;
     if (refresh_home_packs(l, self)) return true;
     snprintf(l->message, sizeof l->message, "Could not read the resource packs.");
@@ -318,7 +318,8 @@ static void run_layered_work(void *argument) {
             break;
         }
         case LAYERED_MOD_SETS:
-            work->result = iz_modsets_edit(l->data);
+            work->result = iz_modarchives_auto(l->data, l->id, layered_progress_line, work, l->message, sizeof l->message) &&
+                           iz_modsets_edit(l->data);
             l->mods_loaded = work->result != 0;
             if (work->result) iz_atmosphere_inspect(l->data, &l->atmosphere);
             break;
@@ -330,7 +331,8 @@ static void run_layered_work(void *argument) {
             break;
         case LAYERED_MOD_INBOX:
             l->message[0] = 0;
-            work->result = iz_modarchives_list(l->data, l->message, sizeof l->message);
+            work->result = iz_modarchives_auto(l->data, l->home_catalog ? l->home_revision.program : l->id,
+                                             layered_progress_line, work, l->message, sizeof l->message);
             iz_atmosphere_inspect(l->data, &l->atmosphere);
             break;
         case LAYERED_HOME_PACKS:
@@ -483,7 +485,9 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     work->restore_sleep = false;
     Result rc = threadCreate(&work->thread, run_layered_work, b, NULL, 0x80000, 0x30, -2);
     if (R_SUCCEEDED(rc)) {
-        const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_MOD_DELETE || action == LAYERED_HOME_CHANGE ||
+        const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_MOD_SETS ||
+                                action == LAYERED_MOD_INBOX || action == LAYERED_HOME_PACKS ||
+                                action == LAYERED_MOD_DELETE || action == LAYERED_HOME_CHANGE ||
                                 action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
                                 action == LAYERED_RETURN_SNAPSHOT ||
                                 action == LAYERED_RETURN_FILES || (action == LAYERED_RESTORE && iz_return_pending());
@@ -852,7 +856,8 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             else iz_layered_show(l, IZ_LFS_PREPARE_IMAGE);
             break;
         case LAYERED_MOD_SETS:
-            if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
+            if (!work->result && l->message[0]) iz_layered_show(l, IZ_LFS_MESSAGE);
+            else if (!work->result) layered_note(l, "Could not read the mod folders or selection.");
             else {
                 if (l->screen == IZ_LFS_MODS_MENU) iz_layered_back(l);
                 const bool keep_focus = l->screen == IZ_LFS_MODSETS;

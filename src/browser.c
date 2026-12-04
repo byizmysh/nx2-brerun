@@ -318,6 +318,7 @@ typedef struct {
     char transfer_name[IZ_TRANSFER_NAME_CAP], cancel_transfer_name[IZ_TRANSFER_NAME_CAP];
     bool mod_transfer_requested, transfer_mods;
     char transfer_game[128];
+    char transfer_install_message[256];
     char transfer_directory[512];
     uint64_t transfer_speed, transfer_eta, transfer_redraw_ms;
     IzTransferQueue transfer_queue;
@@ -963,7 +964,7 @@ static void collect_footer(const Browser *b) {
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
             next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
             next = shortcut(next, "X", "Refresh");
-            if (screen == IZ_LFS_HOME_PACKS) shortcut(next, "Minus", "Import ZIP");
+            if (screen == IZ_LFS_HOME_PACKS) shortcut(next, "Minus", "ZIP files");
             return;
         }
         if (screen == IZ_LFS_PATCHES) {
@@ -1068,7 +1069,7 @@ static void collect_footer(const Browser *b) {
     if (b->dialog == DIALOG_TRANSFER) {
         int next = shortcut(64, "B", b->transfer_mods ? "Stop & back" : "Hide");
         if (b->transfer_mods) {
-            next = shortcut(next, "A", "Review ZIPs");
+            next = shortcut(next, "A", "Choose mods");
         }
         if (b->transfer_status == IZ_TRANSFER_RECEIVING) next = shortcut(next, "X", "Pause transfer");
         if (b->transfer_job) next = shortcut(next, "Y", "Cancel transfer");
@@ -1217,6 +1218,9 @@ static void draw_footer(const Browser *b) {
 static const char *transfer_label(IzTransferStatus status) {
     switch (status) {
         case IZ_TRANSFER_FILE_LIMIT: return "ZIP exceeds the filesystem's single-file limit";
+        case IZ_TRANSFER_INSTALLING: return "Checking and installing mod…";
+        case IZ_TRANSFER_INSTALLED: return "Mod installed. Choose it in Mods to enable it.";
+        case IZ_TRANSFER_INSTALL_ERROR: return "ZIP saved. Mod could not be installed.";
         case IZ_TRANSFER_READY: return "Waiting for a NUP, NSP, NSZ or XCI file";
         case IZ_TRANSFER_RECEIVING: return "Receiving file";
         case IZ_TRANSFER_DONE: return "Saved to SD:/Games/";
@@ -1250,7 +1254,8 @@ static void draw_transfer(const Browser *b) {
     if (b->transfer_mods && b->transfer_name[0])
         text(x, 477, b->transfer_name, TEXT, PANEL, BODY_TEXT, width);
     const char *status = b->transfer_mods && b->transfer_status == IZ_TRANSFER_READY ? "Waiting for a mod ZIP" :
-        b->transfer_mods && b->transfer_status == IZ_TRANSFER_DONE ? "ZIP saved. Review it on the console." :
+        b->transfer_mods && b->transfer_status == IZ_TRANSFER_DONE ? "ZIP saved. Open Mods to finish installation." :
+        b->transfer_status == IZ_TRANSFER_INSTALL_ERROR && b->transfer_install_message[0] ? b->transfer_install_message :
         b->transfer_mods && b->transfer_status == IZ_TRANSFER_INVALID ? "Invalid or incomplete mod ZIP" : transfer_label(b->transfer_status);
     if (b->total) {
         char percent[16], received[40], total[40], size[88], metrics[160];
@@ -1265,34 +1270,36 @@ static void draw_transfer(const Browser *b) {
             snprintf(metrics, sizeof metrics, "%s/s  ·  %s %llu:%02llu", speed, ui_label("Time left"),
                 (unsigned long long)(b->transfer_eta / 60), (unsigned long long)(b->transfer_eta % 60));
         } else snprintf(metrics, sizeof metrics, "%s", ui_label(b->transfer_status == IZ_TRANSFER_RECEIVING ?
-            "Measuring speed…" : b->transfer_status == IZ_TRANSFER_DONE || b->transfer_status == IZ_TRANSFER_SPLIT ? "Completed" :
+            "Measuring speed…" : b->transfer_status == IZ_TRANSFER_INSTALLING ? "Installing…" :
+            b->transfer_status == IZ_TRANSFER_DONE || b->transfer_status == IZ_TRANSFER_SPLIT || b->transfer_status == IZ_TRANSFER_INSTALLED ? "Completed" :
             b->transfer_status == IZ_TRANSFER_INTERRUPTED ? "Paused" : ""));
         text(x + 710, 537, metrics, TEAL, PANEL, FOOTER_TEXT, width - 710);
         rounded_panel(x, 586, width, 16, 8, CONTROL, CONTROL);
         const int filled = (int)(width * b->received / b->total);
         if (filled) rect(x, 586, filled, 16, TEAL);
     }
-    text(x, 618, ui_label(status), b->transfer_status >= IZ_TRANSFER_INVALID ? GOLD : MUTED, PANEL, BODY_TEXT, width);
+    text(x, 618, ui_label(status), b->transfer_status >= IZ_TRANSFER_INVALID &&
+         b->transfer_status != IZ_TRANSFER_INSTALLING && b->transfer_status != IZ_TRANSFER_INSTALLED ? GOLD : MUTED, PANEL, BODY_TEXT, width);
     const IzTransferQueue *queue = &b->transfer_queue;
     const unsigned first = b->transfer_queue_page * 3;
     for (unsigned i = first; i < queue->count && i < first + 3; ++i) {
         const IzTransferQueueItem *item = &queue->items[i];
-        const char *states[] = {"Waiting", "Receiving file", "Saved", "Paused", "Failed", "Cancelled"};
+        const char *states[] = {"Waiting", "Receiving file", "Saved", "Paused", "Failed", "Cancelled", "Installing…", "Installed"};
         const int y = 674 + 43 * (int)(i - first);
         char label[IZ_TRANSFER_NAME_CAP + 16];
         snprintf(label, sizeof label, "%u. %s", i + 1, item->name);
         text(x, y, label, TEXT, PANEL, FOOTER_TEXT, 895);
-        const char *state = ui_label(item->state <= IZ_QUEUE_CANCELLED ? states[item->state] : "Waiting");
+        const char *state = ui_label(item->state <= IZ_QUEUE_INSTALLED ? states[item->state] : "Waiting");
         text(x + 920, y, state, item->state == IZ_QUEUE_FAILED ? GOLD : TEAL, PANEL, FOOTER_TEXT, 304);
     }
     if (queue->count) {
         char count[180]; unsigned saved = 0;
-        for (unsigned i = 0; i < queue->count; ++i) saved += queue->items[i].state == IZ_QUEUE_SAVED;
-        snprintf(count, sizeof count, "%s: %u / %u  ·  %s %u–%u", ui_label("Saved"), saved, queue->count,
+        for (unsigned i = 0; i < queue->count; ++i) saved += queue->items[i].state == (b->transfer_mods ? IZ_QUEUE_INSTALLED : IZ_QUEUE_SAVED);
+        snprintf(count, sizeof count, "%s: %u / %u  ·  %s %u–%u", ui_label(b->transfer_mods ? "Installed" : "Saved"), saved, queue->count,
             ui_label("Queue"), first + 1, queue->count < first + 3 ? queue->count : first + 3);
         text(x, 814, count, MUTED, PANEL, FOOTER_TEXT, width);
     }
-    text(x, 870, ui_label(b->transfer_mods ? "After uploading, press A to review ZIPs." :
+    text(x, 870, ui_label(b->transfer_mods ? "ZIPs install automatically. Choose which mods to enable." :
          "Hide this screen to keep receiving in the background."), TEAL, PANEL, FOOTER_TEXT, width);
 }
 
@@ -3208,9 +3215,22 @@ typedef struct {
     Thread worker;
     bool active, restore_sleep;
     char directory[512];
+    char mod_data[512];
+    uint64_t mod_program;
 } NetworkTransfer;
 
 static void stop_transfer(NetworkTransfer *network);
+
+static bool stop_mod_install(void *context) {
+    NetworkTransfer *network = context;
+    return atomic_load(&network->receiver.stop);
+}
+
+static bool install_transferred_mod(void *context, const char *archive, char *message, size_t room) {
+    NetworkTransfer *network = context;
+    return iz_modarchive_auto(network->mod_data, archive, network->mod_program, true,
+                              stop_mod_install, NULL, network, message, room) >= 0;
+}
 
 static bool start_transfer(NetworkTransfer *network, Browser *b, const char *self, bool mods) {
     char destination[sizeof network->directory];
@@ -3237,8 +3257,14 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
     }
     network->receiver.logo = iz_brand;
     network->receiver.logo_size = (uintptr_t)iz_brand_end - (uintptr_t)iz_brand;
+    if (mods) {
+        snprintf(network->mod_data, sizeof network->mod_data, "%s", b->layered.data);
+        network->mod_program = b->layered.home_catalog ? b->layered.home_revision.program : b->layered.id;
+        network->receiver.install_mod = install_transferred_mod;
+        network->receiver.install_context = network;
+    }
     Result result = threadCreate(&network->worker, iz_transfer_run, &network->receiver,
-                                 NULL, 128 * 1024, 0x2c, -2);
+                                 NULL, 512 * 1024, 0x2c, -2);
     if (R_SUCCEEDED(result)) {
         result = threadStart(&network->worker);
         if (R_FAILED(result)) threadClose(&network->worker);
@@ -3259,6 +3285,7 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
     b->transfer_status = IZ_TRANSFER_READY;
     b->received = b->total = 0;
     b->transfer_name[0] = 0;
+    b->transfer_install_message[0] = 0;
     b->transfer_pending = b->transfer_completed = b->transfer_job = 0;
     snprintf(b->transfer_directory, sizeof b->transfer_directory, "SD:%s", network->directory + 5);
     b->transfer_speed = b->transfer_redraw_ms = 0;
@@ -3290,6 +3317,7 @@ static bool poll_transfer(const NetworkTransfer *network, Browser *b) {
     const unsigned job = atomic_load(&receiver->job);
     char name[IZ_TRANSFER_NAME_CAP];
     iz_transfer_filename(receiver, name);
+    iz_transfer_install_message(receiver, b->transfer_install_message);
     const bool new_queue = atomic_load(&receiver->queue_revision) != b->transfer_queue_revision &&
         iz_transfer_queue(receiver, &b->transfer_queue, &b->transfer_queue_revision);
     if (b->transfer_queue_page * 3 >= b->transfer_queue.count) b->transfer_queue_page = 0;
@@ -4435,8 +4463,7 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         if (b->transfer_mods && (keys & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_L))) {
             stop_transfer(network);
             b->dialog = DIALOG_LAYERED;
-            start_layered_work(b, self, (keys & HidNpadButton_A) || b->layered.screen == IZ_LFS_MODZIP ?
-                               LAYERED_MOD_INBOX : LAYERED_MOD_SETS);
+            start_layered_work(b, self, b->layered.home_catalog ? LAYERED_HOME_PACKS : LAYERED_MOD_SETS);
             return true;
         }
         if (keys & HidNpadButton_L) {

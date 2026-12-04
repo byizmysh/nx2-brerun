@@ -10,6 +10,18 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#ifdef IZ_TEST_AUTO_MODS
+#include "layered/modimport.h"
+static char mod_data[512];
+static bool stop_install(void *context) { return atomic_load(&((IzTransfer *)context)->stop); }
+static void install_progress(void *context, const char *path) {
+    (void)context; (void)path;
+    if (getenv("BRERUN_SLOW_INSTALL")) usleep(100000);
+}
+static bool install_mod(void *context, const char *archive, char *message, size_t room) {
+    return iz_modarchive_auto(mod_data,archive,UINT64_C(0x0100000000010000),true,stop_install,install_progress,context,message,room) >= 0;
+}
+#endif
 static void *serve(void *p) { iz_transfer_run(p); return NULL; }
 static void *serve_ftp(void *p) { iz_mod_ftp_run(p); return NULL; }
 int main(int argc, char **argv) {
@@ -73,6 +85,13 @@ int main(int argc, char **argv) {
         const bool opened = mods ? iz_transfer_open_mods(&transfer, directory, "Игра <test> \"quoted\"", htonl(INADDR_LOOPBACK), port, random) :
             iz_transfer_open(&transfer, directory, htonl(INADDR_LOOPBACK), port, 0, random);
         if (!opened) { iz_network_release(); puts("failed"); fflush(stdout); continue; }
+#ifdef IZ_TEST_AUTO_MODS
+        if (mods) {
+            snprintf(mod_data,sizeof mod_data,"%s/%s",argv[1],command);
+            transfer.install_mod = install_mod;
+            transfer.install_context = &transfer;
+        }
+#endif
         struct sockaddr_in addr; socklen_t length = sizeof addr;
         assert(!getsockname(transfer.listener, (struct sockaddr *)&addr, &length)); port = ntohs(addr.sin_port);
         assert(!pthread_create(&worker, NULL, serve, &transfer)); active = true;

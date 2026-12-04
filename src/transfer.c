@@ -241,9 +241,15 @@ static void queue_state(IzTransfer *transfer, const char *name, uint64_t size, I
 }
 
 static void queue_result(IzTransfer *transfer, const Upload *upload, IzTransferStatus status) {
-    const IzTransferQueueState state = status == IZ_TRANSFER_DONE || status == IZ_TRANSFER_SPLIT ? IZ_QUEUE_SAVED :
+    const IzTransferQueueState state = status == IZ_TRANSFER_INSTALLED ? IZ_QUEUE_INSTALLED :
+        status == IZ_TRANSFER_DONE || status == IZ_TRANSFER_SPLIT ? IZ_QUEUE_SAVED :
         status == IZ_TRANSFER_INTERRUPTED ? IZ_QUEUE_PAUSED : status == IZ_TRANSFER_CANCELLED ? IZ_QUEUE_CANCELLED : IZ_QUEUE_FAILED;
     queue_state(transfer, upload->name, upload->size, state);
+}
+
+void iz_transfer_install_message(const IzTransfer *transfer, char message[256]) {
+    for (unsigned i = 0; i < 256; ++i) message[i] = atomic_load(&transfer->install_message[i]);
+    message[255] = 0;
 }
 
 static uint64_t monotonic_ms(void) {
@@ -928,7 +934,8 @@ done:
 static void upload_reply(int client, IzTransferStatus status, bool mods) {
     const char *code = "500 Internal Server Error", *message = "Could not write the SD card.";
     switch (status) {
-        case IZ_TRANSFER_DONE: code = "201 Created"; message = mods ? "ZIP saved to this game's mod inbox. Review and install it on the console." : "File saved to SD:/Games/."; break;
+        case IZ_TRANSFER_DONE: code = "201 Created"; message = mods ? "ZIP saved. Open Mods to finish automatic installation." : "File saved to SD:/Games/."; break;
+        case IZ_TRANSFER_INSTALLED: code = "201 Created"; message = "Mod installed. Choose it in Mods to enable it."; break;
         case IZ_TRANSFER_SPLIT: code = "201 Created"; message = "File saved in parts to SD:/Games/."; break;
         case IZ_TRANSFER_EXISTS: code = "409 Conflict"; message = "A file or folder with this name already exists."; break;
         case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = mods ? "Invalid or incomplete mod ZIP." : "Invalid or incomplete game archive."; break;
@@ -1106,6 +1113,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
     if (upload.expect && !send_all(client, interim, sizeof(interim) - 1)) return;
     set_filename(transfer, upload.name);
+    for (unsigned i = 0; i < sizeof transfer->install_message; ++i) atomic_store(&transfer->install_message[i], 0);
     atomic_store(&transfer->received, out.offset);
     atomic_store(&transfer->total, upload.size);
     select_job(transfer, selection, out.staging);
@@ -1117,6 +1125,19 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     if (result == IZ_TRANSFER_DONE || result == IZ_TRANSFER_SPLIT) select_job(transfer, selection, "");
     else if (command == IZ_TRANSFER_CANCEL) result = cancel_job(transfer, selection, &out);
     else if (path_available(out.staging)) select_job(transfer, selection, "");
+    char install_error[256] = "";
+    if (result == IZ_TRANSFER_DONE && transfer->mods && transfer->install_mod && !stopped(transfer)) {
+        queue_state(transfer, upload.name, upload.size, IZ_QUEUE_INSTALLING);
+        atomic_store(&transfer->bytes_per_second, 0);
+        atomic_store(&transfer->seconds_left, UINT64_MAX);
+        atomic_store(&transfer->status, IZ_TRANSFER_INSTALLING);
+        result = transfer->install_mod(transfer->install_context, upload.name, install_error, sizeof install_error) ?
+            IZ_TRANSFER_INSTALLED : IZ_TRANSFER_INSTALL_ERROR;
+        if (result == IZ_TRANSFER_INSTALL_ERROR && !install_error[0])
+            strcpy(install_error, "ZIP saved, but installation failed. Open Mods to retry.");
+        for (unsigned i = 0; i < sizeof transfer->install_message; ++i)
+            atomic_store(&transfer->install_message[i], (unsigned char)install_error[i]);
+    }
     queue_result(transfer, &upload, result);
     atomic_store(&transfer->bytes_per_second, 0);
     atomic_store(&transfer->seconds_left, UINT64_MAX);
@@ -1124,7 +1145,10 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         atomic_store(&transfer->status, result);
         if (!selection->staging[0]) update_pending(transfer, selection);
     }
-    if (!stopped(transfer)) upload_reply(client, result, transfer->mods);
+    if (!stopped(transfer)) {
+        if (result == IZ_TRANSFER_INSTALL_ERROR) respond(client, "422 Unprocessable Content", "text/plain", install_error);
+        else upload_reply(client, result, transfer->mods);
+    }
 }
 
 static void close_client(const IzTransfer *transfer, int client) {
@@ -1159,6 +1183,9 @@ bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t addr
     strcpy(transfer->destination, "SD:/Games/");
     transfer->logo = NULL;
     transfer->logo_size = 0;
+    transfer->install_mod = NULL;
+    transfer->install_context = NULL;
+    for (unsigned i = 0; i < sizeof transfer->install_message; ++i) atomic_init(&transfer->install_message[i], 0);
     transfer->listener = fd;
     transfer->part_size = (uint64_t)split_mib << 20;
     transfer->attempts = 0;

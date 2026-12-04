@@ -85,14 +85,15 @@ int main(int argc,char **argv){
  mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"mod-delete-confirm",ru);
  b.dialog=DIALOG_TRANSFER;b.transfer_mods=true;strcpy(b.transfer_game,"SUPER MARIO ODYSSEY");strcpy(b.transfer_directory,"SD:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/modsets.inbox");
  strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"0042");
- for(int state=0;state<4;++state){
- b.transfer_status=(IzTransferStatus[]){IZ_TRANSFER_READY,IZ_TRANSFER_RECEIVING,IZ_TRANSFER_INTERRUPTED,IZ_TRANSFER_DONE}[state];
- b.received=state==3?256000000:state?123456780:0;b.total=state?256000000:0;
+ for(int state=0;state<6;++state){
+ b.transfer_status=(IzTransferStatus[]){IZ_TRANSFER_READY,IZ_TRANSFER_RECEIVING,IZ_TRANSFER_INTERRUPTED,IZ_TRANSFER_INSTALLED,IZ_TRANSFER_INSTALLING,IZ_TRANSFER_INSTALL_ERROR}[state];
+ b.received=state>=3?256000000:state?123456780:0;b.total=state?256000000:0;
  b.transfer_speed=8900000;b.transfer_eta=15;
  b.transfer_queue.count=state?5:0;
- for(unsigned i=0;i<b.transfer_queue.count;++i){snprintf(b.transfer_queue.items[i].name,IZ_TRANSFER_NAME_CAP,"%s.zip",iz_modset_name(i));b.transfer_queue.items[i].size=256000000;b.transfer_queue.items[i].state=i?IZ_QUEUE_WAITING:state==3?IZ_QUEUE_SAVED:state==2?IZ_QUEUE_PAUSED:IZ_QUEUE_RECEIVING;}b.transfer_job=(state==1||state==2)?1:0;
+ for(unsigned i=0;i<b.transfer_queue.count;++i){snprintf(b.transfer_queue.items[i].name,IZ_TRANSFER_NAME_CAP,"%s.zip",iz_modset_name(i));b.transfer_queue.items[i].size=256000000;b.transfer_queue.items[i].state=i?IZ_QUEUE_WAITING:state==3?IZ_QUEUE_INSTALLED:state==4?IZ_QUEUE_INSTALLING:state==5?IZ_QUEUE_FAILED:state==2?IZ_QUEUE_PAUSED:IZ_QUEUE_RECEIVING;}b.transfer_job=(state==1||state==2)?1:0;
+ strcpy(b.transfer_install_message,"The ZIP layout or TitleID does not match this game.");
  strcpy(b.transfer_name,state?"Russian translation.zip":"");draw(&b);
- save_image(argv[1],(const char*[]){"mods-upload-ready","mods-upload","mods-upload-paused","mods-upload-done"}[state],ru);}
+ save_image(argv[1],(const char*[]){"mods-upload-ready","mods-upload","mods-upload-paused","mods-upload-done","mods-upload-installing","mods-upload-error"}[state],ru);}
  b.transfer_queue_page=1;draw(&b);save_image(argv[1],"mods-upload-queue-page2",ru);b.transfer_queue_page=0;
  b.transfer_mods=false;strcpy(b.transfer_directory,"SD:/Games/");b.transfer_queue.count=0;
  b.dialog=DIALOG_TRANSFER;strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"4821");

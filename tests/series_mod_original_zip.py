@@ -69,6 +69,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
         fixtures={
             'dream_outfit_switch.zip':game,'it_mario.zip':game,'peteyoutfit_v100.zip':game,
             'no_dof_blur.zip':other,'classic_shield_0b2ed.zip':other,'wolf_link_master_shield__4496e.zip':other}
+        if (args.originals/'stevev2.zip').is_file(): fixtures['stevev2.zip']=game
         for filename,title in fixtures.items():
             source=args.originals/filename; payload=source.read_bytes(); before=hashlib.sha256(payload).hexdigest()
             target=root/'authors'/title; (target/'modsets.inbox').mkdir(parents=True,exist_ok=True)

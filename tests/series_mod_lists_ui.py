@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory() as work:
         selection = '/slot=3\nTranslation\n'
         (game / 'modsets.enabled').write_text(selection)
         (game / 'modsets.profiles/Default/modsets.enabled').write_text(selection)
-        with ZipFile(game / 'modsets.inbox/NewPack.zip', 'w') as archive:
+        with ZipFile(game / 'modsets.inbox/NewPack.zip.ready', 'w') as archive:
             archive.writestr('romfs/menu.txt', 'translation resources')
         subprocess.run([executable], cwd=root, check=True, timeout=15)
         assert not (game / 'modsets/NewPack').exists()
