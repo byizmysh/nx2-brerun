@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "../../embedded_assets.h"
+
 // A game started in place of a title installed on the console, through kaiHEN's LayeredFS (lfs_run.h). The steps and their
 // care are nx2-layered's (its layered/launcher.c, MIT), with the game's folders given when it starts:
 //   1. what an earlier start moved is put back (nx2-flow's state, sdmc:/nx2-flow/.layered, and nx2-layered's, sdmc:/nx2/.layered);
@@ -833,24 +835,14 @@ static u32 sd_word(const u8 *p) {
 
 static bool sd_module_load(char *error, size_t capacity) {
     sd_module_size = sd_config_offset = sd_sac_offset = 0;
-    char path[FS_MAX_PATH];
-    if (!iz_save_module_path(path, sizeof path, NULL)) {
-        const int problem = errno;
-        if (problem == ENOENT)
-            snprintf(error, capacity, "The upstream stand-in is missing from both BreRun installation folders.");
-        else
-            snprintf(error, capacity, "Could not read the upstream stand-in at %s (%s).", path, strerror(problem));
+    size_t n;
+    const u8 *embedded = iz_embedded_standin(&n);
+    bool ok = embedded && n >= 0x100 && n < sizeof sd_module;
+    if (!ok) {
+        snprintf(error, capacity, "The embedded save module is incomplete. Replace the BreRun NRO.");
         return false;
     }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        const int problem = errno;
-        snprintf(error, capacity, "Could not open the upstream stand-in at %s (%s).", path, strerror(problem));
-        return false;
-    }
-    const size_t n = fread(sd_module, 1, sizeof sd_module, f);
-    bool ok = !ferror(f) && n >= 0x100 && n < sizeof sd_module;
-    if (fclose(f)) ok = false;
+    memcpy(sd_module, embedded, n);
     u8 module_digest[32];
     sha256CalculateHash(module_digest, sd_module, n);
     ok = ok && !memcmp(module_digest, sd_module_sha256, sizeof module_digest) &&
@@ -880,7 +872,7 @@ static bool sd_module_load(char *error, size_t capacity) {
         }
     }
     if (!ok || !sd_config_offset || !sd_sac_offset) {
-        snprintf(error, capacity, "The module is not the published nx2-flow 0.6.4 standin.nso. Reinstall the complete BreRun package.");
+        snprintf(error, capacity, "The embedded module is not the published nx2-flow 0.6.4 stand-in. Replace the BreRun NRO.");
         return false;
     }
     sd_module_size = n;

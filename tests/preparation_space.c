@@ -1,5 +1,6 @@
 #include "layered/session.h"
 #include "settings.h"
+#include "embedded_assets.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -39,6 +40,8 @@ static void verify(IzLayeredSession *l, const char *app, uint64_t module) {
     assert(iz_space_warning(&l->space, 1000, 1113 + module, true) == IZ_SPACE_NO_WARNING);
 }
 int main(void) {
+    size_t module;
+    assert(iz_embedded_standin(&module) && module > 0);
     folder("sdmc:"); folder("sdmc:/switch"); folder(KAI); folder(KAI "/contents");
     folder("sdmc:/iz2s"); folder("sdmc:/iz2s/modules"); folder(IZ); folder(IZ "/contents");
     write_text(KAI "/standin.nso", "1234"); write_text(IZ "/standin.nso", "1234567");
@@ -59,20 +62,20 @@ int main(void) {
     assert(!rename("game", KAI GAME));
     assert(iz_title_data_path(KAI "/nx2-brerun.nro", l.id, "nsz-", "-layeredfs", true, l.data, sizeof l.data));
     assert(!strcmp(l.data, KAI GAME));
-    verify(&l, KAI "/nx2-brerun.nro", 4);
+    verify(&l, KAI "/nx2-brerun.nro", module);
     assert(!rename(KAI GAME, IZ GAME));
     folder(KAI GAME); folder(KAI GAME "/saves"); folder(KAI GAME "/saves/slot-2"); folder(KAI GAME "/saves/slot-2/" UID);
     write_text(KAI GAME "/saves/slot-2/" UID "/other", "older save stays on the other installation");
     write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json", "{\"format\":\"iz2sciv.sd.v1\"}");
     assert(iz_title_data_path(IZ "/launcher.nro", l.id, "nsz-", "-layeredfs", true, l.data, sizeof l.data));
     assert(!strcmp(l.data, IZ GAME));
-    verify(&l, IZ "/launcher.nro", 7);
+    verify(&l, IZ "/launcher.nro", module);
     assert(!unlink(IZ "/standin.nso"));
-    verify(&l, KAI "/nx2-brerun.nro", 4);
+    verify(&l, KAI "/nx2-brerun.nro", module);
     assert(!strcmp(l.data, IZ GAME));
     folder(IZ "/standin.nso");
     iz_layered_measure_space(&l, KAI "/nx2-brerun.nro");
-    amount(l.space.temporary, IZ_SPACE_UNKNOWN, 0);
+    amount(l.space.temporary, IZ_SPACE_LIMIT, module);
     assert(!rmdir(IZ "/standin.nso"));
     write_text(IZ "/standin.nso", "1234567");
     l.profile_slot = -1;

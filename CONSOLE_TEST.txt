@@ -17,7 +17,8 @@ LayeredFS account saves
 
 1. Open Y → Launch and donor and choose a compatible donor other than
    the game itself. Open Saved data, select the Slot and set Save handling
-   to Direct to SD card. Service stand-in must be available and enabled.
+   to Direct to SD card. Service stand-in must be enabled; its verified
+   module is embedded in the NRO, with no separate SD companion required.
    Press X to save settings.
 2. Launch, make recognizable progress, wait for the game to save and close
    it with HOME → X. Open the same BreRun installation and wait for its

@@ -93,39 +93,6 @@ bool iz_app_data_path(const char *self, const char *leaf, char *out, size_t capa
     return n >= 0 && (size_t)n < capacity;
 }
 
-bool iz_save_module_path(char *path, size_t capacity, uint64_t *bytes) {
-    const char *selected = iz_install_root();
-    const char *other = !strcmp(selected, IZ2S_APP_ROOT) ? KAIHEN_APP_ROOT : IZ2S_APP_ROOT;
-    const char *roots[] = {selected, other};
-    for (unsigned i = 0; i < sizeof roots / sizeof *roots; ++i) {
-        const int length = snprintf(path, capacity, "%s/standin.nso", roots[i]);
-        if (length < 0 || (size_t)length >= capacity) {
-            errno = ENAMETOOLONG;
-            return false;
-        }
-        struct stat st;
-        if (lstat(roots[i], &st)) {
-            if (errno == ENOENT) continue;
-            return false;
-        }
-        if (!S_ISDIR(st.st_mode)) {
-            errno = ENOTDIR;
-            return false;
-        }
-        if (lstat(path, &st)) {
-            if (errno == ENOENT) continue;
-            return false;
-        }
-        if (!S_ISREG(st.st_mode)) {
-            errno = EINVAL;
-            return false;
-        }
-        if (bytes) *bytes = st.st_size > 0 ? (uint64_t)st.st_size : 0;
-        return true;
-    }
-    return false;
-}
-
 bool iz_app_data_prepare(const char *self) {
     char root[704];
     if (!iz_app_data_path(self, "contents", root, sizeof root)) return false;

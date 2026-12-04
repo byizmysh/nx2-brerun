@@ -1,5 +1,6 @@
 #include "session.h"
 #include "../settings.h"
+#include "../embedded_assets.h"
 
 void iz_layered_measure_space(IzLayeredSession *l, const char *app) {
     const IzSpaceAmount zero = {.kind = IZ_SPACE_ESTIMATE};
@@ -32,11 +33,9 @@ void iz_layered_measure_space(IzLayeredSession *l, const char *app) {
         /* The language override may temporarily expand a compressed resource. */
         plan.temporary = (IzSpaceAmount){0};
     } else if (!self && iz_layered_standin_on(l)) {
-        char module[512];
-        uint64_t bytes;
-        if (iz_save_module_path(module, sizeof module, &bytes) && bytes)
-            plan.temporary = (IzSpaceAmount){bytes, IZ_SPACE_LIMIT};
-        else plan.temporary = (IzSpaceAmount){0};
+        size_t bytes;
+        iz_embedded_standin(&bytes);
+        plan.temporary = (IzSpaceAmount){bytes, IZ_SPACE_LIMIT};
     }
     plan.total = iz_space_total(&plan);
     l->space = plan;

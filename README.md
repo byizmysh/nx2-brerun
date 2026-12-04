@@ -12,55 +12,33 @@ Press **Y** on a game for launch settings, mods, supported updates and saved dat
 
 ## Install on Switch 2
 
-Download the ZIP from [Releases](https://github.com/byizmysh/nx2-brerun/releases) and extract it to the root of the microSD card. The ZIP supplies the launcher and its matching save module for both kaiHEN and IZ2S. On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open BreRun from Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. On a card with both layouts, update both from the same ZIP. [Release downloads](https://github.com/byizmysh/nx2-brerun/releases)
+Version 0.9.5 provides a **self-contained NRO** and a **kaiHEN ZIP**. The NRO embeds the exact verified nx2-flow 0.6.4 save module, fonts and icons. A separate `standin.nso` is not required; existing external module files are left untouched. The ZIP puts the program at `switch/nx2-brerun/nx2-brerun.nro` and the licence texts in the adjacent `licenses/` directory. It contains one installation layout.
 
-If the selected installation folder has no `standin.nso`, BreRun checks the other standard folder for the same edition of the app. It verifies the module before use. The card marker and existing save folders determine where each game's data is stored.
-
-Use [**IZ2S 0.5**](https://github.com/byizmysh/IZ2S-Platform/releases) or later, or [**kaiHEN 20261201.1**](https://github.com/ouncebrew/kaihen/releases) or later. Native Switch 1 launches use an active LayeredFS session. Writing account saves directly to microSD also requires compatible RO/HEN filesystem access. The launch screen shows the save route available for the selected game and donor. [Account saves on microSD](#account-saves-on-microsd)
-
-### Updating an existing installation
-
-To check the shared libraries on a mounted card, run `python3 nx2-brerun-update.pyz verify-system /path/to/card`. It reads `kaihen/system.json`, lists each component and its version, and compares each listed library with its size and SHA-256. A mismatch identifies the file on the card. The running HEN version is shown separately under Diagnostics.
-
-For an update with a rollback copy, connect the microSD to a computer and keep the release ZIP beside `nx2-brerun-update.pyz`. Close the game and reopen the previous BreRun once to finish any pending donor restoration before removing the card. From a terminal, run the following with Python 3.9 or later. Replace `VERSION` with the downloaded package version and `/path/to/card` with the card's mount point or Windows drive, such as `E:/`.
-
-```sh
-python3 nx2-brerun-update.pyz install nx2-brerun-vVERSION.zip /path/to/card
-python3 nx2-brerun-update.pyz rollback /path/to/card
-```
-
-The first command verifies the ZIP, backs up the files it is about to replace, and installs both layouts. It checks the files again after writing them. The second command restores the state before that update, including on cards that originally had only one layout. Game folders, mod sets and saves are outside the package file list. If the card was disconnected during installation, reconnect it to the computer and run the first command again or use the second command to restore the previous files before launching BreRun. Keep the hidden `.nx2-brerun-update` directory on the card for rollback. To check a ZIP on the computer, run `python3 nx2-brerun-update.pyz verify nx2-brerun-vVERSION.zip`.
-
-If the updater finds a pending journal for donor recovery, returned game files or a temporary system language, reopen the current BreRun on the console and finish recovery before changing versions or rolling back. The `install` command with the matching verified ZIP can restore missing launcher files first. For a card installed by unzipping, the updater verifies the existing launcher and module files before using that ZIP for repair.
-
-Rollback keeps the backups until it verifies the restored files. It needs room for a temporary copy of the largest file it has to restore. If the card fills up, the updater identifies the file and keeps its backup for the next attempt.
-
-If the updater stops while it is still preparing files, `rollback` frees the space used by that attempt and keeps the release already on the card. Repeating the command after reconnecting the card has the same result.
-
-If a launcher or another package file goes missing after a successful update, run `install` again with the same ZIP. The updater restores missing files for either menu and keeps the original rollback point. A file you edited is left in place and the updater reports its path. Every `rollback` checks the resulting files. If a previous file is missing from both the card and the backup, the command reports which file needs the previous release package.
-
-If you last launched a game through LayeredFS, close the game and reopen the current BreRun build to restore the donor before replacing the NRO. Keep game archives, matching `.nxbrerun` imports and save backups. Version 0.9.5 uses `contents/<TitleID>/` under the selected installation's data root and numbered Direct loader slots. It does not search old game-data aliases or copy saves from another installation automatically. Updating program files does not migrate saved data. Before upgrading an older layout, back it up and review the [data upgrade instructions](docs/releases/0.9.5.en.md#13-updating-and-migrating-existing-data).
-
-### [IZ2S](https://github.com/byizmysh/IZ2S-Platform) Launcher
-
-IZ2S versions look for either `launcher.nro` or `nx2-brerun.nro` in the module folder. The ZIP supplies the same program under both names.
-
-1. Extract `nx2-brerun-vVERSION.zip` into the **root of the SD card**. Keep the directory structure from the archive.
-2. Check that `SD:/iz2s/modules/nx2-brerun/` contains the NRO and `standin.nso`.
-3. Open **NX2 BreRun** in the IZ2S app library. Refresh or reopen the library if the entry is missing.
-
-For a manual update, replace the NRO filename used by your IZ2S menu and copy the matching `standin.nso` into the same module folder. If both NRO names are present, update both.
-
-### Optional side-by-side console test
-
-A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. Its two folders are `SD:/switch/nx2-brerun-test/` and `SD:/iz2s/modules/nx2-brerun-test/`. The IZ2S marker selects which test data folder to use from either menu. The test binary uses separate account-save slots, history, launcher settings, save module and prepared game directory even when the menu omits its path. Games in shared library folders and installed HOME titles are still visible. When testing LayeredFS, close the game and reopen the same test launcher to return the donor before switching builds.
+Use [**IZ2S 0.5**](https://github.com/byizmysh/IZ2S-Platform/releases) or later, or [**kaiHEN 20261201.1**](https://github.com/ouncebrew/kaihen/releases) or later. Native Switch 1 launches need an active LayeredFS session. Writing account saves directly to microSD still requires compatible RO/HEN filesystem access; embedding the unchanged module does not change host or game compatibility.
 
 ### kaiHEN and Homebrew Menu
 
-1. Create `SD:/switch/nx2-brerun/` on the console's SD card.
-2. Copy `nx2-brerun-vVERSION.nro` into that directory as `nx2-brerun.nro`. The complete path is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
-3. Copy the matching `standin.nso` to `SD:/switch/nx2-brerun/standin.nso`.
-4. Open **NX2 BreRun** in Homebrew Menu.
+1. Extract `nx2-brerun-v0.9.5.zip` to the SD root, preserving its folders.
+2. For an executable-only update, copy `nx2-brerun-v0.9.5.nro` to `SD:/switch/nx2-brerun/nx2-brerun.nro` instead.
+3. Open **NX2 BreRun** in Homebrew Menu.
+
+### IZ2S Launcher
+
+1. Copy the same NRO to `SD:/iz2s/modules/nx2-brerun/launcher.nro`, and copy the `licenses/` folder beside it. The release ZIP itself uses the standard kaiHEN path.
+2. Refresh or reopen the IZ2S app library and open **NX2 BreRun**.
+3. If an existing menu launches the alias `nx2-brerun.nro`, update that file too. Use the same NRO bytes for each entry point you keep.
+
+On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv marker selects `SD:/iz2s/modules/nx2-brerun/` as the data root, even when you open the NRO through Homebrew Menu. Without the marker it uses `SD:/switch/nx2-brerun/`. Game data stays under `contents/<TitleID>/` in that selected root.
+
+### Updating an existing installation
+
+Close the game and reopen the current BreRun to finish any pending donor restoration before replacing its NRO. Keep a copy of the previous executable, verify the downloaded NRO against `SHA256SUMS`, replace the executable used by your menu and read it back to verify the copy. Existing games, mods, slots and backups are not part of this executable replacement. Changing back to an old NRO does not reverse a separately performed data migration.
+
+Version 0.9.5 uses canonical `contents/<TitleID>/` data and numbered Direct loader slots. It does not search old game-data aliases or copy saves from another installation automatically. Before upgrading an older layout, back it up and review the [data upgrade instructions](docs/releases/0.9.5.en.md#13-updating-and-migrating-existing-data). Already migrated test 195 data needs no further conversion.
+
+### Optional side-by-side console test
+
+A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. It uses `SD:/switch/nx2-brerun-test/` and `SD:/iz2s/modules/nx2-brerun-test/`; the IZ2S marker selects its data root. Its account-save slots, history, settings and prepared files are isolated from the normal edition. The same upstream save module is embedded in the binary. Games in shared library folders and installed HOME titles remain visible. Reopen the same test launcher after closing a LayeredFS game so its donor can be restored.
 
 ## Game content
 
@@ -333,7 +311,7 @@ An export from slot history includes `BreRun-files.tsv`. It lists every exported
 
 For a Switch 1 game the usual path is `contents/<TitleID>/saves/slot-<slot>/<profile-UID>/` under the selected data root. The UID is the Switch user's 32-digit hexadecimal ID. Two games sharing a donor keep separate directories. Snapshots are kept in `backups/slot-<slot>/`. Old aliases are not read.
 
-The ZIP includes the same `standin.nso` in both layouts. The module runs in the game and writes account saves to the selected slot during play. It writes no BreRun diagnostic log during gameplay.
+The NRO embeds the exact verified upstream `standin.nso`; it is copied from read-only program data into the checked session buffer and verified again before use. The module runs in the game and writes account saves to the selected slot during play. It writes no BreRun diagnostic log during gameplay.
 
 **Service stand-in** defaults to On for 64-bit Switch 1 games. Switch 2 games and Switch 2 Editions launched through LayeredFS default to Off. To try SD account saves for one of them, turn on **Service stand-in** and open **Saved data → Save handling → Direct to SD card** in its launch settings. The module is unavailable for 32-bit games. Turning it off disables direct SD account saves for that launch. This LayeredFS route is separate from Direct loader slots.
 
@@ -341,7 +319,7 @@ A game running over a different donor uses the selected microSD slot for account
 
 Before a direct SD launch, BreRun backs up the slot's profile directories under `backups/slot-<slot>/` and verifies the copy. A power cut during an in-game write can leave a partial save on microSD. The backup contains the state from before the game started.
 
-After a direct SD session, reopen BreRun to restore the staged files. BreRun compares the donor's save directories and file hashes with the pre-launch record. `SAME` in `SD:/nx2-flow/layered-restore.txt` means the logical donor files matched at both checks. To check the game's progress, make a recognizable save and load it with the same profile and slot. The ZIP includes the full test in `TEST-SD-SAVES.txt`.
+After a direct SD session, reopen BreRun to restore the staged files. BreRun compares the donor's save directories and file hashes with the pre-launch record. `SAME` in `SD:/nx2-flow/layered-restore.txt` means the logical donor files matched at both checks. To check the game's progress, make a recognizable save and load it with the same profile and slot. The repository includes the full procedure in [CONSOLE_TEST.txt](CONSOLE_TEST.txt).
 
 ## Advanced direct-loader options
 
@@ -386,10 +364,10 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. The release build writes versioned `.nro` and `.zip` files into `dist/`; the version is set in `build.sh`. Pass a directory as the next argument to change the destination. The ZIP contains the launcher and save module for both SD layouts, the console save test and third-party notices. The build generates the font atlas and converts the high-resolution PNG in `assets/icon.png` to a 256 × 256 JPEG for the NRO. It uses no dumps, keys, or firmware files. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant.
+Use a clean output directory. `./build.sh --release` writes `nx2-brerun-v0.9.5.nro` and the kaiHEN-only `nx2-brerun-v0.9.5.zip` into `dist/`; the version is set in `build.sh`. Pass a directory as the next argument to change the destination. `./build.sh --test-nro /path/to/output` builds the isolated test NRO. The default build also produces only a versioned NRO.
 
-To build the IZA package for the IZ2S app library, run `./build.sh` without `--release` and set `IZ2S_PLATFORM_SOURCE` to the IZ2S 0.5.0 or newer source directory. The IZA installs `launcher.nro`, the matching save module and license notices together.
+The build checks the unchanged upstream save module, embeds it and prepares the external `licenses/` directory, generates the font atlas and converts `assets/icon.png` into the NRO icons. It verifies all embedded resources in the finished read-only segment. No dumps, keys or firmware files are needed. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant. The older two-layout ZIP/IZA tools are not used by this release build.
 
 ## License
 
-The original NX2 BreRun code is available under the GNU General Public License, version 2 only (`GPL-2.0-only`). Third-party components retain their respective licenses. The SD ZIP includes the license and third-party notices in both installation folders. [GPLv2](LICENSE) · [Component inventory](THIRD_PARTY_NOTICES.md) · [Retained notices](THIRD_PARTY_LICENSES.txt)
+The original NX2 BreRun code is available under the GNU General Public License, version 2 only (`GPL-2.0-only`). Third-party components retain their respective licenses. The kaiHEN ZIP includes the licence and third-party notices in `switch/nx2-brerun/licenses/`. [GPLv2](LICENSE) · [Component inventory](THIRD_PARTY_NOTICES.md) · [Retained notices](THIRD_PARTY_LICENSES.txt)

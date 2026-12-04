@@ -73,8 +73,6 @@ bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);
 const char *iz_install_root(void);
 bool iz_app_data_path(const char *self, const char *leaf, char *, size_t);
 bool iz_app_data_prepare(const char *self);
-/* Resolve the packaged save module without moving the game's data directory. */
-bool iz_save_module_path(char *path, size_t capacity, uint64_t *bytes);
 
 typedef struct IzTitleDataCandidates {
     char paths[6][704];

@@ -15,7 +15,6 @@ version=0.9.5
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
-platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/releases/IZ2S-0.5.0-full-local/work/source"}
 release=false
 default_output="$workspace/outputs/$name"
 if [[ ${1:-} == --release ]]; then
@@ -44,6 +43,9 @@ trap 'rm -r -- "$build"' EXIT
 
 standin="$project/standin/standin.nso"
 "$python" "$project/standin/verify_blob.py" "$standin"
+asset_args=()
+if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then asset_args=(--switch1-source "$IZ_SWITCH1_SOURCE"); fi
+"$python" "$project/tools/embed_assets.py" "$build" "${asset_args[@]}"
 
 "$python" "$project/adapt_runtime.py" "$upstream" "$build/runtime"
 atlas="$build/$name-atlas.bin"
@@ -109,17 +111,17 @@ fi
 "$tools/nacptool" --create "$title" IZ2S "$version" "$build/library.nacp"
 "$tools/elf2nro" "$build/library.elf" "$nro" \
     "--icon=$brand" "--nacp=$build/library.nacp"
-"$python" - "$nro" "$atlas" "$brand" "$header_brand" "$compact_brand" <<'PY'
+"$python" - "$nro" "$atlas" "$brand" "$header_brand" "$compact_brand" "$build/brerun-standin.bin" <<'PY'
 from pathlib import Path
 import struct
 import sys
 
-program, atlas, brand, *header_icons = (Path(path).read_bytes() for path in sys.argv[1:])
+program, atlas, brand, *resources = (Path(path).read_bytes() for path in sys.argv[1:])
 ro_offset, ro_size = struct.unpack_from("<II", program, 0x28)
 if program.find(atlas, ro_offset, ro_offset + ro_size) < 0:
     sys.exit("The generated font atlas is missing from the NRO read-only segment.")
-if any(program.find(icon, ro_offset, ro_offset + ro_size) < 0 for icon in header_icons):
-    sys.exit("A generated header icon is missing from the NRO read-only segment.")
+if any(program.find(icon, ro_offset, ro_offset + ro_size) < 0 for icon in resources):
+    sys.exit("An embedded icon or save module is missing from the NRO read-only segment.")
 image_end = struct.unpack_from("<I", program, 0x18)[0]
 if program[image_end:image_end + 4] != b"ASET":
     sys.exit("The NRO has no asset section.")
@@ -131,78 +133,8 @@ if "$test_install"; then
     install -m 0644 "$nro" "$output/nx2-brerun-test-v$version.nro"
     exit 0
 fi
+# The executable is self-contained; the optional release ZIP supplies only the kaiHEN path and licences.
+install -m 0644 "$nro" "$output/$name-v$version.nro"
 if "$release"; then
-    release_name="$name-v$version"
-    zip="$build/$release_name.zip"
-    "$python" - "$zip" "$nro" "$project" "$name" "${IZ_SWITCH1_SOURCE:-}" "$standin" "$version" <<'PY'
-from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
-import sys
-
-output, program, project_root, name, switch1_source, standin, version = sys.argv[1:]
-project = Path(project_root)
-sys.path.insert(0, str(project / "tools"))
-from release_manifest import write_manifest
-folder = f"iz2s/modules/{name}"
-with ZipFile(output, "w", compression=ZIP_DEFLATED) as bundle:
-    bundle.write(program, f"{folder}/launcher.nro")
-    bundle.write(program, f"{folder}/{name}.nro")
-    bundle.write(program, f"switch/{name}/{name}.nro")
-    for install_dir in (folder, f"switch/{name}"):
-        bundle.write(standin, f"{install_dir}/standin.nso")
-        bundle.write(project / "standin/LICENSE", f"{install_dir}/LICENSE-standin")
-        bundle.write(project / "standin/SAVES.md", f"{install_dir}/SAVES.md")
-        bundle.write(project / "standin/README.md", f"{install_dir}/README-standin.md")
-        bundle.write(project / "standin/upstream.json", f"{install_dir}/standin-upstream.json")
-        bundle.write(project / "CONSOLE_TEST.txt", f"{install_dir}/TEST-SD-SAVES.txt")
-        for notice in ("LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt"):
-            bundle.write(project / notice, f"{install_dir}/{notice}")
-        groups = ("common", "switch1") if switch1_source else ("common",)
-        for group in groups:
-            for notice in sorted((project / "licenses" / group).iterdir()):
-                bundle.write(notice, f"{install_dir}/{notice.relative_to(project).as_posix()}")
-        if switch1_source:
-            source = Path(switch1_source)
-            bundle.write(source / "LICENSE", f"{install_dir}/LICENSE-NX-BreRun")
-            bundle.write(source / "vendor/seedswap-dump/LICENSE", f"{install_dir}/LICENSE-SeedSwap")
-    write_manifest(bundle, version)
-PY
-    install -m 0644 "$nro" "$output/$release_name.nro"
-    install -m 0644 "$standin" "$output/standin.nso"
-    install -m 0644 "$zip" "$output"
-    "$python" - "$project/tools" "$output/nx2-brerun-update.pyz" <<'PY'
-from pathlib import Path
-import sys
-from zipfile import ZIP_DEFLATED, ZipFile
-
-tools, output = map(Path, sys.argv[1:])
-with ZipFile(output, "w", compression=ZIP_DEFLATED) as app:
-    for module in ("release_manifest.py", "sd_update.py"):
-        app.write(tools / module, module)
-    app.writestr("__main__.py", "from sd_update import main\nmain()\n")
-PY
-    exit 0
+    "$python" "$project/tools/package_kaihen.py" "$nro" "$build/licenses" "$output/$name-v$version.zip"
 fi
-iza="$build/$name.iza"
-node "$project/package.cjs" "$platform" "$nro" "$iza" "$build/verify" "$version"
-
-cc -O2 -Wall -Wextra -DIZ_PREVIEW "${app_flags[@]}" -I"$build" -isystem "$stb" "$project/src/browser.c" "$project/src/archive_inventory.c" "$project/src/library_cache.c" \
-    "$project/src/cover.c" "$project/src/settings.c" "$project/src/launch_error.c" \
-    "$project/src/switch_archive.c" "$project/src/nup_parts.c" "$project/src/nup.c" "$project/src/nup_lz4b.c" \
-    "$project/src/font_atlas.s" -Wa,-I"$build" -lzstd -lm -o "$build/preview"
-preview_args=()
-if [[ -n ${IZ2S_PREVIEW_COVERS:-} ]]; then
-    preview_args=("$IZ2S_PREVIEW_COVERS/1.jpg" "$IZ2S_PREVIEW_COVERS/2.jpg" "$IZ2S_PREVIEW_COVERS/3.jpg")
-fi
-"$build/preview" "${preview_args[@]}" > "$build/preview.ppm"
-"$python" - "$build/preview.ppm" "$build/preview.png" <<'PY'
-from PIL import Image
-import sys
-with Image.open(sys.argv[1]) as preview:
-    assert preview.size == (1920, 1080)
-    preview.save(sys.argv[2])
-PY
-
-install -m 0644 "$nro" "$iza" "$build/preview.png" "$output"
-install -m 0644 "$standin" "$output/standin.nso"
-install -m 0644 "$brand" "$output/icon.jpg"

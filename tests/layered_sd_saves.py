@@ -49,6 +49,7 @@ PREAMBLE = r'''
 #include "save_backup.h"
 #include "sd_rename.h"
 #include "settings.h"
+#include "embedded_assets.h"
 typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -226,11 +227,16 @@ HARNESS = r'''
 static u8 original[0x20000];
 static size_t original_size;
 static char error[512];
+static u8 embedded_fixture[0x20000];
+static size_t embedded_size;
+const uint8_t *iz_embedded_standin(size_t *size) {
+    *size = embedded_size;
+    return embedded_fixture;
+}
 static void put(const void *p, size_t n) {
-    char path[FS_MAX_PATH];
-    assert(iz_app_data_path(NULL, "standin.nso", path, sizeof path));
-    FILE *f = fopen(path, "wb"); assert(f);
-    assert(fwrite(p, 1, n, f) == n); assert(!fclose(f));
+    assert(n <= sizeof embedded_fixture);
+    memcpy(embedded_fixture, p, n);
+    embedded_size = n;
 }
 static void reset(void) { put(original, original_size); }
 static bool absent(const char *p) { return access(p, F_OK) != 0; }
@@ -267,8 +273,8 @@ int main(int argc, char **argv) {
     for (unsigned i=0; i<sizeof bad_paths/sizeof *bad_paths; ++i) {
         LfsGame bad=game; bad.saves=bad_paths[i]; assert(!sd_slot_valid(&bad));
     }
-    assert(!sd_module_load(error, sizeof error)); // missing module
-    assert(strstr(error, "both BreRun installation folders"));
+    assert(!sd_module_load(error, sizeof error)); // incomplete embedded resource
+    assert(strstr(error, "embedded save module"));
     reset(); assert(sd_module_load(error, sizeof error));
     assert(!mkdir("sdmc:/iz2s", 0700));
     assert(!mkdir("sdmc:/iz2s/modules", 0700));
@@ -276,7 +282,7 @@ int main(int argc, char **argv) {
     f = fopen("sdmc:/iz2s/iz2sciv-sd-manifest.json", "wb");
     assert(f && fputs("{\"format\":\"iz2sciv.sd.v1\"}", f) >= 0 && !fclose(f));
     assert(!strcmp(iz_install_root(), "sdmc:/iz2s/modules/nx2-brerun"));
-    assert(sd_module_load(error, sizeof error)); // The matching companion is in the kaiHEN folder.
+    assert(sd_module_load(error, sizeof error)); // No companion file is needed in either SD layout.
     reset(); assert(sd_module_load(error, sizeof error));
     const size_t config = sd_config_offset, sac = sd_sac_offset;
     u8 bad[sizeof original];
