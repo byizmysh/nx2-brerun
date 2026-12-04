@@ -2,7 +2,7 @@
 
 Mods, patches, game updates, save slots, transfers and installation in NX2 BreRun 0.9.5.
 
-[Русский](FAQ.ru.md)
+[Russian](FAQ.ru.md)
 
 - [1. What is the difference between mods, patches and game updates?](#1-what-is-the-difference-between-mods-patches-and-game-updates)
 - [2. How do I upload a mod through the browser?](#2-how-do-i-upload-a-mod-through-the-browser)
