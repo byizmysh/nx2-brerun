@@ -6,7 +6,9 @@ Homebrew launcher for Nintendo Switch 2. Run Switch 2 backups in NUP format and 
 
 The interface uses English for all console locales. Game language is configured separately.
 
-**Version 0.9.5:** [Detailed release notes and usage guide](docs/releases/0.9.5.en.md) · [Полный перевод и инструкция на русском](docs/releases/0.9.5.ru.md). These cover mods, ZIP/7z uploads, code patches, game updates, save slots and upgrading older data layouts.
+**Version 0.9.5:** [Release notes](docs/releases/0.9.5.en.md) · [Список изменений на русском](docs/releases/0.9.5.ru.md).
+
+**Usage FAQ:** [English](docs/FAQ.en.md) · [Русский](docs/FAQ.ru.md). Instructions for mods, ZIP/7z uploads, code patches, game updates, save slots and data migration.
 
 Press **Y** on a game for launch settings, mods, supported updates and saved data, in that order. **Saved data** opens the slots and **X** opens their history. **Launch and donor** contains the LayeredFS donor and save-route settings. For a direct NUP, **Launch settings** opens its language, graphics and memory options. **Maintenance** contains SD storage, source archives, diagnostics, backup and removal where available.
 
@@ -34,7 +36,7 @@ On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv ma
 
 Close the game and reopen the current BreRun to finish any pending donor restoration before replacing its NRO. Keep a copy of the previous executable, verify the downloaded NRO against `SHA256SUMS`, replace the executable used by your menu and read it back to verify the copy. Existing games, mods, slots and backups are not part of this executable replacement. Changing back to an old NRO does not reverse a separately performed data migration.
 
-Version 0.9.5 uses canonical `contents/<TitleID>/` data and numbered Direct loader slots. It does not search old game-data aliases or copy saves from another installation automatically. Before upgrading an older layout, back it up and review the [data upgrade instructions](docs/releases/0.9.5.en.md#13-updating-and-migrating-existing-data). Already migrated test 195 data needs no further conversion.
+Version 0.9.5 uses canonical `contents/<TitleID>/` data and numbered Direct loader slots. It does not search old game-data aliases or copy saves from another installation automatically. Before upgrading an older layout, back it up and review the [data upgrade instructions](docs/FAQ.en.md#12-how-do-i-update-brerun-and-migrate-existing-data). Data already using numbered slots needs no further conversion.
 
 ### Optional side-by-side console test
 
@@ -136,7 +138,7 @@ SD:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/
 
 This adopts Atmosphere's `contents/<TitleID>/romfs/` resource layout; BreRun's save slots and recovery records retain their own format. It does not convert system save containers or make them interchangeable by renaming a folder. Original game dumps and internal prepared executable/image copies keep their existing locations and donor recovery rules.
 
-The historical `tools/migrate_game_layout.py` and `tools/migrate_direct_slots.py` scripts are scoped to particular test installations and versions. The former also contains cleanup requested for that test console. They are not general release migration commands. See the [0.9.5 upgrade guide](docs/releases/0.9.5.en.md#13-updating-and-migrating-existing-data) before moving existing data. Already migrated test 195 data needs no further layout conversion for 0.9.5. Flat Direct saves are refused; there is no runtime fallback.
+Read the [data migration FAQ](docs/FAQ.en.md#12-how-do-i-update-brerun-and-migrate-existing-data) before moving existing data. Data already using the current per-game directories and numbered slots needs no further conversion. Flat Direct saves are refused; there is no runtime fallback.
 
 Games that use CacheStorage keep it in `contents/<TitleID>/cache/<index>/`, next to `saves/direct/`. The index is written as four hexadecimal digits, for example `cache/0000/`.
 
