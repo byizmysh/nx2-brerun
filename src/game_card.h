@@ -9,6 +9,7 @@ typedef struct { IzCardTime modified, snapshot; } IzCardTimes;
 typedef struct {
     char route[128], accounts[128], mods[200], profile[96];
     unsigned slot;
+    bool direct;
     char slot_path[IZ_HISTORY_PATH];
     IzCardTimes times;
 } IzGameCardDetails;
@@ -25,9 +26,10 @@ typedef struct {
     uint64_t read_at;
 } IzRecentCard;
 
+/* Static host-preview fixture. Live cards always read the per-title selector. */
 static inline IzGameCardDetails iz_direct_card(void) {
-    return (IzGameCardDetails){.route="Direct loader  /  save/", .accounts="Per-game save folder",
-                               .mods="RomFS sets apply to LayeredFS"};
+    return (IzGameCardDetails){.route="Direct loader  /  Slot 1", .accounts="Choose a slot in Saved data",
+        .mods="RomFS sets apply to LayeredFS", .slot=1, .direct=true};
 }
 
 void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_usable,

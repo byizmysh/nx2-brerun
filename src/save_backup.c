@@ -123,9 +123,14 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
     if (!iz_game_save_path(self, title, source, sizeof(source))) return IZ_SAVE_BACKUP_ERROR;
     if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
     if (!S_ISDIR(st.st_mode) ||
-        !iz_game_data_path(self, title, folder, sizeof(folder) - sizeof("/backups/direct") + 1)) return IZ_SAVE_BACKUP_ERROR;
+        !iz_game_data_path(self, title, folder, sizeof(folder) - sizeof("/backups/direct/slot-9") + 1)) return IZ_SAVE_BACKUP_ERROR;
     if (!iz_game_layout_prepare(folder)) return IZ_SAVE_BACKUP_ERROR;
     strcat(folder, "/backups/direct");
+    if (mkdir(folder, 0777) && (errno != EEXIST || lstat(folder, &st) || !S_ISDIR(st.st_mode)))
+        return IZ_SAVE_BACKUP_ERROR;
+    const char *slot = strrchr(source, '/');
+    if (!slot || !iz_game_slot_number(slot + 1)) return IZ_SAVE_BACKUP_ERROR;
+    strcat(folder, slot);
     if (mkdir(folder, 0777) && (errno != EEXIST || lstat(folder, &st) || !S_ISDIR(st.st_mode)))
         return IZ_SAVE_BACKUP_ERROR;
 
@@ -134,7 +139,7 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
     char date[24];
     if (!gmtime_r(&now, &utc) || !strftime(date, sizeof(date), "%Y%m%d-%H%M%S", &utc)) return IZ_SAVE_BACKUP_ERROR;
     for (unsigned i = 0; i < 1000; ++i) {
-        char name[IZ_SAVE_BACKUP_LABEL_SIZE], pending[48];
+        char name[32], pending[48];
         snprintf(name, sizeof(name), "%s-%03u", date, i);
         snprintf(pending, sizeof(pending), ".pending-%s", name);
         if (!join(target, folder, name) || !join(stage, folder, pending)) return IZ_SAVE_BACKUP_ERROR;
@@ -155,7 +160,7 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
         const bool copied = buffer && walk(source, stage, buffer, MAX_DEPTH, &has_files);
         free(buffer);
         if (copied && has_files && !rename(stage, target)) {
-            strcpy(label, name);
+            snprintf(label, IZ_SAVE_BACKUP_LABEL_SIZE, "direct%s/%s", slot, name);
             return IZ_SAVE_BACKUP_DONE;
         }
         if (walk(stage, NULL, NULL, MAX_DEPTH, NULL)) rmdir(stage);
@@ -1347,9 +1352,9 @@ bool iz_switch1_layered_location(const char *self, uint64_t title, char *out, si
 }
 
 bool iz_switch1_save_source(const char *self, uint64_t title, char *out, size_t capacity) {
-    if (capacity < sizeof(IZ_SAVE_SUFFIX) ||
-        !iz_switch1_data_location(self, title, out, capacity - sizeof(IZ_SAVE_SUFFIX) + 1)) return false;
-    strcat(out, IZ_SAVE_SUFFIX);
+    char data[704];
+    if (!iz_switch1_data_location(self, title, data, sizeof data) || !iz_direct_slots_ready(data) ||
+        !iz_direct_slot_path(data, iz_game_direct_slot(self, title), out, capacity)) return false;
     struct stat st;
     if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
     return errno == ENOENT;

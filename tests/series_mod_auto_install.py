@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-auto-mods-') as tmp:
     def payload(body=b'model', title=game):
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,'w',compression=zipfile.ZIP_STORED) as z:
-            z.writestr('atmosphere/contents/'+title+'/romfs/ObjectData/Mario.szs',body)
+            z.writestr(zipfile.ZipInfo('atmosphere/contents/'+title+'/romfs/ObjectData/Mario.szs'),body)
         return buf.getvalue()
     def put(folder,name='Tex.zip',body=None):
         path=folder/'downloads'/name;path.parent.mkdir(parents=True,exist_ok=True)
@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-auto-mods-') as tmp:
         return result.stdout
     data=root/'offline'; archive=put(data)
     before=archive.read_bytes()
-    protected={data/'saves/direct/slot_02':b'save',data/'profiles/selection.txt':b'Other\n',data/'modprofiles/Choice':b'profile'}
+    protected={data/'saves/direct/slot-1/slot_02':b'save',data/'profiles/selection.txt':b'Other\n',data/'modprofiles/Choice':b'profile'}
     for p,b in protected.items():p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b)
     assert 'result 1' in run(data)
     pack=data/'mods/Tex'; receipt=(pack/'.brerun-resource-id').read_bytes()

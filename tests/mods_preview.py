@@ -93,6 +93,15 @@ int main(int argc,char **argv){
  strcpy(b.switch_saves[0].label,"LayeredFS slot 1");strcpy(b.switch_saves[0].path,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/saves/slot-1");
  strcpy(b.switch_saves[1].label,"LayeredFS slot 2");strcpy(b.switch_saves[1].path,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/saves/slot-2");
  b.dialog=DIALOG_SWITCH_SAVES;draw(&b);save_image(argv[1],"save-slots",ru);
+ strcpy(b.save_title,"The Legend of Zelda: Ocarina of Time");
+ b.direct_slot=1;b.direct_cursor=1;b.direct_present=1u<<1;
+ strcpy(b.switch_saves[0].label,"Direct slot 1  /  Active");
+ strcpy(b.switch_saves[0].path,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0400486024DEC000/saves/direct/slot-1");
+ b.switch_save_count=1;draw(&b);save_image(argv[1],"direct-saved-data",ru);
+ b.dialog=DIALOG_DIRECT_SLOT;draw(&b);save_image(argv[1],"direct-slots",ru);
+ b.direct_cursor=9;draw(&b);save_image(argv[1],"direct-slots-last",ru);
+ b.switch_saves_loading=true;draw(&b);save_image(argv[1],"direct-slot-saving",ru);b.switch_saves_loading=false;
+
  b.dialog=DIALOG_SAVE_HISTORY;b.history_policy=true;b.history_slot=b.history_active=1;
  draw_save_history(&b);draw_footer(&b);save_image(argv[1],"save-history-policy",ru);b.history_policy=false;
  b.dialog=DIALOG_STORAGE;b.storage.free_known=true;b.storage.available=UINT64_C(180)*1024*1024*1024;

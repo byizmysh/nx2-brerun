@@ -15,7 +15,7 @@ bool iz_save_snapshot_name(const char *name);
 DIR *iz_open_save_directory(const char *path, uint64_t *remaining);
 const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *complete);
 
-enum { IZ_SAVE_BACKUP_LABEL_SIZE = 32 };
+enum { IZ_SAVE_BACKUP_LABEL_SIZE = 64 };
 typedef enum {
     IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR, IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED,
     IZ_SAVE_BACKUP_INVALID_SNAPSHOT

@@ -63,7 +63,7 @@ typedef struct {
 
 typedef struct {
     IzLearnedMemory learned;
-    unsigned room, exefs_budget, reported_mib;
+    unsigned room, exefs_budget, reported_mib, direct_slot;
     IzGameLanguage language;
     bool native_nvn, dlc_enabled;
 } IzGameSettings;
@@ -89,6 +89,8 @@ bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, co
 bool iz_find_import_keys(const char *self, char *, size_t);
 bool iz_game_data_path(const char *self, uint64_t title, char *, size_t);
 bool iz_game_save_path(const char *self, uint64_t title, char *, size_t);
+unsigned iz_game_direct_slot(const char *self, uint64_t title);
+bool iz_select_direct_slot(const char *self, uint64_t title, unsigned slot);
 bool iz_save_child_path(const char *root, const char *parent, const char *name, bool layered, char *, size_t);
 unsigned iz_game_room(const char *self, uint64_t title);
 bool iz_switch1_data_location(const char *self, uint64_t title, char *, size_t);

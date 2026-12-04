@@ -29,10 +29,10 @@ int main(void) {
     assert(iz_game_data_path(app,id,data,sizeof data));
     assert(!strcmp(data,KAIHEN_APP_ROOT "/contents/0400486024DEC000"));
     assert(iz_game_layout_prepare(data));
-    assert(iz_game_save_path(app,id,path,sizeof path));assert(strstr(path,"/saves/direct"));
+    assert(iz_game_save_path(app,id,path,sizeof path));assert(strstr(path,"/saves/direct/slot-1"));
     strcat(path,"/slot_02");put(path,"Zelda progress");
     char label[IZ_SAVE_BACKUP_LABEL_SIZE];assert(iz_backup_saves(app,id,label)==IZ_SAVE_BACKUP_DONE);
-    snprintf(path,sizeof path,"%s/backups/direct/%s/slot_02",data,label);same(path,"Zelda progress");
+    snprintf(path,sizeof path,"%s/backups/%s/slot_02",data,label);same(path,"Zelda progress");
     assert(iz_game_save_path(app,id,path,sizeof path));
     char child[1024];assert(iz_save_child_path(path,path,"slot_02",false,child,sizeof child));
     assert(!iz_save_child_path(path,path,"../escape",false,child,sizeof child));

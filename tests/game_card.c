@@ -8,6 +8,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+unsigned iz_game_direct_slot(const char *self,uint64_t id) {(void)self;(void)id;return 4;}
+bool iz_game_save_path(const char *self,uint64_t id,char *out,size_t cap) {(void)self;(void)id;snprintf(out,cap,"data/saves/direct/slot-4");return true;}
 static IzLayeredSettings cfg;
 static bool saved = true, accessible = true;
 static int reads, lookups;
@@ -34,7 +36,7 @@ int main(void) {
     const uint64_t id=UINT64_C(0x0100111122223000);
     IzLibraryEntry g={.title_id=id,.switch1=true}, nup={.nup=true,.title_id=id};
     cfg=(IzLayeredSettings){.mode=IZ_DONOR_TITLE,.donor=id+0x2000,.method=IZ_LAYERED_ENABLED,.slot=2};
-    IzGameCardDetails d=read_card(nup);assert(strstr(d.route,"Direct") && strstr(d.route,"save/") && !reads && !lookups);
+    IzGameCardDetails d=read_card(nup);assert(strstr(d.route,"Direct") && strstr(d.route,"Slot 4") && d.slot==4 && d.direct && !reads && !lookups);
     d=read_card(g);assert(strstr(d.route,"slot 7") && strstr(d.route,"binding") && strstr(d.profile,"Story"));
     assert(strstr(d.mods,"Translation") && strstr(d.accounts,"Alex") && strstr(d.accounts,"bbbbbbbb") && lookups==1);
     cfg.donor=id;cfg.self_slot=0;d=read_card(g); assert(strstr(d.route,"system save") && !*d.accounts);
@@ -43,7 +45,7 @@ int main(void) {
     assert(!mkdir("data/saves/slot-7/cccccccccccccccccccccccccccccccc",0777));
     d=read_card(g);assert(strstr(d.accounts,"slot 7: 3"));
     g.switch1=false;cfg.method=IZ_LAYERED_DIRECT;d=read_card(g);assert(strstr(d.route,"Direct") && !*d.profile);
-    cfg.method=IZ_LAYERED_AUTO;d=read_card(g);assert(strstr(d.route,"Auto") && strstr(d.route,"direct saves/direct/"));
+    cfg.method=IZ_LAYERED_AUTO;d=read_card(g);assert(strstr(d.route,"Auto") && strstr(d.route,"Direct slot 4"));
     g.switch1=true;cfg.mode=IZ_DONOR_CURRENT;d=read_card(g);assert(!strstr(d.route,"Own installed game"));
     const IzLibraryEntry edition={.title_id=UINT64_C(0x0400111122223000),.layered_only=true};
     cfg.method=IZ_LAYERED_ENABLED;d=read_card(edition);

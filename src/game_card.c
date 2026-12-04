@@ -60,10 +60,23 @@ static void card_accounts(const char *path, unsigned slot, void (*names)(IzSaveP
     snprintf(out, 128, "Slot %u profiles: %s%s%s", slot, labels[0], count == 2 ? ", " : "", count == 2 ? labels[1] : "");
 }
 
+static void direct_card(const char *self, uint64_t title, IzGameCardDetails *out) {
+    out->direct = true;
+    out->slot = iz_game_direct_slot(self, title);
+    if (!out->slot || !iz_game_save_path(self, title, out->slot_path, sizeof out->slot_path)) {
+        out->slot = 0;
+        strcpy(out->route, "Direct save slot unavailable");
+        return;
+    }
+    snprintf(out->route, sizeof out->route, "Direct loader  /  Slot %u", out->slot);
+    strcpy(out->accounts, "Choose a slot in Saved data");
+    strcpy(out->mods, "RomFS sets apply to LayeredFS");
+}
+
 void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_usable,
                        uint64_t host_title, void (*names)(IzSaveProfiles *), IzGameCardDetails *out) {
     *out = (IzGameCardDetails){0};
-    if (game->nup) { *out = iz_direct_card(); return; }
+    if (game->nup) { direct_card(self, game->title_id, out); return; }
     if (!game->title_id) { strcpy(out->route, "Save details need a game ID"); return; }
     char data[IZ_HISTORY_PATH], defaults_dir[IZ_HISTORY_PATH];
     IzLayeredSettings cfg;
@@ -78,7 +91,7 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     }
     const bool direct_possible = !game->switch1 && !game->layered_only && !game->needs_exefs;
     if (direct_possible && (cfg.method == IZ_LAYERED_DIRECT || (!host_usable && cfg.method == IZ_LAYERED_AUTO))) {
-        *out = iz_direct_card(); return;
+        direct_card(self, game->title_id, out); return;
     }
     IzModSummary mods;
     if (!iz_modsets_summary(data, &mods)) { strcpy(out->route, "LayeredFS save and mod settings unavailable"); return; }
@@ -92,16 +105,18 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     uint64_t donor = iz_layered_configured_donor(&cfg, game->switch1, host_title);
     bool own = iz_layered_donor_is_self(donor, game->title_id);
     const bool may_run_direct = direct_possible && cfg.method == IZ_LAYERED_AUTO && !game->layered_prepared;
+    const unsigned direct_slot = may_run_direct ? iz_game_direct_slot(self, game->title_id) : 0;
     if (own) {
         slot = cfg.self_slot;
         if (slot) snprintf(out->route, sizeof out->route, may_run_direct ?
-            "Auto  /  self slot %u or direct saves/direct/" : "Own installed game  /  self slot %u", slot);
+            "Auto  /  self slot %u or Direct slot %u" : "Own installed game  /  self slot %u", slot, direct_slot);
         else {
-            strcpy(out->route, may_run_direct ? "Auto  /  system save or direct saves/direct/" : "Own installed game  /  system save");
+            if (may_run_direct) snprintf(out->route, sizeof out->route, "Auto  /  system save or Direct slot %u", direct_slot);
+            else strcpy(out->route, "Own installed game  /  system save");
             return;
         }
     } else if (may_run_direct) {
-        snprintf(out->route, sizeof out->route, "Auto  /  LayeredFS slot %u or direct saves/direct/", slot);
+        snprintf(out->route, sizeof out->route, "Auto  /  LayeredFS slot %u or Direct slot %u", slot, direct_slot);
     } else if (!donor && cfg.self) {
         if (cfg.self_slot) snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: slot %u", slot, cfg.self_slot);
         else snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: system save", slot);
@@ -123,7 +138,7 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
 void iz_game_card_times(const char *self, const IzLibraryEntry *game, const IzGameCardDetails *details,
                         IzSaveContinue run, void *context, IzCardTimes *times) {
     *times = (IzCardTimes){0};
-    if (!details->slot) return;
+    if (!details->slot || details->direct) return;
     time_t modified = 0, snapshot = 0;
     bool unconfirmed = false;
     char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];

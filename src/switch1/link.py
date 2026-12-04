@@ -64,7 +64,21 @@ replace("src/settings.h", '#define IZ_SAVE_SUFFIX "/save"',
         '#include "game_layout.h"\n#define IZ_SAVE_SUFFIX IZ_GAME_SAVE_SUFFIX')
 replace("src/boot.c", '    strcat(iz_dir, "/");',
         '    if (!iz_game_layout_prepare(iz_dir)) return false;\n    strcat(iz_dir, "/");')
+replace("src/boot.c", '    snprintf(iz_save_dir, sizeof(iz_save_dir), "%s" IZ_SAVE_SUFFIX, iz_home);',
+        '    char save[FS_MAX_PATH];\n'
+        '    extern bool iz_switch1_save_source(const char *, uint64_t, char *, size_t);\n'
+        '    if (!iz_switch1_save_source(self, id, save, sizeof save)) {\n'
+        '        *error = "Could not open the direct save slot.";\n        return false;\n    }\n'
+        '    snprintf(iz_save_dir, sizeof iz_save_dir, "%s", save + 5);')
 settings = (snapshot / "src/settings.c").read_text()
+save_path = settings[settings.index("bool iz_game_save_path("):settings.index("static bool save_component(")]
+replace("src/settings.c", save_path,
+        """extern bool iz_switch1_save_source(const char *, uint64_t, char *, size_t);
+bool iz_game_save_path(const char *self, uint64_t title, char *out, size_t capacity) {
+    return iz_switch1_save_source(self, title, out, capacity);
+}
+
+""")
 data_path = settings[settings.index("bool iz_game_data_path("):settings.index("bool iz_game_save_path(")]
 replace("src/settings.c", data_path,
         """extern bool iz_switch1_data_path(const char *, uint64_t, char *, size_t);

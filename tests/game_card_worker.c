@@ -88,7 +88,7 @@ int main(void) {
     now+=IZ_CARD_SETTLE_NS; update_game_card(&b,"app",now,false); assert(!b.card.active);
     update_game_card(&b,"app",now,true); finish_job(&b.card);
     assert(update_game_card(&b,"app",now,true) && b.card_details.times.modified.when==2);
-    b.selected=2; assert(update_game_card(&b,"app",++now,false) && !strcmp(b.card_details.route,iz_direct_card().route));
+    b.selected=2; assert(update_game_card(&b,"app",++now,false) && !b.card_ready);
     b.selected=1; assert(update_game_card(&b,"app",++now,false) && b.card_ready && !b.card.active);
     assert(b.card.recent_count==1 && dates==1 && reads==2 && creates==1);
     // Expiration and edits invalidate cached metadata; a blocked date walk yields on leaving the menu.

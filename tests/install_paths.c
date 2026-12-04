@@ -120,11 +120,11 @@ int main(void) {
     expect_path(iz_title_data_path("sdmc:/custom/build.nro", TITLE, "nsz-", "-layeredfs", true, path, sizeof path), "sdmc:/custom/contents/0100CD801CE5E000");
 
     // Native Switch 2 direct-loader save, loader settings and runtime home agree.
-    write_file(IZ "/contents/0400000000001000/saves/direct/account/data", "NUP save");
+    write_file(IZ "/contents/0400000000001000/saves/direct/slot-1/account/data", "NUP save");
     write_file(IZ "/contents/0400000000001000/loader.cfg", "room=512\n");
     write_file(KH "/contents/0400000000001000/log.txt", "new log");
     expect_path(iz_game_data_path(KH "/nx2-brerun.nro", UINT64_C(0x0400000000001800), path, sizeof path), IZ "/contents/0400000000001000");
-    expect_path(iz_game_save_path(KH "/nx2-brerun.nro", UINT64_C(0x0400000000001000), path, sizeof path), IZ "/contents/0400000000001000/saves/direct");
+    expect_path(iz_game_save_path(KH "/nx2-brerun.nro", UINT64_C(0x0400000000001000), path, sizeof path), IZ "/contents/0400000000001000/saves/direct/slot-1");
     assert(iz_game_room(KH "/nx2-brerun.nro", UINT64_C(0x0400000000001000)) == 512);
     assert(!iz_game_data_path(KH "/nx2-brerun.nro", 0, path, sizeof path));
     assert(!iz_game_data_path(KH "/nx2-brerun.nro", TITLE, path, 4));
@@ -145,6 +145,6 @@ int main(void) {
     settings.save_slot = 4;
     assert(iz_save_library_settings(&settings));
     assert(iz_load_library_settings().save_slot == 4);
-    intact(IZ "/contents/0400000000001000/saves/direct/account/data", "NUP save");
+    intact(IZ "/contents/0400000000001000/saves/direct/slot-1/account/data", "NUP save");
     puts("installation paths: marker, custom paths, existing slots and direct-loader settings passed");
 }

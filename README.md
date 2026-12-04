@@ -121,7 +121,7 @@ WinRAR's volume option creates an archive. If the original NUP is inside a multi
 
 ## Direct-loader saves and diagnostics
 
-- For NUPs and unpacked games launched through the NX2 runtime, BreRun creates `contents/<TitleID>/` under the selected data root. Logs are in that directory and saved data is in its `saves/direct/` subdirectory. Switch 1 games use the paths in the Switch section below.
+- For NUPs and unpacked games launched through the NX2 runtime, BreRun creates `contents/<TitleID>/` under the selected data root. Logs are in that directory and saved data is in its selected `saves/direct/slot-N/` subdirectory (slots 1–9, default 1). Switch 1 games use the paths in the Switch section below.
 - If a game fails during launch preparation, BreRun shows the failing step and any available details. ExeFS errors include the affected module, the applied limits, and the memory needed for the failing check. These reports are appended to `launch-errors.log` under the selected data root. For direct Switch 2 launches, Diagnostics can open the last two saved crash reports. The reports are stored as `crash.txt` and `crash.prev.txt` alongside `log.txt` in the game's data folder.
 - For direct Switch 2 launches, open **Previous game log** in Diagnostics to read `log.prev.txt`. Interrupted rotations can leave copies named `log.prev.txt.rotate.<id>.hold` in the same folder. Earlier builds used `log.prev.hold`. These files remain available for manual inspection.
 - Open **Y → Maintenance → Diagnostics** to check an image and read its game log or crash report on the console. The image check covers the NUP index and total size, or the RomFS layout and ExeFS headers for a loose game. The **Launch errors for all games** view reads the shared log, and the Diagnostics screen also shows information about the current homebrew session.
@@ -131,8 +131,8 @@ WinRAR's volume option creates an archive. If the original NUP is inside a multi
 
 | Card layout | Default location for new saves |
 | --- | --- |
-| **Without an IZ2S marker** | `SD:/switch/nx2-brerun/contents/<TitleID>/saves/direct/` |
-| **With a valid IZ2S marker** | `SD:/iz2s/modules/nx2-brerun/contents/<TitleID>/saves/direct/` |
+| **Without an IZ2S marker** | `SD:/switch/nx2-brerun/contents/<TitleID>/saves/direct/slot-1/` |
+| **With a valid IZ2S marker** | `SD:/iz2s/modules/nx2-brerun/contents/<TitleID>/saves/direct/slot-1/` |
 
 `<TitleID>` is the uppercase, 16-digit base game ID, shared by the direct loader, Switch 1 settings, saves and mod tools. The hardware-test build uses `nx2-brerun-test` in place of `nx2-brerun`. Each game has one canonical directory; old game-data paths are not used. Apply the verified one-time migration before opening existing games in test 193.
 
@@ -146,9 +146,9 @@ SD:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/
   downloads/<original>.zip    # author ZIP or .7z, unchanged after installation
   profiles/selection.txt      # active order and optional slot binding
   profiles/presets/<name>/    # named selections
-  saves/direct/               # direct-loader saved data
+  saves/direct/slot-1/        # Direct loader slot 1; slots 2–9 are separate
   saves/slot-1/<profile-UID>/  # LayeredFS slot 1; slots 2–9 are separate
-  backups/direct/             # direct-loader backups
+  backups/direct/slot-1/      # dated Direct loader backups for slot 1
   backups/slot-1/             # snapshots for LayeredFS slot 1
   loader.cfg
   layered.cfg
@@ -158,15 +158,17 @@ This adopts Atmosphere's `contents/<TitleID>/romfs/` resource layout; BreRun's s
 
 `tools/migrate_game_layout.py` prepares a full SHA-256-verified backup and concrete plan for the test data roots over FTP. Its `--apply` mode requires verified test version 193 and clear donor journals. The requested cleanup preserves every Zelda save and snapshot and removes old saves for the other identified test games. Other game data, original ZIPs, resource packs and selections are retained. The stable installation is outside its scope. Each new tree is uploaded and verified before publication; original trees are removed only after verification from a fresh FTP connection. A pending marker prevents the new application from opening a partially migrated library. The complete original backup stays on the PC.
 
+Test 195 supports only numbered Direct loader slots. `tools/migrate_direct_slots.py` backs up every current test Direct save tree and moves its complete contents into `saves/direct/slot-1/` after the verified 195 installation. Its restartable FTP transaction checks source, staged and published files by SHA-256, preserves local and SD backups, and finishes with a fresh connection. Flat Direct saves are refused; there is no runtime fallback. Stable installations, LayeredFS slots, games and mods are outside this migration's write scope.
+
 Games that use CacheStorage keep it in `contents/<TitleID>/cache/<index>/`, next to `saves/direct/`. The index is written as four hexadecimal digits, for example `cache/0000/`.
 
 ## Browse, back up, and delete saved data
 
-Select a game and press **Y** to open **Options**, then choose **Saved data**. The list shows the contents of the game's direct-loader save or its available Compatibility mode and LayeredFS save folders. Use up and down to move, **A** to open a folder, and **B** to go back. To delete an entry, select it, press **Y**, and confirm with **A**. Deleting a folder also deletes its contents.
+Select a game and press **Y** to open **Options**, then choose **Saved data**. The list shows the game's numbered Direct loader and LayeredFS save folders. Press **Y → Direct slot**, choose **Slot 1–9**, and press **A → Use slot** to set the Direct loader slot for this game, including Switch 2 games. The active slot also appears on the library card. Selecting an empty slot starts a separate playthrough; switching slots never copies or deletes saved data. All in-game save cells stay inside the selected BreRun slot. Use up and down to move, **A** to open a folder, and **B** to go back. To delete an entry, select it, press **Y**, and confirm with **A**. Deleting a folder also deletes its contents.
 
-Choose **Y → Maintenance → Back up saved data** to copy the game's `saves/direct/` contents to a dated folder under `contents/<TitleID>/backups/direct/`. The folder name uses UTC. BreRun publishes the backup folder after copying and flushing its files to the SD card.
+Choose **Y → Maintenance → Back up saved data** to copy the selected `saves/direct/slot-N/` contents to a dated folder under `contents/<TitleID>/backups/direct/slot-N/`. The folder name uses UTC. BreRun publishes the backup folder after copying and flushing its files to the SD card.
 
-When a game explicitly requests saved data for another title, a read-only request can open the other title’s existing `saves/direct/` folder under the running game’s data root. A write request or a missing save returns the game's usual save-data-not-found result.
+When a game explicitly requests saved data for another title, a read-only request can open the other title’s selected `saves/direct/slot-N/` folder under the running game’s data root. A write request or a missing save returns the game's usual save-data-not-found result.
 
 Open **Y → Maintenance → Delete game image** to remove the selected dump and all matching numbered parts, including parts after a gap. For an unpacked game, the action removes its RomFS data. Choose **Delete all saved data** to clear the active save folders, including Compatibility mode saves and LayeredFS slots. Each action has its own confirmation. Game image deletion leaves saved data and separately stored updates or imports in place.
 
@@ -233,7 +235,7 @@ Open **Y → Launch settings** for a NUP or **Y → Language and performance** f
 
 BreRun reads the cover from a Switch 1 archive before import when your console keys are available. Open **Y → Game update** to see the patch’s display version (for example `1.3.0`), its separate package revision, source, size and whether it is already applied to the current import. The display version comes from the patch’s own NACP; a missing or unreadable version is shown as unavailable, without substituting the base game’s version or guessing from the filename. Update details remain visible when the update is off. Separate updates beside an NSP or NSZ base are **on by default**. Press **A** to switch between the updated and base versions; **X** refreshes the status. The choice is saved beside the base as `<base-name>.update.cfg` and applies to its numbered parts too. Switching can require preparation of another import. Existing prepared versions and saved progress stay on microSD, and switching back reuses a matching import. An XCI's update remains automatic; an update already bundled inside an XCI or NUP needs a separate base dump to run without it. The library shows the base game as a single card. The library favors a ready import when it finds duplicate entries for the same title. Use **Files** to select a specific archive.
 
-Press **Y → Saved data** to browse compatibility-mode saves and LayeredFS slots in one list. Within `contents/<TitleID>/` under the selected data root, **Compatibility mode (experimental)** uses `saves/direct/`, and **LayeredFS** uses `saves/slot-<slot>/`. **Y → Language and performance** opens the language and graphics settings. The experimental compatibility launcher is under **Y → Maintenance**, marked with **!** and opened through a confirmation.
+Press **Y → Saved data** to browse compatibility-mode saves and LayeredFS slots in one list. Within `contents/<TitleID>/` under the selected data root, **Compatibility mode (experimental)** uses `saves/direct/slot-N/`, and **LayeredFS** uses `saves/slot-<slot>/`. **Y → Language and performance** opens the language and graphics settings. The experimental compatibility launcher is under **Y → Maintenance**, marked with **!** and opened through a confirmation.
 
 ### Switch graphics and shader preparation
 

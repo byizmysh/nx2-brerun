@@ -76,10 +76,6 @@ static bool update_game_card(Browser *b, const char *self, uint64_t now, bool id
             b->card_details = cached->details;
             b->card_ready = true;
         }
-        if (entry->nup) {
-            b->card_details = iz_direct_card();
-            b->card_ready = true;
-        }
         changed = true;
     } else if (!entry && work->wanted) {
         work->wanted = false;

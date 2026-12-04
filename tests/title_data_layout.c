@@ -23,7 +23,7 @@ int main(void) {
     folders("sdmc:"); assert(iz_app_data_prepare(NULL));
     assert(iz_switch1_layered_location(NULL,ID,out,sizeof out) && !strcmp(out,NEW));
     assert(iz_game_data_path(NULL,ID,out,sizeof out) && !strcmp(out,NEW));
-    assert(iz_game_save_path(NULL,ID,out,sizeof out) && !strcmp(out,NEW "/saves/direct"));
+    assert(iz_game_save_path(NULL,ID,out,sizeof out) && !strcmp(out,NEW "/saves/direct/slot-1"));
     IzGameSettings cfg=iz_default_game_settings(ID,true); cfg.room=768;
     assert(iz_save_game_settings(NULL,ID,true,&cfg));
     assert(iz_load_game_settings(NULL,ID,true).room==768);

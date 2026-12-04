@@ -1,5 +1,6 @@
 #include "layered/save_slot.h"
 #include "settings.h"
+#include "direct_slot_config.h"
 #include "save_history.h"
 
 #include <ctype.h>
@@ -181,14 +182,14 @@ static int slot_progress(const char *path) {
 static int game_directory_score(const char *path, bool alternate_install) {
     (void)alternate_install;
     struct stat st;
-    if (!iz_game_layout_ready(path)) return -1;
+    if (!iz_game_layout_ready(path) || !iz_direct_slots_ready(path)) return -1;
     if (lstat(path, &st)) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return -1;
     int score = 1;
-    for (unsigned i = 0; i <= 9; ++i) {
+    for (unsigned i = 0; i < 18; ++i) {
         char slot[1024];
-        int n = i ? snprintf(slot, sizeof slot, "%s/saves/slot-%u", path, i) :
-                    snprintf(slot, sizeof slot, "%s/saves/direct", path);
+        int n = i < 9 ? snprintf(slot, sizeof slot, "%s/saves/direct/slot-%u", path, i + 1) :
+                        snprintf(slot, sizeof slot, "%s/saves/slot-%u", path, i - 8);
         if (n < 0 || n >= (int)sizeof slot) return -1;
         if (lstat(slot, &st)) { if (errno == ENOENT) continue; return -1; }
         if (!S_ISDIR(st.st_mode)) return -1;
@@ -301,10 +302,10 @@ bool iz_game_data_path(const char *self, uint64_t title, char *out, size_t capac
 }
 
 bool iz_game_save_path(const char *self, uint64_t title, char *out, size_t capacity) {
-    if (capacity < sizeof(IZ_SAVE_SUFFIX) ||
-        !iz_game_data_path(self, title, out, capacity - sizeof(IZ_SAVE_SUFFIX) + 1)) return false;
-    strcat(out, IZ_SAVE_SUFFIX);
-    return true;
+    char data[704];
+    unsigned slot = iz_game_direct_slot(self, title);
+    return slot && iz_game_data_path(self, title, data, sizeof data) && iz_direct_slots_ready(data) &&
+           iz_direct_slot_path(data, slot, out, capacity);
 }
 
 static bool save_component(const char *name, size_t length) {
@@ -317,7 +318,7 @@ bool iz_save_child_path(const char *root, const char *parent, const char *name, 
     const size_t root_size = strlen(root);
     const char *leaf = strrchr(root, '/');
     if (!leaf || strncmp(root, "sdmc:/", 6) ||
-        ((strcmp(leaf, "/direct") || (size_t)(leaf - root) < 6 || memcmp(leaf - 6, "/saves", 6)) &&
+        ((!iz_game_slot_number(leaf + 1) || (size_t)(leaf - root) < 13 || memcmp(leaf - 13, "/saves/direct", 13)) &&
          !(layered && iz_layered_slot_number(leaf + 1) && (size_t)(leaf - root) >= 6 && !memcmp(leaf - 6, "/saves", 6))) ||
         strncmp(parent, root, root_size) || (parent[root_size] && parent[root_size] != '/') ||
         !save_component(name, strlen(name))) return false;
@@ -390,6 +391,20 @@ static FILE *open_game_config(const char *self, uint64_t title, bool switch1) {
     char folder[704];
     if (!config_data_path(self, title, switch1, folder, sizeof(folder))) return NULL;
     return open_config_folder(folder);
+}
+
+unsigned iz_game_direct_slot(const char *self, uint64_t title) {
+    char folder[704];
+    if (!iz_game_data_path(self, title, folder, sizeof folder)) return 0;
+    FILE *file = open_config_folder(folder);
+    if (!file) return errno == ENOENT ? 1 : 0;
+    IzDirectSlotConfig parser = {.slot = 1};
+    char chunk[512]; size_t size;
+    while ((size = fread(chunk, 1, sizeof chunk, file))) iz_direct_slot_config_feed(&parser, chunk, size);
+    unsigned selected = iz_direct_slot_config_finish(&parser);
+    if (ferror(file)) selected = 0;
+    if (fclose(file)) selected = 0;
+    return selected;
 }
 
 unsigned iz_game_room(const char *self, uint64_t title) {
@@ -584,6 +599,7 @@ IzGameLanguage iz_switch1_game_language(const char *self, uint64_t title) {
 
 IzGameSettings iz_default_game_settings(uint64_t title, bool switch1) {
     IzGameSettings settings = default_game_settings;
+    settings.direct_slot = 1;
     const uint64_t base = title & ~UINT64_C(0xfff);
     if (!switch1 && base == IZ_SPORTS_RESORT_TITLE_ID)
         settings.exefs_budget = 184;
@@ -598,6 +614,7 @@ IzGameSettings iz_load_game_settings(const char *self, uint64_t title, bool swit
     settings.exefs_budget = read_exefs_budget(open_game_config(self, title, switch1), settings.exefs_budget);
     settings.language = read_language(open_game_config(self, title, switch1), settings.language, IZ_LANGUAGE_COUNT);
     settings.native_nvn = read_game_toggle(open_game_config(self, title, switch1), "nvnnative", settings.native_nvn);
+    settings.direct_slot = iz_game_direct_slot(self, title);
     if (!switch1) {
         settings.dlc_enabled = iz_game_dlc(self, title);
         iz_direct_memory_settings(self, title, &settings.reported_mib, &settings.learned);
@@ -698,7 +715,8 @@ static bool write_game_config(const char *self, uint64_t title, bool switch1, co
             else ok = fputs("\ndirect_learning=off\n", file) >= 0;
         }
         if (ok && settings) {
-            if (!switch1) {
+            ok = fprintf(file, "\ndirect_slot=%u\n", settings->direct_slot) > 0;
+            if (ok && !switch1) {
                 if (settings->reported_mib) ok = fprintf(file, "\nreported_mib=%u\n", settings->reported_mib) > 0;
                 else ok = fputs("\nreported_mib=auto\n", file) >= 0;
             }
@@ -726,6 +744,7 @@ bool iz_update_game_learning(const char *self, uint64_t title, const IzLearnedMe
 
 bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const IzGameSettings *settings) {
     const unsigned room = settings->room, budget = settings->exefs_budget;
+    if (settings->direct_slot < 1 || settings->direct_slot > 9) return false;
     if (!valid_learning(&settings->learned) || (switch1 && settings->learned.enabled)) return false;
     if (settings->reported_mib && (switch1 || settings->reported_mib < IZ_REPORTED_MIN_MIB ||
         settings->reported_mib > IZ_REPORTED_MAX_MIB)) return false;
@@ -737,6 +756,14 @@ bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const
     const bool ok = write_game_config(self, title, switch1, settings, NULL, &settings->learned);
     atomic_flag_clear(&game_config_busy);
     return ok;
+}
+
+bool iz_select_direct_slot(const char *self, uint64_t title, unsigned slot) {
+    char data[704];
+    if (slot < 1 || slot > 9 || !iz_game_data_path(self, title, data, sizeof data) || !iz_direct_slots_ready(data)) return false;
+    IzGameSettings settings = iz_load_game_settings(self, title, false);
+    settings.direct_slot = slot;
+    return iz_save_game_settings(self, title, false, &settings);
 }
 
 static FILE *open_library_in(const char *root) {

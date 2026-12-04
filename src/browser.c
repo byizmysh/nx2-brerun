@@ -70,7 +70,7 @@ typedef enum { DIALOG_NONE, DIALOG_ARCHIVES, DIALOG_OPTIONS, DIALOG_TRANSFER, DI
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_CONFIRM_COMPATIBILITY, DIALOG_LAUNCH_ERROR,
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
-               DIALOG_SWITCH_SAVES, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SD_PARTS, DIALOG_NUP_PREPARE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
+               DIALOG_SWITCH_SAVES, DIALOG_DIRECT_SLOT, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SD_PARTS, DIALOG_NUP_PREPARE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED, DIALOG_RETURN_SNAPSHOT } Dialog;
 enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_MODS, GAME_OPTION_UPDATES,
        GAME_OPTION_SAVES, GAME_OPTION_TOOLS,
@@ -112,7 +112,8 @@ typedef struct {
     atomic_bool done, cancel;
     const char *self;
     uint64_t title;
-    bool switch1, resolved;
+    bool switch1, resolved, selected;
+    unsigned active, present, select_slot;
     size_t count;
     SwitchSaveFolder folders[SWITCH_SAVE_FOLDERS];
 } SaveSlotReader;
@@ -248,6 +249,7 @@ typedef struct {
     SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
     size_t switch_save_count, switch_save_cursor;
     bool switch_saves_loading;
+    unsigned direct_slot, direct_present, direct_cursor, direct_select;
     char switch_save_focus[512];
 #ifndef IZ_PREVIEW
     SaveSlotReader *slot_reader;
@@ -524,7 +526,7 @@ static bool settings_dirty(const Browser *b) {
            now->learned.good_mask != before->learned.good_mask || now->learned.blocked != before->learned.blocked ||
            now->reported_mib != before->reported_mib || now->room != before->room || now->exefs_budget != before->exefs_budget ||
            now->language != before->language || now->native_nvn != before->native_nvn ||
-           now->dlc_enabled != before->dlc_enabled;
+           now->dlc_enabled != before->dlc_enabled || now->direct_slot != before->direct_slot;
 }
 
 static bool global_disk_settings_dirty(const Browser *b) {
@@ -948,9 +950,15 @@ static void collect_footer(const Browser *b) {
         }
         return;
     }
+    if (b->dialog == DIALOG_DIRECT_SLOT) {
+        int next = shortcut(64, "B", "Back");
+        if (!b->switch_saves_loading) shortcut(next, "A", "Use slot");
+        return;
+    }
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         int next = shortcut(64, "B", "Back");
         next = shortcut(next, "X", "Slot history");
+        if (!b->switch_saves_loading && b->direct_slot) next = shortcut(next, "Y", "Direct slot");
         if (b->switch_save_count) {
             shortcut(next, "A", "Open folder");
         }
@@ -1550,8 +1558,25 @@ static void draw_global_settings(const Browser *b) {
         ((b->global_setting == GLOBAL_PROGRESS || b->global_setting == GLOBAL_PATHS) ? 48 : 0), ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
 }
 
+static void draw_direct_slots(const Browser *b) {
+    game_menu_page("Save slot", b->save_title, MENU_ICON_SAVE);
+    text(GAME_MENU_X, GAME_MENU_CONTEXT_Y, "Direct loader / Saved data", TEAL, PANEL, FOOTER_TEXT, GAME_MENU_WIDTH);
+    for (unsigned slot = 1; slot <= 9; ++slot) {
+        char label[32]; snprintf(label, sizeof label, "Slot %u%s", slot, slot == b->direct_slot ? "  /  Active" : "");
+        game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (slot - 1), label,
+            b->direct_present & (1u << slot) ? "Saved data on the SD card" : "New playthrough",
+            slot == b->direct_cursor, false, MENU_ICON_SAVE);
+    }
+    text(GAME_MENU_X, 824, b->switch_saves_loading ? "Saving slot selection…" :
+        "Switching slots keeps each playthrough separate.", MUTED, PANEL, DETAIL_TEXT, GAME_MENU_WIDTH);
+}
+
 static void draw_switch_saves(const Browser *b) {
     game_menu_page("Saved data", b->save_title, MENU_ICON_SAVE);
+    if (b->direct_slot) {
+        char context[80]; snprintf(context, sizeof context, "Direct loader / Slot %u active", b->direct_slot);
+        text(GAME_MENU_X, GAME_MENU_CONTEXT_Y, context, TEAL, PANEL, FOOTER_TEXT, GAME_MENU_WIDTH);
+    }
     if (!b->switch_save_count) {
         text(524, 280, ui_label(b->switch_saves_loading ? "Reading…" : "No saved data on the SD card yet."),
              MUTED, PANEL, BODY_TEXT, 872);
@@ -1560,7 +1585,9 @@ static void draw_switch_saves(const Browser *b) {
     const size_t first = b->switch_save_cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;
     for (size_t i = first; i < b->switch_save_count && i < first + SWITCH_SAVE_PAGE; ++i) {
         const SwitchSaveFolder *slot = &b->switch_saves[i];
-        game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), slot->label, slot->path + 5, i == b->switch_save_cursor, false, MENU_ICON_SAVE);
+        const char *relative = strstr(slot->path, "/saves/");
+        game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), slot->label,
+            relative ? relative + 1 : slot->path + 5, i == b->switch_save_cursor, false, MENU_ICON_SAVE);
     }
     char page[48];
     snprintf(page, sizeof page, "%zu / %zu", b->switch_save_cursor + 1, b->switch_save_count);
@@ -1817,6 +1844,10 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         return;
     }
 #endif
+    if (b->dialog == DIALOG_DIRECT_SLOT) {
+        draw_direct_slots(b);
+        return;
+    }
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         draw_switch_saves(b);
         return;
@@ -3183,7 +3214,7 @@ static NavigationPage navigation_page(const Browser *b) {
             p.axes = vertical;
             break;
         case DIALOG_ARCHIVES: case DIALOG_SETTINGS: case DIALOG_GLOBAL_SETTINGS:
-        case DIALOG_SWITCH_SAVES: case DIALOG_DIAGNOSTICS:
+        case DIALOG_SWITCH_SAVES: case DIALOG_DIRECT_SLOT: case DIALOG_DIAGNOSTICS:
             p.axes = vertical;
             break;
         case DIALOG_SAVE_HISTORY:
@@ -3464,7 +3495,15 @@ static void read_save_slots(void *context) {
     char root[512];
     reader->resolved = iz_game_data_path(reader->self, reader->title, root, sizeof root);
     if (reader->resolved && !atomic_load(&reader->cancel)) {
-        add_switch_save_folder(reader, root, "saves/direct", "Direct-loader save");
+        reader->selected = !reader->select_slot || iz_select_direct_slot(reader->self, reader->title, reader->select_slot);
+        reader->active = iz_game_direct_slot(reader->self, reader->title);
+        if (!reader->active || !iz_direct_slots_ready(root)) reader->resolved = false;
+        else for (unsigned slot = 1; slot <= 9; ++slot) {
+            char leaf[32], label[64];
+            snprintf(leaf, sizeof leaf, "saves/direct/slot-%u", slot);
+            snprintf(label, sizeof label, "Direct slot %u%s", slot, slot == reader->active ? "  /  Active" : "");
+            if (add_switch_save_folder(reader, root, leaf, label)) reader->present |= 1u << slot;
+        }
         add_layered_slots(reader, root, false);
     }
     atomic_store_explicit(&reader->done, true, memory_order_release);
@@ -3489,7 +3528,7 @@ static bool save_slots_error(Browser *b, const char *reason) {
 }
 
 static bool poll_save_slots(Browser *b) {
-    const bool wanted = b->dialog == DIALOG_SWITCH_SAVES && b->switch_saves_loading;
+    const bool wanted = (b->dialog == DIALOG_SWITCH_SAVES || b->dialog == DIALOG_DIRECT_SLOT) && b->switch_saves_loading;
     SaveSlotReader *reader = b->slot_reader;
     if (reader) {
         if (!atomic_load_explicit(&reader->done, memory_order_acquire)) return false;
@@ -3503,6 +3542,15 @@ static bool poll_save_slots(Browser *b) {
                         b->switch_save_cursor = i;
                         break;
                     }
+                b->direct_slot = reader->active;
+                b->direct_present = reader->present;
+                if (reader->select_slot) {
+                    if (reader->selected) {
+                        b->dialog = DIALOG_SWITCH_SAVES;
+                        notice(b, "Direct save slot selected.");
+                    } else notice(b, "Could not save the slot selection. Previous slot kept.");
+                }
+                b->direct_select = 0;
                 b->switch_save_count = reader->count;
                 memcpy(b->switch_saves, reader->folders, reader->count * sizeof *reader->folders);
                 b->switch_saves_loading = false;
@@ -3517,6 +3565,7 @@ static bool poll_save_slots(Browser *b) {
     reader->self = b->self;
     reader->title = b->options_game.title_id;
     reader->switch1 = b->options_game.switch1;
+    reader->select_slot = b->direct_select;
     atomic_init(&reader->done, false);
     atomic_init(&reader->cancel, false);
     Result rc = threadCreate(&reader->thread, read_save_slots, reader, NULL, 0x20000, 0x32, -2);
@@ -3540,6 +3589,7 @@ static void open_saves(Browser *b) {
     strcpy(b->return_game, entry->name);
     b->switch_save_count = b->switch_save_cursor = 0;
     b->switch_save_focus[0] = 0;
+    b->direct_slot = b->direct_present = b->direct_select = 0;
     b->switch_saves_loading = b->switch_saves_active = true;
     b->dialog = DIALOG_SWITCH_SAVES;
 }
@@ -3938,10 +3988,13 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
                 case GAME_SETTING_LANGUAGE: b->dialog = DIALOG_LANGUAGE; break;
                 case GAME_SETTING_NATIVE_NVN: b->settings.native_nvn = !b->settings.native_nvn; break;
                 case GAME_SETTING_DLC: b->settings.dlc_enabled = !b->settings.dlc_enabled; break;
-                case GAME_SETTING_RESET:
+                case GAME_SETTING_RESET: {
+                    const unsigned direct_slot = b->settings.direct_slot;
                     b->settings = iz_default_game_settings(b->game_settings_title, game->switch1);
+                    b->settings.direct_slot = direct_slot;
                     b->requested_room = b->settings.room;
                     break;
+                }
             }
         } else if ((keys & up) && b->game_setting > GAME_SETTING_LANGUAGE) {
             do { --b->game_setting; } while (!game_setting_visible(game, b->game_setting));
@@ -4521,11 +4574,25 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return changed;
     }
     if (!keys) return false;
+    if (b->dialog == DIALOG_DIRECT_SLOT) {
+        if (b->switch_saves_loading) return false;
+        if (keys & HidNpadButton_B) b->dialog = DIALOG_SWITCH_SAVES;
+        else if ((keys & grid_up) && b->direct_cursor > 1) --b->direct_cursor;
+        else if ((keys & grid_down) && b->direct_cursor < 9) ++b->direct_cursor;
+        else if (keys & HidNpadButton_A) {
+            b->direct_select = b->direct_cursor;
+            b->switch_saves_loading = true;
+        }
+        return true;
+    }
     if (b->dialog == DIALOG_SWITCH_SAVES) {
         if (keys & HidNpadButton_B) {
             cancel_save_slots(b);
             b->switch_saves_loading = b->switch_saves_active = false;
             b->dialog = DIALOG_OPTIONS;
+        } else if ((keys & HidNpadButton_Y) && !b->switch_saves_loading && b->direct_slot) {
+            b->direct_cursor = b->direct_slot;
+            b->dialog = DIALOG_DIRECT_SLOT;
         } else if (keys & HidNpadButton_X) {
             cancel_save_slots(b);
             if (b->switch_save_count) strcpy(b->switch_save_focus, b->switch_saves[b->switch_save_cursor].path);

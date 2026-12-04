@@ -8,6 +8,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 #define IZ_GAME_SAVE_SUFFIX "/saves/direct"
 #define IZ_GAME_MODS "mods"
@@ -38,7 +39,7 @@ static inline bool iz_game_layout_prepare(const char *data) {
     char path[1024];
     struct stat st;
     if (!data || !*data || strlen(data) + 32 >= sizeof path || !iz_game_layout_ready(data)) return false;
-    const char *const dirs[] = {"", "saves", "backups", "mods", "downloads", "profiles"};
+    const char *const dirs[] = {"", "saves", "saves/direct", "backups", "mods", "downloads", "profiles"};
     for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
         snprintf(path, sizeof path, "%s%s%s", data, *dirs[i] ? "/" : "", dirs[i]);
         if ((mkdir(path, 0777) && errno != EEXIST) || lstat(path, &st) || !S_ISDIR(st.st_mode)) return false;
@@ -49,6 +50,38 @@ static inline bool iz_game_layout_prepare(const char *data) {
 static inline unsigned iz_game_slot_number(const char *leaf) {
     return leaf && strlen(leaf) == 6 && !memcmp(leaf, "slot-", 5) && leaf[5] >= '1' && leaf[5] <= '9'
         ? (unsigned)(leaf[5] - '0') : 0;
+}
+
+static inline bool iz_direct_slot_path(const char *data, unsigned slot, char *out, size_t capacity) {
+    if (!data || !*data || slot < 1 || slot > 9) return false;
+    int n = snprintf(out, capacity, "%s/saves/direct/slot-%u", data, slot);
+    return n > 0 && (size_t)n < capacity;
+}
+
+/* Only numbered slots are supported. Flat saves are migrated by the installer,
+ * never treated as an empty slot or silently read through the old path. */
+static inline bool iz_direct_slots_ready(const char *data) {
+    char root[1024], path[1056];
+    if (!data || !*data) return false;
+    int n = snprintf(root, sizeof root, "%s/saves/direct", data);
+    if (n < 0 || (size_t)n >= sizeof root) return false;
+    struct stat st;
+    if (lstat(root, &st)) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) return false;
+    DIR *dir = opendir(root);
+    if (!dir) return false;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) ok = false; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (!iz_game_slot_number(entry->d_name)) { ok = false; break; }
+        snprintf(path, sizeof path, "%s/%.6s", root, entry->d_name);
+        if (lstat(path, &st) || !S_ISDIR(st.st_mode)) { ok = false; break; }
+    }
+    if (closedir(dir)) ok = false;
+    return ok;
 }
 
 static inline bool iz_game_slot_path(const char *data, unsigned slot, char *out, size_t capacity) {

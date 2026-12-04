@@ -10,26 +10,9 @@ with tempfile.TemporaryDirectory(prefix='brerun-title-data-') as tmp:
                     repo/'src/settings.c',repo/'src/save_backup.c','-Wl,--gc-sections','-o',exe],check=True)
     subprocess.run([exe],cwd=root,check=True)
     source=(repo/'src/save_storage.inc').read_text()
-    start=source.index('static bool foreign_save_path(');end=source.index('\nstatic bool foreign_save_exists(',start)
+    start=source.index('static bool foreign_data_path(');end=source.index('\nstatic bool foreign_save_exists(',start)
     driver=root/'foreign.c'
-    driver.write_text('''#include <stdint.h>
-#include <stdbool.h>
-#include <assert.h>
-#include <string.h>
-typedef uint64_t u64;
-#define FS_MAX_PATH 769
-static const char *SAVE_UP;
-'''+source[start:end]+'''
-int main(void) {
-    char path[FS_MAX_PATH];
-    SAVE_UP="/iz2s/modules/nx2-brerun-test/contents/0400000000001000";
-    assert(foreign_save_path(UINT64_C(0x0400abcd00002000),path));
-    assert(!strcmp(path,"/iz2s/modules/nx2-brerun-test/contents/0400ABCD00002000/saves/direct"));
-    SAVE_UP="/iz2s/modules/nx2-brerun-test/nup-0400000000001000";
-    assert(!foreign_save_path(UINT64_C(0x0400abcd00002000),path));
-    assert(!foreign_save_path(0,path));
-}
-''')
+    driver.write_text((repo/'tests/foreign_slots_host.c').read_text().replace('/* ACTUAL_RUNTIME */',source[start:end]))
     subprocess.run(['cc',*flags,driver,'-o',root/'foreign'],check=True)
     subprocess.run([root/'foreign'],check=True)
-print('Direct-runtime foreign save paths use the canonical layout and reject legacy folders.')
+print('Direct-runtime foreign reads use the selected numbered slot, preserve IPC/TLS, reject malformed or unreadable selectors and refuse legacy folders.')

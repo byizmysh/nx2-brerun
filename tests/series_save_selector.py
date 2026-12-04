@@ -34,8 +34,8 @@ typedef unsigned Result;
 typedef struct {pthread_t id;void (*fn)(void*);void *arg;} Thread;
 typedef IzLibraryEntry Entry;
 enum {SWITCH_SAVE_FOLDERS=28, VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES};
-enum {DIALOG_NONE,DIALOG_OPTIONS,DIALOG_SWITCH_SAVES,DIALOG_SAVE_HISTORY};
-enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,grid_up=8,grid_down=16};
+enum {DIALOG_NONE,DIALOG_OPTIONS,DIALOG_SWITCH_SAVES,DIALOG_SAVE_HISTORY,DIALOG_DIRECT_SLOT};
+enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,grid_up=8,grid_down=16,HidNpadButton_Y=32};
 enum {HOLD=1,DELAY=2};
 #define R_SUCCEEDED(rc) (!(rc))
 #define R_FAILED(rc) (!!(rc))
@@ -78,6 +78,7 @@ typedef struct {
     Entry options_game;
     int view,save_return_view,dialog;
     bool switch_saves_active,switch_saves_loading;
+    unsigned direct_slot,direct_present,direct_cursor,direct_select;
     size_t switch_save_count,switch_save_cursor;
     SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
     char save_title[128],return_game[512],save_root[512],save_path[512],switch_save_focus[512],notice[256];
@@ -92,7 +93,7 @@ static void open_save_history(Browser *b,const char *self){assert(self==b->self)
 static void switch_view(Browser *b,void *s,int v){(void)s;b->view=v;}
 '''
 selector = section("static bool add_switch_save_folder(", '#include "save_history_switch.inc"')
-keys = section('    if (b->dialog == DIALOG_SWITCH_SAVES) {', '    if (b->dialog == DIALOG_SWITCH_CONTENT)',
+keys = section('    if (b->dialog == DIALOG_DIRECT_SLOT) {', '    if (b->dialog == DIALOG_SWITCH_CONTENT)',
                src.index('static bool update_dialog('))
 controls = 'static bool key(Browser *b,unsigned keys){const char *self=b->self;void *scan=NULL;\n'+keys+'return false;}\n'
 cases = r'''
@@ -150,7 +151,7 @@ int main(void){
     double worst=wait_list(&b);double elapsed=(nanos()-t)/1e6;
     assert(enter<55 && worst<55 && elapsed>=100);
     assert(b.switch_save_count==3);
-    expect(&b,0,KAIHEN_APP_ROOT "/contents/" OLD "/saves/direct","Direct-loader save");
+    expect(&b,0,KAIHEN_APP_ROOT "/contents/" OLD "/saves/direct/slot-1","Direct slot 1  /  Active");
     expect(&b,1,KAIHEN_APP_ROOT "/contents/" OLD "/saves/slot-1","LayeredFS slot 1");
     expect(&b,2,KAIHEN_APP_ROOT "/contents/" OLD "/saves/slot-5","LayeredFS slot 5");
     assert(key(&b,grid_down) && b.switch_save_cursor==1);
@@ -162,11 +163,23 @@ int main(void){
     for(unsigned i=0;i<10000;++i){poll_save_slots(&b);assert(!b.switch_save_count);}
     double back=(nanos()-t)/1e6;assert(back<55);
     atomic_store(&release_read,true);wait_list(&b);
-    expect(&b,0,KAIHEN_APP_ROOT "/contents/" NEW "/saves/direct","Direct-loader save");
+    expect(&b,0,KAIHEN_APP_ROOT "/contents/" NEW "/saves/direct/slot-1","Direct slot 1  /  Active");
     expect(&b,1,KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-1","LayeredFS slot 1");
     expect(&b,2,KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-9","LayeredFS slot 9");
     assert(b.switch_save_count==3);
     return_after_restore(&b);
+    assert(b.direct_slot==1 && key(&b,HidNpadButton_Y) && b.dialog==DIALOG_DIRECT_SLOT);
+    assert(key(&b,grid_down) && b.direct_cursor==2);
+    assert(key(&b,HidNpadButton_A) && b.switch_saves_loading);
+    wait_list(&b);assert(b.direct_slot==2 && b.dialog==DIALOG_SWITCH_SAVES);
+    assert(key(&b,HidNpadButton_Y) && b.direct_cursor==2);
+    assert(key(&b,grid_up) && b.direct_cursor==1);
+    assert(!mkdir(KAIHEN_APP_ROOT "/contents/" NEW "/loader.cfg.tmp",0777));
+    assert(key(&b,HidNpadButton_A));wait_list(&b);
+    assert(b.dialog==DIALOG_DIRECT_SLOT && b.direct_slot==2 && strstr(b.notice,"Previous slot kept"));
+    assert(!rmdir(KAIHEN_APP_ROOT "/contents/" NEW "/loader.cfg.tmp"));
+    assert(key(&b,HidNpadButton_A));wait_list(&b);assert(b.direct_slot==1);
+
     // History stays accessible while looking for slots; returning starts a fresh search.
     held_game(&b);assert(key(&b,HidNpadButton_X) && b.dialog==DIALOG_SAVE_HISTORY);
     atomic_store(&release_read,true);
@@ -191,9 +204,9 @@ with tempfile.TemporaryDirectory() as temp:
         card = tmp / install
         for layout in ("nx2-brerun", "nx2-brerun-test"):
             base = card / "sdmc:/switch" / layout
-            for slot in ("direct", "slot-1", "slot-5", "slot-10"):
+            for slot in ("direct/slot-1", "slot-1", "slot-5", "slot-10"):
                 (base / "contents/0100101000001000/saves" / slot).mkdir(parents=True)
-            for slot in ("direct", "slot-1", "slot-9"):
+            for slot in ("direct/slot-1", "slot-1", "slot-9"):
                 (base / "contents/0100101000002000/saves" / slot).mkdir(parents=True)
         profile=(card / "sdmc:/switch" / install / "contents/0100101000002000/saves" /
                  "slot-1/0123456789abcdef0123456789abcdef")

@@ -99,7 +99,12 @@ static bool game_paths(const char *self, uint64_t id, const char **error) {
         return false;
     }
     strcat(iz_dir, "/");
-    snprintf(iz_save_dir, sizeof(iz_save_dir), "%s" IZ_SAVE_SUFFIX, iz_home);
+    char save[FS_MAX_PATH];
+    if (!iz_game_save_path(self, id, save, sizeof save)) {
+        *error = "Could not open the direct save slot. Check numbered slots and the saved slot setting.";
+        return false;
+    }
+    snprintf(iz_save_dir, sizeof iz_save_dir, "%s", save + 5);
     iz_game_title_id = id & ~UINT64_C(0xfff);
     const int code_path = snprintf(iz_game_code_mods, sizeof(iz_game_code_mods), "%smods/Code", iz_dir);
     char hooks_off[FS_MAX_PATH];
