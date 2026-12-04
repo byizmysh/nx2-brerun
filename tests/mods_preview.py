@@ -133,7 +133,18 @@ int main(int argc,char **argv){
  b.dialog=DIALOG_TRANSFER;strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"4821");
  b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=12345678;b.total=256000000;strcpy(b.transfer_name,"Super Mario Odyssey.nsp");
  draw(&b);save_image(argv[1],"rom-upload",ru);
- b.dialog=DIALOG_SWITCH_CONTENT;b.switch_update_toggle=true;b.switch_update_enabled=false;strcpy(b.switch_update_name,"Odyssey.nsz.update.nsz");b.switch_update_bytes=1048576;draw(&b);save_image(argv[1],"game-update",ru);
+ b.dialog=DIALOG_SWITCH_CONTENT;b.switch_update_toggle=true;b.switch_update_enabled=true;
+ strcpy(b.switch_update_name,"Odyssey.nsz.update.nsz");b.switch_update_bytes=1048576;b.switch_update_version=196608;
+ strcpy(b.switch_update_display_version,"1.3.0");b.switch_update_imported=true;
+ draw(&b);save_image(argv[1],"game-update",ru);
+ b.switch_update_enabled=false;b.switch_update_imported=false;draw(&b);save_image(argv[1],"game-update-off",ru);
+ b.switch_update_enabled=true;b.switch_update_toggle=false;b.switch_update_embedded=true;b.switch_update_name[0]=0;b.switch_update_bytes=0;
+ draw(&b);save_image(argv[1],"game-update-embedded",ru);
+ b.switch_update_toggle=true;b.switch_update_embedded=false;strcpy(b.switch_update_name,"Odyssey.nsz.update.nsz");b.switch_update_bytes=1048576;
+ b.switch_update_display_version[0]=0;draw(&b);save_image(argv[1],"game-update-version-unavailable",ru);
+ b.switch_update_version=0;strcpy(b.switch_update_error,"Could not read update metadata. Check the source files and prod.keys.");
+ draw(&b);save_image(argv[1],"game-update-unreadable",ru);
+ b.switch_update_name[0]=b.switch_update_error[0]=0;b.switch_update_toggle=false;draw(&b);save_image(argv[1],"game-update-none",ru);
  }free(pixels);return 0;}
 '''
 (out/'preview.c').write_text(code)

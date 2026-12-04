@@ -44,6 +44,7 @@ enum {
 code += portion(browser, 'enum { WIDTH =', 'enum { DIAG_IMAGE')
 code += portion(browser, 'enum { DIAG_IMAGE', 'static const char *const diagnostic_labels')
 code += portion(browser, 'static const char *const diagnostic_labels', '#define IZ_SCAN_LOG')
+code += portion((repo / 'src/menu_icons_data.h').read_text(), 'typedef enum {', 'static const unsigned char')
 code += r'''
 typedef struct {
     Dialog dialog, layered_parent, profile_launch_return, host_dialog_return;
@@ -271,6 +272,14 @@ static size_t row_count;
 static unsigned amber_count, danger_count, selection_count, confirmation_head, confirmation_body;
 static int panel_bottom, selection_y;
 static const char *page_heading, *game_heading;
+static int clip_bottom = HEIGHT;
+static void draw_background(bool library) { (void)library; }
+static unsigned menu_icon_color(IzMenuIcon icon) { (void)icon; return TEAL; }
+static unsigned menu_icon_badge(unsigned ink, bool active) { (void)active; return ink; }
+static void menu_icon(int x, int y, IzMenuIcon icon, int size, unsigned ink) {
+    (void)ink;
+    assert(icon >= 0 && icon < MENU_ICON_COUNT && x >= 0 && y >= 0 && x + size <= WIDTH && y + size <= HEIGHT);
+}
 
 static void rounded_panel(int x, int y, int width, int height, int radius, unsigned fill, unsigned edge) {
     (void)radius; (void)fill; (void)edge;
@@ -295,9 +304,9 @@ static int text_width(const char *label, int scale) {
 static void text(int x, int y, const char *label, unsigned ink, unsigned background, int scale, int width) {
     assert(x >= 0 && y >= 0 && x + width <= WIDTH && *label);
     if (panel_bottom) assert(y < panel_bottom);
-    if (y == 294 && scale == TITLE_TEXT) page_heading = label;
-    if (y == 388 && scale == BODY_TEXT) game_heading = label;
-    if (x == 544 && scale == BODY_TEXT) {
+    if ((y == 100 || y == 294) && scale == TITLE_TEXT) page_heading = label;
+    if (y == 172 && scale == BODY_TEXT) game_heading = label;
+    if (x == 600 && scale == BODY_TEXT) {
         assert(row_count < GAME_OPTION_COUNT);
         rows[row_count++] = (Row){label, y, ink};
         danger_count += ink == DELETE_TEXT;
@@ -323,7 +332,7 @@ code += portion(browser, 'static bool game_option_available(', '#ifndef IZ_PREVI
 code += portion(browser, 'static void show_game_options_page(', 'static bool layered_donor_confirmation(')
 code += portion(browser, 'static const char *display_name(', '#ifndef IZ_PREVIEW')
 code += portion(browser, 'static bool join_path(', 'static void read_game_text(')
-code += portion(browser, 'static void game_menu_row(', '#ifndef IZ_PREVIEW')
+code += portion(browser, 'enum { GAME_MENU_ROW_HEIGHT', 'static void game_menu_row(')
 code += portion(browser, 'static void draw_experiment_marker(', 'static void draw_game_settings(')
 code += portion(browser, 'static const u64 grid_up', '\n#include "grid_navigation.h"')
 code += portion(browser, 'typedef struct { Dialog dialog; unsigned page;', 'static bool update_grid_scroll(')
@@ -354,6 +363,9 @@ code += ('static bool input(Browser *b, u64 keys) {\n    Scan *scan = NULL;\n'
          options_dispatch + '    return false;\n}\n')
 confirm_draw = portion(browser, '    int height = 495;',
                        ' else if (b->dialog == DIALOG_SAVE_BACKUP)')
+# This harness renders the experimental confirmation. Settings have their own UI test.
+confirm_draw = confirm_draw.replace('    if (b->dialog == DIALOG_SETTINGS) { draw_game_settings(b, current); return; }\n', '')
+confirm_draw = confirm_draw.replace('    if (b->dialog == DIALOG_CONFIRM_SETTINGS) { draw_settings_confirmation(b, current); return; }\n', '')
 code += 'static void draw_confirmation(const Browser *b, const Entry *current) {\n' + confirm_draw + '\n}\n'
 code += r'''
 static const Entry switch1 = {
@@ -379,10 +391,9 @@ static void check_rows(Browser *b, const char *const *labels, size_t count, size
     for (size_t i = 0; i < count; ++i) {
         if (strcmp(rows[i].label, ui_label(labels[i]))) fprintf(stderr, "Row %zu: got %s expected %s\n", i, rows[i].label, ui_label(labels[i]));
         assert(!strcmp(rows[i].label, ui_label(labels[i])));
-        if (i) assert(rows[i].y - rows[i - 1].y >= 63);
+        if (i) assert(rows[i].y - rows[i - 1].y == GAME_MENU_ROW_STEP);
         const bool remove = !strncmp(labels[i], "Delete", 6);
         assert((rows[i].color == DELETE_TEXT) == remove);
-        if (remove && i && strncmp(labels[i - 1], "Delete", 6)) assert(rows[i].y - rows[i - 1].y > 63);
         if (remove) ++danger;
         if (!strcmp(labels[i], "Compatibility mode (experimental)")) ++experimental;
     }

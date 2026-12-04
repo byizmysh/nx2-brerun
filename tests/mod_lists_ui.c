@@ -41,6 +41,7 @@ typedef struct {
     char switch_update_name[512], switch_update_source[512], switch_update_error[192], switch_keys[512];
     uint64_t switch_update_bytes;
     uint32_t switch_update_version;
+    char switch_update_display_version[17];
     bool switch_update_imported, switch_update_embedded, switch_update_toggle, switch_update_enabled, transfer_refresh;
     Dialog content_return;
     bool settings_error, layered_exit, backup_queued, mod_transfer_requested;
@@ -232,12 +233,15 @@ static void history_restore_targets(Browser *b, const char *self) {
 #define IZ_HAS_SWITCH1
 #include "update_archive.inc"
 #undef IZ_HAS_SWITCH1
-bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out) {
-    assert(!pthread_equal(controller,pthread_self())); (void)source; (void)keys; (void)cover;
-    *out = (IzSwitchArchivePreview){.update_version=65536}; return true;
+static bool update_metadata_failure, update_version_missing, update_cache_ready;
+bool iz_switch1_update_preview(const char *source, const char *keys, IzSwitchArchivePreview *out) {
+    assert(!pthread_equal(controller,pthread_self())); (void)source; (void)keys;
+    *out = (IzSwitchArchivePreview){.update_version=65536};
+    if (!update_version_missing) strcpy(out->update_display_version, "1.3.0");
+    return !update_metadata_failure;
 }
 bool iz_switch1_import(const char *source, char *folder, uint64_t *title) {
-    (void)source; (void)folder; (void)title; return false;
+    (void)source; (void)folder; (void)title; return update_cache_ready;
 }
 #include "update_read.inc"
 
@@ -807,13 +811,24 @@ int main(void) {
     start_layered_work(&b,self,LAYERED_UPDATE_READ);wait_for_completion(&b);
     assert(b.dialog == DIALOG_SWITCH_CONTENT && b.switch_update_enabled && b.switch_update_toggle);
     assert(b.switch_update_bytes == 64 && b.switch_update_version == 65536);
+    assert(!strcmp(b.switch_update_display_version, "1.3.0") && !b.switch_update_imported);
+    update_cache_ready=true;
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(b.switch_update_imported);
     assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
     assert(!b.switch_update_enabled && b.transfer_refresh);
+    assert(!strcmp(b.switch_update_display_version, "1.3.0") && !b.switch_update_imported);
     char update_source[512]; uint64_t update_bytes;
     assert(!iz_switch1_update_file(b.switch_update_source, update_source, &update_bytes, NULL));
     assert(iz_switch1_update_available(b.switch_update_source, update_source, &update_bytes, NULL) && update_bytes == 64);
     assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
     assert(!b.switch_update_enabled);
+    update_version_missing=true;
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(!b.switch_update_display_version[0] && b.switch_update_version==65536);
+    update_metadata_failure=true;
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(!b.switch_update_display_version[0] && !b.switch_update_version && b.switch_update_error[0]);
     assert(update_content(&b,self,HidNpadButton_B));
     assert(b.dialog == DIALOG_OPTIONS);
 

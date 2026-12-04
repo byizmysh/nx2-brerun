@@ -66,8 +66,9 @@ bool iz_switch1_update_available(const char *source, char path[512], uint64_t *b
     return switch1_update_file(source, path, bytes, stamp, false);
 }
 
-bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out) {
-    *out = (IzSwitchArchivePreview){0};
+static bool switch1_archive_preview(const char *source, const char *keys, bool cover, bool updates,
+                                    IzSwitchArchivePreview *out) {
+    *out = (IzSwitchArchivePreview){.inspect_updates = updates};
 #ifdef IZ_HAS_SWITCH1
     if (!*keys || strncmp(source, "sdmc:/", 6) || strlen(source) >= IZ_IMPORT_PATH_CAP) return false;
     IzNszImport job = {.keys_path = keys, .preview = out, .preview_cover = cover};
@@ -80,6 +81,14 @@ bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover
     (void)cover;
     return false;
 #endif
+}
+
+bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out) {
+    return switch1_archive_preview(source, keys, cover, false, out);
+}
+
+bool iz_switch1_update_preview(const char *source, const char *keys, IzSwitchArchivePreview *out) {
+    return switch1_archive_preview(source, keys, false, true, out);
 }
 
 bool iz_queue_switch1(const char *self, const char *path, IzLaunchError *report) {

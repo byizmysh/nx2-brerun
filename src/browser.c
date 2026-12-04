@@ -237,6 +237,7 @@ typedef struct {
     char switch_update_name[512], switch_update_source[512], switch_update_error[192];
     uint64_t switch_update_bytes;
     uint32_t switch_update_version;
+    char switch_update_display_version[17];
     bool switch_update_imported, switch_update_embedded, switch_update_enabled, switch_update_toggle;
     CoverSlot covers[GAME_PAGE * 2];
     TileCache *tiles;
@@ -1826,32 +1827,46 @@ static void draw_dialog(const Browser *b, const Entry *current) {
     }
     if (b->dialog == DIALOG_SWITCH_CONTENT) {
         game_menu_page("Game update", display_name(current), MENU_ICON_DOWNLOAD);
+        text(GAME_MENU_X, GAME_MENU_CONTEXT_Y, "Update details", TEAL, PANEL, FOOTER_TEXT, GAME_MENU_WIDTH);
         if (b->switch_update_name[0] || b->switch_update_embedded) {
-            const char *label = b->switch_update_embedded ? "Update included in the XCI" : "Attached update";
-            char detail[320], size[40] = "";
+            char revision[48], size[64] = "";
             if (b->switch_update_bytes) bytes_label(size, sizeof size, b->switch_update_bytes);
+            else snprintf(size, sizeof size, "%s", b->switch_update_embedded ? "Included in the XCI" : "Unavailable");
+            if (b->switch_update_version) snprintf(revision, sizeof revision, "%u", b->switch_update_version);
+            else strcpy(revision, "Unavailable");
+            rounded_panel(GAME_MENU_X, GAME_MENU_BODY_Y, GAME_MENU_WIDTH, 120, 12, CARD, CARD);
+            text(GAME_MENU_X + 20, GAME_MENU_BODY_Y + 12, "Patch version", MUTED, CARD, BODY_TEXT, GAME_MENU_WIDTH - 40);
+            text(GAME_MENU_X + 20, GAME_MENU_BODY_Y + 48,
+                 b->switch_update_display_version[0] ? b->switch_update_display_version : "Version unavailable",
+                 TEXT, CARD, b->switch_update_display_version[0] ? TITLE_TEXT : BODY_TEXT, GAME_MENU_WIDTH - 40);
+            int y = GAME_MENU_BODY_Y + 120 + GAME_MENU_SECTION_GAP;
+            if (b->switch_update_toggle) {
+                game_menu_icon_row(y, "Use update", b->switch_update_enabled ? "On" : "Off", true, false, MENU_ICON_DOWNLOAD);
+                y += GAME_MENU_ROW_STEP;
+            }
+            game_menu_row(y, b->switch_update_embedded ? "Source: included in the XCI" : "Source: attached update",
+                          b->switch_update_name[0] ? b->switch_update_name : "Part of the selected game image", false, false);
+            y += GAME_MENU_ROW_STEP;
+            game_menu_row(y, "Update size", size, false, false);
+            y += GAME_MENU_ROW_STEP;
+            game_menu_row(y, "Package revision", revision, false, false);
+            y += GAME_MENU_ROW_STEP;
             const char *status = !b->switch_update_enabled ? "Off - base game selected" : b->switch_update_imported ? "Applied to the current import" :
-                b->switch_update_version ? "Applied on the next import" : "Verified when the game is imported";
-            status = ui_label(status);
-            if (b->switch_update_version)
-                snprintf(detail, sizeof detail, "v%u  %s%s%s", b->switch_update_version, size, *size ? "  /  " : "", status);
-            else snprintf(detail, sizeof detail, "%s%s%s", size, *size ? "  /  " : "", status);
-            game_menu_icon_row(GAME_MENU_BODY_Y, ui_label(label), detail, b->switch_update_toggle, false, MENU_ICON_PACKAGE_OPEN);
-            if (b->switch_update_name[0])
-                text(525, 325, b->switch_update_name, MUTED, PANEL, FOOTER_TEXT, 870);
+                b->switch_update_version ? "Applied on the next import" : "Not verified yet";
+            game_menu_row(y, "Status", status, false, false);
         } else {
-            text(524, 264, ui_label("No update found for this game."), MUTED, PANEL, BODY_TEXT, 872);
+            text(GAME_MENU_X, GAME_MENU_BODY_Y + 16, b->switch_update_error[0] ? "Update information unavailable." :
+                 "No update found for this game.", MUTED, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
         }
         if (b->switch_update_toggle) {
-            text(524, 381, ui_label(b->switch_update_enabled ? "Update: On" : "Update: Off"), TEAL, PANEL, BODY_TEXT, 872);
-            text(524, 441, ui_label("Changing this selection may require another import."), MUTED, PANEL, FOOTER_TEXT, 872);
-            text(524, 481, ui_label("Existing prepared versions and saved progress stay on microSD."), MUTED, PANEL, FOOTER_TEXT, 872);
+            text(GAME_MENU_X, 740, "Changing this selection may require another import.", MUTED, PANEL, DETAIL_TEXT, GAME_MENU_WIDTH);
+            text(GAME_MENU_X, 778, "Existing prepared versions and saved progress stay on microSD.", MUTED, PANEL, DETAIL_TEXT, GAME_MENU_WIDTH);
         } else if (b->switch_update_embedded) {
-            text(524, 441, ui_label("This image needs a separate base version to run without its update."), MUTED, PANEL, FOOTER_TEXT, 872);
+            text(GAME_MENU_X, 740, "A separate base image is needed to play without this update.", MUTED, PANEL, DETAIL_TEXT, GAME_MENU_WIDTH);
         } else if (b->switch_update_name[0]) {
-            text(524, 441, ui_label("The update is applied automatically for this format."), MUTED, PANEL, FOOTER_TEXT, 872);
+            text(GAME_MENU_X, 740, "The update is applied automatically for this format.", MUTED, PANEL, DETAIL_TEXT, GAME_MENU_WIDTH);
         }
-        if (b->switch_update_error[0]) text(524, 571, ui_label(b->switch_update_error), GOLD, PANEL, BODY_TEXT, 872);
+        if (b->switch_update_error[0]) text(GAME_MENU_X, 840, b->switch_update_error, GOLD, PANEL, DETAIL_TEXT, GAME_MENU_WIDTH);
         return;
     }
     if (b->dialog == DIALOG_TRANSFER) { draw_transfer(b); return; }
@@ -3875,11 +3890,13 @@ static void read_switch_content(Browser *b) {
     char update[512], imported[512];
     IzSwitchArchivePreview info;
     b->switch_update_name[0] = b->switch_update_error[0] = 0;
+    b->switch_update_display_version[0] = 0;
     b->switch_update_bytes = b->switch_update_version = 0;
     b->switch_update_imported = b->switch_update_embedded = false;
     const char *source = b->switch_update_source;
     const IzArchiveKind kind = iz_archive_kind(source, NULL);
-    b->switch_update_toggle = kind == IZ_ARCHIVE_NSP || kind == IZ_ARCHIVE_NSZ;
+    b->switch_update_toggle = false;
+    b->switch_update_enabled = true;
     if (!*source) { strcpy(b->switch_update_error, "The source path is unavailable."); return; }
     if (!iz_archive_updates_enabled(source, &b->switch_update_enabled)) {
         strcpy(b->switch_update_error, "Could not read the update preference.");
@@ -3887,13 +3904,15 @@ static void read_switch_content(Browser *b) {
     }
     if (iz_switch1_update_available(source, update, &b->switch_update_bytes, NULL))
         snprintf(b->switch_update_name, sizeof b->switch_update_name, "%s", strrchr(update, '/') + 1);
-    if (iz_switch1_archive_preview(source, b->switch_keys, false, &info)) {
+    b->switch_update_toggle = b->switch_update_name[0] && (kind == IZ_ARCHIVE_NSP || kind == IZ_ARCHIVE_NSZ);
+    if (iz_switch1_update_preview(source, b->switch_keys, &info)) {
         b->switch_update_version = info.update_version;
         b->switch_update_embedded = info.embedded_update;
-    }
+        snprintf(b->switch_update_display_version, sizeof b->switch_update_display_version, "%s", info.update_display_version);
+    } else strcpy(b->switch_update_error, "Could not read update metadata. Check the source files and prod.keys.");
     uint64_t title;
     if (b->switch_update_name[0] || b->switch_update_embedded)
-        b->switch_update_imported = iz_switch1_import(source, imported, &title);
+        b->switch_update_imported = b->switch_update_enabled && iz_switch1_import(source, imported, &title);
 }
 
 static void open_switch_content(Browser *b, const Entry *game) {

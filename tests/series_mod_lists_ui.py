@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as work:
         'actions': section(draw, 'static const char *const layered_actions', 'static void draw_return_snapshot('),
         'reads': section(ui, lists_start, lists_end),
         'update_read': section(browser, 'static void read_switch_content(Browser *b) {', 'static void open_switch_content('),
-        'update_archive': section((src/'switch1/launch.inc').read_text(), 'static bool switch1_update_file(', 'bool iz_switch1_archive_preview('),
+        'update_archive': section((src/'switch1/launch.inc').read_text(), 'static bool switch1_update_file(', 'static bool switch1_archive_preview('),
         'update_jobs': case(ui, 'LAYERED_UPDATE_READ') + case(ui, 'LAYERED_UPDATE_CHANGE'),
         'show_update': case(update, 'LAYERED_UPDATE_READ') + case(update, 'LAYERED_UPDATE_CHANGE'),
         'update_buttons': section(browser[browser.index('static bool update_dialog('):],
