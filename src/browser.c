@@ -1237,6 +1237,8 @@ static const char *transfer_label(IzTransferStatus status) {
     }
 }
 
+static void draw_background(bool panels);
+
 static void draw_transfer(const Browser *b) {
     rounded_panel(300, 190, 1320, 744, 24, PANEL, 0x111a2a);
     const int x = 348, width = 1224;
