@@ -35,6 +35,10 @@ int main(void){
   assert(iz_load_game_settings(APP,ID,false).room==512 && iz_load_game_settings(APP,ID,false).language==IZ_LANGUAGE_RUSSIAN);
  }
  assert(iz_game_direct_slot(APP,OTHER)==1);
+ const uint64_t balatro=UINT64_C(0x0100cd801ce5e000);
+ assert(iz_select_direct_slot(APP,balatro,4));
+ same(KAIHEN_APP_ROOT "/contents/0100CD801CE5E000/loader.cfg","\ndirect_slot=4\n");
+ assert(iz_load_game_settings(APP,balatro,true).room==544);
  assert(!iz_select_direct_slot(APP,ID,0)&&!iz_select_direct_slot(APP,ID,10));
  assert(iz_game_direct_slot(APP,ID)==9);
  assert(iz_backup_saves(APP,ID,(char[IZ_SAVE_BACKUP_LABEL_SIZE]){0})==IZ_SAVE_BACKUP_EMPTY);
