@@ -914,7 +914,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
                 if (!l->mod_removal.archive && l->screen == IZ_LFS_MODS_MENU) iz_layered_back(l);
                 l->screen = l->mod_removal.archive ? IZ_LFS_MODZIP : IZ_LFS_MODSETS;
                 l->cursor = 0;
-                layered_note(l, l->mod_removal.archive ? "The ZIP was deleted." : "The local mod was deleted.");
+                layered_note(l, l->mod_removal.archive ? "The archive was deleted." : "The local mod was deleted.");
             } else iz_layered_show(l, IZ_LFS_MESSAGE);
             break;
         case LAYERED_MOD_INSTALL:
@@ -1028,7 +1028,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         }
         return;
     }
-    if ((keys & HidNpadButton_L) && !l->nsz) {
+    if ((keys & HidNpadButton_L) && l->screen == IZ_LFS_SETTINGS && !l->nsz) {
         iz_layered_settings_read(l->settings_root, &l->defaults);
         iz_layered_show(l, IZ_LFS_DEFAULTS);
         l->cursor = 0;
@@ -1043,9 +1043,15 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
     }
     const int step = keys & (HidNpadButton_Left | HidNpadButton_StickLLeft) ? -1 :
         keys & (HidNpadButton_Right | HidNpadButton_StickLRight | HidNpadButton_A) ? 1 : 0;
-    if (!step) return;
+    if (!step || !iz_layered_row_visible(l, l->cursor)) return;
     IzLayeredSettings *s = &l->settings;
     switch (l->cursor) {
+        case IZ_LAYERED_SAVED_DATA_ROW:
+            if (keys & HidNpadButton_A) {
+                iz_layered_show(l, IZ_LFS_SAVED_DATA);
+                l->cursor = IZ_LAYERED_SLOT_ROW;
+            }
+            return;
         case IZ_LAYERED_STANDIN_ROW: {
             if (l->metadata.kind == 4) return;
             const bool enabled = !iz_layered_standin_on(l);
@@ -1505,7 +1511,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
                 choose_another_donor(b, self, l->message);
             }
             break;
-        case IZ_LFS_SETTINGS:
+        case IZ_LFS_SETTINGS: case IZ_LFS_SAVED_DATA:
             layered_settings_input(b, self, keys);
             break;
         case IZ_LFS_MODFILES: {

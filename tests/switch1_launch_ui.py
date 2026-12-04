@@ -140,7 +140,8 @@ int main(void) {
         int first = IZ_LAYERED_DONOR_ROW;
         if (edit) {
             for (int row = 0; row < first; ++row) assert(!iz_layered_row_visible(l, row));
-            assert(IZ_LAYERED_SD_ROW == first + 1 && IZ_LAYERED_SLOT_ROW == first + 2);
+            assert(IZ_LAYERED_SAVED_DATA_ROW == first + 1 && iz_layered_row_visible(l, IZ_LAYERED_SAVED_DATA_ROW));
+            assert(!iz_layered_row_visible(l, IZ_LAYERED_SD_ROW) && !iz_layered_row_visible(l, IZ_LAYERED_SLOT_ROW));
         }
         iz_layered_show(l, IZ_LFS_CHOOSE_DONOR);
         layered_back(&b);

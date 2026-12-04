@@ -83,7 +83,7 @@ bool recover_delete(const std::string &data, Error err) {
     const auto split = record.find('\n', head.size());
     if (split == std::string::npos) return err.fail("The mod deletion record is invalid. Its contents were preserved.");
     const auto type = record.substr(head.size(), split-head.size()), name = record.substr(split+1, record.size()-split-2);
-    if ((type != "zip" && type != "pack") || !component(name) || (type == "zip" && !zip_name(name)))
+    if ((type != "zip" && type != "pack") || !component(name) || (type == "zip" && !archive_name(name)))
         return err.fail("The mod deletion record is invalid. Its contents were preserved.");
     if (kind(payload) != Kind::missing) {
         IzModRemoval info{}; unsigned nodes = 0;
@@ -99,8 +99,8 @@ bool iz_mod_remove_review(const char *data, const char *name, bool archive, IzMo
     const Error err{message, room};
     if (message && room) *message = 0;
     if (!data || !name || !out || !component(name) || std::strlen(name) >= sizeof out->name ||
-        (archive && !zip_name(name)) || !real_directories(data))
-        return err.fail("Select a local mod or ZIP belonging to this game.");
+        (archive && !archive_name(name)) || !real_directories(data))
+        return err.fail("Select a local mod or archive belonging to this game.");
     if (!recover(data, err)) return false;
     const auto parent = std::string(data) + (archive ? "/downloads" : "/mods");
     const auto path = parent + "/" + name;

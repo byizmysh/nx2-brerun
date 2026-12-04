@@ -20,8 +20,20 @@ static void check_kind(int kind, bool expected_default) {
         session.settings.sdsaves = true;
         session.settings.standin = IZ_STANDIN_OFF;
         assert(!iz_layered_card_saves(&session));
+        session.screen = IZ_LFS_SETTINGS;
         assert(iz_layered_row_visible(&session, IZ_LAYERED_STANDIN_ROW));
+        assert(iz_layered_row_visible(&session, IZ_LAYERED_SAVED_DATA_ROW));
+        assert(!iz_layered_row_visible(&session, IZ_LAYERED_SD_ROW));
+        assert(!iz_layered_row_visible(&session, IZ_LAYERED_SELF_SLOT_ROW));
+        assert(!iz_layered_row_visible(&session, IZ_LAYERED_SLOT_ROW));
+        assert(!iz_layered_row_visible(&session, IZ_LAYERED_IMPORT_ROW));
+        session.screen = IZ_LFS_SAVED_DATA;
         assert(iz_layered_row_visible(&session, IZ_LAYERED_SD_ROW));
+        assert(iz_layered_row_visible(&session, IZ_LAYERED_SLOT_ROW));
+        assert(iz_layered_row_visible(&session, IZ_LAYERED_IMPORT_ROW));
+        session.settings.self = false;
+        assert(!iz_layered_row_visible(&session, IZ_LAYERED_SELF_SLOT_ROW));
+        session.settings.self = true;
         assert(iz_layered_row_visible(&session, IZ_LAYERED_SELF_SLOT_ROW));
     }
 }

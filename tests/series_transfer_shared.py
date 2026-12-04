@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
     subprocess.run(['cc','-std=gnu17','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer',
         '-pthread','-I'+str(repo/'src'),str(repo/'tests/transfer_server.c'),
         *[str(repo/'src'/f) for f in ['transfer.c','switch_archive.c','nup_parts.c','nup.c','nup_lz4b.c','mod_ftp.c','mod_ftp_protocol.c','mod_ftp_vfs.c']],
-        '-lzstd','-o',exe],check=True)
+        '-lzstd','-lz','-o',exe],check=True)
     p = subprocess.Popen([exe,root],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     def command(text):
         p.stdin.write(text+'\n'); p.stdin.flush()

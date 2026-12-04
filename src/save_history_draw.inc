@@ -5,12 +5,10 @@ static void history_date(time_t when, char out[32]) {
 }
 
 static void draw_save_history(const Browser *b) {
-    rounded_panel(464, 73, 992, 878, 24, PANEL, 0x111a2a);
     char heading[96], line[160];
     snprintf(heading, sizeof heading, "Save slot %u%s", b->history_slot,
              b->history_slot == b->history_active ? "  (active)" : "");
-    text(524, 100, b->history_slot ? heading : ui_label("Save history"), TEXT, PANEL, TITLE_TEXT, 872);
-    text(524, 168, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    game_menu_page(b->history_slot ? heading : "Save history", b->save_title, MENU_ICON_SAVE);
     if (b->history_list_loading || b->history_list_failed) {
         text(524, 278, ui_label(b->history_list_failed ? "Could not read save history. Press A to retry." :
                                "Reading save history…"), MUTED, PANEL, BODY_TEXT, 872);
@@ -19,7 +17,7 @@ static void draw_save_history(const Browser *b) {
     if (b->history_policy) {
         const char *labels[] = {"Keep every snapshot", "Keep at least 5 automatic snapshots", "Keep at least 10 automatic snapshots"};
         for (size_t i = 0; i < 3; ++i)
-            game_menu_row(232 + 63 * i, ui_label(labels[i]), i ? "Trim older exact duplicates after a verified automatic copy" :
+            game_menu_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * i, ui_label(labels[i]), i ? "Trim older exact duplicates after a verified automatic copy" :
                           "Default / automatic cleanup disabled", b->history_keep == i, false);
         text(524, 458, "Unique, pinned, named and manual snapshots are always kept.", MUTED, PANEL, FOOTER_TEXT, 872);
         if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
@@ -39,7 +37,7 @@ static void draw_save_history(const Browser *b) {
         HistoryAction rows[HISTORY_ACTION_COUNT];
         size_t n = history_actions(&b->history, b->history_cursor, rows);
         for (size_t i = 0; i < n; ++i)
-            game_menu_row(232 + 63 * i, ui_label(history_action_name[rows[i]]), ui_label(history_action_detail[rows[i]]),
+            game_menu_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * i, ui_label(history_action_name[rows[i]]), ui_label(history_action_detail[rows[i]]),
                           i == b->history_action, false);
         if (b->history_message[0]) text(524, 814, b->history_message, GOLD, PANEL, FOOTER_TEXT, 872);
         return;
@@ -72,7 +70,7 @@ static void draw_save_history(const Browser *b) {
                      g->label[0] && g->name[0] ? " / " : "", g->source ? "Earlier folder / " : "",
                      g->name[0] ? g->name : b->history.slots[g->source]);
         }
-        game_menu_row(232 + 63 * (i - first), label, line, cursor == i, false);
+        game_menu_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), label, line, cursor == i, false);
     }
     if (count) {
         snprintf(line, sizeof line, "%zu / %zu", cursor + 1, count);

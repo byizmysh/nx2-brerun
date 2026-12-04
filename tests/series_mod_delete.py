@@ -7,7 +7,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-delete-') as tmp:
     root = Path(tmp); data = root/'game'; exe = root/'test'
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-g','-O1',
         '-fsanitize=address,undefined','-fno-omit-frame-pointer','-DIZ_MODIMPORT_TEST',
-        repo/'src/layered/modimport.cpp',repo/'tests/mod_delete.cpp','-lminizip','-lz','-o',exe],check=True)
+        repo/'src/layered/modimport.cpp',repo/'tests/mod_delete.cpp','-lminizip','-larchive','-lz','-o',exe],check=True)
     pack = data/'mods/Pack'; work = data/'.brerun-mod-delete'
     def write(path, content=b'keep'):
         path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(content)

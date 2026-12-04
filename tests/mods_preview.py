@@ -28,16 +28,21 @@ helper=part(draw,'static void layered_text(', '/* Source notes may contain')
 header=part(draw,'static void draw_layered(const Browser *b) {','    if (l->screen == IZ_LFS_RETURN_SELECT')
 header=header.replace('draw_layered(const Browser *b)','draw_mods(const ModFixture *b)')
 body=part(draw,'    if (l->screen == IZ_LFS_MODS_MENU)', '    if (l->screen == IZ_LFS_DUPLICATES)')
+body+='    if (l->screen == IZ_LFS_SETTINGS) {\n'+part(draw,'    text(x, 217, iz_layered_kind(l)', '\n}')+'\n}\n'
 chrome=part(browser[browser.index('static void draw(Browser *b) {'):], '    draw_background(b->dialog == DIALOG_NONE);', '    const Entry *current =')
 foot=part(browser,'        if (screen == IZ_LFS_MOD_DELETE)', '        if (screen == IZ_LFS_PREPARE_IMAGE)')
 foot+=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
+foot+='if (screen == IZ_LFS_SETTINGS) { next=shortcut(next,"A","Open / change"); shortcut(next,"X","Save settings"); }\n'
 code='''#define main unused_preview_main
 #include "browser.c"
 #undef main
 #include "layered/session.h"
 #include <assert.h>
+#include "save_history_draw.inc"
+#include "storage_draw.inc"
 typedef struct { IzLayeredSession layered; } ModFixture;
 static int packs; static bool dirty;
+const char *iz_layered_kind(const IzLayeredSession *l) { (void)l; return "Switch 1 / LayeredFS"; }
 int iz_modsets_count(void) { return packs; }
 const char *iz_modset_name(int row) { return (const char*[]){"Russian translation", "HD textures", "Interface", "Music pack", "Controller icons", "High contrast", "Weather"}[row % 7]; }
 bool iz_modset_selected(int row) { return row != 1; }
@@ -73,10 +78,39 @@ int main(int argc,char **argv){
  b.dialog=DIALOG_NONE;b.transfer_status=IZ_TRANSFER_READY;draw(&b);save_image(argv[1],"library-actions",ru);
  b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=42;b.total=100;draw(&b);save_image(argv[1],"library-actions-transferring",ru);
  b.transfer_status=IZ_TRANSFER_READY;
+ b.dialog=DIALOG_GLOBAL_SETTINGS;b.global_settings.language=IZ_LANGUAGE_ENGLISH_US;b.global_settings.save_slot=1;
+ b.global_setting=GLOBAL_LANGUAGE;draw(&b);save_image(argv[1],"global-settings",ru);
+ b.global_setting=GLOBAL_HOME_MODS;draw(&b);save_image(argv[1],"global-settings-mods",ru);
+ b.dialog=DIALOG_GLOBAL_LANGUAGE;draw(&b);save_image(argv[1],"global-language",ru);
+ b.dialog=DIALOG_CONFIRM_GLOBAL;draw(&b);save_image(argv[1],"global-confirm",ru);
+ b.dialog=DIALOG_SETTINGS;b.game_setting=GAME_SETTING_LANGUAGE;b.settings.language=IZ_LANGUAGE_DEFAULT;b.settings.room=1024;
+ draw(&b);save_image(argv[1],"game-settings",ru);
  b.dialog=DIALOG_OPTIONS;b.options_game=rows[0];b.game_option=GAME_OPTION_LAUNCH;draw(&b);save_image(argv[1],"game-options",ru);
+ b.game_options_tools=true;b.game_option=GAME_OPTION_DIAGNOSTICS;draw(&b);save_image(argv[1],"game-maintenance",ru);b.game_options_tools=false;
+ b.dialog=DIALOG_DIAGNOSTICS;draw(&b);save_image(argv[1],"diagnostics",ru);
+ b.dialog=DIALOG_CONFIRM_SETTINGS;draw(&b);save_image(argv[1],"game-confirm",ru);
+ strcpy(b.save_title,rows[0].title);b.switch_save_count=2;
+ strcpy(b.switch_saves[0].label,"LayeredFS slot 1");strcpy(b.switch_saves[0].path,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/saves/slot-1");
+ strcpy(b.switch_saves[1].label,"LayeredFS slot 2");strcpy(b.switch_saves[1].path,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/saves/slot-2");
+ b.dialog=DIALOG_SWITCH_SAVES;draw(&b);save_image(argv[1],"save-slots",ru);
+ b.dialog=DIALOG_SAVE_HISTORY;b.history_policy=true;b.history_slot=b.history_active=1;
+ draw_save_history(&b);draw_footer(&b);save_image(argv[1],"save-history-policy",ru);b.history_policy=false;
+ b.dialog=DIALOG_STORAGE;b.storage.free_known=true;b.storage.available=UINT64_C(180)*1024*1024*1024;
+ for(unsigned i=0;i<IZ_STORAGE_GROUPS;++i){b.storage.groups[i].bytes=(i+1)*UINT64_C(12345678);b.storage.groups[i].files=(i+1)*12;}
+ draw_storage(&b);draw_footer(&b);save_image(argv[1],"storage",ru);
  b.content_options=true;b.game_option=GAME_OPTION_MODS;b.dialog=DIALOG_OPTIONS;draw(&b);save_image(argv[1],"game-content",ru);b.content_options=false;b.dialog=DIALOG_ARCHIVES;
  b.content_catalog=false;draw(&b);save_image(argv[1],"source-archives",ru);
  ModFixture m={0};m.layered.nsz=true;m.layered.settings_only=true;strcpy(m.layered.name,rows[0].title);strcpy(m.layered.data,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000");
+ m.layered.screen=IZ_LFS_SETTINGS;m.layered.id=rows[0].title_id;m.layered.support.usable=true;
+ m.layered.settings.sdsaves=true;m.layered.settings.slot=1;m.layered.cursor=IZ_LAYERED_SAVED_DATA_ROW;
+ strcpy(m.layered.folder,"sdmc:/prepared/game");mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"launch-settings",ru);
+ m.layered.screen=IZ_LFS_SAVED_DATA;m.layered.cursor=IZ_LAYERED_SLOT_ROW;
+ mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data",ru);
+ m.layered.settings.self=true;m.layered.cursor=IZ_LAYERED_SELF_SLOT_ROW;
+ mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data-installed",ru);
+ m.layered.settings.self=false;m.layered.settings.sdsaves=false;m.layered.cursor=IZ_LAYERED_SD_ROW;
+ mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data-donor",ru);
+ m.layered.settings.sdsaves=true;
  m.layered.mods_loaded=true;m.layered.atmosphere=(IzAtmosphereMods){.program=rows[0].title_id,.enabled=true,.romfs=true};
  for(int n=0;n<7;++n){m.layered.screen=n==6?IZ_LFS_MODS_MENU:IZ_LFS_MODSETS;packs=n==0?0:n==4?7:3;dirty=n==3;m.layered.cursor=n==2?3:n==4?6:n==6?IZ_MODS_PATCHES:0;m.layered.mods_loaded=n!=5;
  mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-atmosphere-only","mod-sets","mods-source","mods-unsaved","mods-page2","mods-unavailable","mods-more"}[n],ru);}

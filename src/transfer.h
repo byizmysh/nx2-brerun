@@ -37,7 +37,7 @@ typedef struct {
     char destination[128];
     const unsigned char *logo;
     size_t logo_size;
-    // Runs on the receiver thread only after publication of a complete ZIP.
+    // Runs on the receiver thread only after publication of a complete archive.
     bool (*install_mod)(void *, const char *, char *, size_t);
     void *install_context;
     atomic_uchar install_message[256];

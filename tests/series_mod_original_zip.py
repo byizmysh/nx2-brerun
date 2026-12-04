@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-O1','-g',
         '-fsanitize=address,undefined','-fno-omit-frame-pointer','-DIZ_MODIMPORT_TEST',
         repo/'src/layered/modimport.cpp',repo/'tests/layered_mod_import.cpp',repo/'tests/resource_faults.cpp',
-        '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lminizip','-lz','-o',exe],check=True)
+        '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lminizip','-larchive','-lz','-o',exe],check=True)
     game='0100000000010000'; other='01006BB00C6F0000'
     data=root/'contents'/game; inbox=data/'downloads'; inbox.mkdir(parents=True)
     archive=inbox/'Tex.zip'

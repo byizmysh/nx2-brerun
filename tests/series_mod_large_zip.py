@@ -9,11 +9,11 @@ with tempfile.TemporaryDirectory(prefix='brerun-large-zip-') as tmp:
         ['switch_archive.c','nup_parts.c','nup.c','nup_lz4b.c','mod_ftp.c','mod_ftp_protocol.c','mod_ftp_vfs.c']]
     flags = ['-std=gnu17','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-pthread','-I'+str(repo/'src')]
     server = root/'server'
-    subprocess.run(['cc',*flags,repo/'tests/transfer_server.c',repo/'src/transfer.c',*transfer_sources,'-lzstd','-o',server],check=True)
+    subprocess.run(['cc',*flags,repo/'tests/transfer_server.c',repo/'src/transfer.c',*transfer_sources,'-lzstd','-lz','-o',server],check=True)
     importer = root/'import'
     subprocess.run(['g++','-std=c++17','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-DIZ_MODIMPORT_TEST',
         repo/'src/layered/modimport.cpp',repo/'tests/layered_mod_import.cpp',repo/'tests/resource_faults.cpp',
-        '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lminizip','-lz','-o',importer],check=True)
+        '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lminizip','-larchive','-lz','-o',importer],check=True)
     source = root/'Tex.zip'; block = bytes(1024*1024); expected = hashlib.sha256()
     with zipfile.ZipFile(source,'w',compression=zipfile.ZIP_STORED) as z:
         with z.open('romfs/texture.bin','w',force_zip64=True) as f:
@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
 }
 ''')
     probe=root/'probe'
-    subprocess.run(['cc',*flags,probe_source,*transfer_sources,'-Wl,--wrap=ftruncate','-lzstd','-o',probe],check=True)
+    subprocess.run(['cc',*flags,probe_source,*transfer_sources,'-Wl,--wrap=ftruncate','-lzstd','-lz','-o',probe],check=True)
     stage=root/'zip64';(stage/'data').mkdir(parents=True);sparse=stage/'data/original'
     central_at=5*1024*1024*1024;central_size=46;record_at=central_at+central_size
     record=struct.pack('<4sQHHIIQQQQ',b'PK\6\6',44,45,45,0,0,1,1,central_size,central_at)

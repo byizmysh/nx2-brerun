@@ -11,7 +11,7 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=0.9.0-193
+version=0.9.0-194
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
@@ -53,6 +53,7 @@ compact_brand="$build/$name-icon-47.png"
 nro="$build/$name.nro"
 "$python" "$project/font.py" "$font" "$font_cjk" "$font_regular" "$build/font.h" "$atlas"
 "$python" "$project/icon.py" "$project/assets/icon.png" "$brand" "$header_brand" "$compact_brand"
+"$python" "$project/tools/build_mod_archive.py" "$sdk" "$build/libarchive"
 common=(-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE)
 compile=(-O2 -g -Wall -ffunction-sections -fdata-sections -D__SWITCH__ -D__SWITCH2__ -DNX2_GAME_MB=8192
   '-DNX2_VERSION="0.1.12-iz2s"' "${app_flags[@]}"
@@ -76,13 +77,15 @@ fi
 objects=()
 for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/layered/*.c "$project/src/layered/upstream/lfs_run.c"; do
     object="$build/$(basename "$source").o"
-    "$compiler" "${common[@]}" "${compile[@]}" -Wa,-I"$build" -c "$source" -o "$object"
+    extra_headers=()
+    if [[ $source == */transfer.c ]]; then extra_headers=(-idirafter "$sdk/portlibs/switch/include"); fi
+    "$compiler" "${common[@]}" "${compile[@]}" "${extra_headers[@]}" -Wa,-I"$build" -c "$source" -o "$object"
     objects+=("$object")
 done
 for source in "$project"/src/layered/*.cpp "$project"/src/layered/upstream/*.cpp "$project"/src/layered/kaihen_config/config.cpp; do
     object="$build/$(basename "$source").cpp.o"
     archive_headers=()
-    if [[ $source == */modimport.cpp ]]; then archive_headers=(-idirafter "$sdk/portlibs/switch/include"); fi
+    if [[ $source == */modimport.cpp ]]; then archive_headers=(-I"$build/libarchive/libarchive-3.8.9/libarchive" -idirafter "$sdk/portlibs/switch/include"); fi
     "$cxx" "${common[@]}" "${compile[@]}" "${archive_headers[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -c "$source" -o "$object"
     objects+=("$object")
 done
@@ -99,7 +102,8 @@ if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
 fi
 "$cxx" "${common[@]}" -g -o "$build/library.elf" "${objects[@]}" \
     -specs="$sdk/libounce/switch.specs" -L"$sdk/libounce/lib" -L"$sdk/portlibs/switch2/lib" \
-    "${switch1_libs[@]}" "$sdk/portlibs/switch/lib/libminizip.a" "$sdk/portlibs/switch/lib/libz.a" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
+    "${switch1_libs[@]}" "$sdk/portlibs/switch/lib/libminizip.a" "$build/libarchive/build/libarchive/libarchive.a" \
+    "$sdk/portlibs/switch/lib/liblzma.a" "$sdk/portlibs/switch/lib/libbz2.a" "$sdk/portlibs/switch/lib/libz.a" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
     -Wl,--gc-sections,--wrap=__libnx_exception_entry,--wrap=svcBreak,--wrap=svcExitProcess,--wrap=svcReturnFromException,--wrap=abort,--wrap=svcExitThread
 
 "$tools/nacptool" --create "$title" IZ2S "$version" "$build/library.nacp"

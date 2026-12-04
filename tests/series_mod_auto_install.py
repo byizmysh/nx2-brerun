@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-auto-mods-') as tmp:
     importer = root/'import'
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror',*flags,'-DIZ_MODIMPORT_TEST',
         repo/'src/layered/modimport.cpp',repo/'tests/layered_mod_import.cpp',repo/'tests/resource_faults.cpp',
-        '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lminizip','-lz','-o',importer],check=True)
+        '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lminizip','-larchive','-lz','-o',importer],check=True)
     def payload(body=b'model', title=game):
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,'w',compression=zipfile.ZIP_STORED) as z:
@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-auto-mods-') as tmp:
         subprocess.run(['cc','-std=gnu17',*flags,'-pthread','-DIZ_TEST_AUTO_MODS','-I'+str(repo/'src'),'-c',repo/source,'-o',obj],check=True)
     exe=root/'server'
     subprocess.run(['g++','-std=c++17',*flags,'-pthread',*objects,repo/'src/layered/modimport.cpp',
-        '-lminizip','-lz','-lzstd','-o',exe],check=True)
+        '-lminizip','-larchive','-lz','-lzstd','-o',exe],check=True)
     server_root=root/'http';server_root.mkdir()
     p=subprocess.Popen([exe,server_root],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
                        env={**os.environ,'BRERUN_SLOW_INSTALL':'1'})

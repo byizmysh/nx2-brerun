@@ -17,6 +17,11 @@ int main(int argc, char **argv) {
     const uint64_t program = argc >= 4 ? std::strtoull(argv[3],nullptr,16) : 0;
     const char *archive = argc == 5 ? argv[4] : "Tex.zip";
     if (!std::strcmp(argv[2], "recover")) ok = iz_modarchive_recover(argv[1],why,sizeof why);
+    else if (!std::strcmp(argv[2], "delete-archive")) {
+        IzModRemoval removal{};
+        ok = iz_mod_remove_review(argv[1],archive,true,&removal,why,sizeof why) &&
+             iz_mod_remove(argv[1],&removal,why,sizeof why);
+    }
     else if (!std::strcmp(argv[2], "auto") || !std::strcmp(argv[2], "auto-stop")) {
         unsigned calls = 0;
         const int result = iz_modarchive_auto(argv[1],archive,program,false,

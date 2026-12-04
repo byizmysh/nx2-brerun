@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory() as temp:
         for src in (tmp/'menu.c', Path('src/settings.c')):
             obj=tmp/(binary+'-'+src.stem+'.o'); objs.append(obj)
             subprocess.run(['cc','-std=gnu17',*flags,*edition,'-c',src,'-o',obj],cwd=repo,check=True)
-        subprocess.run(['c++',*shared,*objs,'-Wl,--gc-sections','-lminizip','-lz','-lcrypto','-o',tmp/binary],check=True)
+        subprocess.run(['c++',*shared,*objs,'-Wl,--gc-sections','-lminizip','-larchive','-lz','-lcrypto','-o',tmp/binary],check=True)
     def write(path,value):
         path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
     status=tmp/'sdmc:/kaihen/layeredfs/status.txt'

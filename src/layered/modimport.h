@@ -15,7 +15,7 @@ bool iz_modarchives_list(const char *data, char *error, size_t room);
 int iz_modarchives_count(void);
 const char *iz_modarchive_name(int row);
 const char *iz_modarchive_status(int row);
-// Complete, verified ZIPs are installed once. Existing packs are never replaced automatically.
+// Complete, verified archives are installed once. Existing packs are never replaced automatically.
 int iz_modarchive_auto(const char *data, const char *archive, uint64_t program, bool uploaded,
                       bool (*stop)(void *), void (*progress)(void *, const char *), void *context,
                       char *error, size_t room); // -1: error, 0: already handled, 1: installed

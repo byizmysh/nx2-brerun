@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as work:
     exe = directory/'check'
     subprocess.run([*cxx, '-std=c++17', *flags, directory/'test.o', directory/'settings.o',
                     'src/layered/modsets.cpp', 'src/layered/modfiles.cpp', 'src/layered/modimport.cpp',
-                    '-pthread', '-lminizip', '-lz', '-Wl,--gc-sections', '-Wl,--wrap=opendir',
+                    '-pthread', '-lminizip','-larchive', '-lz', '-Wl,--gc-sections', '-Wl,--wrap=opendir',
                     '-o', exe], cwd=repo, check=True)
     for label, install in [('kaiHEN', 'switch'), ('IZ2S', 'iz2s/modules')]:
         root = directory/label

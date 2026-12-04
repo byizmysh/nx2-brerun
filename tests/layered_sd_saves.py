@@ -45,6 +45,7 @@ PREAMBLE = r'''
 #include <unistd.h>
 #include <openssl/sha.h>
 #include "layered/file_return.h"
+#include "layered/save_slot.h"
 #include "save_backup.h"
 #include "sd_rename.h"
 #include "settings.h"
@@ -117,7 +118,7 @@ static bool fixture_card_saves(u64 donor) {
 }
 
 static bool fixture_prepare(const LfsGame *game, char *message, size_t capacity) {
-    assert(prelaunch_step == 0 && !strcmp(game->saves, "fixture/save-lfs-1"));
+    assert(prelaunch_step == 0 && !strcmp(game->saves, "fixture/saves/slot-1"));
     ++prelaunch_step;
     if (!prepare_ok) snprintf(message, capacity, "Prepare failed");
     return prepare_ok;
@@ -125,7 +126,7 @@ static bool fixture_prepare(const LfsGame *game, char *message, size_t capacity)
 
 static IzSaveBackupResult fixture_snapshot(const char *slot, const char *attempt,
                                            char *path, size_t capacity, bool *reused) {
-    assert(prelaunch_step == 1 && !strcmp(slot, "fixture/save-lfs-1"));
+    assert(prelaunch_step == 1 && !strcmp(slot, "fixture/saves/slot-1"));
     assert(!strcmp(attempt, "0000000000000001"));
     assert(reused && !*reused);
     ++prelaunch_step;
@@ -137,7 +138,7 @@ static IzSaveBackupResult fixture_snapshot(const char *slot, const char *attempt
 
 static bool fixture_donor_audit(const char *slot, u64 donor, u64 attempt,
                                 char *message, size_t capacity) {
-    assert(prelaunch_step == 2 && !strcmp(slot, "fixture/save-lfs-1"));
+    assert(prelaunch_step == 2 && !strcmp(slot, "fixture/saves/slot-1"));
     assert(donor == 42 && attempt == 1);
     ++prelaunch_step;
     if (!audit_ok) snprintf(message, capacity, "Audit failed");
@@ -162,7 +163,7 @@ end:
 #undef iz_donor_save_audit_before
 
 static void check_prelaunch_gate(void) {
-    static const LfsGame game = {.saves = "fixture/save-lfs-1", .attempt = 1};
+    static const LfsGame game = {.saves = "fixture/saves/slot-1", .attempt = 1};
     char msg[512];
     static const IzSaveBackupResult outcomes[] = {
         IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR,
@@ -251,17 +252,18 @@ int main(int argc, char **argv) {
     assert(!mkdir("sdmc:/switch/nx2-brerun", 0700));
     assert(!mkdir("sdmc:/games", 0700));
     assert(!mkdir("sdmc:/games/example", 0700));
+    assert(!mkdir("sdmc:/games/example/saves", 0700));
     assert(!mkdir("stage", 0700));
     assert(!mkdir("stage/exefs", 0700));
     assert(!mkdir("home", 0700));
     f = fopen("stage/exefs/subsdk9.stub", "wb"); assert(f && !fclose(f));
-    LfsGame game = {.saves="sdmc:/games/example/save-lfs-1", .data="sdmc:/games/example",
+    LfsGame game = {.saves="sdmc:/games/example/saves/slot-1", .data="sdmc:/games/example",
         .title=0x0100000000001000ULL, .attempt=1, .home="stage", .standin=1, .sdsaves=1, .kind=1};
     G = &game;
     assert(sd_slot_valid(&game));
-    const char *bad_paths[] = {"sdmc:/games/../example/save-lfs-1", "sdmc:/games/example/save-lfs-0",
-        "sdmc:/games/example/save-lfs-10", "sdmc:/games/example/save-lfs-1/x", "save-lfs-1",
-        "sdmc:/games/example/save-lfs-1\n", "sdmc:/games/other/save-lfs-1"};
+    const char *bad_paths[] = {"sdmc:/games/../example/saves/slot-1", "sdmc:/games/example/saves/slot-0",
+        "sdmc:/games/example/saves/slot-10", "sdmc:/games/example/saves/slot-1/x", "saves/slot-1",
+        "sdmc:/games/example/saves/slot-1\n", "sdmc:/games/other/saves/slot-1"};
     for (unsigned i=0; i<sizeof bad_paths/sizeof *bad_paths; ++i) {
         LfsGame bad=game; bad.saves=bad_paths[i]; assert(!sd_slot_valid(&bad));
     }
@@ -313,7 +315,7 @@ int main(int argc, char **argv) {
     probe_result=0; host_ready=false; assert(sd_preflight(&game,error,sizeof error));
     assert(standin_planned(42) && !card_saves_planned());
     host_ready=true;
-    const char *valid_saves=game.saves; game.saves="sdmc:/outside/save-lfs-1";
+    const char *valid_saves=game.saves; game.saves="sdmc:/outside/saves/slot-1";
     assert(!sd_preflight(&game,error,sizeof error)); game.saves=valid_saves;
     assert(!unlink("stage/exefs/subsdk9.stub")); assert(sd_preflight(&game,error,sizeof error));
     assert(!standin_planned(42) && !card_saves_planned());

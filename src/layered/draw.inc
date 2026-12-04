@@ -44,18 +44,33 @@ static void mod_info_text(int y, const char *value, unsigned ink, int rows) {
     }
 }
 
+typedef enum { MOD_CARD_OFF, MOD_CARD_ON, MOD_CARD_NOTICE, MOD_CARD_ADD } ModCardState;
+
+static void mod_state_badge(int x, int y, int width, const char *label, ModCardState state) {
+    const unsigned bg = state == MOD_CARD_ON ? 0x263c38 : state == MOD_CARD_NOTICE ? 0x3c3530 : 0x263244;
+    const unsigned ink = state == MOD_CARD_ON ? 0xa3c9b9 : state == MOD_CARD_NOTICE ? 0xcdb795 : 0xa9b6c7;
+    const bool toggle = state == MOD_CARD_ON || state == MOD_CARD_OFF;
+    text(x + 2, y + 7, label, ink, bg, BODY_TEXT, width - (toggle ? 78 : 4));
+    if (toggle) {
+        const int switch_x = x + width - 62;
+        const unsigned track = state == MOD_CARD_ON ? 0x4f7064 : 0x3b4b60;
+        rounded_panel(switch_x, y + 9, 48, 24, 12, track, track);
+        rounded_panel(switch_x + (state == MOD_CARD_ON ? 27 : 3), y + 12, 18, 18, 9, ink, ink);
+    }
+}
+
 static void mod_card(int position, const char *label, const char *detail, const char *badge,
-                     bool active, unsigned accent, const char *kind) {
+                     bool active, ModCardState state, const char *kind) {
     const int x = 106 + (position % IZ_CONTENT_COLUMNS) * 384;
     const int y = 286 + (position / IZ_CONTENT_COLUMNS) * 264;
     const int width = 362, height = 242;
-    const unsigned background = active ? 0x294357 : CARD;
-    rounded_panel(x, y, width, height, 18, active ? TEAL : OUTLINE, active ? TEAL : OUTLINE);
+    const unsigned background = active ? ACTIVE_CARD : CARD;
+    rounded_panel(x, y, width, height, 18, active ? 0x91b4c6 : OUTLINE, active ? 0x91b4c6 : OUTLINE);
     rounded_panel(x + 3, y + 3, width - 6, height - 6, 15, background, background);
-    const int badge_width = text_width(badge, FOOTER_TEXT) + 24;
-    rounded_panel(x + 22, y + 20, badge_width, 36, 10, PANEL, PANEL);
-    text(x + 34, y + 24, badge, accent, PANEL, FOOTER_TEXT, width - 68);
-    text(x + 22, y + 75, kind, MUTED, background, FOOTER_TEXT, width - 44);
+    mod_state_badge(x + 22, y + 18, width - 44, badge, state);
+    menu_icon(x + 22, y + 74, state == MOD_CARD_ADD ? MENU_ICON_ARCHIVE : MENU_ICON_FOLDER_OPEN,
+              32, state == MOD_CARD_ON ? 0xa3c9b9 : state == MOD_CARD_NOTICE ? 0xcdb795 : 0x8999af);
+    text(x + 66, y + 77, kind, MUTED, background, FOOTER_TEXT, width - 88);
     wrapped_title(x + 22, y + 117, label, BODY_TEXT, width - 44);
     text(x + 22, y + 200, detail, MUTED, background, FOOTER_TEXT, width - 44);
 }
@@ -65,6 +80,63 @@ static const char *mod_atmosphere_status(const IzAtmosphereMods *a) {
     if (a->disabled_flag) return "Blocked by flag";
     if (!a->romfs) return "No files";
     return a->enabled ? "On" : "Off";
+}
+
+static bool layered_own_save_selected(const IzLayeredSession *l) {
+    return l->settings.self && (l->preview_ready ? l->preview.self :
+        l->settings.mode == IZ_DONOR_TITLE && iz_layered_donor_is_self(l->settings.donor, l->id));
+}
+
+static void layered_save_summary(const IzLayeredSession *l, char *out, size_t size) {
+    if (!l->nsz && l->settings.method == IZ_LAYERED_DIRECT)
+        snprintf(out, size, "Direct-loader save");
+    else if (layered_own_save_selected(l) && !l->settings.self_slot)
+        snprintf(out, size, "System save · installed copy");
+    else {
+        const bool own = layered_own_save_selected(l);
+        snprintf(out, size, "SD card · Slot %u%s", own ? l->settings.self_slot : iz_layered_effective_slot(l),
+                 own ? " · installed copy" : l->profile_slot > 0 ? " · mod profile" : "");
+    }
+}
+
+static void draw_layered_saved_data(const IzLayeredSession *l) {
+    char summary[128], slot[96], installed[96];
+    layered_save_summary(l, summary, sizeof summary);
+    snprintf(slot, sizeof slot, "Slot %u%s", iz_layered_effective_slot(l), l->profile_slot > 0 ? " · chosen by mod profile" : "");
+    if (l->settings.self_slot) snprintf(installed, sizeof installed, "Use SD slot %u", l->settings.self_slot);
+    else snprintf(installed, sizeof installed, "Use its system save");
+    text(524, 217, "Launch settings / Saved data", TEAL, PANEL, FOOTER_TEXT, 872);
+    rounded_panel(524, 268, 872, 112, 14, CARD, CARD);
+    text(548, 283, summary, TEXT, CARD, BODY_TEXT, 824);
+    const char *scope = !l->nsz && l->settings.method == IZ_LAYERED_DIRECT ?
+        "The options below apply to LayeredFS launches." : layered_own_save_selected(l) ?
+        "Using this game's installed copy as the donor." : "Used when launching through another game as the donor.";
+    text(548, 330, scope, MUTED, CARD, FOOTER_TEXT, 824);
+    const struct { int row; const char *label, *value; IzMenuIcon icon; } options[] = {
+        {IZ_LAYERED_SLOT_ROW, "Slot", slot, MENU_ICON_SAVE},
+        {IZ_LAYERED_SD_ROW, "Save handling", iz_layered_card_saves(l) ? "Direct to SD card" :
+            "Through donor · copied back to SD", MENU_ICON_HARD_DRIVE},
+        {IZ_LAYERED_SELF_SLOT_ROW, "When using the installed copy", installed, MENU_ICON_GAMEPAD_2},
+        {IZ_LAYERED_IMPORT_ROW, "Import direct-loader save", "Review a copy into an unused slot", MENU_ICON_DOWNLOAD},
+    };
+    int y = 380 + GAME_MENU_SECTION_GAP;
+    for (unsigned i = 0; i < sizeof options / sizeof *options; ++i) {
+        if (!iz_layered_row_visible(l, options[i].row)) continue;
+        game_menu_icon_row(y, options[i].label, options[i].value, l->cursor == options[i].row, false, options[i].icon);
+        y += GAME_MENU_ROW_STEP;
+    }
+    const char *help = l->cursor == IZ_LAYERED_SLOT_ROW ? (l->profile_slot > 0 ?
+        "The active mod profile selects this slot. Choose Game setting in that profile to use a different slot here." :
+        "Slots keep separate playthroughs. Changing the slot does not move or delete saved data.") :
+        l->cursor == IZ_LAYERED_SD_ROW ? (iz_layered_card_saves(l) ?
+        "Account saves go directly to the selected SD slot. Other saved data may still use the donor." :
+        iz_layered_standin_on(l) ?
+        "Progress uses the donor while playing. Close the game and reopen BreRun to copy it back to the selected SD slot." :
+        "Direct SD writing requires Service stand-in. Progress uses the donor; reopen BreRun after closing the game to copy it back to SD.") :
+        l->cursor == IZ_LAYERED_SELF_SLOT_ROW ?
+        "Only applies when this game's installed copy is the donor. Choose its existing system save or a separate SD slot. Reopen BreRun after playing to restore the copy." :
+        "Copies progress from the direct loader into an unused LayeredFS slot. The original save is kept. Review the copy before confirming.";
+    layered_text(y + GAME_MENU_SECTION_GAP, help, MUTED);
 }
 
 /* Source notes may contain long URLs or Cyrillic names without spaces. */
@@ -145,8 +217,8 @@ static const char *const layered_actions[] = {
     [LAYERED_ATMOSPHERE_READ] = "Reading the Atmosphere folder",
     [LAYERED_ATMOSPHERE_CHANGE] = "Saving the Atmosphere preference",
     [LAYERED_MOD_PROFILES] = "Reading RomFS profiles",
-    [LAYERED_MOD_INBOX] = "Reading the mod ZIP inbox",
-    [LAYERED_MOD_INSPECT] = "Inspecting the resource ZIP",
+    [LAYERED_MOD_INBOX] = "Reading the mod archive inbox",
+    [LAYERED_MOD_INSPECT] = "Inspecting the resource archive",
     [LAYERED_MOD_INSTALL] = "Verifying and installing resources",
     [LAYERED_MOD_DELETE_REVIEW] = "Reviewing the selected mod for deletion",
     [LAYERED_MOD_DELETE] = "Deleting the selected mod",
@@ -257,12 +329,20 @@ static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
     const bool cards = l->screen == IZ_LFS_MODSETS;
-    if (cards) draw_background(false);
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
-    rounded_panel(cards ? 64 : 464, 73, cards ? 1792 : 992, 878, 24, PANEL, 0x111a2a);
-    text(x, 100, l->home_catalog ? ui_label("Installed game mods") : iz_layered_mod_screen(l->screen) ? ui_label("Mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
-         TEXT, PANEL, TITLE_TEXT, width);
-    text(x, 172, l->screen == IZ_LFS_HOME_TITLES ? ui_label("Console library") : l->name, MUTED, PANEL, BODY_TEXT, width);
+    const char *title = l->screen == IZ_LFS_SAVED_DATA ? "Saved data" : l->home_catalog ? "Installed game mods" :
+        iz_layered_mod_screen(l->screen) ? "Mods" : launch ? "Launch with LayeredFS" : l->nsz ? "LayeredFS settings" : "Launch settings";
+    const char *subtitle = l->screen == IZ_LFS_HOME_TITLES ? "Console library" : l->name;
+    const IzMenuIcon icon = l->screen == IZ_LFS_SAVED_DATA ? MENU_ICON_SAVE :
+        iz_layered_mod_screen(l->screen) || l->home_catalog ? MENU_ICON_PUZZLE : MENU_ICON_SETTINGS_2;
+    if (cards) {
+        draw_background(false);
+        rounded_panel(64, 73, 1792, 878, 24, PANEL, 0x111a2a);
+        menu_icon(x, GAME_MENU_TITLE_Y + 6, icon, 48, menu_icon_color(icon));
+        text(x + 72, GAME_MENU_TITLE_Y, ui_label(title), TEXT, PANEL, TITLE_TEXT, width - 72);
+        text(x, GAME_MENU_SUBTITLE_Y, subtitle, MUTED, PANEL, BODY_TEXT, width);
+    } else game_menu_page(title, subtitle, icon);
+    if (l->screen == IZ_LFS_SAVED_DATA) { draw_layered_saved_data(l); return; }
     if (l->screen == IZ_LFS_RETURN_SELECT || l->screen == IZ_LFS_RETURN_CONFIRM) {
         char label[144];
         snprintf(label, sizeof label, "Return the game files left in donor %016llx", (unsigned long long)l->return_donor);
@@ -275,7 +355,7 @@ static void draw_layered(const Browser *b) {
             const size_t first = (size_t)l->cursor / 7 * 7;
             for (size_t i = first; i <= iz_return_count() && i < first + 7; ++i) {
                 const char *folder = i ? iz_return_choice(i-1) : "Create a new game folder";
-                game_menu_row(310 + (int)(i-first) * 62, folder, i==1 && iz_return_suggested() ? "Suggested" : "", (int)i==l->cursor, false);
+                game_menu_row(310 + (int)(i-first) * GAME_MENU_ROW_STEP, folder, i==1 && iz_return_suggested() ? "Suggested" : "", (int)i==l->cursor, false);
             }
             const char *selected = l->cursor ? iz_return_choice((size_t)l->cursor-1) : IZ_SHARED_DATA "/games";
             if (selected) layered_text(770, selected, MUTED);
@@ -300,7 +380,7 @@ static void draw_layered(const Browser *b) {
             const int count = iz_patch_catalog_count();
             const int first = l->cursor / 5 * 5;
             for (int i=first; i<count && i<first+5; ++i)
-                game_menu_row(407+(i-first)*64,iz_patch_catalog_name(i),iz_patch_catalog_status(i),i==l->cursor,false);
+                game_menu_row(407+(i-first)*GAME_MENU_ROW_STEP,iz_patch_catalog_name(i),iz_patch_catalog_status(i),i==l->cursor,false);
             if (!count) layered_text(416,"No IPS or IPS32 files found in the game or kaiHEN patch directories.",TEXT);
             layered_text(765,l->message[0] ? l->message : "Game files, prepared ExeFS and loose NROs on the card are checked on each scan.",MUTED);
         }
@@ -329,7 +409,7 @@ static void draw_layered(const Browser *b) {
                 if (pack.active) snprintf(value, sizeof value, "%s  ·  %s", ui_label("Installed for HOME"), pack.data);
                 else snprintf(value, sizeof value, "%s", pack.missing ? ui_label("Folder missing") : "");
             }
-            game_menu_row(294 + 64*(i-first), label, value, i==l->cursor, false);
+            game_menu_row(294 + GAME_MENU_ROW_STEP*(i-first), label, value, i==l->cursor, false);
         }
         if (!count) layered_text(350, games ? "No HOME applications were found." :
             versions ? "No installed base or update metadata is available." : "No local packs yet. Add each pack under mods/<name>/romfs/.", MUTED);
@@ -358,7 +438,7 @@ static void draw_layered(const Browser *b) {
         return;
     }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
-        text(x, 227, "ZIP files", TEAL, PANEL, BODY_TEXT, width);
+        text(x, 227, "Mod archives", TEAL, PANEL, BODY_TEXT, width);
         if (l->screen == IZ_LFS_MODZIP_CONFIRM) {
             char summary[240];
             snprintf(summary, sizeof summary, "%s  ·  %u files  ·  %llu bytes", l->mod_archive.name, l->mod_archive.files, (unsigned long long)l->mod_archive.bytes);
@@ -369,8 +449,8 @@ static void draw_layered(const Browser *b) {
         }
         const int first = l->cursor / 5 * 5;
         for (int i = first; i < iz_modarchives_count() && i < first + 5; ++i)
-            game_menu_row(296 + (i-first)*63, iz_modarchive_name(i), iz_modarchive_status(i), i == l->cursor, false);
-        layered_text(655, "ZIPs install automatically. Use A only to retry or review a replacement.", MUTED);
+            game_menu_row(296 + (i-first)*GAME_MENU_ROW_STEP, iz_modarchive_name(i), iz_modarchive_status(i), i == l->cursor, false);
+        layered_text(655, "Archives install automatically. Use A only to retry or review a replacement.", MUTED);
         layered_text(760, iz_modarchives_count() ? iz_modarchive_status(l->cursor) : l->message, GOLD);
         return;
     }
@@ -403,7 +483,7 @@ static void draw_layered(const Browser *b) {
                 else if (bound) snprintf(slot, sizeof slot, "Slot %d", bound);
                 else snprintf(slot, sizeof slot, "Game setting");
             }
-            game_menu_row(295 + (i-first)*63, i ? iz_modprofile_name(i-1) : ui_label("Save as new profile"), slot, i == l->cursor, false);
+            game_menu_row(295 + (i-first)*GAME_MENU_ROW_STEP, i ? iz_modprofile_name(i-1) : ui_label("Save as new profile"), slot, i == l->cursor, false);
         }
         char bind[128];
         if (l->edit_profile_slot) snprintf(bind, sizeof bind, "L/R  ·  Save new or updated profiles with slot %d", l->edit_profile_slot);
@@ -430,7 +510,7 @@ static void draw_layered(const Browser *b) {
         text(x, 283, iz_modfiles_note(files), GOLD, PANEL, FOOTER_TEXT, width);
         text(x, 325, iz_modfiles_about(files), MUTED, PANEL, FOOTER_TEXT, width);
         for (int i = first; i < count && i < first + 5; ++i)
-            game_menu_row(386 + 62 * (i-first), iz_modfiles_path(files, i), "", i == l->cursor, false);
+            game_menu_row(386 + GAME_MENU_ROW_STEP * (i-first), iz_modfiles_path(files, i), "", i == l->cursor, false);
         if (count) {
             layered_text(706, iz_modfiles_path(files, l->cursor), TEXT);
             layered_text(820, iz_modfiles_status(files, l->cursor), GOLD);
@@ -438,17 +518,23 @@ static void draw_layered(const Browser *b) {
         return;
     }
     if (l->screen == IZ_LFS_MODS_MENU) {
+        static const IzMenuIcon icons[] = {
+            [IZ_MODS_SETS] = MENU_ICON_ROTATE_CCW, [IZ_MODS_ATMOSPHERE] = MENU_ICON_FOLDER_OPEN,
+            [IZ_MODS_IMPORT] = MENU_ICON_ARCHIVE, [IZ_MODS_PROFILES] = MENU_ICON_SAVE,
+            [IZ_MODS_PATCHES] = MENU_ICON_CPU, [IZ_MODS_CLEAN] = MENU_ICON_ROCKET,
+            [IZ_MODS_PREPARE] = MENU_ICON_PACKAGE_OPEN, [IZ_MODS_HOME] = MENU_ICON_GAMEPAD_2,
+            [IZ_MODS_DELETE] = MENU_ICON_TRASH};
         text(x, 227, ui_label("More"), TEAL, PANEL, BODY_TEXT, width);
         static const char *const labels[] = {
             [IZ_MODS_SETS] = "Refresh mod library", [IZ_MODS_ATMOSPHERE] = "Atmosphere details",
-            [IZ_MODS_IMPORT] = "ZIP files", [IZ_MODS_PROFILES] = "Profiles",
+            [IZ_MODS_IMPORT] = "Mod archives", [IZ_MODS_PROFILES] = "Profiles",
             [IZ_MODS_PATCHES] = "Code patches", [IZ_MODS_CLEAN] = "Launch without mods",
             [IZ_MODS_PREPARE] = "Prepare full image", [IZ_MODS_HOME] = "Apply to HOME game",
             [IZ_MODS_DELETE] = "Delete selected mod"};
         static const char *const details[] = {
             [IZ_MODS_SETS] = "Read this game's folders again after uploading files.",
             [IZ_MODS_ATMOSPHERE] = "Inspect the source folder and its restrictions.",
-            [IZ_MODS_IMPORT] = "Original ZIPs, installation issues and manual replacement",
+            [IZ_MODS_IMPORT] = "Original archives, installation issues and manual replacement",
             [IZ_MODS_PROFILES] = "Save or apply a mod selection",
             [IZ_MODS_PATCHES] = "Advanced: executable patches must match the game version.",
             [IZ_MODS_CLEAN] = "Skip user mods for one launch",
@@ -458,9 +544,9 @@ static void draw_layered(const Browser *b) {
         const bool pack = l->mods_loaded && l->mod_focus >= 0 && l->mod_focus < iz_modsets_count();
         for (int i = 0; i < IZ_MODS_MENU_COUNT; ++i) {
             const bool advanced = i == IZ_MODS_PATCHES || i == IZ_MODS_PREPARE || i == IZ_MODS_HOME;
-            const int y = 276 + i * 58;
-            game_menu_row(y, ui_label(labels[i]), "", l->cursor == i, i == IZ_MODS_DELETE);
-            if (advanced) text(1352, y + 9, "!", GOLD, l->cursor == i ? 0x294357 : CARD, BODY_TEXT, 30);
+            const int y = 276 + i * GAME_MENU_ROW_STEP;
+            game_menu_icon_row(y, ui_label(labels[i]), "", l->cursor == i, i == IZ_MODS_DELETE, icons[i]);
+            if (advanced) text(1312, y + 14, "!", GOLD, l->cursor == i ? ACTIVE_CARD : CARD, BODY_TEXT, 30);
         }
         layered_text(812, ui_label((l->cursor == IZ_MODS_HOME || l->cursor == IZ_MODS_DELETE) && !pack ? "Select a local pack first" : details[l->cursor]),
                      l->cursor == IZ_MODS_PATCHES || l->cursor == IZ_MODS_HOME ? GOLD : MUTED);
@@ -468,7 +554,7 @@ static void draw_layered(const Browser *b) {
     }
     if (l->screen == IZ_LFS_MOD_DELETE) {
         const IzModRemoval *removal = &l->mod_removal;
-        text(x, 227, ui_label(removal->archive ? "Delete ZIP?" : "Delete selected mod?"), GOLD, PANEL, BODY_TEXT, width);
+        text(x, 227, ui_label(removal->archive ? "Delete archive?" : "Delete selected mod?"), GOLD, PANEL, BODY_TEXT, width);
         text(x, 300, removal->name, TEXT, PANEL, TITLE_TEXT, width);
         char path[640], size[40], info[128];
         snprintf(path, sizeof path, "%s%s/%s/%s", !strncmp(l->data, "sdmc:", 5) ? "SD:" : "",
@@ -480,7 +566,7 @@ static void draw_layered(const Browser *b) {
         layered_text(495, info, TEXT);
         layered_text(575, ui_label("This deletes the selected files from the SD card."), GOLD);
         layered_text(655, ui_label(removal->archive ? "Installed packs keep their own files." :
-            "Source ZIPs and Atmosphere resources stay in their folders."), MUTED);
+            "Source archives and Atmosphere resources stay in their folders."), MUTED);
         return;
     }
     if (l->screen == IZ_LFS_ATMOSPHERE) {
@@ -522,11 +608,11 @@ static void draw_layered(const Browser *b) {
                 const bool missing = iz_modset_missing(i), on = iz_modset_selected(i);
                 char order[64]; snprintf(order, sizeof order, ui_label("Priority %d"), i + 1);
                 mod_card(i - first, iz_modset_name(i), order, ui_label(missing ? "Folder missing" : on ? "On" : "Off"),
-                         l->cursor == i, missing ? GOLD : on ? TEAL : MUTED, "RomFS");
+                         l->cursor == i, missing ? MOD_CARD_NOTICE : on ? MOD_CARD_ON : MOD_CARD_OFF, "RomFS");
             } else if (i == count) {
                 mod_card(i - first, "Atmosphère", ui_label("Automatic source"), ui_label(mod_atmosphere_status(a)),
-                         l->cursor == i, atmosphere_active ? TEAL : a->message[0] || a->disabled_flag ? GOLD : MUTED, "SD / atmosphere");
-            } else mod_card(i - first, ui_label("Add mods"), ui_label("Upload ZIPs"), "+", l->cursor == i, TEAL, "ZIP");
+                         l->cursor == i, atmosphere_active ? MOD_CARD_ON : !a->program || a->message[0] || a->disabled_flag || !a->romfs ? MOD_CARD_NOTICE : MOD_CARD_OFF, "SD / atmosphere");
+            } else mod_card(i - first, ui_label("Add mods"), ui_label("Upload mods"), "+", l->cursor == i, MOD_CARD_ADD, "ZIP / 7z");
         }
         rounded_panel(1298, 286, 516, 548, 18, CARD, CARD);
         const bool pack = l->cursor >= 0 && l->cursor < count;
@@ -534,8 +620,10 @@ static void draw_layered(const Browser *b) {
         const char *label = pack ? iz_modset_name(l->cursor) : source ? "Atmosphère" : ui_label("Add mods");
         wrapped_title(1328, 311, label, BODY_TEXT, 446);
         const char *status = pack ? iz_modset_missing(l->cursor) ? "Folder missing" : iz_modset_selected(l->cursor) ? "On" : "Off" :
-            source ? mod_atmosphere_status(a) : "Upload ZIPs";
-        text(1328, 402, ui_label(status), TEAL, CARD, BODY_TEXT, 446);
+            source ? mod_atmosphere_status(a) : "Upload mods";
+        const ModCardState state = pack ? iz_modset_missing(l->cursor) ? MOD_CARD_NOTICE : iz_modset_selected(l->cursor) ? MOD_CARD_ON : MOD_CARD_OFF :
+            source ? atmosphere_active ? MOD_CARD_ON : !a->program || a->message[0] || a->disabled_flag || !a->romfs ? MOD_CARD_NOTICE : MOD_CARD_OFF : MOD_CARD_ADD;
+        mod_state_badge(1328, 396, 446, ui_label(status), state);
         rect(1328, 457, 446, 1, OUTLINE);
         if (pack) {
             char priority[64]; snprintf(priority, sizeof priority, ui_label("Priority %d"), l->cursor + 1);
@@ -551,7 +639,7 @@ static void draw_layered(const Browser *b) {
             mod_info_text(486, ui_label(note), TEXT, 5);
             mod_info_text(681, ui_label("Local packs take priority over this source."), MUTED, 3);
         } else {
-            mod_info_text(486, "Send ZIPs through Transfers. They are checked and installed automatically.", TEXT, 5);
+            mod_info_text(486, "Send ZIP or 7z files through Transfers. They are checked and installed automatically.", TEXT, 5);
             mod_info_text(681, "Or copy unpacked packs to this game's mods/ folder.", MUTED, 3);
         }
         char page[64]; snprintf(page, sizeof page, ui_label("Page %d / %d"), first / IZ_CONTENT_PAGE + 1,
@@ -573,7 +661,7 @@ static void draw_layered(const Browser *b) {
             const Entry *entry = &b->items[d.entry];
             char label[192];
             snprintf(label, sizeof(label), "%s%s", d.marked ? "Marked · " : "", display_name(entry));
-            game_menu_row(333 + 64 * (i - first), label, entry->name, b->duplicate_cursor == i, d.marked);
+            game_menu_row(333 + GAME_MENU_ROW_STEP * (i - first), label, entry->name, b->duplicate_cursor == i, d.marked);
         }
         layered_text(807, "Verify that the extracted game works before deleting its original NUP. The extracted copy excludes DLC.", MUTED);
         return;
@@ -592,7 +680,7 @@ static void draw_layered(const Browser *b) {
         const char *const methods[] = {"Automatic", "Direct loader", "LayeredFS"};
         text(x, 237, "Library defaults", TEAL, PANEL, BODY_TEXT, width);
         game_menu_row(295, "Launch method", methods[l->defaults.method], l->cursor == 0, false);
-        game_menu_row(360, "Whole RomFS", l->defaults.whole ? "On" : "Off", l->cursor == 1, false);
+        game_menu_row(295 + GAME_MENU_ROW_STEP, "Whole RomFS", l->defaults.whole ? "On" : "Off", l->cursor == 1, false);
         layered_text(455, "Defaults apply to games without saved launch settings. X saves the defaults.", MUTED);
         return;
     }
@@ -609,7 +697,7 @@ static void draw_layered(const Browser *b) {
             const bool automatic = i < offset;
             if (!automatic) snprintf(id, sizeof(id), "%016llx", (unsigned long long)l->donors[i - offset]);
             const bool previous = !automatic && l->settings.mode == IZ_DONOR_TITLE && l->donors[i - offset] == l->settings.donor;
-            game_menu_row(280 + 64 * (i - first), automatic ? (l->nsz ? ui_label("Choose on next launch") : ui_label(choices[i])) : l->donor_names[i - offset],
+            game_menu_row(280 + GAME_MENU_ROW_STEP * (i - first), automatic ? (l->nsz ? ui_label("Choose on next launch") : ui_label(choices[i])) : l->donor_names[i - offset],
                           automatic ? (l->nsz ? ui_label("Clear the saved donor") : ui_label("Choose this donor mode")) : previous ? ui_label("Previously selected donor") : id,
                           l->cursor == i, false);
         }
@@ -624,7 +712,7 @@ static void draw_layered(const Browser *b) {
         for (int i = first; i < l->archive_count && i < first + 9; ++i) {
             char id[48];
             snprintf(id, sizeof(id), "%016llx", (unsigned long long)l->choices[i].title);
-            game_menu_row(280 + 64 * (i - first), l->choices[i].name[0] ? l->choices[i].name : id, id, l->cursor == i, false);
+            game_menu_row(280 + GAME_MENU_ROW_STEP * (i - first), l->choices[i].name[0] ? l->choices[i].name : id, id, l->cursor == i, false);
         }
         return;
     }
@@ -639,7 +727,7 @@ static void draw_layered(const Browser *b) {
         draw_layered_space(l, 468);
         game_menu_row(665, "Replace previous copy", ui_label("Remove the old copy after verifying the new one."),
                       l->replace_previous, false);
-        game_menu_row(737, "Keep both copies", "Prepare this game alongside the previous copy.",
+        game_menu_row(665 + GAME_MENU_ROW_STEP, "Keep both copies", "Prepare this game alongside the previous copy.",
                       !l->replace_previous, false);
         layered_text(823, "Replacement affects only the prepared files shown above.", MUTED);
         return;
@@ -749,11 +837,9 @@ static void draw_layered(const Browser *b) {
     const bool active = l->support.usable && l->settings.method != IZ_LAYERED_DIRECT;
     const char *donor_modes[] = {"Automatic", "Current title", "Random compatible title", "Choose an installed title"};
     const char *start_modes[] = {"Automatic", "Direct loader", "LayeredFS"};
-    char slot[96], system_save[96], donor[256];
-    snprintf(slot, sizeof(slot), l->profile_slot > 0 ? "Profile: slot %u" : "Slot %u", iz_layered_effective_slot(l));
+    char saved_data[128], donor[256];
+    layered_save_summary(l, saved_data, sizeof saved_data);
     const bool standin = iz_layered_standin_on(l);
-    if (l->settings.self_slot) snprintf(system_save, sizeof(system_save), "Use slot %u", l->settings.self_slot);
-    else snprintf(system_save, sizeof(system_save), "Use the installed copy's system save");
     if (!l->support.usable)
         snprintf(donor, sizeof(donor), "LayeredFS unavailable · A for details");
     else if (!active)
@@ -770,8 +856,7 @@ static void draw_layered(const Browser *b) {
             (l->direct ? "Start with the direct loader" : "LayeredFS is required")},
         [IZ_LAYERED_METHOD_ROW] = {"Launch method", start_modes[l->settings.method]},
         [IZ_LAYERED_DONOR_ROW] = {"Donor", donor},
-        [IZ_LAYERED_SD_ROW] = {"Saves on the card", !standin ? "Off (requires Service stand-in)" : l->settings.sdsaves ? "On" : "Off"},
-        [IZ_LAYERED_SLOT_ROW] = {"Save slot", slot},
+        [IZ_LAYERED_SAVED_DATA_ROW] = {"Saved data", saved_data},
         [IZ_LAYERED_MODS_ROW] = {"RomFS mod sets", "Select folders for LayeredFS"},
         [IZ_LAYERED_PATCHES_ROW] = {"Patch compatibility", "Check existing IPS packages against game Build IDs"},
         [IZ_LAYERED_KEEP_ROW] = {"Keep prepared copy", !l->id ? "Available after the first import" :
@@ -780,23 +865,42 @@ static void draw_layered(const Browser *b) {
         [IZ_LAYERED_STANDIN_ROW] = {"Service stand-in", l->metadata.kind == 4 ? "Off (32-bit game)" :
             standin ? "On  ·  If the game closes at startup, try Off" : "Off"},
         [IZ_LAYERED_SELF_ROW] = {"Allow its installed copy", l->settings.self ? "On" : "Off"},
-        [IZ_LAYERED_SELF_SLOT_ROW] = {"Saves when using its installed copy", system_save},
         [IZ_LAYERED_ROMFS_ROW] = {"Whole RomFS", l->settings.whole ? "On (requires host support for full images)" : "Off"},
         [IZ_LAYERED_NGC_ROW] = {"Name-filter SDK", l->settings.ngc ? "On, if the game's folder has ngc-sdk.nso" : "Off"},
-        [IZ_LAYERED_IMPORT_ROW] = {"Copy direct-loader save", ui_label("Use a free LayeredFS slot or confirm a pending card write")},
     };
-    enum { visible_rows = 11 };
+    enum { visible_rows = 9 };
+    static const IzMenuIcon icons[IZ_LAYERED_ROWS] = {
+        [IZ_LAYERED_START_ROW] = MENU_ICON_ROCKET, [IZ_LAYERED_METHOD_ROW] = MENU_ICON_SETTINGS_2,
+        [IZ_LAYERED_DONOR_ROW] = MENU_ICON_GAMEPAD_2, [IZ_LAYERED_SAVED_DATA_ROW] = MENU_ICON_SAVE,
+        [IZ_LAYERED_MODS_ROW] = MENU_ICON_PUZZLE,
+        [IZ_LAYERED_PATCHES_ROW] = MENU_ICON_CPU, [IZ_LAYERED_KEEP_ROW] = MENU_ICON_COPY,
+        [IZ_LAYERED_ASK_ROW] = MENU_ICON_LIST_CHECKS, [IZ_LAYERED_STANDIN_ROW] = MENU_ICON_CPU,
+        [IZ_LAYERED_SELF_ROW] = MENU_ICON_GAMEPAD_2,
+        [IZ_LAYERED_ROMFS_ROW] = MENU_ICON_PACKAGE_OPEN, [IZ_LAYERED_NGC_ROW] = MENU_ICON_FILE_SEARCH,
+    };
     int first = l->cursor, visible = 1;
     while (first > 0 && visible < visible_rows) {
         --first;
         if (iz_layered_row_visible(l, first)) ++visible;
     }
-    int y = 248, rows = 0;
+    int y = GAME_MENU_BODY_Y, rows = 0;
     for (int i = first; i < IZ_LAYERED_ROWS && rows < visible_rows; ++i) {
         if (!iz_layered_row_visible(l, i)) continue;
-        game_menu_row(y, ui_label(options[i].label), options[i].value, l->cursor == i, false);
-        y += 57;
+        game_menu_icon_row(y, ui_label(options[i].label), options[i].value, l->cursor == i, false, icons[i]);
+        y += GAME_MENU_ROW_STEP;
         ++rows;
+    }
+    int total_rows = 0, skipped_rows = 0;
+    for (int i = 0; i < IZ_LAYERED_ROWS; ++i) {
+        if (!iz_layered_row_visible(l, i)) continue;
+        ++total_rows;
+        if (i < first) ++skipped_rows;
+    }
+    if (total_rows > visible_rows) {
+        const int track = visible_rows * GAME_MENU_ROW_STEP, thumb = track * visible_rows / total_rows;
+        rounded_panel(1418, GAME_MENU_BODY_Y, 4, track, 2, OUTLINE, OUTLINE);
+        rounded_panel(1418, GAME_MENU_BODY_Y + (track - thumb) * skipped_rows / (total_rows - visible_rows),
+                      4, thumb, 2, TEAL, TEAL);
     }
 
     const char *warning = !l->support.usable ? l->support.why :
@@ -811,10 +915,10 @@ static void draw_layered(const Browser *b) {
         l->preview_ready && l->preview.donor && iz_layered_card_saves(l) ? "Direct SD saves are unavailable for this launch. The donor save route will be used." :
         l->preview.small ? "BreRun will check the donor's save allocation before launch." :
         l->folder[0] && (!iz_layered_card_saves(l) || l->preview_ready) ? ui_label("Donor saves are backed up. Close the game and reopen BreRun to restore them.") : NULL;
-    if (warning && *warning) layered_text(y + 9, warning, GOLD);
+    if (warning && *warning) layered_text(y + GAME_MENU_SECTION_GAP, warning, GOLD);
     if (active && l->preview_ready && l->preview.sdsaves && l->slot[0]) {
         char location[320];
         snprintf(location, sizeof location, "%s/<profile UID>", l->slot);
-        layered_text(y + 42, location, MUTED);
+        layered_text(y + GAME_MENU_SECTION_GAP + 72, location, MUTED);
     }
 }

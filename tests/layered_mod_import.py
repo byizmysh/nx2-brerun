@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
     exe = root / "test"
     subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DIZ_MODIMPORT_TEST",
                     str(repo/"src/layered/modimport.cpp"), str(repo/"tests/layered_mod_import.cpp"),
-                    str(repo/"tests/resource_faults.cpp"), "-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write", "-lminizip", "-lz", "-o", str(exe)], check=True)
+                    str(repo/"tests/resource_faults.cpp"), "-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write", "-lminizip", "-larchive", "-lz", "-o", str(exe)], check=True)
     data = root/"card"
     inbox = data/"downloads"
     inbox.mkdir(parents=True)

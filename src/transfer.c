@@ -5,6 +5,8 @@
 #include "settings.h"
 #include "game_layout.h"
 #include "switch_archive.h"
+#include "mod_archive.h"
+#include <zlib.h>
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -107,14 +109,14 @@ static bool zip_upload(const char *name) {
 
 static bool upload_name_allowed(const char *name) {
     const size_t size = strlen(name);
-    if (size <= 4 || name[0] == '.' || name[0] == ' ') return false;
+    if (size <= 3 || name[0] == '.' || name[0] == ' ') return false;
     for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
         if (*p < 32 || *p == 127 || strchr("/\\:*?\"<>|", *p)) return false;
-    return !strcasecmp(name + size - 4, ".nup") || switch_upload(name) || zip_upload(name);
+    return (size > 4 && !strcasecmp(name + size - 4, ".nup")) || switch_upload(name) || iz_mod_archive_suffix(name);
 }
 
 static size_t upload_header_size(const char *name) {
-    return zip_upload(name) ? 4 : xci_upload(name) ? 0x138 : switch_upload(name) ? 16 : 128;
+    return iz_mod_archive_suffix(name) == 3 ? 32 : zip_upload(name) ? 4 : xci_upload(name) ? 0x138 : switch_upload(name) ? 16 : 128;
 }
 
 static bool decode_name(const char *encoded, char name[NAME_CAP]) {
@@ -199,9 +201,10 @@ static bool parse_upload(char *fields, Upload *upload, bool sending) {
 
 static bool allowed_for_receiver(const IzTransfer *transfer, const char *name, uint64_t size) {
     const size_t length = strlen(name);
-    return upload_name_allowed(name) && zip_upload(name) == transfer->mods && size >= upload_header_size(name) &&
+    const size_t suffix = iz_mod_archive_suffix(name), stem = length - suffix;
+    return upload_name_allowed(name) && !!suffix == transfer->mods && size >= upload_header_size(name) &&
         size <= IZ_TRANSFER_AUTO_PART * NUP_PART_LIMIT && (!transfer->mods ||
-        (length < 96 && name[length-5] != '.' && name[length-5] != ' '));
+        (length < 96 && stem && stem <= 91 && name[stem-1] != '.' && name[stem-1] != ' '));
 }
 
 static void queue_publish(IzTransfer *transfer) {
@@ -607,6 +610,26 @@ static bool check_zip(Output *out) {
     return valid;
 }
 
+// 7z signature/start header and next-header bounds/CRCs. Entry CRCs, links,
+// resource paths and the selected TitleID are checked by the importer.
+static bool check_7z(Output *out, const IzTransfer *transfer, unsigned job) {
+    unsigned char header[32], bytes[64 * 1024];
+    if (out->saved.size < sizeof header || !output_read(out, 0, header, sizeof header) ||
+        memcmp(header, "7z\xbc\xaf\x27\x1c", 6) || header[6] ||
+        crc32(0, header + 12, 20) != iz_le32(header + 8)) return false;
+    const uint64_t offset = iz_le64(header + 12), size = iz_le64(header + 20);
+    if (!size || !iz_span(offset, size, out->saved.size - sizeof header) ||
+        offset + size != out->saved.size - sizeof header) return false;
+    uLong crc = crc32(0, Z_NULL, 0);
+    for (uint64_t at = 0; at < size;) {
+        if (interrupted(transfer, job)) return false;
+        const size_t count = size-at < sizeof bytes ? (size_t)(size-at) : sizeof bytes;
+        if (!output_read(out, sizeof header + offset + at, bytes, count)) return false;
+        crc = crc32(crc, bytes, count); at += count;
+    }
+    return crc == iz_le32(header + 28);
+}
+
 static bool read_state(FILE *file, Output *out) {
     const size_t bytes = fread(&out->saved, 1, sizeof(out->saved), file);
     if (bytes != sizeof(out->saved) || out->saved.magic != state_magic ||
@@ -834,6 +857,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     int file = -1;
     unsigned file_index = NUP_PART_LIMIT;
     const bool archive = switch_upload(upload->name), xci = xci_upload(upload->name), zip = zip_upload(upload->name);
+    const bool seven = iz_mod_archive_suffix(upload->name) == 3;
     if (!position) {
         const size_t header_size = upload_header_size(upload->name);
         while (buffered < header_size && !interrupted(transfer, selection)) {
@@ -843,7 +867,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
             buffered += (size_t)got;
         }
         if (buffered < header_size || interrupted(transfer, selection)) goto done;
-        if (zip ? memcmp(buffer, "PK\3\4", 4) : xci ? memcmp(buffer + 0x100, "HEAD", 4) :
+        if (seven ? memcmp(buffer, "7z\xbc\xaf\x27\x1c", 6) : zip ? memcmp(buffer, "PK\3\4", 4) : xci ? memcmp(buffer + 0x100, "HEAD", 4) :
             archive ? memcmp(buffer, "PFS0", 4) :
             memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size) {
             result = IZ_TRANSFER_INVALID;
@@ -905,9 +929,10 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     if (!checkpoint(out, &file, position) || !flush_part(&file)) goto disk_error;
     if (position < upload->size || interrupted(transfer, selection)) goto done;
     NupPreview preview;
-    const bool valid = zip ? check_zip(out) : xci ? check_xci(out) :
+    const bool valid = seven ? check_7z(out, transfer, selection) : zip ? check_zip(out) : xci ? check_xci(out) :
         archive ? iz_archive_check_pfs0(output_read, out, upload->size) :
         nup_preview((NupSource){.user = out, .read = output_read, .size = upload->size}, &preview) && !preview.incomplete;
+    if (interrupted(transfer, selection)) goto done;
     if (!valid) {
         result = IZ_TRANSFER_INVALID;
         remove_job(out);
@@ -935,16 +960,16 @@ done:
 static void upload_reply(int client, IzTransferStatus status, bool mods) {
     const char *code = "500 Internal Server Error", *message = "Could not write the SD card.";
     switch (status) {
-        case IZ_TRANSFER_DONE: code = "201 Created"; message = mods ? "ZIP saved. Open Mods to finish automatic installation." : "File saved to SD:/Games/."; break;
+        case IZ_TRANSFER_DONE: code = "201 Created"; message = mods ? "Archive saved. Open Mods to finish automatic installation." : "File saved to SD:/Games/."; break;
         case IZ_TRANSFER_INSTALLED: code = "201 Created"; message = "Mod installed. Choose it in Mods to enable it."; break;
         case IZ_TRANSFER_SPLIT: code = "201 Created"; message = "File saved in parts to SD:/Games/."; break;
         case IZ_TRANSFER_EXISTS: code = "409 Conflict"; message = "A file or folder with this name already exists."; break;
-        case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = mods ? "Invalid or incomplete mod ZIP." : "Invalid or incomplete game archive."; break;
+        case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = mods ? "Invalid or incomplete mod archive." : "Invalid or incomplete game archive."; break;
         case IZ_TRANSFER_INTERRUPTED: code = "409 Conflict"; message = "Transfer paused. Select the same file to resume."; break;
         case IZ_TRANSFER_CANCELLED: code = "409 Conflict"; message = "Transfer cancelled. Partial data removed."; break;
         case IZ_TRANSFER_RESUME_ERROR: code = "409 Conflict"; message = "Saved transfer could not be verified. Discard it to start over."; break;
         case IZ_TRANSFER_NO_SPACE: code = "507 Insufficient Storage"; message = "Not enough free space on the SD card."; break;
-        case IZ_TRANSFER_FILE_LIMIT: code = "413 Content Too Large"; message = "This ZIP exceeds the filesystem's single-file limit. FAT32 requires ZIPs smaller than 4 GiB."; break;
+        case IZ_TRANSFER_FILE_LIMIT: code = "413 Content Too Large"; message = "This archive exceeds the filesystem's single-file limit. FAT32 requires archives smaller than 4 GiB."; break;
         default: break;
     }
     respond(client, code, "text/plain", message);
@@ -1057,12 +1082,12 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     if (!(queue ? parse_fields(line_end + 2, &upload, false, true) : parse_upload(line_end + 2, &upload, sending)) ||
         initial > upload.length) {
         respond(client, "400 Bad Request", "text/plain", transfer->mods ?
-            "Select a mod ZIP for the selected game." : "Select a .nup, .nsp, .nsz or .xci file.");
+            "Select a ZIP or 7z mod archive for the selected game." : "Select a .nup, .nsp, .nsz or .xci file.");
         return;
     }
     if (!queue && !allowed_for_receiver(transfer, upload.name, upload.size)) {
         respond(client, "400 Bad Request", "text/plain", transfer->mods ?
-            "Select a mod ZIP for the selected game." : "Select a NUP, NSP, NSZ or XCI game file.");
+            "Select a ZIP or 7z mod archive for the selected game." : "Select a NUP, NSP, NSZ or XCI game file.");
         return;
     }
     if (transfer->attempts >= 8) {
@@ -1144,7 +1169,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         result = transfer->install_mod(transfer->install_context, upload.name, install_error, sizeof install_error) ?
             IZ_TRANSFER_INSTALLED : IZ_TRANSFER_INSTALL_ERROR;
         if (result == IZ_TRANSFER_INSTALL_ERROR && !install_error[0])
-            strcpy(install_error, "ZIP saved, but installation failed. Open Mods to retry.");
+            strcpy(install_error, "Archive saved, but installation failed. Open Mods to retry.");
         for (unsigned i = 0; i < sizeof transfer->install_message; ++i)
             atomic_store(&transfer->install_message[i], (unsigned char)install_error[i]);
     }

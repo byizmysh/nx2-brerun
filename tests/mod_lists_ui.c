@@ -790,7 +790,7 @@ int main(void) {
     assert(update_layered(&b,self,HidNpadButton_B) && l->screen==IZ_LFS_MODZIP && iz_modarchives_count()==1);
     assert(update_layered(&b,self,HidNpadButton_X));wait_for_completion(&b);
     assert(update_layered(&b,self,HidNpadButton_A));wait_for_completion(&b);
-    assert(l->screen==IZ_LFS_MESSAGE && strstr(l->message,"ZIP was deleted") && iz_modarchives_count()==0);
+    assert(l->screen==IZ_LFS_MESSAGE && strstr(l->message,"archive was deleted") && iz_modarchives_count()==0);
     assert(iz_modsets_count()==2);
     check_import_work(&b, self);
     check_history_work(&b, self);

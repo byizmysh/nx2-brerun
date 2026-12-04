@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-transfer-xci-") as temp:
     subprocess.run([
         "cc", "-std=c11", "-D_GNU_SOURCE", "-O2", "-ffunction-sections", "-fdata-sections", "-Isrc",
         "-Wl,--gc-sections", str(temp / "test.c"), "src/switch_archive.c",
-        "src/nup_parts.c", "src/nup.c", "src/nup_lz4b.c", "-lzstd", "-o", str(temp / "test"),
+        "src/nup_parts.c", "src/nup.c", "src/nup_lz4b.c", "-lzstd", "-lz", "-o", str(temp / "test"),
     ], check=True, cwd=repo)
     subprocess.run([str(temp / "test")], check=True, cwd=temp)
 
@@ -149,9 +149,12 @@ assert.throws(selectedUploads,/consecutively numbered/);
 mods=true;
 n.files=[{name:'translation.zip',size:100},{name:'textures.ZIP',size:200}];
 assert.equal(selectedUploads().length,2);
-n.files=[{name:'game.xci',size:10}];assert.throws(selectedUploads,/mod ZIP/);
+n.files=[{name:'translation.7z',size:100},{name:'textures.7Z',size:200}];assert.equal(selectedUploads().length,2);
+n.files=[{name:'pack.7z.001',size:100}];assert.throws(selectedUploads,/ZIP or 7z mod/);
+n.files=[{name:'pack.rar',size:100}];assert.throws(selectedUploads,/ZIP or 7z mod/);
+n.files=[{name:'game.xci',size:10}];assert.throws(selectedUploads,/ZIP or 7z mod/);
 n.files=[{name:'pack.zip',size:536870913},{name:'huge.zip',size:5368709120}];assert.equal(selectedUploads().length,2);
 n.files=[{name:'pack.zip',size:100},{name:'PACK.ZIP',size:100}];assert.throws(selectedUploads,/only once/);
-console.log('XCI and mod ZIP browser selection: mixed suffixes accepted; duplicate and gaps rejected');
+console.log('XCI and ZIP/7z mod browser selection: mixed suffixes accepted; duplicate and gaps rejected');
 """
 subprocess.run(["node", "-e", javascript], check=True, cwd=repo)

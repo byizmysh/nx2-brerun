@@ -58,7 +58,7 @@ enum { GRID_X = 88, GRID_Y = 222, GRID_BOTTOM = 938, TILE_WIDTH = 268, TILE_HEIG
 enum { BRAND_X = 64, BRAND_Y = 42, BRAND_SIZE = 70 };
 enum {
     BG = 0x0d1421, PANEL = 0x131d30, CARD = 0x1b2940, CONTROL = 0x242e42,
-    OUTLINE = 0x34445c, TEXT = 0xf4f7fc, MUTED = 0xb1bed1, TEAL = 0x8ce8d7,
+    OUTLINE = 0x34445c, TEXT = 0xf4f7fc, MUTED = 0xb1bed1, TEAL = 0x8ce8d7, ACTIVE_CARD = 0x294357,
     GOLD = 0xffce88, HOST_WARNING_BG = 0x3c302b, ALERT_BG = 0x392435, ALERT_INK = 0xffc5d7,
     DELETE_EDGE = 0xd46375, DELETE_TEXT = 0xff96a5,
     SWITCH1_BG = 0x4a3040, SWITCH1_INK = 0xffb7bd,
@@ -964,7 +964,7 @@ static void collect_footer(const Browser *b) {
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
             next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
             next = shortcut(next, "X", "Refresh");
-            if (screen == IZ_LFS_HOME_PACKS) shortcut(next, "Minus", "ZIP files");
+            if (screen == IZ_LFS_HOME_PACKS) shortcut(next, "Minus", "Mod archives");
             return;
         }
         if (screen == IZ_LFS_PATCHES) {
@@ -988,8 +988,8 @@ static void collect_footer(const Browser *b) {
             if (screen == IZ_LFS_MODZIP_CONFIRM || iz_modarchives_count())
                 next = shortcut(next, "A", screen == IZ_LFS_MODZIP ? "Inspect archive" : "Install resources");
             if (screen == IZ_LFS_MODZIP) {
-                if (iz_modarchives_count()) next = shortcut(next, "X", "Delete ZIP");
-                shortcut(next, "Y", "Upload ZIPs");
+                if (iz_modarchives_count()) next = shortcut(next, "X", "Delete archive");
+                shortcut(next, "Y", "Upload mods");
             }
             return;
         }
@@ -1013,6 +1013,11 @@ static void collect_footer(const Browser *b) {
             return;
         }
         if (screen == IZ_LFS_MODS_MENU) { shortcut(next, "A", "Open"); return; }
+        if (screen == IZ_LFS_SAVED_DATA) {
+            next = shortcut(next, "A", b->layered.cursor == IZ_LAYERED_IMPORT_ROW ? "Review copy" : "Change");
+            shortcut(next, "X", "Save settings");
+            return;
+        }
         if (screen == IZ_LFS_MODSETS) {
             if (!b->layered.mods_loaded) { shortcut(next, "X", "Retry"); return; }
             const int row = b->layered.cursor, count = iz_modsets_count();
@@ -1024,7 +1029,7 @@ static void collect_footer(const Browser *b) {
                 if (b->layered.atmosphere.program)
                     next = shortcut(next, "A", b->layered.atmosphere.enabled ? "Disable" : "Enable");
                 next = shortcut(next, "X", "Details");
-            } else next = shortcut(next, "A", "Upload ZIPs");
+            } else next = shortcut(next, "A", "Upload mods");
             next = shortcut(next, "Y", "More");
             if (row < count && count > 1) shortcut(next, "L/R", "Priority");
             return;
@@ -1179,8 +1184,13 @@ static void paint_footer(void) {
     rect(64, 982, 1792, 1, OUTLINE);
     if (!footer_count) return;
     unsigned order[20], count = 0;
+    // Primary action and Back occupy the same positions across all pages.
+    const char *primary[] = {"A", "B"};
+    for (unsigned key = 0; key < sizeof primary / sizeof *primary; ++key)
+        for (unsigned i = 0; i < footer_count; ++i)
+            if (!footer_shortcuts[i].right && !strcmp(footer_shortcuts[i].key, primary[key])) order[count++] = i;
     for (unsigned i = 0; i < footer_count; ++i)
-        if (!footer_shortcuts[i].right) order[count++] = i;
+        if (!footer_shortcuts[i].right && strcmp(footer_shortcuts[i].key, "A") && strcmp(footer_shortcuts[i].key, "B")) order[count++] = i;
     // The view switch and launcher remain on the right in every language.
     for (unsigned i = footer_count; i-- > 0;)
         if (footer_shortcuts[i].right) order[count++] = i;
@@ -1217,10 +1227,10 @@ static void draw_footer(const Browser *b) {
 
 static const char *transfer_label(IzTransferStatus status) {
     switch (status) {
-        case IZ_TRANSFER_FILE_LIMIT: return "ZIP exceeds the filesystem's single-file limit";
+        case IZ_TRANSFER_FILE_LIMIT: return "Archive exceeds the filesystem's single-file limit";
         case IZ_TRANSFER_INSTALLING: return "Checking and installing mod…";
         case IZ_TRANSFER_INSTALLED: return "Mod installed. Choose it in Mods to enable it.";
-        case IZ_TRANSFER_INSTALL_ERROR: return "ZIP saved. Mod could not be installed.";
+        case IZ_TRANSFER_INSTALL_ERROR: return "Archive saved. Mod could not be installed.";
         case IZ_TRANSFER_READY: return "Waiting for a NUP, NSP, NSZ or XCI file";
         case IZ_TRANSFER_RECEIVING: return "Receiving file";
         case IZ_TRANSFER_DONE: return "Saved to SD:/Games/";
@@ -1255,10 +1265,10 @@ static void draw_transfer(const Browser *b) {
     text(1302, 416, code, TEAL, PANEL, TITLE_TEXT, 270);
     if (b->transfer_mods && b->transfer_name[0])
         text(x, 477, b->transfer_name, TEXT, PANEL, BODY_TEXT, width);
-    const char *status = b->transfer_mods && b->transfer_status == IZ_TRANSFER_READY ? "Waiting for a mod ZIP" :
-        b->transfer_mods && b->transfer_status == IZ_TRANSFER_DONE ? "ZIP saved. Open Mods to finish installation." :
+    const char *status = b->transfer_mods && b->transfer_status == IZ_TRANSFER_READY ? "Waiting for a mod archive" :
+        b->transfer_mods && b->transfer_status == IZ_TRANSFER_DONE ? "Archive saved. Open Mods to finish installation." :
         b->transfer_status == IZ_TRANSFER_INSTALL_ERROR && b->transfer_install_message[0] ? b->transfer_install_message :
-        b->transfer_mods && b->transfer_status == IZ_TRANSFER_INVALID ? "Invalid or incomplete mod ZIP" : transfer_label(b->transfer_status);
+        b->transfer_mods && b->transfer_status == IZ_TRANSFER_INVALID ? "Invalid or incomplete mod archive" : transfer_label(b->transfer_status);
     if (b->total) {
         char percent[16], received[40], total[40], size[88], metrics[160];
         snprintf(percent, sizeof percent, "%u%%", (unsigned)(100 * b->received / b->total));
@@ -1301,20 +1311,55 @@ static void draw_transfer(const Browser *b) {
             ui_label("Queue"), first + 1, queue->count < first + 3 ? queue->count : first + 3);
         text(x, 814, count, MUTED, PANEL, FOOTER_TEXT, width);
     }
-    text(x, 870, ui_label(b->transfer_mods ? "ZIPs install automatically. Choose which mods to enable." :
+    text(x, 870, ui_label(b->transfer_mods ? "Archives install automatically. Choose which mods to enable." :
          "Hide this screen to keep receiving in the background."), TEAL, PANEL, FOOTER_TEXT, width);
 }
 
-static void game_menu_row(int y, const char *label, const char *detail, bool active, bool danger) {
-    const unsigned background = danger ? (active ? 0x482735 : 0x2e202b) : (active ? 0x294357 : CARD);
+#include "menu_icons.inc"
+
+// Shared geometry for settings, selectors, saved data and file lists.
+enum { GAME_MENU_ROW_HEIGHT = 56, GAME_MENU_ROW_GAP = 2,
+       GAME_MENU_ROW_STEP = GAME_MENU_ROW_HEIGHT + GAME_MENU_ROW_GAP, GAME_MENU_BODY_Y = 248,
+       GAME_MENU_X = 524, GAME_MENU_WIDTH = 872, GAME_MENU_TITLE_Y = 100,
+       GAME_MENU_SUBTITLE_Y = 172, GAME_MENU_CONTEXT_Y = 217, GAME_MENU_SECTION_GAP = 24 };
+
+static void menu_page_frame(int x, int width, const char *title, const char *subtitle, IzMenuIcon icon) {
+    draw_background(false);
+    rounded_panel(x - 60, 73, width + 120, 878, 24, PANEL, 0x111a2a);
+    const int inset = icon != MENU_ICON_NONE ? 72 : 0;
+    if (icon != MENU_ICON_NONE)
+        menu_icon(x, GAME_MENU_TITLE_Y + 6, icon, 48, menu_icon_color(icon));
+    text(x + inset, GAME_MENU_TITLE_Y, ui_label(title), TEXT, PANEL, TITLE_TEXT, width - inset);
+    text(x, GAME_MENU_SUBTITLE_Y, subtitle, MUTED, PANEL, BODY_TEXT, width);
+}
+
+static void game_menu_page(const char *title, const char *subtitle, IzMenuIcon icon) {
+    menu_page_frame(GAME_MENU_X, GAME_MENU_WIDTH, title, subtitle, icon);
+}
+
+static void game_menu_icon_row(int y, const char *label, const char *detail, bool active, bool danger, IzMenuIcon icon) {
+    const unsigned background = danger ? (active ? 0x482735 : 0x2e202b) : (active ? ACTIVE_CARD : CARD);
     const unsigned accent = danger ? DELETE_TEXT : TEAL;
     const unsigned edge = active ? accent : DELETE_EDGE;
     const int inset = danger ? 2 : 0;
-    if (danger) rounded_panel(524, y, 872, 56, 10, edge, edge);
-    rounded_panel(524 + inset, y + inset, 872 - 2 * inset, 56 - 2 * inset, 10 - inset, background, background);
+    if (danger) rounded_panel(524, y, 872, GAME_MENU_ROW_HEIGHT, 10, edge, edge);
+    rounded_panel(524 + inset, y + inset, 872 - 2 * inset, GAME_MENU_ROW_HEIGHT - 2 * inset, 10 - inset, background, background);
     if (active) rect(527, y + 8, 4, 40, accent);
-    text(544, y + 4, label, active || danger ? accent : TEXT, background, BODY_TEXT, 824);
-    text(544, y + 30, detail, danger ? ALERT_INK : MUTED, background, FOOTER_TEXT, 824);
+    const bool illustrated = icon != MENU_ICON_NONE;
+    if (illustrated) {
+        const unsigned ink = menu_icon_color(icon), badge = menu_icon_badge(ink, active);
+        rounded_panel(540, y + 6, 44, 44, 12, badge, badge);
+        menu_icon(546, y + 12, icon, 32, ink);
+        if (icon != MENU_ICON_FLASK_CONICAL)
+            menu_icon(1352, y + 12, MENU_ICON_CHEVRON_RIGHT, 32, active ? accent : MUTED);
+    }
+    const int left = illustrated ? 600 : 544, width = illustrated ? 738 : 824;
+    text(left, y + (!*detail ? 14 : 4), label, active || danger ? accent : TEXT, background, BODY_TEXT, width);
+    text(left, y + 30, detail, danger ? ALERT_INK : MUTED, background, FOOTER_TEXT, width);
+}
+
+static void game_menu_row(int y, const char *label, const char *detail, bool active, bool danger) {
+    game_menu_icon_row(y, label, detail, active, danger, MENU_ICON_NONE);
 }
 
 #ifndef IZ_PREVIEW
@@ -1329,6 +1374,16 @@ static void draw_experiment_marker(int y) {
 }
 
 static void draw_game_options(const Browser *b, const Entry *current) {
+    static const IzMenuIcon icons[GAME_OPTION_COUNT] = {
+        [GAME_OPTION_SAVES] = MENU_ICON_SAVE, [GAME_OPTION_LAUNCH] = MENU_ICON_ROCKET,
+        [GAME_OPTION_MODS] = MENU_ICON_PUZZLE, [GAME_OPTION_UPDATES] = MENU_ICON_DOWNLOAD,
+        [GAME_OPTION_SETTINGS] = MENU_ICON_SETTINGS_2, [GAME_OPTION_TOOLS] = MENU_ICON_WRENCH,
+        [GAME_OPTION_STORAGE] = MENU_ICON_HARD_DRIVE, [GAME_OPTION_PREPARE_NUP] = MENU_ICON_PACKAGE_OPEN,
+        [GAME_OPTION_ARCHIVE] = MENU_ICON_ARCHIVE, [GAME_OPTION_SOURCE_FILES] = MENU_ICON_FILES,
+        [GAME_OPTION_DIAGNOSTICS] = MENU_ICON_FILE_SEARCH, [GAME_OPTION_DIRECT_PROFILE] = MENU_ICON_USER_ROUND,
+        [GAME_OPTION_BACKUP] = MENU_ICON_COPY, [GAME_OPTION_COMPATIBILITY] = MENU_ICON_FLASK_CONICAL,
+        [GAME_OPTION_DELETE_IMAGE] = MENU_ICON_TRASH, [GAME_OPTION_DELETE_ALL_SAVES] = MENU_ICON_TRASH,
+    };
     const char *labels[GAME_OPTION_COUNT] = {
         [GAME_OPTION_SAVES] = "Saved data",
         [GAME_OPTION_LAUNCH] = current->nup ? "Launch settings" : "Launch and donor",
@@ -1368,25 +1423,19 @@ static void draw_game_options(const Browser *b, const Entry *current) {
         [GAME_OPTION_DELETE_ALL_SAVES] = "Clear all of this game's active saves on microSD",
     };
     unsigned shown[GAME_OPTION_COUNT], count = 0;
-    bool removal = false;
     for (unsigned i = 0; i < GAME_OPTION_COUNT; ++i) {
         if (!game_option_visible(b, i)) continue;
         shown[count++] = i;
-        if (i >= GAME_OPTION_DELETE_IMAGE) removal = true;
     }
     const char *status = b->game_option == GAME_OPTION_DIRECT_PROFILE ? b->profile_status : NULL;
-    rounded_panel(464, 251, 992, 189 + 63 * (int)count + (removal ? 14 : 0) + (status ? 24 : 0),
-                  24, PANEL, 0x111a2a);
-    rect(524, 367, 872, 1, OUTLINE);
-    text(524, 294, ui_label(b->content_options ? "Game content" : b->game_options_tools ? "Maintenance" : "Game options"), TEXT, PANEL, TITLE_TEXT, 872);
-    text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
+    const IzMenuIcon heading_icon = b->content_options ? MENU_ICON_PACKAGE_OPEN : b->game_options_tools ? MENU_ICON_WRENCH : MENU_ICON_SETTINGS_2;
+    game_menu_page(b->content_options ? "Game content" : b->game_options_tools ? "Maintenance" : "Game options", display_name(current), heading_icon);
 
-    int y = 419;
-    for (unsigned row = 0; row < count; ++row, y += 63) {
+    int y = GAME_MENU_BODY_Y;
+    for (unsigned row = 0; row < count; ++row, y += GAME_MENU_ROW_STEP) {
         const unsigned i = shown[row];
         const bool danger = i >= GAME_OPTION_DELETE_IMAGE;
-        if (danger && (row == 0 || shown[row - 1] < GAME_OPTION_DELETE_IMAGE)) y += 14;
-        game_menu_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_option, danger);
+        game_menu_icon_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_option, danger, icons[i]);
         if (i == GAME_OPTION_COMPATIBILITY) draw_experiment_marker(y);
     }
     if (status) text(544, y + 3, ui_label(status), GOLD, PANEL, FOOTER_TEXT, 824);
@@ -1399,6 +1448,8 @@ static bool game_setting_visible(const Entry *game, unsigned setting) {
 }
 
 static void draw_game_settings(const Browser *b, const Entry *current) {
+    static const IzMenuIcon icons[] = {MENU_ICON_LANGUAGES, MENU_ICON_PUZZLE, MENU_ICON_MEMORY_STICK,
+        MENU_ICON_CPU, MENU_ICON_MEMORY_STICK, MENU_ICON_MONITOR, MENU_ICON_ROTATE_CCW};
     char room[48], budget[48], language[96], reported[32] = "Auto";
     if (b->settings.reported_mib) snprintf(reported, sizeof reported, "%u MiB", b->settings.reported_mib);
     snprintf(room, sizeof(room), "%u MiB total reserve", b->settings.room);
@@ -1413,23 +1464,21 @@ static void draw_game_settings(const Browser *b, const Entry *current) {
                             "Native NVN", "Reset to defaults"};
     const char *details[] = {language, b->settings.dlc_enabled ? "On" : "Off", room, budget, reported,
                              b->settings.native_nvn ? "On" : "Off", "Restore this game's default settings"};
-    text(524, 294, ui_label("Game settings"), TEXT, PANEL, TITLE_TEXT, 872);
-    text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
-    int y = 427;
+    game_menu_page("Game settings", display_name(current), MENU_ICON_SETTINGS_2);
+    int y = GAME_MENU_BODY_Y;
     for (unsigned i = 0; i <= GAME_SETTING_RESET; ++i) {
         if (!game_setting_visible(current, i)) continue;
-        game_menu_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_setting, false);
-        y += 63;
+        game_menu_icon_row(y, ui_label(labels[i]), ui_label(details[i]), i == b->game_setting, false, icons[i]);
+        y += GAME_MENU_ROW_STEP;
     }
     if (settings_dirty(b))
-        text(524, y + 8, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
+        text(524, y + GAME_MENU_SECTION_GAP, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
 }
 
 static void draw_settings_confirmation(const Browser *b, const Entry *current) {
-    text(524, 294, "Save changes?", TEXT, PANEL, TITLE_TEXT, 872);
-    text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
-    game_menu_row(462, ui_label("Save changes"), "Apply the new settings on the next launch", !b->settings_discard, false);
-    game_menu_row(535, ui_label("Discard changes"), "Keep the saved settings", b->settings_discard, false);
+    game_menu_page("Save changes?", display_name(current), MENU_ICON_SETTINGS_2);
+    game_menu_icon_row(GAME_MENU_BODY_Y, ui_label("Save changes"), "Apply the new settings on the next launch", !b->settings_discard, false, MENU_ICON_CHECK);
+    game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, ui_label("Discard changes"), "Keep the saved settings", b->settings_discard, false, MENU_ICON_X);
     if (min_room_for_settings(b) > b->settings.room) {
         char problem[96];
         snprintf(problem, sizeof(problem), "The ExeFS budget needs at least %u MiB of Loader room.",
@@ -1448,31 +1497,26 @@ static void draw_settings_confirmation(const Browser *b, const Entry *current) {
 static void draw_language_picker(const Browser *b, const Entry *current) {
     const bool global = b->dialog == DIALOG_GLOBAL_LANGUAGE;
     const IzGameLanguage language = global ? b->global_settings.language : b->settings.language;
-    rounded_panel(396, 158, 1128, 778, 24, PANEL, 0x111a2a);
-    text(444, 188, global ? ui_label("Default game language") : "Game language", TEXT, PANEL, TITLE_TEXT, 1032);
-    rect(444, 253, 1032, 1, OUTLINE);
-    text(444, 276, global ? "Used by games set to Global default" : display_name(current),
-         MUTED, PANEL, BODY_TEXT, 1032);
+    menu_page_frame(444, 1032, global ? "Default game language" : "Game language",
+                    global ? "Used by games set to Global default" : display_name(current), MENU_ICON_LANGUAGES);
     for (unsigned i = 0; i < (global ? IZ_LANGUAGE_DEFAULT : IZ_LANGUAGE_COUNT); ++i) {
-        const int x = 444 + 524 * (i % LANGUAGE_COLUMNS), y = 333 + 54 * (i / LANGUAGE_COLUMNS);
+        const int x = 444 + 524 * (i % LANGUAGE_COLUMNS), y = GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i / LANGUAGE_COLUMNS);
         const bool selected = i == language;
-        const unsigned background = selected ? 0x294357 : CARD;
-        rounded_panel(x, y, 508, 44, 10, background, background);
-        if (selected) rect(x, y + 7, 4, 30, TEAL);
-        text(x + 18, y + 8, iz_game_language_label((IzGameLanguage)i),
+        const unsigned background = selected ? ACTIVE_CARD : CARD;
+        rounded_panel(x, y, 508, GAME_MENU_ROW_HEIGHT, 10, background, background);
+        if (selected) rect(x, y + 8, 4, 40, TEAL);
+        text(x + 18, y + 14, iz_game_language_label((IzGameLanguage)i),
              selected ? TEAL : TEXT, background, BODY_TEXT, 472);
     }
     text(444, 887, "Available translations depend on the game.", MUTED, PANEL, FOOTER_TEXT, 1032);
 }
 
 static void draw_global_settings(const Browser *b) {
-    rounded_panel(464, 234, 992, 652, 24, PANEL, 0x111a2a);
-    text(524, 276, b->dialog == DIALOG_CONFIRM_GLOBAL ? ui_label("Save global settings?") : ui_label("Global settings"),
-         TEXT, PANEL, TITLE_TEXT, 872);
-    rect(524, 343, 872, 1, OUTLINE);
+    game_menu_page(b->dialog == DIALOG_CONFIRM_GLOBAL ? "Save global settings?" : "Global settings",
+                   "Defaults for future launches", MENU_ICON_SETTINGS_2);
     if (b->dialog == DIALOG_CONFIRM_GLOBAL) {
-        game_menu_row(389, ui_label("Save changes"), "Apply to future launches", !b->settings_discard, false);
-        game_menu_row(452, ui_label("Discard changes"), "Keep the saved settings", b->settings_discard, false);
+        game_menu_icon_row(GAME_MENU_BODY_Y, ui_label("Save changes"), "Apply to future launches", !b->settings_discard, false, MENU_ICON_CHECK);
+        game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, ui_label("Discard changes"), "Keep the saved settings", b->settings_discard, false, MENU_ICON_X);
         if (b->settings_error)
             text(524, 538, "Could not write settings to the SD card.", ALERT_INK, PANEL, FOOTER_TEXT, 872);
         return;
@@ -1480,31 +1524,30 @@ static void draw_global_settings(const Browser *b) {
     const IzLibrarySettings *s = &b->global_settings;
     char slot[64];
     snprintf(slot, sizeof slot, "Slot %u for games without saved launch settings", s->save_slot);
-    game_menu_row(380, ui_label("Default game language"), iz_game_language_label(s->language), b->global_setting == GLOBAL_LANGUAGE, false);
-    game_menu_row(443, ui_label("Default LayeredFS save slot"), slot, b->global_setting == GLOBAL_SAVE_SLOT, false);
-    game_menu_row(506, ui_label("Prepared copy replacement"),
+    game_menu_icon_row(GAME_MENU_BODY_Y, ui_label("Default game language"), iz_game_language_label(s->language), b->global_setting == GLOBAL_LANGUAGE, false, MENU_ICON_LANGUAGES);
+    game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, ui_label("Default LayeredFS save slot"), slot, b->global_setting == GLOBAL_SAVE_SLOT, false, MENU_ICON_SAVE);
+    game_menu_icon_row(GAME_MENU_BODY_Y + 2 * GAME_MENU_ROW_STEP, ui_label("Prepared copy replacement"),
                   s->auto_clean ? "Ask before replacing a previous copy" : "Keep all prepared copies",
-                  b->global_setting == GLOBAL_AUTO_CLEAN, false);
-    game_menu_row(569, ui_label("LayeredFS progress screens"), s->progress_screens ? "Detailed" : "Compact",
-                  b->global_setting == GLOBAL_PROGRESS, false);
-    game_menu_row(632, ui_label("External RomFS paths (this session)"), ui_label(b->draft_paths ? "On" : "Off"),
-                  b->global_setting == GLOBAL_PATHS, false);
-    game_menu_row(695, ui_label("Installed game mods"), ui_label("Choose a HOME game and revision"), b->global_setting == GLOBAL_HOME_MODS, false);
+                  b->global_setting == GLOBAL_AUTO_CLEAN, false, MENU_ICON_COPY);
+    game_menu_icon_row(GAME_MENU_BODY_Y + 3 * GAME_MENU_ROW_STEP, ui_label("LayeredFS progress screens"), s->progress_screens ? "Detailed" : "Compact",
+                  b->global_setting == GLOBAL_PROGRESS, false, MENU_ICON_LIST_CHECKS);
+    game_menu_icon_row(GAME_MENU_BODY_Y + 4 * GAME_MENU_ROW_STEP, ui_label("External RomFS paths (this session)"), ui_label(b->draft_paths ? "On" : "Off"),
+                  b->global_setting == GLOBAL_PATHS, false, MENU_ICON_FOLDER_OPEN);
+    game_menu_icon_row(GAME_MENU_BODY_Y + 5 * GAME_MENU_ROW_STEP, ui_label("Installed game mods"), ui_label("Choose a HOME game and revision"), b->global_setting == GLOBAL_HOME_MODS, false, MENU_ICON_GAMEPAD_2);
     if (b->global_setting == GLOBAL_PROGRESS)
-        text(524, 763, "Choose how donor preparation and restoration are shown.", MUTED, PANEL, FOOTER_TEXT, 872);
+        text(524, GAME_MENU_BODY_Y + 6 * GAME_MENU_ROW_STEP + 24, "Choose how donor preparation and restoration are shown.", MUTED, PANEL, FOOTER_TEXT, 872);
     else if (b->global_setting == GLOBAL_PATHS) {
         const char *hint = b->paths_host_unavailable ? "Active host unavailable. Confirmation requires ready LayeredFS." :
             b->known_paths_file ? "Compatible fork on SD. Confirm only if it is the active host." :
             "Confirm only if the active host supports nx2.ini.";
-        text(524, 763, ui_label(hint), b->paths_host_unavailable ? GOLD : MUTED, PANEL, FOOTER_TEXT, 872);
+        text(524, GAME_MENU_BODY_Y + 6 * GAME_MENU_ROW_STEP + 24, ui_label(hint), b->paths_host_unavailable ? GOLD : MUTED, PANEL, FOOTER_TEXT, 872);
     }
-    if (global_settings_dirty(b)) text(524, 823, ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
+    if (global_settings_dirty(b)) text(524, GAME_MENU_BODY_Y + 6 * GAME_MENU_ROW_STEP + GAME_MENU_SECTION_GAP +
+        ((b->global_setting == GLOBAL_PROGRESS || b->global_setting == GLOBAL_PATHS) ? 48 : 0), ui_label("Unsaved changes"), GOLD, PANEL, FOOTER_TEXT, 872);
 }
 
 static void draw_switch_saves(const Browser *b) {
-    rounded_panel(464, 73, 992, 878, 24, PANEL, 0x111a2a);
-    text(524, 100, "Saved data", TEXT, PANEL, TITLE_TEXT, 872);
-    text(524, 172, b->save_title, MUTED, PANEL, BODY_TEXT, 872);
+    game_menu_page("Saved data", b->save_title, MENU_ICON_SAVE);
     if (!b->switch_save_count) {
         text(524, 280, ui_label(b->switch_saves_loading ? "Reading…" : "No saved data on the SD card yet."),
              MUTED, PANEL, BODY_TEXT, 872);
@@ -1513,7 +1556,7 @@ static void draw_switch_saves(const Browser *b) {
     const size_t first = b->switch_save_cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;
     for (size_t i = first; i < b->switch_save_count && i < first + SWITCH_SAVE_PAGE; ++i) {
         const SwitchSaveFolder *slot = &b->switch_saves[i];
-        game_menu_row(244 + 64 * (i - first), slot->label, slot->path + 5, i == b->switch_save_cursor, false);
+        game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), slot->label, slot->path + 5, i == b->switch_save_cursor, false, MENU_ICON_SAVE);
     }
     char page[48];
     snprintf(page, sizeof page, "%zu / %zu", b->switch_save_cursor + 1, b->switch_save_count);
@@ -1587,12 +1630,9 @@ static void draw_host_required(const Browser *b) {
 static void draw_diagnostics(const Browser *b, const Entry *current) {
     const int x = 222, width = 1474;
     const bool show_log = b->dialog == DIALOG_GAME_LOG;
-    rounded_panel(170, 135, 1580, 803, 24, PANEL, 0x111a2a);
-    text(x, 166, ui_label(show_log ? diagnostic_labels[b->diagnostic] : "Diagnostics"), TEXT, PANEL, TITLE_TEXT, width);
-    text(x, 226, show_log && (b->diagnostic == DIAG_PREVIOUS_GAME_LOG || b->diagnostic >= DIAG_CRASH) ? b->log_path :
-         current ? display_name(current) : IZ_NUP_TITLE,
-         MUTED, PANEL, BODY_TEXT, width);
-    rect(x, 277, width, 1, OUTLINE);
+    menu_page_frame(x, width, show_log ? diagnostic_labels[b->diagnostic] : "Diagnostics",
+        show_log && (b->diagnostic == DIAG_PREVIOUS_GAME_LOG || b->diagnostic >= DIAG_CRASH) ? b->log_path :
+        current ? display_name(current) : IZ_NUP_TITLE, MENU_ICON_FILE_SEARCH);
 
     if (show_log) {
         const char *line = b->log.text;
@@ -1611,7 +1651,7 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
             }
             memcpy(row, visible, bytes);
             row[bytes] = 0;
-            text(x, 307 + 30 * (int)shown, row, TEXT, PANEL, FOOTER_TEXT, width);
+            text(x, GAME_MENU_BODY_Y + 30 * (int)shown, row, TEXT, PANEL, FOOTER_TEXT, width);
             line = *end ? end + 1 : end;
         }
         if (b->log_export_name[0]) {
@@ -1642,12 +1682,12 @@ static void draw_diagnostics(const Browser *b, const Entry *current) {
     const unsigned first = selection / DIAG_VISIBLE * DIAG_VISIBLE;
     for (unsigned i = first; i < first + DIAG_VISIBLE && i < count; ++i) {
         const unsigned row = rows[i];
-        const int y = 301 + 55 * (int)(i - first);
+        const int y = GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (int)(i - first);
         const bool active = i == selection;
-        const unsigned background = active ? 0x294357 : CARD;
-        rounded_panel(x, y, width, 49, 10, background, background);
-        if (active) rect(x, y + 7, 4, 35, TEAL);
-        text(x + 26, y + 9, ui_label(diagnostic_labels[row]), active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
+        const unsigned background = active ? ACTIVE_CARD : CARD;
+        rounded_panel(x, y, width, GAME_MENU_ROW_HEIGHT, 10, background, background);
+        if (active) rect(x, y + 8, 4, 40, TEAL);
+        text(x + 20, y + 14, ui_label(diagnostic_labels[row]), active ? TEAL : TEXT, background, BODY_TEXT, width - 52);
     }
     if (count > DIAG_VISIBLE) {
         char position[64];
@@ -1782,10 +1822,7 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         return;
     }
     if (b->dialog == DIALOG_SWITCH_CONTENT) {
-        rounded_panel(464, 251, 992, 650, 24, PANEL, 0x111a2a);
-        text(524, 294, ui_label("Game update"), TEXT, PANEL, TITLE_TEXT, 872);
-        rect(524, 367, 872, 1, OUTLINE);
-        text(524, 388, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
+        game_menu_page("Game update", display_name(current), MENU_ICON_DOWNLOAD);
         if (b->switch_update_name[0] || b->switch_update_embedded) {
             const char *label = b->switch_update_embedded ? "Update included in the XCI" : "Attached update";
             char detail[320], size[40] = "";
@@ -1796,33 +1833,30 @@ static void draw_dialog(const Browser *b, const Entry *current) {
             if (b->switch_update_version)
                 snprintf(detail, sizeof detail, "v%u  %s%s%s", b->switch_update_version, size, *size ? "  /  " : "", status);
             else snprintf(detail, sizeof detail, "%s%s%s", size, *size ? "  /  " : "", status);
-            game_menu_row(432, ui_label(label), detail, b->switch_update_toggle, false);
+            game_menu_icon_row(GAME_MENU_BODY_Y, ui_label(label), detail, b->switch_update_toggle, false, MENU_ICON_PACKAGE_OPEN);
             if (b->switch_update_name[0])
-                text(525, 509, b->switch_update_name, MUTED, PANEL, FOOTER_TEXT, 870);
+                text(525, 325, b->switch_update_name, MUTED, PANEL, FOOTER_TEXT, 870);
         } else {
-            text(524, 448, ui_label("No update found for this game."), MUTED, PANEL, BODY_TEXT, 872);
+            text(524, 264, ui_label("No update found for this game."), MUTED, PANEL, BODY_TEXT, 872);
         }
         if (b->switch_update_toggle) {
-            text(524, 565, ui_label(b->switch_update_enabled ? "Update: On" : "Update: Off"), TEAL, PANEL, BODY_TEXT, 872);
-            text(524, 625, ui_label("Changing this selection may require another import."), MUTED, PANEL, FOOTER_TEXT, 872);
-            text(524, 665, ui_label("Existing prepared versions and saved progress stay on microSD."), MUTED, PANEL, FOOTER_TEXT, 872);
+            text(524, 381, ui_label(b->switch_update_enabled ? "Update: On" : "Update: Off"), TEAL, PANEL, BODY_TEXT, 872);
+            text(524, 441, ui_label("Changing this selection may require another import."), MUTED, PANEL, FOOTER_TEXT, 872);
+            text(524, 481, ui_label("Existing prepared versions and saved progress stay on microSD."), MUTED, PANEL, FOOTER_TEXT, 872);
         } else if (b->switch_update_embedded) {
-            text(524, 625, ui_label("This image needs a separate base version to run without its update."), MUTED, PANEL, FOOTER_TEXT, 872);
+            text(524, 441, ui_label("This image needs a separate base version to run without its update."), MUTED, PANEL, FOOTER_TEXT, 872);
         } else if (b->switch_update_name[0]) {
-            text(524, 625, ui_label("The update is applied automatically for this format."), MUTED, PANEL, FOOTER_TEXT, 872);
+            text(524, 441, ui_label("The update is applied automatically for this format."), MUTED, PANEL, FOOTER_TEXT, 872);
         }
-        if (b->switch_update_error[0]) text(524, 755, ui_label(b->switch_update_error), GOLD, PANEL, BODY_TEXT, 872);
+        if (b->switch_update_error[0]) text(524, 571, ui_label(b->switch_update_error), GOLD, PANEL, BODY_TEXT, 872);
         return;
     }
     if (b->dialog == DIALOG_TRANSFER) { draw_transfer(b); return; }
     int height = 495;
     if (b->dialog == DIALOG_REPORTED_MEMORY) height = 615;
     if (b->dialog == DIALOG_CONFIRM_COMPATIBILITY) height = 360;
-    if (b->dialog == DIALOG_SETTINGS) {
-        height = 220;
-        for (unsigned i = 0; i <= GAME_SETTING_RESET; ++i)
-            if (game_setting_visible(current, i)) height += 63;
-    }
+    if (b->dialog == DIALOG_SETTINGS) { draw_game_settings(b, current); return; }
+    if (b->dialog == DIALOG_CONFIRM_SETTINGS) { draw_settings_confirmation(b, current); return; }
     rounded_panel(464, 251, 992, height, 24, PANEL, 0x111a2a);
     rect(524, 367, 872, 1, OUTLINE);
     if (b->dialog == DIALOG_CONFIRM_COMPATIBILITY) {
@@ -2117,10 +2151,10 @@ static void draw_file_list(const Browser *b, size_t end) {
     rect(87, 257, 1124, 1, OUTLINE);
     for (size_t i = b->first; i < end; ++i) {
         const Entry *entry = &b->items[i];
-        const int y = 263 + 60 * (int)(i - b->first);
+        const int y = 263 + GAME_MENU_ROW_STEP * (int)(i - b->first);
         const bool active = i == b->selected;
-        const unsigned background = active ? 0x294357 : (i - b->first) % 2 ? 0x172136 : 0x131d30;
-        rounded_panel(87, y, 1124, 56, 9, background, background);
+        const unsigned background = active ? ACTIVE_CARD : (i - b->first) % 2 ? 0x172136 : 0x131d30;
+        rounded_panel(87, y, 1124, GAME_MENU_ROW_HEIGHT, 10, background, background);
         if (active) rect(87, y + 8, 4, 40, TEAL);
         if (entry->directory) folder(105, y + 12, GOLD);
         else package_icon(107, y + 10, entry->nup ? TEAL : MUTED, background);
@@ -3150,7 +3184,7 @@ static NavigationPage navigation_page(const Browser *b) {
                 case IZ_LFS_MODSETS:
                     p.axes = all;
                     break;
-                case IZ_LFS_SETTINGS: case IZ_LFS_DUPLICATES: case IZ_LFS_CHOOSE_ARCHIVE:
+                case IZ_LFS_SETTINGS: case IZ_LFS_SAVED_DATA: case IZ_LFS_DUPLICATES: case IZ_LFS_CHOOSE_ARCHIVE:
                 case IZ_LFS_MODS_MENU: case IZ_LFS_CHOOSE_DONOR: case IZ_LFS_MODFILES:
                 case IZ_LFS_MODPROFILES: case IZ_LFS_MODZIP: case IZ_LFS_RETURN_SELECT:
                 case IZ_LFS_HOME_TITLES: case IZ_LFS_HOME_VERSIONS: case IZ_LFS_HOME_PACKS:

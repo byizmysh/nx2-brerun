@@ -72,7 +72,7 @@ def test(tmp):
     subprocess.run(['g++','-std=c++17','-O2','-Wall','-Wextra','-Werror','-Isrc',
                     '-DIZ_ROMFS_TEST','-ffunction-sections','-fdata-sections',
                     'tests/romfs_cache.cpp','tests/resource_faults.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
-                    'src/layered/modimport.cpp',*objects,'-Wl,--gc-sections','-lminizip','-lz','-lzstd',
+                    'src/layered/modimport.cpp',*objects,'-Wl,--gc-sections','-lminizip','-larchive','-lz','-lzstd',
                     '-Wl,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64,--wrap=rename,--wrap=remove,--wrap=lstat,--wrap=fwrite',
                     '-lcrypto','-o',exe],cwd=ROOT,check=True)
 

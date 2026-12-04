@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory() as work:
         objects.append(obj)
     executable = directory / 'check'
     subprocess.run([*cxx, '-std=c++17', *flags, *objects, 'src/layered/modsets.cpp', 'src/layered/modimport.cpp',
-                    '-pthread', '-lminizip', '-lz', '-Wl,--gc-sections', '-Wl,--wrap=opendir',
+                    '-pthread', '-lminizip','-larchive', '-lz', '-lzstd', '-Wl,--gc-sections', '-Wl,--wrap=opendir',
                     '-Wl,--wrap=lstat', '-o', executable], cwd=repo, check=True)
     for layout, install in [('kaiHEN', 'switch'), ('IZ2S', 'iz2s/modules')]:
         root = directory / layout
