@@ -92,7 +92,7 @@ void read_about(const std::string &root, std::string &about) {
 
 bool inspect_pack(Scan &scan, IzModFiles &files, const std::string &name, int owner) {
     if (!scan.proceed()) return false;
-    const auto root = files.data + "/modsets/" + name;
+    const auto root = files.data + "/mods/" + name;
     const bool selected = name == files.selection;
     if (selected) read_about(root, files.about);
     struct stat st{};

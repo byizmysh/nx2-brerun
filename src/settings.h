@@ -23,7 +23,8 @@ enum {
     IZ_SPLIT_MAX_MIB = 4000
 };
 
-#define IZ_SAVE_SUFFIX "/save"
+#include "game_layout.h"
+#define IZ_SAVE_SUFFIX IZ_GAME_SAVE_SUFFIX
 
 typedef enum {
     IZ_LANGUAGE_SYSTEM,
@@ -92,7 +93,6 @@ bool iz_save_child_path(const char *root, const char *parent, const char *name, 
 unsigned iz_game_room(const char *self, uint64_t title);
 bool iz_switch1_data_location(const char *self, uint64_t title, char *, size_t);
 bool iz_switch1_layered_location(const char *self, uint64_t title, char *, size_t);
-bool iz_switch1_legacy_location(uint64_t title, char *, size_t);
 bool iz_switch1_save_source(const char *self, uint64_t title, char *, size_t);
 bool iz_switch1_data_path(const char *self, uint64_t title, char *, size_t);
 unsigned iz_switch1_room(const char *self, uint64_t title);

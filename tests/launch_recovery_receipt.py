@@ -35,7 +35,7 @@ def check_launch_receipts(tmp, exe, synthetic):
         put(home/'exefs/main',b'guest')
         put(home/'romfs.bin',synthetic({'a':b'data'}))
         put(title/'donor',b'original')
-        put(data/'save-lfs-1/user/slot',b'progress')
+        put(data/'saves/slot-1/user/slot',b'progress')
         (card/other).mkdir(parents=True)
         run('report',UNRESOLVED='1')
         phase(1)
@@ -117,5 +117,5 @@ def check_launch_receipts(tmp, exe, synthetic):
             phase(1)
         assert not (card/state).exists(),mode
         assert (card/title/'donor').read_bytes()==b'original',mode
-        assert (card/data/'save-lfs-1/user/slot').read_bytes()==b'progress',mode
+        assert (card/data/'saves/slot-1/user/slot').read_bytes()==b'progress',mode
     print('17 recovery receipt scenarios passed on a disposable SD tree with the actual journal and donor restoration.')

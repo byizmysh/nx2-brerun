@@ -24,13 +24,12 @@ int main(void) {
     char path[FS_MAX_PATH];
     SAVE_UP="/iz2s/modules/nx2-brerun-test/contents/0400000000001000";
     assert(foreign_save_path(UINT64_C(0x0400abcd00002000),path));
-    assert(!strcmp(path,"/iz2s/modules/nx2-brerun-test/contents/0400ABCD00002000/save"));
+    assert(!strcmp(path,"/iz2s/modules/nx2-brerun-test/contents/0400ABCD00002000/saves/direct"));
     SAVE_UP="/iz2s/modules/nx2-brerun-test/nup-0400000000001000";
-    assert(foreign_save_path(UINT64_C(0x0400abcd00002000),path));
-    assert(!strcmp(path,"/iz2s/modules/nx2-brerun-test/nup-0400abcd00002000/save"));
+    assert(!foreign_save_path(UINT64_C(0x0400abcd00002000),path));
     assert(!foreign_save_path(0,path));
 }
 ''')
     subprocess.run(['cc',*flags,driver,'-o',root/'foreign'],check=True)
     subprocess.run([root/'foreign'],check=True)
-print('Direct-runtime foreign save paths preserve both canonical and legacy game folders.')
+print('Direct-runtime foreign save paths use the canonical layout and reject legacy folders.')

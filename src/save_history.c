@@ -19,14 +19,15 @@ static bool path_join(char out[IZ_HISTORY_PATH], const char *dir, const char *le
 }
 
 static bool backup_dir(char out[IZ_HISTORY_PATH], const char *slot) {
-    const int n = snprintf(out, IZ_HISTORY_PATH, "%s.backups", slot);
-    return n > 0 && n < IZ_HISTORY_PATH;
+    return iz_game_slot_backups(slot, out, IZ_HISTORY_PATH);
 }
 
 static bool pin_path(const char *path, char marker[IZ_HISTORY_PATH]) {
     const char *leaf = strrchr(path, '/');
-    if (!leaf || !iz_save_snapshot_name(leaf + 1) || (size_t)(leaf - path) < sizeof ".backups" - 1 ||
-        strncmp(leaf - (sizeof ".backups" - 1), ".backups", sizeof ".backups" - 1)) return false;
+    char folder[IZ_HISTORY_PATH], slot[IZ_HISTORY_PATH];
+    if (!leaf || !iz_save_snapshot_name(leaf + 1) || (size_t)(leaf - path) >= sizeof folder) return false;
+    memcpy(folder, path, leaf - path); folder[leaf - path] = 0;
+    if (!iz_game_backup_slot(folder, slot, sizeof slot)) return false;
     int n = snprintf(marker, IZ_HISTORY_PATH, "%s.pin", path);
     return n > 0 && n < IZ_HISTORY_PATH;
 }
@@ -93,7 +94,7 @@ static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size
     if (run && !run(context)) return false;
     char *slot = h->slots[h->sources++];
     char folder[IZ_HISTORY_PATH];
-    if (!path_join(slot, root, leaf) || !backup_dir(folder, slot)) return false;
+    if (!iz_game_slot_path(root, iz_layered_slot_number(leaf), slot, IZ_HISTORY_PATH) || !backup_dir(folder, slot)) return false;
     struct stat st;
     if (!lstat(slot, &st)) {
         if (!S_ISDIR(st.st_mode) || !add_generation(h, "", slot, st.st_mtime, capacity)) return false;
@@ -132,19 +133,9 @@ bool iz_save_history_list_checked(const char roots[][IZ_HISTORY_PATH], size_t co
     if (!count || count > IZ_HISTORY_ROOTS || slot < 1 || slot > 9) return false;
     size_t capacity = 0;
     char leaf[20];
-    snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
-    const char *primary = leaf, *alternate = "save-lfs";
-    if (slot == 1) {
-        char path[IZ_HISTORY_PATH];
-        if (!iz_layered_slot_path(roots[0], slot, path, sizeof path)) return false;
-        if (!strcmp(strrchr(path, '/') + 1, alternate)) {
-            primary = alternate;
-            alternate = leaf;
-        }
-    }
+    snprintf(leaf, sizeof leaf, "slot-%u", slot);
     for (size_t i = 0; i < count; ++i) {
-        if (!scan_slot(h, roots[i], i ? leaf : primary, &capacity, run, context) ||
-            (slot == 1 && !scan_slot(h, roots[i], i ? "save-lfs" : alternate, &capacity, run, context))) {
+        if (!scan_slot(h, roots[i], leaf, &capacity, run, context)) {
             iz_save_history_free(h);
             return false;
         }
@@ -175,13 +166,10 @@ bool iz_save_free_slots(const char roots[][IZ_HISTORY_PATH], size_t count, unsig
         bool unused = true;
         char leaf[32], path[IZ_HISTORY_PATH], backups[IZ_HISTORY_PATH];
         for (size_t i = 0; i < count && unused; ++i) {
-            snprintf(leaf, sizeof leaf, "save-lfs-%u", number);
-            if (!path_join(path, roots[i], leaf) || !backup_dir(backups, path) ||
+            snprintf(leaf, sizeof leaf, "slot-%u", number);
+            if (!iz_game_slot_path(roots[i], number, path, sizeof path) || !backup_dir(backups, path) ||
                 !absent(path, &unused) || !absent(backups, &unused)) return false;
-            /* Hidden staging from interrupted restores is separate from slots
-             * and backups, and does not reserve a destination after reopening. */
-            if (number == 1 && (!path_join(path, roots[i], "save-lfs") || !backup_dir(backups, path) ||
-                                !absent(path, &unused) || !absent(backups, &unused))) return false;
+
         }
         if (unused) *available |= 1u << number;
     }
@@ -279,7 +267,7 @@ static bool published_in(const char *root, const char *leaf, time_t *latest, boo
                          IzSaveContinue run, void *context) {
     char slot[IZ_HISTORY_PATH], backups[IZ_HISTORY_PATH];
     struct stat st;
-    if (!path_join(slot, root, leaf) || !backup_dir(backups, slot)) return false;
+    if (!iz_game_slot_path(root, iz_layered_slot_number(leaf), slot, IZ_HISTORY_PATH) || !backup_dir(backups, slot)) return false;
     if (lstat(backups, &st)) return errno == ENOENT;
     if (!S_ISDIR(st.st_mode)) return false;
     DIR *dir = opendir(backups);
@@ -304,10 +292,9 @@ bool iz_save_latest_snapshot(const char roots[][IZ_HISTORY_PATH], size_t count, 
     *latest = 0; *unconfirmed = false;
     if (!count || count > IZ_HISTORY_ROOTS || slot < 1 || slot > 9) return false;
     char leaf[20];
-    snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
+    snprintf(leaf, sizeof leaf, "slot-%u", slot);
     for (size_t i = 0; i < count; ++i) {
-        if (!published_in(roots[i], leaf, latest, unconfirmed, run, context) ||
-            (slot == 1 && !published_in(roots[i], "save-lfs", latest, unconfirmed, run, context))) {
+        if (!published_in(roots[i], leaf, latest, unconfirmed, run, context)) {
             *latest = 0; *unconfirmed = false; return false;
         }
     }

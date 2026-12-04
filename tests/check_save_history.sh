@@ -19,8 +19,6 @@ mkdir "$test_dir/retained-kai" "$test_dir/retained-iz"
 (cd "$test_dir/list" && ../history --lists)
 (cd "$test_dir/blocked-kai" && ../history --blocked)
 (cd "$test_dir/blocked-iz" && ../history --blocked-iz)
-(cd "$test_dir/alias-kai" && ../history --alias-kai)
-(cd "$test_dir/alias-iz" && ../history --alias-iz)
 (cd "$test_dir/self-kai" && ../history --self-kai)
 (cd "$test_dir/self-iz" && ../history --self-iz)
 (cd "$test_dir/retained-kai" && ../history --retained-kai)

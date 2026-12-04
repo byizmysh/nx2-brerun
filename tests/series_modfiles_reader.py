@@ -62,11 +62,11 @@ static atomic_bool blocked, hold, fail_directory;
 static void sleep_short(void) { nanosleep(&(const struct timespec){.tv_nsec = 1000000}, NULL); }
 DIR *__real_opendir(const char *path);
 DIR *__wrap_opendir(const char *path) {
-    if (strstr(path, "/modsets/Slow/romfs")) {
+    if (strstr(path, "/mods/Slow/romfs")) {
         atomic_store(&blocked, true);
         while (atomic_load(&hold)) sleep_short();
     }
-    if (atomic_load(&fail_directory) && strstr(path, "/modsets/Translation/romfs")) {
+    if (atomic_load(&fail_directory) && strstr(path, "/mods/Translation/romfs")) {
         errno = EIO;
         return NULL;
     }
@@ -221,17 +221,17 @@ with tempfile.TemporaryDirectory() as work:
             (card/'iz2s').mkdir(parents=True)
             (card/'iz2s/iz2sciv-sd-manifest.json').write_text('{"format":"iz2sciv.sd.v1"}')
         app = card/install/'nx2-brerun'
-        first = app/'nsz-0100000000001000-layeredfs'
-        second = app/'nsz-0100000000002000-layeredfs'
+        first = app/'contents/0100000000001000'
+        second = app/'contents/0100000000002000'
         fixtures = {
-            first/'modsets.enabled': 'Slow\n',
-            first/'modsets/Slow/romfs/unrelated.bin': 'old',
-            second/'modsets.enabled': '/slot=3\nTranslation\nTextures\n',
-            second/'modsets.profiles/Story/modsets.enabled': '/slot=3\nTranslation\nTextures\n',
-            second/'modsets/Translation/about.txt': 'Verified translation',
-            second/'modsets/Translation/romfs/menu.bin': 'translation',
-            second/'modsets/Translation/romfs/текст.bin': 'second file',
-            second/'modsets/Textures/romfs/menu.bin': 'textures',
+            first/'profiles/selection.txt': 'Slow\n',
+            first/'mods/Slow/romfs/unrelated.bin': 'old',
+            second/'profiles/selection.txt': '/slot=3\nTranslation\nTextures\n',
+            second/'profiles/presets/Story/selection.txt': '/slot=3\nTranslation\nTextures\n',
+            second/'mods/Translation/about.txt': 'Verified translation',
+            second/'mods/Translation/romfs/menu.bin': 'translation',
+            second/'mods/Translation/romfs/текст.bin': 'second file',
+            second/'mods/Textures/romfs/menu.bin': 'textures',
         }
         for path, content in fixtures.items():
             path.parent.mkdir(parents=True, exist_ok=True)

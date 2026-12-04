@@ -190,7 +190,7 @@ int __real_renameat2(int, const char *, int, const char *, unsigned);
 int __wrap_renameat2(int old_dir, const char *old_path, int new_dir, const char *new_path, unsigned flags) {
     const char *old_leaf = strrchr(old_path, '/'), *new_leaf = strrchr(new_path, '/');
     const bool publishing = old_leaf && new_leaf && strstr(old_path, "/.restore-") &&
-        !strcmp(old_leaf, "/ready") && !strncmp(new_leaf, "/save-lfs-", 10);
+        !strcmp(old_leaf, "/ready") && !strncmp(new_leaf, "/slot-", 6);
     if (publishing) assert(!forbid_restore_publication);
     if (publishing && fail_ready_move) {
         fail_ready_move = false;
@@ -299,12 +299,15 @@ static void folders(const char *path) {
 
 #define KAI "sdmc:/switch/nx2-brerun"
 #define IZ "sdmc:/iz2s/modules/nx2-brerun"
-#define GAME "/nsz-0100000000001000-layeredfs"
-#define OLD "/nsz-0100000000001000"
+#define GAME "/contents/0100000000001000"
+#define OLD "/contents/0100000000001000"
 #define UID "0123456789abcdef0123456789abcdef"
 
 static void fixture(const char *path) {
     folders(path);
+    const char *suffix = strstr(path, "/saves/");
+    if (!suffix) suffix = strstr(path, "/backups/");
+    if (suffix) { char root[512]; snprintf(root, sizeof root, "%.*s", (int)(suffix-path), path); assert(iz_game_layout_prepare(root)); }
     char file[512];
     assert(snprintf(file, sizeof file, "%s/save.bin", path) < (int)sizeof file);
     FILE *f = fopen(file, "wb");
@@ -312,6 +315,7 @@ static void fixture(const char *path) {
 }
 
 static void write_text(const char *path, const char *value) {
+    char parent[512]; strcpy(parent,path); char *end=strrchr(parent,'/'); if(end){*end=0;folders(parent);}
     FILE *f = fopen(path, "wb");
     assert(f && fputs(value, f) >= 0 && !fclose(f));
 }
@@ -319,16 +323,16 @@ static void write_text(const char *path, const char *value) {
 static void interrupted_metadata(const char *app) {
     const IzSaveHistoryGame game = {.switch1 = true};
     const char *root = "retry";
-    const char *slot = "retry/save-lfs-1";
-    const char *label = "retry/save-lfs-1.label";
-    const char *old_label = "retry/save-lfs-1.label.previous";
-    const char *label_tmp = "retry/save-lfs-1.label.tmp";
+    const char *slot = "retry/saves/slot-1";
+    const char *label = "retry/saves/slot-1.label";
+    const char *old_label = "retry/saves/slot-1.label.previous";
+    const char *label_tmp = "retry/saves/slot-1.label.tmp";
     const char *cfg = "retry/layered.cfg";
     const char *old_cfg = "retry/layered.cfg.previous";
     const char *cfg_tmp = "retry/layered.cfg.slot.tmp";
-    const char *policy = "retry/save-lfs-1.retention";
-    const char *old_policy = "retry/save-lfs-1.retention.previous";
-    const char *policy_tmp = "retry/save-lfs-1.retention.tmp";
+    const char *policy = "retry/saves/slot-1.retention";
+    const char *old_policy = "retry/saves/slot-1.retention.previous";
+    const char *policy_tmp = "retry/saves/slot-1.retention.tmp";
     char name[64], line[256];
     IzLayeredSettings settings = {.slot = 1};
     folders(slot);
@@ -374,7 +378,7 @@ static void interrupted_metadata(const char *app) {
     while (fgets(line, sizeof line, f))
         if (!strcmp(line, "future=keep\n")) retained = true;
     assert(retained && !fclose(f));
-    assert(!symlink("save-lfs-1.label", label_tmp) && !mkdir(cfg_tmp, 0700) && !mkdir(policy_tmp, 0700));
+    assert(!symlink("slot-1.label", label_tmp) && !mkdir(cfg_tmp, 0700) && !mkdir(policy_tmp, 0700));
     assert(!iz_save_history_label(slot, "Rejected") && !iz_save_history_activate(app, root, game, 4));
     assert(!iz_save_set_retention(slot, 10) && iz_save_retention(slot) == 0);
     struct stat item;
@@ -436,7 +440,7 @@ static int run_profile_action(char **argv) {
         size_t count;
         assert(target && iz_save_history_roots(app,b.options_game.title_id,b.options_game.switch1,roots,&count));
         strcpy(restore_game_root,roots[0]);
-        int length = snprintf(restore_game_target,sizeof restore_game_target,"%s/save-lfs-%u",roots[0],target);
+        int length = snprintf(restore_game_target,sizeof restore_game_target,"%s/saves/slot-%u",roots[0],target);
         assert(length > 0 && (size_t)length < sizeof restore_game_target);
         restore_sync_fault = !strcmp(fault,"sync-stage") ? SYNC_STAGED_DIRECTORY : SYNC_PUBLISHED_SLOT;
     } else if (*fault && !fail_sync && !low_space && !fail_ready_move) skip_save_entry=fault;
@@ -514,10 +518,10 @@ static int blocked_details(const char *app, const char *one, const char *two) {
 static int blocked_lists(void) {
     const char *app=KAI "/launcher.nro";
     Browser b={.options_game={UINT64_C(0x0100000000001000),true}};
-    fixture(KAI GAME "/save-lfs-4/" UID);
-    fixture(KAI GAME "/save-lfs-3.backups/manual-deadbeef-000/" UID);
+    fixture(KAI GAME "/saves/slot-4/" UID);
+    fixture(KAI GAME "/backups/slot-3/manual-deadbeef-000/" UID);
     assert(iz_save_history_activate(app, KAI GAME, history_game(&b), 4));
-    fixture(KAI "/nsz-0100000000002000-layeredfs/save-lfs-1/" UID);
+    fixture(KAI "/contents/0100000000002000/saves/slot-1/" UID);
     // Cold start and a failed creation can both return before opening any slot.
     fail_create=true; open_save_history(&b,app);
     assert(b.history_list_failed && !b.history_list_loading && !starts);
@@ -546,7 +550,7 @@ static int blocked_lists(void) {
     assert(b.history_active==1 && b.history_slot==1 && b.history.count==1 &&
            strstr(b.history.slots[0],"0100000000002000") && !b.history.items[0].name[0]);
     // A real listing error has a retry affordance and recovers in place.
-    const char *broken=KAI "/nsz-0100000000002000-layeredfs/save-lfs-2.backups";
+    const char *broken=KAI "/contents/0100000000002000/backups/slot-2";
     write_text(broken,"unreadable history");
     update_save_history(&b,app,HidNpadButton_R);
     for(unsigned i=0;i<10000 && b.history_list_loading;++i) { update_save_history(&b,app,0); usleep(100); }
@@ -558,59 +562,6 @@ static int blocked_lists(void) {
     stop_history_reader(&b.history_reader);
     assert(starts==1 && joins==1);
     printf("2,001 slot changes during blocked SD took %.3f ms on host; relative active slot, later title, cancellation, failure and retry passed.\n",elapsed/1e6);
-    return 0;
-}
-
-static int legacy_slot_ui(const char *app, const char *data, const char *earlier_data) {
-    Browser b = {.options_game={UINT64_C(0x0100000000001000),true}};
-    char alias[160], numbered[160], first[256], second[256], backup[256], alternate[256];
-    snprintf(alias, sizeof alias, "%s/save-lfs", data);
-    snprintf(numbered, sizeof numbered, "%s/save-lfs-1", data);
-    snprintf(first, sizeof first, "%s/" UID, alias);
-    snprintf(second, sizeof second, "%s/1234567890abcdef1234567890abcdef", alias);
-    snprintf(backup, sizeof backup, "%s.backups/manual-aabbccdd-000/" UID, alias);
-    snprintf(alternate, sizeof alternate, "%s/save-lfs/" UID, earlier_data);
-    fixture(first);
-    fixture(second);
-    fixture(backup);
-    fixture(alternate);
-    assert(iz_save_history_activate(app, data, history_game(&b), 2));
-    open_save_history_at(&b, app, 1);
-    wait_list(&b, app);
-    assert(b.history_active == 2 && b.history.count == 3 && !strcmp(b.history.slots[0], alias));
-    assert(!b.history.items[0].name[0] && b.history.items[0].source == 0);
-    assert(b.history.items[1].source != 0 && !strcmp(b.history.items[2].name, "manual-aabbccdd-000"));
-    update_save_history(&b, app, HidNpadButton_A);
-    wait_details(&b, app);
-    assert(b.history_profiles.count == 2);
-    update_save_history(&b, app, HidNpadButton_B);
-    update_save_history(&b, app, HidNpadButton_Y);
-    update_save_history(&b, app, grid_down);
-    update_save_history(&b, app, HidNpadButton_A);
-    assert(b.history_job == HISTORY_ACTIVATE);
-    update_save_history(&b, app, 0);
-    wait_list(&b, app);
-    assert(b.history_active == 1 && configured_slot(&b, app) == 1 && access(numbered, F_OK) != 0 && errno == ENOENT);
-    update_save_history(&b, app, grid_down);
-    update_save_history(&b, app, grid_down);
-    update_save_history(&b, app, HidNpadButton_Y);
-    update_save_history(&b, app, HidNpadButton_A);
-    assert(b.history_target == 2 && !(b.history_available & (1u << 1)));
-    update_save_history(&b, app, HidNpadButton_B);
-    update_save_history(&b, app, HidNpadButton_B);
-    update_save_history(&b, app, HidNpadButton_B);
-    folders(numbered);
-    open_save_history_at(&b, app, 1);
-    wait_list(&b, app);
-    assert(b.history.count == 4 && !strcmp(b.history.slots[0], numbered));
-    assert(!strcmp(b.history.slots[b.history.items[1].source], alias));
-    HistoryAction actions[HISTORY_ACTION_COUNT];
-    const size_t count = history_actions(&b.history, 1, actions);
-    for (size_t i = 0; i < count; ++i) assert(actions[i] != HISTORY_ACTIVATE);
-    assert(!access(first, F_OK) && !access(second, F_OK) && !access(backup, F_OK) && !access(alternate, F_OK));
-    update_save_history(&b, app, HidNpadButton_B);
-    stop_history_reader(&b.history_reader);
-    puts("Earlier Slot 1 is active and occupied, both profiles open in History, and an empty numbered slot takes precedence.");
     return 0;
 }
 
@@ -645,13 +596,13 @@ static int self_slot_ui(const char *app, const char *data, uint64_t title, bool 
     char legacy[IZ_HISTORY_PATH], prior[IZ_HISTORY_PATH], legacy_file[IZ_HISTORY_PATH], prior_file[IZ_HISTORY_PATH];
     snprintf(config, sizeof config, "%s/layered.cfg", data);
     snprintf(previous, sizeof previous, "%s/layered.cfg.previous", data);
-    snprintf(selection, sizeof selection, "%s/modsets.enabled", data);
-    snprintf(legacy, sizeof legacy, "%s/save-lfs/" UID, data);
-    snprintf(prior, sizeof prior, "%s/save-lfs-3/" UID, data);
+    snprintf(selection, sizeof selection, "%s/profiles/selection.txt", data);
+    snprintf(legacy, sizeof legacy, "%s/saves/slot-1/" UID, data);
+    snprintf(prior, sizeof prior, "%s/saves/slot-3/" UID, data);
     fixture(legacy);
     fixture(prior);
-    snprintf(legacy_file, sizeof legacy_file, "%s/save-lfs/" UID "/save.bin", data);
-    snprintf(prior_file, sizeof prior_file, "%s/save-lfs-3/" UID "/save.bin", data);
+    snprintf(legacy_file, sizeof legacy_file, "%s/saves/slot-1/" UID "/save.bin", data);
+    snprintf(prior_file, sizeof prior_file, "%s/saves/slot-3/" UID "/save.bin", data);
     write_text(legacy_file, "old slot 1 progress");
     write_text(prior_file, "old slot 3 progress");
     const unsigned start = switch1 ? 3 : 0;
@@ -711,12 +662,12 @@ static int retained_slot_ui(const char *app, const char *data, uint64_t title) {
     snprintf(l->data, sizeof l->data, "%s", data);
     char config[IZ_HISTORY_PATH], selection[IZ_HISTORY_PATH];
     snprintf(config, sizeof config, "%s/layered.cfg", data);
-    snprintf(selection, sizeof selection, "%s/modsets.enabled", data);
+    snprintf(selection, sizeof selection, "%s/profiles/selection.txt", data);
     char folder[IZ_HISTORY_PATH];
-    snprintf(folder, sizeof folder, "%s/save-lfs/" UID, data);
+    snprintf(folder, sizeof folder, "%s/saves/slot-1/" UID, data);
     fixture(folder);
     for (unsigned slot = 2; slot <= 3; ++slot) {
-        snprintf(folder, sizeof folder, "%s/save-lfs-%u/" UID, data, slot);
+        snprintf(folder, sizeof folder, "%s/saves/slot-%u/" UID, data, slot);
         fixture(folder);
     }
     const char *bound = "/slot=7\nTranslation\n";
@@ -826,7 +777,7 @@ static int retained_slot_ui(const char *app, const char *data, uint64_t title) {
     activate_listed_history(&b, app, false);
     assert(b.history_active == 1 && l->settings.self_slot == 1 && l->settings.slot == 5);
     assert(iz_layered_settings_read(data, &cfg) && cfg.mode == IZ_DONOR_AUTO && cfg.self_slot == 1 && cfg.slot == 5);
-    snprintf(folder, sizeof folder, "%s/save-lfs/" UID "/save.bin", data);
+    snprintf(folder, sizeof folder, "%s/saves/slot-1/" UID "/save.bin", data);
     expect_text(folder, "coins");
     update_save_history(&b, app, HidNpadButton_B);
     stop_history_reader(&b.history_reader);
@@ -880,8 +831,8 @@ static void confirm_selected_manual_snapshot(Browser *b, const char *app) {
 
 static void manual_snapshot_late_commit_failure(void) {
     const char *app = KAI "/launcher.nro";
-    const char *slot = KAI "/nsz-0100000000003000-layeredfs/save-lfs-1";
-    const char *legacy = KAI "/nsz-0100000000003000-layeredfs/save-lfs-1.backups/manual-legacy-000";
+    const char *slot = KAI "/contents/0100000000003000/saves/slot-1";
+    const char *legacy = KAI "/contents/0100000000003000/backups/slot-1/manual-legacy-000";
     Browser b = {.options_game={UINT64_C(0x0100000000003000),true}};
     char source[IZ_HISTORY_PATH], old[IZ_HISTORY_PATH];
     assert(snprintf(source, sizeof source, "%s/" UID, slot) < (int)sizeof source);
@@ -977,42 +928,36 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc==2 && !strcmp(argv[1],"--retained-kai"))
-        return retained_slot_ui(KAI "/launcher.nro", KAI "/nup-0400000000001000", UINT64_C(0x0400000000001000));
+        return retained_slot_ui(KAI "/launcher.nro", KAI "/contents/0400000000001000", UINT64_C(0x0400000000001000));
     if (argc==2 && !strcmp(argv[1],"--retained-iz")) {
         folders("sdmc:/iz2s");
         write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
-        return retained_slot_ui(IZ "/launcher.nro", IZ "/nup-0400000000001000", UINT64_C(0x0400000000001000));
+        return retained_slot_ui(IZ "/launcher.nro", IZ "/contents/0400000000001000", UINT64_C(0x0400000000001000));
     }
     if (argc==2 && !strcmp(argv[1],"--self-kai"))
         return self_slot_ui(KAI "/launcher.nro", KAI GAME, UINT64_C(0x0100000000001000), true);
     if (argc==2 && !strcmp(argv[1],"--self-iz")) {
         folders("sdmc:/iz2s");
         write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
-        return self_slot_ui(IZ "/launcher.nro", IZ "/nup-0400000000001000", UINT64_C(0x0400000000001000), false);
-    }
-    if (argc==2 && !strcmp(argv[1],"--alias-kai")) return legacy_slot_ui(KAI "/launcher.nro", KAI GAME, IZ OLD);
-    if (argc==2 && !strcmp(argv[1],"--alias-iz")) {
-        folders("sdmc:/iz2s");
-        write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
-        return legacy_slot_ui(IZ "/launcher.nro", IZ GAME, KAI OLD);
+        return self_slot_ui(IZ "/launcher.nro", IZ "/contents/0400000000001000", UINT64_C(0x0400000000001000), false);
     }
     if (argc==2 && !strcmp(argv[1],"--lists")) return blocked_lists();
-    if (argc==2 && !strcmp(argv[1],"--blocked")) return blocked_details(KAI "/launcher.nro",KAI GAME "/save-lfs-1/" UID,KAI GAME "/save-lfs-2/" UID);
+    if (argc==2 && !strcmp(argv[1],"--blocked")) return blocked_details(KAI "/launcher.nro",KAI GAME "/saves/slot-1/" UID,KAI GAME "/saves/slot-2/" UID);
     if (argc==2 && !strcmp(argv[1],"--blocked-iz")) {
         folders("sdmc:/iz2s");
         write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json","{\"format\":\"iz2sciv.sd.v1\"}");
-        return blocked_details(IZ "/launcher.nro",IZ GAME "/save-lfs-1/" UID,IZ GAME "/save-lfs-2/" UID);
+        return blocked_details(IZ "/launcher.nro",IZ GAME "/saves/slot-1/" UID,IZ GAME "/saves/slot-2/" UID);
     }
     if (argc==5) return run_profile_action(argv);
     assert(argc==1);
     Browser b = {.options_game={UINT64_C(0x010000000000100a),true}};
     const char *apps[] = {KAI "/launcher.nro", IZ "/launcher.nro"};
     interrupted_metadata(apps[0]);
-    fixture(KAI GAME "/save-lfs-1/" UID);
+    fixture(KAI GAME "/saves/slot-1/" UID);
     {
-        const char *selection = KAI GAME "/modsets.enabled";
-        const char *named = KAI GAME "/modsets.profiles/test/modsets.enabled";
-        folders(KAI GAME "/modsets.profiles/test");
+        const char *selection = KAI GAME "/profiles/selection.txt";
+        const char *named = KAI GAME "/profiles/presets/test/selection.txt";
+        folders(KAI GAME "/profiles/presets/test");
         write_text(named, "/slot=7\nTranslation\nTextures\n");
         write_text(selection, "/slot=7\nTranslation\nTextures\n");
         assert(configured_slot(&b, apps[0]) == 7);
@@ -1026,16 +971,16 @@ int main(int argc, char **argv) {
         FILE *f = fopen(selection, "rb");
         assert(f && fread(bytes, 1, sizeof bytes, f) > 0 && !fclose(f));
         assert(!strcmp(bytes, "/slot=6\nTranslation\nTextures\n"));
-        assert(iz_modsets_binding(KAI GAME "/modsets.profiles/test") == 7);
+        expect_text(named, "/slot=7\nTranslation\nTextures\n");
         write_text(selection, "/slot=bad\n");
         assert(!configured_slot(&b, apps[0]));
         assert(!iz_save_history_activate(apps[0], KAI GAME, history_game(&b), 5));
         assert(!unlink(selection));
         puts("Save history: mod-bound slot read and reassignment, named preset, corrupt list and failed write passed.");
     }
-    fixture(IZ OLD "/save-lfs.backups/1234567890abcdef-000/" UID);
-    folders(IZ OLD "/save-lfs.backups/.pending-1234567890abcdef-000");
-    folders(IZ OLD "/save-lfs.backups/random-directory");
+    fixture(IZ OLD "/backups/slot-1/1234567890abcdef-000/" UID);
+    folders(IZ OLD "/backups/slot-1/.pending-1234567890abcdef-000");
+    folders(IZ OLD "/backups/slot-1/random-directory");
     for (size_t i=0; i<2; ++i) {
         const char *app=apps[i];
         open_and_wait(&b,app);
@@ -1064,7 +1009,7 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], 0);
     assert(!b.history_job && strstr(b.history_message, "Finish recovering") && b.history.count == 2);
     assert(save_dispatches[HISTORY_SNAPSHOT] == 1);
-    assert(access(KAI GAME "/save-lfs-1.backups", F_OK) && errno == ENOENT);
+    assert(access(KAI GAME "/backups/slot-1", F_OK) && errno == ENOENT);
     pending = false;
     update_save_history(&b, apps[0], HidNpadButton_A);
     assert(b.history_job == HISTORY_SNAPSHOT);
@@ -1079,7 +1024,7 @@ int main(int argc, char **argv) {
     assert(b.history_target==3);
     update_save_history(&b, apps[0], HidNpadButton_A);
     assert(b.history_job==HISTORY_RESTORE);
-    folders(KAI GAME "/save-lfs-3");
+    folders(KAI GAME "/saves/slot-3");
     update_save_history(&b, apps[0], 0);
     assert(b.history_slot==1 && !b.history_target && b.history_menu);
     update_save_history(&b, apps[0], HidNpadButton_A);
@@ -1087,7 +1032,7 @@ int main(int argc, char **argv) {
     update_save_history(&b, apps[0], 0);
     assert(b.history_slot==2 && b.history_active==1 && b.history.count==1);
     assert(target_dispatches == 2 && save_dispatches[HISTORY_RESTORE] == 2);
-    FILE *restored=fopen(KAI GAME "/save-lfs-2/" UID "/save.bin","rb");
+    FILE *restored=fopen(KAI GAME "/saves/slot-2/" UID "/save.bin","rb");
     char bytes[8]={0};
     assert(restored && fread(bytes,1,sizeof bytes,restored)==5 && !fclose(restored) && !strcmp(bytes,"coins"));
     update_save_history(&b, apps[0], HidNpadButton_B);
@@ -1115,11 +1060,11 @@ int main(int argc, char **argv) {
     assert(!strcmp(b.history_profiles.items[0].nickname, "Player"));
     update_save_history(&b, apps[0], HidNpadButton_B);
     update_save_history(&b, apps[0], HidNpadButton_B);
-    assert(!iz_save_history_label(KAI GAME "/save-lfs-2", "bad\nlabel"));
+    assert(!iz_save_history_label(KAI GAME "/saves/slot-2", "bad\nlabel"));
     char saved_name[64];
     fail_sync=true;
-    assert(!iz_save_history_label(KAI GAME "/save-lfs-2", "failed write"));
-    iz_save_history_read_label(KAI GAME "/save-lfs-2", saved_name);
+    assert(!iz_save_history_label(KAI GAME "/saves/slot-2", "failed write"));
+    iz_save_history_read_label(KAI GAME "/saves/slot-2", saved_name);
     assert(!strcmp(saved_name, "Odyssey 72 coins"));
     open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0], HidNpadButton_Y);
@@ -1137,15 +1082,15 @@ int main(int argc, char **argv) {
     assert(strstr(b.history_message, "unconfirmed") && strstr(b.history_message, unconfirmed_export + 5));
     assert(!access(unconfirmed_export, F_OK));
     char exported[512], second[512], file[600];
-    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, exported) == IZ_SAVE_BACKUP_DONE);
-    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, second) == IZ_SAVE_BACKUP_DONE);
+    assert(iz_save_history_export(KAI GAME "/saves/slot-2", b.options_game.title_id, 2, exported) == IZ_SAVE_BACKUP_DONE);
+    assert(iz_save_history_export(KAI GAME "/saves/slot-2", b.options_game.title_id, 2, second) == IZ_SAVE_BACKUP_DONE);
     assert(strcmp(exported,second));
     snprintf(file, sizeof file, "%s/" UID "/save.bin",exported);
     FILE *copy=fopen(file,"rb");
     memset(bytes,0,sizeof bytes);
     assert(copy && fread(bytes,1,sizeof bytes,copy)==5 && !fclose(copy) && !strcmp(bytes,"coins"));
     fail_sync=true;
-    assert(iz_save_history_export(KAI GAME "/save-lfs-2", b.options_game.title_id, 2, second) ==
+    assert(iz_save_history_export(KAI GAME "/saves/slot-2", b.options_game.title_id, 2, second) ==
            IZ_SAVE_BACKUP_ERROR && !second[0]);
     update_save_history(&b, apps[0], HidNpadButton_B);
     FILE *cfg = fopen(KAI GAME "/layered.cfg", "ab");
@@ -1159,12 +1104,12 @@ int main(int argc, char **argv) {
     char text[1024]={0};
     assert(cfg && fread(text,1,sizeof text-1,cfg)>0 && !fclose(cfg) && strstr(text,"future=keep\n"));
     fail_sync=true;
-    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4", true, NULL)==IZ_SAVE_BACKUP_ERROR);
-    assert(access(KAI GAME "/save-lfs-4", F_OK) && errno==ENOENT);
-    assert(access(KAI GAME "/.pending-save-lfs-4", F_OK) && errno==ENOENT);
-    race_destination=KAI GAME "/save-lfs-4";
-    assert(iz_copy_save_accounts_new(KAI GAME "/save-lfs-1", KAI GAME, "save-lfs-4", true, NULL)==IZ_SAVE_BACKUP_ERROR);
-    assert(!race_destination && !rmdir(KAI GAME "/save-lfs-4"));
+    assert(iz_copy_save_accounts_new(KAI GAME "/saves/slot-1", KAI GAME, "slot-4", true, NULL)==IZ_SAVE_BACKUP_ERROR);
+    assert(access(KAI GAME "/saves/slot-4", F_OK) && errno==ENOENT);
+    assert(access(KAI GAME "/.pending-slot-4", F_OK) && errno==ENOENT);
+    race_destination=KAI GAME "/saves/slot-4";
+    assert(iz_copy_save_accounts_new(KAI GAME "/saves/slot-1", KAI GAME, "slot-4", true, NULL)==IZ_SAVE_BACKUP_ERROR);
+    assert(!race_destination && !rmdir(KAI GAME "/saves/slot-4"));
     open_and_wait(&b, apps[0]);
     update_save_history(&b, apps[0],grid_down);
     update_save_history(&b, apps[0],HidNpadButton_Y);
@@ -1189,14 +1134,14 @@ int main(int argc, char **argv) {
     assert(b.history_policy && b.history_keep==0);
     update_save_history(&b,apps[0],grid_down);
     update_save_history(&b,apps[0],HidNpadButton_A);
-    assert(!b.history_policy && iz_save_retention(KAI GAME "/save-lfs-1")==5);
+    assert(!b.history_policy && iz_save_retention(KAI GAME "/saves/slot-1")==5);
     update_save_history(&b,apps[0],HidNpadButton_B);
-    fixture("policy/" UID);
+    fixture("policy/saves/slot-1/" UID);
     enum { NUM = 12 };
     char shots[NUM][512], id[32];
     for (int i=0; i<NUM; ++i) {
         snprintf(id, sizeof id, "%016x", 100+i);
-        assert(iz_snapshot_layered_saves("policy",id,shots[i],sizeof shots[i])==IZ_SAVE_BACKUP_DONE);
+        assert(iz_snapshot_layered_saves("policy/saves/slot-1",id,shots[i],sizeof shots[i])==IZ_SAVE_BACKUP_DONE);
         assert(!access(shots[0],F_OK));
     }
     assert(iz_save_history_set_pin(shots[0], true));
@@ -1213,23 +1158,23 @@ int main(int argc, char **argv) {
         struct utimbuf times = {.actime = 100 + i, .modtime = 100 + i};
         assert(!utime(shots[i], &times));
     }
-    assert(iz_save_set_retention("policy",5) && iz_save_retention("policy")==5);
+    assert(iz_save_set_retention("policy/saves/slot-1",5) && iz_save_retention("policy/saves/slot-1")==5);
     char manual[512], new_auto[512];
-    assert(iz_snapshot_layered_saves("policy","manual-test",manual,sizeof manual)==IZ_SAVE_BACKUP_DONE);
+    assert(iz_snapshot_layered_saves("policy/saves/slot-1","manual-test",manual,sizeof manual)==IZ_SAVE_BACKUP_DONE);
     assert(!access(shots[5],F_OK));
-    assert(iz_snapshot_layered_saves("policy","ffffffffffffff00",new_auto,sizeof new_auto)==IZ_SAVE_BACKUP_DONE);
+    assert(iz_snapshot_layered_saves("policy/saves/slot-1","ffffffffffffff00",new_auto,sizeof new_auto)==IZ_SAVE_BACKUP_DONE);
     for (int i=0;i<=4;++i) assert(!access(shots[i],F_OK));
     for (int i=5;i<=7;++i) assert(access(shots[i],F_OK) && errno==ENOENT);
     for (int i=8;i<NUM;++i) assert(!access(shots[i],F_OK));
     assert(!access(manual,F_OK) && !access(new_auto,F_OK));
-    assert(iz_save_set_retention("policy",0) && !iz_save_retention("policy"));
-    assert(!symlink("/missing", KAI GAME "/save-lfs-1/" UID "/broken"));
+    assert(iz_save_set_retention("policy/saves/slot-1",0) && !iz_save_retention("policy/saves/slot-1"));
+    assert(!symlink("/missing", KAI GAME "/saves/slot-1/" UID "/broken"));
     open_and_wait(&b,apps[0]);
     update_save_history(&b,apps[0],HidNpadButton_A);
     wait_details(&b,apps[0]);
     assert(!b.history_details && b.history_message[0]);
     update_save_history(&b,apps[0],HidNpadButton_B);
     stop_history_reader(&b.history_reader);
-    puts("Save history: both installations, old alias, profiles, bounded navigation and invalid entries passed.");
+    puts("Save history: both installations, canonical slots, profiles, bounded navigation and invalid entries passed.");
     manual_snapshot_late_commit_failure();
 }

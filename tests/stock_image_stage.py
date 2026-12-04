@@ -184,8 +184,8 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
         return 0;
     }
     char slot[256];
-    if (getenv("BARE_SLOT")) snprintf(slot,sizeof slot,"%s/save-lfs",data);
-    else snprintf(slot,sizeof slot,"%s/save-lfs-%s",data,getenv("SLOT") ? getenv("SLOT") : "1");
+    if (getenv("BARE_SLOT")) snprintf(slot,sizeof slot,"%s/saves/slot-1",data);
+    else snprintf(slot,sizeof slot,"%s/saves/slot-%s",data,getenv("SLOT") ? getenv("SLOT") : "1");
     game.home=home; game.data=data; game.saves=slot; game.romfs_source=getenv("BORROW");
     game.title=UINT64_C(0x0100000000010000); game.attempt=17;
     game.recovery_nonce=getenv("NONCE") ? strtoull(getenv("NONCE"),NULL,16) : 0;
@@ -290,13 +290,13 @@ def check_running_recovery(tmp, exe, synthetic):
     layouts = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
     for i, layout in enumerate(layouts):
         card = tmp / f"live-recovery-{i}"
-        data = sd / layout / "nsz-0100000000010000-layeredfs"
+        data = sd / layout / "contents/0100000000010000"
         alternate = sd / layouts[1 - i] / data.name
         report = data / "last-layered-launch.txt"
         receipt = data / "last-layered-recovery.txt"
-        user_save = data / "save-lfs-1/user/save"
-        alternate_save = alternate / "save-lfs-1/user/save"
-        exported = data / "save-lfs-1/guest-export"
+        user_save = data / "saves/slot-1/user/save"
+        alternate_save = alternate / "saves/slot-1/user/save"
+        exported = data / "saves/slot-1/guest-export"
         put(card, home / "exefs/main", b"guest code")
         put(card, home / "romfs.bin", image)
         put(card, content / "romfs/donor.txt", b"donor original")
@@ -391,10 +391,10 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
     for short, install, split in [('kaihen','switch/nx2-brerun',False),('iz2s','iz2s/modules/nx2-brerun',True)]:
         card=tmp/('card-'+short); card.mkdir()
         sd=Path('sdmc:')
-        data=sd/install/'nsz-0100000000010000-layeredfs'; home=sd/'guest'
+        data=sd/install/'contents/0100000000010000'; home=sd/'guest'
         donor=sd/'kaihen/contents/0000000000001000'; state=card/sd/'nx2-flow/test-state'
         cache=data/'.brerun-resource-cache-v1/active/romfs.bin'
-        save='save-lfs-1' if split else 'save-lfs'
+        save='saves/slot-1'
         def put(path,contents):
             out=card/path;out.parent.mkdir(parents=True,exist_ok=True);out.write_bytes(contents)
         def run(action,rc=0,app_data=data,**env):
@@ -405,7 +405,7 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         update=synthetic({'shared':b'update','updated':b'present'})
         put(home/'romfs.bin',base);put(home/'romfs.layer.bin',update);put(home/'exefs/main',b'guest code')
         put(home/'romfs/shared',b'loose');put(home/'romfs.whole',b'original marker')
-        put(data/'mods/shared',b'chosen mod');put(data/save/'user/save',b'progress')
+        put(data/'romfs/shared',b'chosen mod');put(data/save/'user/save',b'progress')
         put(donor/'romfs/donor.txt',b'donor resource')
         run('build')
         assert (card/cache).is_dir()==split
@@ -441,7 +441,10 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
             assert (card/donor/'romfs/donor.txt').read_bytes()==b'donor resource'
             assert (card/home/'exefs/main').read_bytes()==b'guest code'
             assert (card/data/save/'user/save').read_bytes()==b'progress'
-        # An unconfirmed older host retains its ordinary base/loose overlay route.
+        # An unconfirmed older host rejects selected resources, then uses its ordinary route after disabling them.
+        run('stage',1,OLD='1')
+        (card/data/'romfs/shared').unlink()
+        (card/data/'romfs').rmdir()
         run('stage',OLD='1')
         assert b'romfs_loan' not in state.read_bytes() and (card/cache).exists()
         assert (card/donor/'romfs.bin').read_bytes()==base
@@ -487,13 +490,13 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         pending.rmdir()
         alternate_install='iz2s/modules/nx2-brerun' if short=='kaihen' else 'switch/nx2-brerun'
         other=sd/alternate_install/data.name
-        put(other/'save-lfs-1/unrelated/save',b'other installation progress')
+        put(other/'saves/slot-1/unrelated/save',b'other installation progress')
         if short=='kaihen':
             put(sd/'iz2s/iz2sciv-sd-manifest.json',b'{"format":"iz2sciv.sd.v1"}')
         run('restore',app_data=other,**cancelled)
         assert not state.exists() and not exported.exists(), (short, 'Recorded cancellation exported the donor save')
         assert b'\nrolled-back\n' in receipt.read_bytes()
-        assert (card/other/'save-lfs-1/unrelated/save').read_bytes()==b'other installation progress'
+        assert (card/other/'saves/slot-1/unrelated/save').read_bytes()==b'other installation progress'
 
         cancelled={**exchange,'NONCE':'c011'}
         run('report',**cancelled)
@@ -513,7 +516,7 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         put(other/receipt.name,old_receipt.replace(b'000000000000c011',b'000000000000c012').replace(str(data).encode(),str(other).encode()))
         run('restore',app_data=other,**played)
         assert not state.exists() and exported.read_bytes()==b'guest save from donor'
-        assert (card/other/'save-lfs-1/unrelated/save').read_bytes()==b'other installation progress'
+        assert (card/other/'saves/slot-1/unrelated/save').read_bytes()==b'other installation progress'
     print('Standard whole-image move, real journal recovery, space, split output and refusals passed for both SD layouts.')
     print('Save exchange honored the recorded rollback intent after a failed journal update and process cuts, including when reopening from the other layout.')
     check_running_recovery(tmp, exe, synthetic)

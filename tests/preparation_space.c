@@ -9,7 +9,7 @@
 
 #define KAI "sdmc:/switch/nx2-brerun"
 #define IZ "sdmc:/iz2s/modules/nx2-brerun"
-#define GAME "/nsz-0000000000001000-layeredfs"
+#define GAME "/contents/0000000000001000"
 #define UID "0123456789abcdef0123456789abcdef"
 
 bool iz_layered_free_space(uint64_t *out) { *out = 5000; return true; }
@@ -39,21 +39,21 @@ static void verify(IzLayeredSession *l, const char *app, uint64_t module) {
     assert(iz_space_warning(&l->space, 1000, 1113 + module, true) == IZ_SPACE_NO_WARNING);
 }
 int main(void) {
-    folder("sdmc:"); folder("sdmc:/switch"); folder(KAI);
-    folder("sdmc:/iz2s"); folder("sdmc:/iz2s/modules"); folder(IZ);
+    folder("sdmc:"); folder("sdmc:/switch"); folder(KAI); folder(KAI "/contents");
+    folder("sdmc:/iz2s"); folder("sdmc:/iz2s/modules"); folder(IZ); folder(IZ "/contents");
     write_text(KAI "/standin.nso", "1234"); write_text(IZ "/standin.nso", "1234567");
-    folder("game"); folder("game/modsets"); folder("game/modsets/A"); folder("game/modsets/B");
-    folder("game/modsets/B/romfs"); folder("game/mods"); folder("game/exefs_patches");
-    write_text("game/modsets.enabled", "/slot=2\nA\nB\n");
-    write_text("game/modsets/A/about.txt", "not copied from flat sets");
+    folder("game"); folder("game/mods"); folder("game/profiles"); folder("game/saves"); folder("game/backups"); folder("game/mods/A"); folder("game/mods/B");
+    folder("game/mods/B/romfs"); folder("game/exefs_patches");
+    write_text("game/profiles/selection.txt", "/slot=2\nA\nB\n");
+    write_text("game/mods/A/about.txt", "not copied from flat sets");
     write_text("game/mods/unused", "disabled fallback");
-    write_text("game/modsets/A/duplicate", "111"); write_text("game/modsets/B/romfs/duplicate", "22");
+    write_text("game/mods/A/duplicate", "111"); write_text("game/mods/B/romfs/duplicate", "22");
     write_text("game/exefs_patches/current", "abc");
-    folder("game/save-lfs-1"); folder("game/save-lfs-1/" UID);
-    write_text("game/save-lfs-1/" UID "/other_slot", "not used");
-    folder("game/save-lfs-2"); folder("game/save-lfs-2/" UID);
-    write_text("game/save-lfs-2/" UID "/save.bin", "coins");
-    write_text("game/save-lfs-2/.diagnostic", "excluded from account snapshots");
+    folder("game/saves/slot-1"); folder("game/saves/slot-1/" UID);
+    write_text("game/saves/slot-1/" UID "/other_slot", "not used");
+    folder("game/saves/slot-2"); folder("game/saves/slot-2/" UID);
+    write_text("game/saves/slot-2/" UID "/save.bin", "coins");
+    write_text("game/saves/slot-2/.diagnostic", "excluded from account snapshots");
     IzLayeredSession l = {.nsz = true, .id = 0x1000, .import_bytes = 1000, .import_exefs_bytes = 100, .profile_slot = 2,
                           .settings = {.mode = IZ_DONOR_TITLE, .donor = 0x2000, .slot = 1, .sdsaves = true}};
     assert(!rename("game", KAI GAME));
@@ -61,8 +61,8 @@ int main(void) {
     assert(!strcmp(l.data, KAI GAME));
     verify(&l, KAI "/nx2-brerun.nro", 4);
     assert(!rename(KAI GAME, IZ GAME));
-    folder(KAI GAME); folder(KAI GAME "/save-lfs-2"); folder(KAI GAME "/save-lfs-2/" UID);
-    write_text(KAI GAME "/save-lfs-2/" UID "/other", "older save stays on the other installation");
+    folder(KAI GAME); folder(KAI GAME "/saves"); folder(KAI GAME "/saves/slot-2"); folder(KAI GAME "/saves/slot-2/" UID);
+    write_text(KAI GAME "/saves/slot-2/" UID "/other", "older save stays on the other installation");
     write_text("sdmc:/iz2s/iz2sciv-sd-manifest.json", "{\"format\":\"iz2sciv.sd.v1\"}");
     assert(iz_title_data_path(IZ "/launcher.nro", l.id, "nsz-", "-layeredfs", true, l.data, sizeof l.data));
     assert(!strcmp(l.data, IZ GAME));
@@ -80,8 +80,9 @@ int main(void) {
     amount(l.space.saves, IZ_SPACE_UNKNOWN, 0);
     l.profile_slot = 2;
     assert(!rename(IZ GAME "/mods", IZ GAME "/unused-mods"));
-    assert(!symlink("missing-fallback", IZ GAME "/mods"));
-    verify(&l, IZ "/launcher.nro", 7);
+    assert(!symlink("missing-library", IZ GAME "/mods"));
+    amount(iz_space_mod_files(IZ GAME, false), IZ_SPACE_UNKNOWN, 0);
+    assert(!unlink(IZ GAME "/mods") && !rename(IZ GAME "/unused-mods", IZ GAME "/mods"));
     folder(IZ GAME "/.brerun-mod-import");
     amount(iz_space_mod_files(IZ GAME, false), IZ_SPACE_UNKNOWN, 0);
     assert(!rmdir(IZ GAME "/.brerun-mod-import"));
@@ -98,10 +99,10 @@ int main(void) {
     strcpy(l.folder, "ready"); iz_layered_measure_space(&l, IZ "/launcher.nro");
     amount(l.space.total, IZ_SPACE_ESTIMATE, 0);
     l.clean_once = false;
-    assert(!symlink("missing-file", IZ GAME "/modsets/A/broken"));
+    assert(!symlink("missing-file", IZ GAME "/mods/A/broken"));
     amount(iz_space_mod_files(IZ GAME, false), IZ_SPACE_UNKNOWN, 0);
     amount(iz_space_slot_files(IZ GAME, 3), IZ_SPACE_ESTIMATE, 0);
-    assert(!symlink("missing", IZ GAME "/save-lfs-2/" UID "/bad"));
+    assert(!symlink("missing", IZ GAME "/saves/slot-2/" UID "/bad"));
     amount(iz_space_slot_files(IZ GAME, 2), IZ_SPACE_UNKNOWN, 0);
     uint64_t threshold = UINT64_C(4) << 30;
     amount(iz_space_first_kit(threshold + 10, 10), IZ_SPACE_ESTIMATE, threshold + 10);

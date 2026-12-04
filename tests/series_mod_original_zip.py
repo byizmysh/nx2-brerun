@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
         repo/'src/layered/modimport.cpp',repo/'tests/layered_mod_import.cpp',repo/'tests/resource_faults.cpp',
         '-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write','-lminizip','-lz','-o',exe],check=True)
     game='0100000000010000'; other='01006BB00C6F0000'
-    data=root/'contents'/game; inbox=data/'modsets.inbox'; inbox.mkdir(parents=True)
+    data=root/'contents'/game; inbox=data/'downloads'; inbox.mkdir(parents=True)
     archive=inbox/'Tex.zip'
     def execute(action, status=0, folder=data, name='Tex.zip', title=game):
         r=subprocess.run([exe,folder,action,title,name],capture_output=True,text=True)
@@ -32,16 +32,16 @@ with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
         entries += [(prefix+'romfs/ObjectData/model.szs',b'original resource'),(prefix+'about.txt','About')]
         write(entries); before=archive.read_bytes()
         execute('install')
-        pack=data/'modsets/Tex'
+        pack=data/'mods/Tex'
         assert (pack/'romfs/ObjectData/model.szs').read_bytes()==b'original resource'
         assert (pack/'about.txt').read_text()=='About' and not (pack/'README.txt').exists()
         assert archive.read_bytes()==before
-        assert not (data/'modsets.enabled').exists()
+        assert not (data/'profiles/selection.txt').exists()
     write([('Download/Atmosphere/Contents/'+game+'/RomFS/Texture.BFRES',b'case-preserved'),
            ('Download/Atmosphere/Contents/'+game+'/About.txt',b'author')])
     execute('install')
-    assert (data/'modsets/Tex/romfs/Texture.BFRES').read_bytes()==b'case-preserved'
-    assert (data/'modsets/Tex/about.txt').read_bytes()==b'author'
+    assert (data/'mods/Tex/romfs/Texture.BFRES').read_bytes()==b'case-preserved'
+    assert (data/'mods/Tex/about.txt').read_bytes()==b'author'
     good='atmosphere/contents/'+game+'/romfs/file'
     for entries in [
         [('atmosphere/contents/'+other+'/romfs/file',b'wrong game')],
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
     write([(good,b'new'),('README.txt',b'CRC-document')])
     archive.write_bytes(archive.read_bytes().replace(b'CRC-document',b'BAD-document',1))
     execute('install',1)
-    assert (data/'modsets/Tex/romfs/Texture.BFRES').read_bytes()==b'case-preserved'
+    assert (data/'mods/Tex/romfs/Texture.BFRES').read_bytes()==b'case-preserved'
     execute('recover')
     write([(good,b'ok')]);execute('game-changed',1)
     execute('inspect',1,title='0')
@@ -72,11 +72,11 @@ with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
         if (args.originals/'stevev2.zip').is_file(): fixtures['stevev2.zip']=game
         for filename,title in fixtures.items():
             source=args.originals/filename; payload=source.read_bytes(); before=hashlib.sha256(payload).hexdigest()
-            target=root/'authors'/title; (target/'modsets.inbox').mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(source,target/'modsets.inbox'/filename)
+            target=root/'authors'/title; (target/'downloads').mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(source,target/'downloads'/filename)
             execute('inspect',folder=target,name=filename,title=title)
             execute('install',folder=target,name=filename,title=title)
-            installed=target/'modsets'/source.stem; expected={}
+            installed=target/'mods'/source.stem; expected={}
             with zipfile.ZipFile(source) as z:
                 assert z.testzip() is None
                 for entry in z.infolist():
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
                     for p in (installed/'romfs').rglob('*') if p.is_file()}
             assert actual==expected,(filename,actual.keys(),expected.keys())
             assert hashlib.sha256(source.read_bytes()).hexdigest()==before
-            assert hashlib.sha256((target/'modsets.inbox'/filename).read_bytes()).hexdigest()==before
-            assert not (target/'modsets.enabled').exists()
+            assert hashlib.sha256((target/'downloads'/filename).read_bytes()).hexdigest()==before
+            assert not (target/'profiles/selection.txt').exists()
             print(filename+': original ZIP preserved, '+str(len(actual))+' installed resources matched SHA-256',flush=True)
 print('Original layouts, exact TitleID, catalog binding, documentation CRC, aliases, traversal, links, code rejection and transactional preservation passed under ASan/UBSan.')

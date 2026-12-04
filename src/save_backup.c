@@ -123,8 +123,9 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
     if (!iz_game_save_path(self, title, source, sizeof(source))) return IZ_SAVE_BACKUP_ERROR;
     if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
     if (!S_ISDIR(st.st_mode) ||
-        !iz_game_data_path(self, title, folder, sizeof(folder) - sizeof("/backups") + 1)) return IZ_SAVE_BACKUP_ERROR;
-    strcat(folder, "/backups");
+        !iz_game_data_path(self, title, folder, sizeof(folder) - sizeof("/backups/direct") + 1)) return IZ_SAVE_BACKUP_ERROR;
+    if (!iz_game_layout_prepare(folder)) return IZ_SAVE_BACKUP_ERROR;
+    strcat(folder, "/backups/direct");
     if (mkdir(folder, 0777) && (errno != EEXIST || lstat(folder, &st) || !S_ISDIR(st.st_mode)))
         return IZ_SAVE_BACKUP_ERROR;
 
@@ -420,9 +421,9 @@ static bool clear_save_stage(const char *stage) {
     return S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL) && !rmdir(stage);
 }
 
-static bool new_save_destination(const char *source, const char *root, const char *leaf, char target[PATH_SIZE]) {
+static bool new_save_destination(const char *source, const char *root, const char *leaf, char target[PATH_SIZE], bool layered) {
     struct stat st;
-    return join(target, root, leaf) && !lstat(source, &st) && S_ISDIR(st.st_mode) &&
+    return (layered ? iz_game_slot_path(root, iz_layered_slot_number(leaf), target, PATH_SIZE) : join(target, root, leaf)) && !lstat(source, &st) && S_ISDIR(st.st_mode) &&
            !lstat(root, &st) && S_ISDIR(st.st_mode) && lstat(target, &st) && errno == ENOENT;
 }
 
@@ -431,8 +432,8 @@ static bool new_save_destination(const char *source, const char *root, const cha
 
 #define RESTORE_STAGE_PREFIX ".restore-"
 #define RESTORE_STAGE_RECEIPT "BreRun-restore.txt"
-#define RESTORE_RECEIPT_V1 "BreRun save restore staging v1\nTarget: save-lfs-"
-#define RESTORE_RECEIPT_V2 "BreRun save restore staging v2\nTarget: save-lfs-"
+#define RESTORE_RECEIPT_V1 "BreRun save restore staging v1\nTarget: slot-"
+#define RESTORE_RECEIPT_V2 "BreRun save restore staging v2\nTarget: slot-"
 #define RESTORE_READY "ready"
 #define RESTORE_PUBLICATION ".brerun-restore-publication"
 #define RESTORE_PUBLICATION_HEADER "BreRun restore publication v1"
@@ -823,8 +824,8 @@ static bool restore_publication_paths(const char *source, const char *root, unsi
     uint64_t entries;
     struct stat st;
     if (slot < 1 || slot > 9 || !return_directory(root)) return false;
-    snprintf(leaf, sizeof leaf, "save-lfs-%u", slot);
-    return join(target, root, leaf) && read_save_publication(&restore_publication, RESTORE_STAGE_PREFIX, target, source, target, proof) &&
+    snprintf(leaf, sizeof leaf, "slot-%u", slot);
+    return iz_game_slot_path(root, slot, target, PATH_SIZE) && read_save_publication(&restore_publication, RESTORE_STAGE_PREFIX, target, source, target, proof) &&
         join(attempt, root, proof->name) && read_restore_receipt(attempt, &recorded) == 2 && recorded == slot &&
         expected_entry_count(attempt, &entries) && entries == 1 && join(ready, attempt, RESTORE_READY) &&
         lstat(ready, &st) && errno == ENOENT;
@@ -883,7 +884,7 @@ static bool seal_legacy_restore(const char *source, const char *ready, const cha
 
 static bool resume_restore(const char *source, const char *root, const char *leaf, const char *target,
                            const char *digest, IzSaveBackupResult *result, char retry_name[IZ_RESTORE_NAME_SIZE]) {
-    if (strncmp(leaf, "save-lfs-", 9) || leaf[9] < '1' || leaf[9] > '9' || leaf[10]) return false;
+    if (!iz_layered_slot_number(leaf)) return false;
     DIR *dir = opendir(root);
     if (!dir) return false;
     bool found = false;
@@ -892,7 +893,7 @@ static bool resume_restore(const char *source, const char *root, const char *lea
         char attempt[PATH_SIZE], ready[PATH_SIZE], marker[PATH_SIZE];
         unsigned slot = 0;
         if (!numbered_stage_name(entry->d_name, RESTORE_STAGE_PREFIX) || !join(attempt, root, entry->d_name) ||
-            read_restore_receipt(attempt, &slot) != 2 || slot != (unsigned)(leaf[9] - '0') ||
+            read_restore_receipt(attempt, &slot) != 2 || slot != iz_layered_slot_number(leaf) ||
             restore_stage(attempt, 2, ready) != RESTORE_PREPARED || !join(marker, attempt, RESTORE_STAGE_RECEIPT))
             continue;
         char proof_path[PATH_SIZE], actual[65];
@@ -938,12 +939,13 @@ IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *roo
                                             char retry_name[IZ_RESTORE_NAME_SIZE]) {
     char target[PATH_SIZE], attempt[PATH_SIZE], stage[PATH_SIZE], ready[PATH_SIZE], marker[PATH_SIZE];
     if (retry_name) retry_name[0] = 0;
-    if (!new_save_destination(source, root, leaf, target)) return IZ_SAVE_BACKUP_ERROR;
+    if (allow_copy && !iz_game_layout_prepare(root)) return IZ_SAVE_BACKUP_ERROR;
+    if (!new_save_destination(source, root, leaf, target, true)) return IZ_SAVE_BACKUP_ERROR;
     char digest[65];
     if (!read_restore_snapshot_seal(source, digest)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     IzSaveBackupResult result = IZ_SAVE_BACKUP_ERROR;
     if (resume_restore(source, root, leaf, target, digest, &result, retry_name) || !allow_copy) return result;
-    if (!new_save_destination(source, root, leaf, target) ||
+    if (!new_save_destination(source, root, leaf, target, true) ||
         !create_staging_directory(attempt, root, RESTORE_STAGE_PREFIX)) return IZ_SAVE_BACKUP_ERROR;
     // The receipt stays outside the account tree. A retry owns a fresh path,
     // and publication never replaces a slot another attempt already created.
@@ -974,7 +976,7 @@ static bool export_paths(const char *root, const char *leaf, char stage[PATH_SIZ
 
 IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf) {
     char target[PATH_SIZE], stage[PATH_SIZE];
-    if (!export_paths(root, leaf, stage, target) || !new_save_destination(source, root, leaf, target) ||
+    if (!export_paths(root, leaf, stage, target) || !new_save_destination(source, root, leaf, target, false) ||
         mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
     const IzSaveBackupResult copied = copy_and_verify_accounts(source, stage, true);
     if (copied == IZ_SAVE_BACKUP_DONE && sync_prepared_save(stage, root) && publish_new_directory(stage, target))
@@ -1102,7 +1104,7 @@ static IzSaveBackupResult finish_snapshot(const char *slot, const char *folder, 
 IzSaveBackupResult iz_confirm_layered_snapshot(const char *slot, const char *name) {
     char folder[PATH_SIZE], tree[PATH_SIZE], expected[65], actual[65];
     if (!slot || !*slot || !iz_save_snapshot_name(name) ||
-        !retention_path(folder, slot, ".backups") || !return_directory(folder) ||
+        !iz_game_slot_backups(slot, folder, sizeof folder) || !return_directory(folder) ||
         !join(tree, folder, name) || !return_directory(tree)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
 
     const bool sealed = snapshot_marker_may_exist(tree, SNAPSHOT_SEAL);
@@ -1147,8 +1149,7 @@ IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attem
     if (!S_ISDIR(st.st_mode)) return IZ_SAVE_BACKUP_ERROR;
     if (iz_save_snapshot_unconfirmed(slot)) return IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
     char folder[PATH_SIZE], target[PATH_SIZE], stage[PATH_SIZE];
-    const int length = snprintf(folder, sizeof folder, "%s.backups", slot);
-    if (length < 0 || length >= (int)sizeof folder) return IZ_SAVE_BACKUP_ERROR;
+    if (!iz_game_slot_backups(slot, folder, sizeof folder)) return IZ_SAVE_BACKUP_ERROR;
     if (mkdir(folder, 0777) && (errno != EEXIST || lstat(folder, &st) || !S_ISDIR(st.st_mode)))
         return IZ_SAVE_BACKUP_ERROR;
     for (unsigned counter = 0; counter < 1000; ++counter) {
@@ -1314,7 +1315,7 @@ IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *a
 
     char folder[PATH_SIZE], tree[PATH_SIZE], name[21];
     if (!return_directory(slot) || iz_save_snapshot_unconfirmed(slot) ||
-        !retention_path(folder, slot, ".backups") || !return_directory(folder))
+        !iz_game_slot_backups(slot, folder, sizeof folder) || !return_directory(folder))
         return iz_snapshot_layered_saves(slot, attempt, out_path, capacity);
     if (newest_automatic_snapshot(folder, name) && join(tree, folder, name) && strlen(tree) < capacity) {
         time_t when;
@@ -1341,20 +1342,6 @@ bool iz_switch1_data_location(const char *self, uint64_t title, char *out, size_
 }
 
 #ifdef IZ_HAS_SWITCH1
-#ifndef IZ_BRERUN_TEST_INSTALL
-static const char legacy_nro[] = "sdmc:/iz2s/modules/nx-brerun/launcher.nro";
-#endif
-
-bool iz_switch1_legacy_location(uint64_t title, char *out, size_t capacity) {
-#ifdef IZ_BRERUN_TEST_INSTALL
-    (void)title;
-    if (capacity) out[0] = 0;
-    return false;
-#else
-    return iz_switch1_data_location(legacy_nro, title, out, capacity);
-#endif
-}
-
 bool iz_switch1_layered_location(const char *self, uint64_t title, char *out, size_t capacity) {
     return iz_title_data_path(self, title, "nsz-", "-layeredfs", true, out, capacity);
 }
@@ -1365,52 +1352,11 @@ bool iz_switch1_save_source(const char *self, uint64_t title, char *out, size_t 
     strcat(out, IZ_SAVE_SUFFIX);
     struct stat st;
     if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
-#ifdef IZ_BRERUN_TEST_INSTALL
     return errno == ENOENT;
-#else
-    if (errno != ENOENT ||
-        !iz_switch1_legacy_location(title, out, capacity - sizeof(IZ_SAVE_SUFFIX) + 1)) return false;
-    strcat(out, IZ_SAVE_SUFFIX);
-    return true;
-#endif
 }
 
 bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t capacity) {
-    if (!iz_app_data_prepare(self) || !iz_switch1_data_location(self, title, out, capacity)) return false;
-
-    struct stat st;
-    if (!lstat(out, &st)) return S_ISDIR(st.st_mode);
-    if (errno != ENOENT) return false;
-#ifdef IZ_BRERUN_TEST_INSTALL
-    return true;
-#else
-
-    /* Copy old standalone Switch data once. The old installation can still use it. */
-    char legacy[PATH_SIZE];
-    if (!iz_switch1_legacy_location(title, legacy, sizeof legacy)) return false;
-    if (lstat(legacy, &st)) return errno == ENOENT;
-    if (!S_ISDIR(st.st_mode)) return false;
-
-    char stage[PATH_SIZE], pending[sizeof(".migrate-nsz-0000000000000000-999")];
-    const char *leaf = strrchr(out, '/') + 1;
-    for (unsigned i = 0; i < 1000; ++i) {
-        snprintf(pending, sizeof(pending), ".migrate-%s-%u", leaf, i);
-        const char *slash = strrchr(out, '/');
-        if (!slash || snprintf(stage, sizeof stage, "%.*s/%s", (int)(slash - out), out, pending) >= (int)sizeof stage)
-            return false;
-        if (mkdir(stage, 0777)) {
-            if (errno == EEXIST) continue;
-            return false;
-        }
-        unsigned char *buffer = malloc(BUFFER_SIZE);
-        bool has_files = false;
-        const bool copied = buffer && walk(legacy, stage, buffer, MAX_DEPTH, &has_files);
-        free(buffer);
-        if (copied && lstat(out, &st) && errno == ENOENT && !rename(stage, out)) return true;
-        if (walk(stage, NULL, NULL, MAX_DEPTH, NULL)) rmdir(stage);
-        return !lstat(out, &st) && S_ISDIR(st.st_mode);
-    }
-    return false;
-#endif
+    return iz_app_data_prepare(self) && iz_switch1_data_location(self, title, out, capacity) &&
+           iz_game_layout_prepare(out);
 }
 #endif

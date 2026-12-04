@@ -92,16 +92,17 @@ static bool data_dir(const char *path, uint64_t game, const char *leaf, char out
     if (leaf ? strcmp(last + 1, leaf) != 0 : !iz_layered_slot_number(last + 1)) return false;
     memcpy(out, path, last - path);
     out[last - path] = 0;
+    if (!leaf) {
+        char *parent = strrchr(out, '/');
+        if (!parent || strcmp(parent, "/saves")) return false;
+        *parent = 0;
+    }
     char *name = strrchr(out, '/');
     if (!name) return false;
-    char nup[32], nsz[32], layered[40], title[17];
+    char title[17];
     game &= ~UINT64_C(0xfff);
-    snprintf(nup, sizeof nup, "nup-" HEX, game);
-    snprintf(nsz, sizeof nsz, "nsz-" HEX, game);
-    snprintf(layered, sizeof layered, "nsz-" HEX "-layeredfs", game);
     snprintf(title, sizeof title, "%016llX", (unsigned long long)game);
-    const bool canonical = name-out >= 9 && !memcmp(name-8,"contents/",9) && !strcmp(name+1,title);
-    if (!game || (!canonical && strcmp(name + 1, nup) && strcmp(name + 1, nsz) && strcmp(name + 1, layered))) return false;
+    if (!game || name - out < 9 || memcmp(name - 8, "contents/", 9) || strcmp(name + 1, title)) return false;
     for (char *p = out + 6; *p;) {
         char *end = strchr(p, '/');
         if (end) *end = 0;
@@ -394,8 +395,7 @@ IzSaveBackupResult iz_commit_return_snapshot(const IzReturnSnapshot *request, ch
         checked.legacy_slot == request->legacy_slot) {
         char data[DIR_CAP], slot[DIR_CAP + 16], published[512];
         if (data_dir(checked.report, checked.game, IZ_LAST_LAUNCH_LOG, data)) {
-            if (checked.legacy_slot) snprintf(slot, sizeof slot, "%s/save-lfs", data);
-            else snprintf(slot, sizeof slot, "%s/save-lfs-%u", data, checked.slot);
+            if (!iz_game_slot_path(data, checked.slot, slot, sizeof slot)) return IZ_SAVE_BACKUP_ERROR;
             result = iz_snapshot_returned_slot(slot, checked.attempt, checked.nonce, published, sizeof published);
             if (result == IZ_SAVE_BACKUP_DONE)
                 why = "The verified copy is in this slot's save history.";

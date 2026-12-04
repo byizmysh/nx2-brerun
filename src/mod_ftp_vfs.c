@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 static char roots[3][IZ_MOD_FTP_PATH], transactions[IZ_MOD_FTP_PATH];
-static const char *const names[] = {"modsets", "modsets.inbox", "atmosphere"};
+static const char *const names[] = {"mods", "downloads", "atmosphere"};
 static unsigned generation;
 static struct FtpVfsFile *writers[4];
 static void release_writer(struct FtpVfsFile *f) { for (unsigned i=0;i<4;++i) if(writers[i]==f) writers[i]=NULL; }

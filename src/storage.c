@@ -110,17 +110,10 @@ void iz_storage_inspect(const char *self, uint64_t title, bool switch1, const ch
         return;
     }
     for (size_t r = 0; r < count; ++r) {
-        add_usage(&report->groups[IZ_STORAGE_MODS], roots[r], "modsets");
         add_usage(&report->groups[IZ_STORAGE_MODS], roots[r], "mods");
-        add_usage(&report->groups[IZ_STORAGE_LIVE], roots[r], "save");
+        add_usage(&report->groups[IZ_STORAGE_MODS], roots[r], "downloads");
+        add_usage(&report->groups[IZ_STORAGE_MODS], roots[r], "romfs");
+        add_usage(&report->groups[IZ_STORAGE_LIVE], roots[r], "saves");
         add_usage(&report->groups[IZ_STORAGE_BACKUPS], roots[r], "backups");
-        for (unsigned s = 0; s <= 9; ++s) {
-            char slot[32], backup[42];
-            if (s) snprintf(slot, sizeof slot, "save-lfs-%u", s);
-            else strcpy(slot, "save-lfs");
-            snprintf(backup, sizeof backup, "%s.backups", slot);
-            add_usage(&report->groups[IZ_STORAGE_LIVE], roots[r], slot);
-            add_usage(&report->groups[IZ_STORAGE_BACKUPS], roots[r], backup);
-        }
     }
 }

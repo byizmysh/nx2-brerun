@@ -254,7 +254,7 @@ static void history_run_job(Browser *b, const char *self) {
             strcpy(b->history_message, "The destination is no longer free. Choose another slot.");
             return;
         }
-        snprintf(leaf, sizeof leaf, "save-lfs-%u", target);
+        snprintf(leaf, sizeof leaf, "slot-%u", target);
         IzSaveBackupResult restored = IZ_SAVE_BACKUP_ERROR;
         const bool may_copy = space_checked && enough;
         if (!may_copy || !mkdir(roots[0], 0777) || errno == EEXIST)

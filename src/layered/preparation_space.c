@@ -104,8 +104,8 @@ static bool measure_mod(void *context, const char *path, bool flat) {
 IzSpaceAmount iz_space_mod_files(const char *data, bool skip) {
     IzSpaceAmount result = {.kind = IZ_SPACE_ESTIMATE};
     if (skip) return result;
-    char fallback[512], patches[512], pending[512], error[128];
-    if (!data || !*data || snprintf(fallback, sizeof fallback, "%s/mods", data) >= (int)sizeof fallback ||
+    char patches[512], pending[512], error[128];
+    if (!data || !*data ||
         snprintf(patches, sizeof patches, "%s/exefs_patches", data) >= (int)sizeof patches ||
         snprintf(pending, sizeof pending, "%s%s", data, IZ_MODIMPORT_WORK) >= (int)sizeof pending)
         return (IzSpaceAmount){0};
@@ -114,13 +114,7 @@ IzSpaceAmount iz_space_mod_files(const char *data, bool skip) {
     if (!lstat(pending, &st) || errno != ENOENT) return (IzSpaceAmount){0};
     const int enabled = iz_modsets_enabled(data);
     if (enabled < 0) return (IzSpaceAmount){0};
-    if (!enabled) {
-        if (lstat(fallback, &st)) {
-            if (errno != ENOENT) return (IzSpaceAmount){0};
-            fallback[0] = 0;
-        } else if (!S_ISDIR(st.st_mode)) return (IzSpaceAmount){0};
-    }
-    if (iz_modsets_inspect_roots(data, fallback, measure_mod, &result.bytes, error, sizeof error) < 0)
+    if (iz_modsets_inspect_roots(data, NULL, measure_mod, &result.bytes, error, sizeof error) < 0)
         return (IzSpaceAmount){0};
     if (!lstat(patches, &st)) {
         if (!S_ISDIR(st.st_mode) || !measure_tree(patches, false, &result.bytes, 0)) return (IzSpaceAmount){0};

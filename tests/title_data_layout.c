@@ -23,23 +23,23 @@ int main(void) {
     folders("sdmc:"); assert(iz_app_data_prepare(NULL));
     assert(iz_switch1_layered_location(NULL,ID,out,sizeof out) && !strcmp(out,NEW));
     assert(iz_game_data_path(NULL,ID,out,sizeof out) && !strcmp(out,NEW));
-    assert(iz_game_save_path(NULL,ID,out,sizeof out) && !strcmp(out,NEW "/save"));
+    assert(iz_game_save_path(NULL,ID,out,sizeof out) && !strcmp(out,NEW "/saves/direct"));
     IzGameSettings cfg=iz_default_game_settings(ID,true); cfg.room=768;
     assert(iz_save_game_settings(NULL,ID,true,&cfg));
     assert(iz_load_game_settings(NULL,ID,true).room==768);
-    // An earlier actual save outranks an empty new settings/inbox directory.
+    // Old folders never override the canonical library.
     put(OLD "/save-lfs-1/user/progress","old progress");
-    assert(iz_switch1_layered_location(NULL,ID,out,sizeof out) && !strcmp(out,OLD));
-    put(NEW "/save-lfs-2/user/progress","new progress");
     assert(iz_switch1_layered_location(NULL,ID,out,sizeof out) && !strcmp(out,NEW));
-    assert(iz_save_history_roots(NULL,ID,true,roots,&count) && count==2);
-    assert(!strcmp(roots[0],NEW) && !strcmp(roots[1],OLD));
+    put(NEW "/saves/slot-2/user/progress","new progress");
+    assert(iz_switch1_layered_location(NULL,ID,out,sizeof out) && !strcmp(out,NEW));
+    assert(iz_save_history_roots(NULL,ID,true,roots,&count) && count==1);
+    assert(!strcmp(roots[0],NEW));
     // Recovery receipts recognize the new folder while binding the exact title.
     char data[DIR_CAP];
-    assert(data_dir(NEW "/save-lfs-2",ID,NULL,data) && !strcmp(data,NEW));
-    assert(!data_dir(NEW "/save-lfs-2",ID+0x1000,NULL,data));
-    assert(!data_dir(NEW "/save-lfs-20",ID,NULL,data));
-    assert(data_dir(OLD "/save-lfs-1",ID,NULL,data));
+    assert(data_dir(NEW "/saves/slot-2",ID,NULL,data) && !strcmp(data,NEW));
+    assert(!data_dir(NEW "/saves/slot-2",ID+0x1000,NULL,data));
+    assert(!data_dir(NEW "/saves/slot-20",ID,NULL,data));
+    assert(!data_dir(OLD "/save-lfs-1",ID,NULL,data));
     folders(KAIHEN_APP_ROOT "/other/0100ABCD00001000");
     assert(!data_dir(KAIHEN_APP_ROOT "/other/0100ABCD00001000/save-lfs-1",ID,NULL,data));
     // The old two-tree identity and test/stable isolation still hold.
@@ -48,12 +48,12 @@ int main(void) {
     assert(!strcmp(out,KAIHEN_APP_ROOT "/contents/0400000000001000"));
     IzTitleDataCandidates candidates;
     assert(iz_title_data_candidates(NULL,ID,"nsz-","-layeredfs",true,&candidates));
-    assert(candidates.count==6 && candidates.primary_count==3 && !strcmp(candidates.paths[0],NEW));
+    assert(candidates.count==2 && candidates.primary_count==1 && !strcmp(candidates.paths[0],NEW));
     for(size_t i=0;i<candidates.count;++i) assert(strstr(candidates.paths[i],"/nx2-brerun-test/"));
     // Redirected parent folders must not produce trusted recovery paths.
     assert(!rename(KAIHEN_APP_ROOT "/contents",KAIHEN_APP_ROOT "/held"));
     assert(!symlink("held",KAIHEN_APP_ROOT "/contents"));
-    assert(!data_dir(NEW "/save-lfs-2",ID,NULL,data));
+    assert(!data_dir(NEW "/saves/slot-2",ID,NULL,data));
     assert(!iz_app_data_prepare(NULL));
-    puts("Canonical TitleID routes, settings, old-save precedence, history, recovery identity, symlink refusal and isolated test data passed.");
+    puts("Canonical TitleID routes, settings, old-layout isolation, history, recovery identity, symlink refusal and isolated test data passed.");
 }

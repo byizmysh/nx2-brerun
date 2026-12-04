@@ -94,6 +94,10 @@ static bool game_paths(const char *self, uint64_t id, const char **error) {
         *error = "Could not create the game's data folder in the selected installation.";
         return false;
     }
+    if (!iz_game_layout_prepare(iz_dir)) {
+        *error = "Could not prepare the game data folders.";
+        return false;
+    }
     strcat(iz_dir, "/");
     snprintf(iz_save_dir, sizeof(iz_save_dir), "%s" IZ_SAVE_SUFFIX, iz_home);
     iz_game_title_id = id & ~UINT64_C(0xfff);

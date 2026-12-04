@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <string.h>
+#include "../game_layout.h"
 
 typedef enum { IZ_SLOT_UNAVAILABLE, IZ_SLOT_NEW, IZ_SLOT_PRESENT } IzLayeredSlotPath;
 
@@ -20,9 +21,7 @@ IzLayeredSlotPath iz_layered_slot_path(const char *data, unsigned slot, char *ou
 #endif
 
 static inline unsigned iz_layered_slot_number(const char *leaf) {
-    if (!strcmp(leaf, "save-lfs")) return 1;
-    if (strncmp(leaf, "save-lfs-", 9) || leaf[9] < '1' || leaf[9] > '9' || leaf[10]) return 0;
-    return (unsigned)(leaf[9] - '0');
+    return iz_game_slot_number(leaf);
 }
 
 #endif

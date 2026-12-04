@@ -46,7 +46,7 @@ static bool return_paths(ReturnPaths *p, const char *slot, uint64_t attempt, uin
     snprintf(leaf, sizeof leaf, "return-%016" PRIx64 "-%016" PRIx64 "-000", attempt, nonce);
     snprintf(pending, sizeof pending, ".pending-%s", leaf);
     snprintf(p->identity, sizeof p->identity, "BreRun returned slot v1\n%s\n%s\n", slot, leaf);
-    return retention_path(p->folder, slot, ".backups") && join(p->target, p->folder, leaf) &&
+    return iz_game_slot_backups(slot, p->folder, sizeof p->folder) && join(p->target, p->folder, leaf) &&
            join(p->stage, p->folder, pending);
 }
 
@@ -150,11 +150,11 @@ static bool returned_history_name(const char *name) {
 }
 
 static bool read_returned_history_seal(const char *path, const char *name, char digest[65], time_t *when) {
-    size_t n = strlen(path), tail = strlen(".backups/") + strlen(name);
-    if (n <= tail || n - tail >= PATH_SIZE || strncmp(path + n - tail, ".backups/", 8)) return false;
-    char slot[PATH_SIZE];
-    memcpy(slot, path, n - tail);
-    slot[n - tail] = 0;
+    const char *end = strrchr(path, '/');
+    char folder[PATH_SIZE], slot[PATH_SIZE];
+    if (!end || (size_t)(end - path) >= sizeof folder) return false;
+    memcpy(folder, path, end - path); folder[end - path] = 0;
+    if (!iz_game_backup_slot(folder, slot, sizeof slot)) return false;
     ReturnPaths p;
     return return_paths(&p, slot, strtoull(name + 7, NULL, 16), strtoull(name + 24, NULL, 16)) &&
            !strcmp(p.target, path) && return_directory(p.folder) && return_read_seal(path, p.identity, digest) &&

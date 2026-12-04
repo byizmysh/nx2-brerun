@@ -61,8 +61,8 @@ int main() {
     assert(std::string(report).find(source.string())!=std::string::npos);
     iz_modsets_request_report(data,true,false,report);
     assert(std::string(report)=="User mods skipped for this launch");
-    put(fs::path(data)/"modsets/Translation/romfs/message.txt","local");
-    put(fs::path(data)/"modsets.enabled","Translation\n");
+    put(fs::path(data)/"mods/Translation/romfs/message.txt","local");
+    put(fs::path(data)/"profiles/selection.txt","Translation\n");
     v={};
     assert(iz_modsets_inspect_roots(data,nullptr,visit,&v,error,sizeof error)==2 && v.winner=="local");
     assert(v.paths[0]==(source/"romfs").string());
@@ -95,12 +95,12 @@ int main() {
     assert(iz_atmosphere_inspect(data,&a) && a.disabled_flag);
     v={}; assert(iz_modsets_inspect_roots(data,nullptr,visit,&v,error,sizeof error)==1);
     fs::remove(source/"flags/fsmitm_disable.flag");
-    fs::remove(fs::path(data)/"modsets.enabled");
-    fs::remove(fs::path(data)/"modsets.enabled.previous");
+    fs::remove(fs::path(data)/"profiles/selection.txt");
+    fs::remove(fs::path(data)/"profiles/selection.txt.previous");
     put(fs::path(data)/"mods/romfs/message.txt","fallback");
     v={}; const auto fallback=(fs::path(data)/"mods").string();
-    assert(iz_modsets_inspect_roots(data,fallback.c_str(),visit,&v,error,sizeof error)==2 && v.winner=="fallback");
-    assert(iz_modsets_summary(data,&summary) && summary.count==2 && summary.fallback);
+    assert(iz_modsets_inspect_roots(data,fallback.c_str(),visit,&v,error,sizeof error)==1 && v.winner=="atmosphere");
+    assert(iz_modsets_summary(data,&summary) && summary.count==1 && !summary.fallback);
     v={}; v.fail=true;
     assert(iz_modsets_inspect_roots(data,nullptr,visit,&v,error,sizeof error)==-1 && *error);
     // Different titles, 01/04 editions and malformed IDs never borrow resources.
@@ -134,8 +134,8 @@ int main() {
     v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==2 && v.winner=="game-local");
     assert(iz_modsets_enabled(canonical)==2);
     assert(iz_modsets_summary(canonical,&summary) && summary.count==2 && std::string(summary.names)=="Atmosphere, romfs/");
-    put(fs::path(canonical)/"modsets/Named/romfs/message.txt","named");
-    put(fs::path(canonical)/"modsets.enabled","Named\n");
+    put(fs::path(canonical)/"mods/Named/romfs/message.txt","named");
+    put(fs::path(canonical)/"profiles/selection.txt","Named\n");
     v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==3 && v.winner=="named");
     put(fs::path(canonical)/"flags/fsmitm_disable.flag","");
     v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==2 && v.winner=="named");

@@ -21,21 +21,21 @@ with tempfile.TemporaryDirectory() as scratch:
     subprocess.run(['c++','-std=c++17',*flags,'src/layered/modsets.cpp',*objects,'-Wl,--gc-sections','-Wl,--wrap=fsync','-o',exe],cwd=repo,check=True)
     for install in ['iz2s/modules/nx2-brerun','switch/nx2-brerun']:
         data = tmp/install/'nsz-game'
-        profile = data/'modsets.profiles'/'История'
+        profile = data/'profiles/presets'/'История'
         profile.mkdir(parents=True)
-        cfg = data/'modsets.enabled'
+        cfg = data/'profiles/selection.txt'
         config = '/slot=3\nTexture\nПеревод\nExtras\n'
         cfg.write_text(config)
         (profile/cfg.name).write_text(config)
         for name in ['Texture','Перевод','Extras']:
-            (data/'modsets'/name/'romfs').mkdir(parents=True)
-        (data/'save-lfs-3').mkdir()
-        (data/'save-lfs-3'/'private.sav').write_text('private save data')
+            (data/'mods'/name/'romfs').mkdir(parents=True)
+        (data/'saves/slot-3').mkdir(parents=True)
+        (data/'saves/slot-3'/'private.sav').write_text('private save data')
         (data/'prod.keys').write_text('private key contents')
         subprocess.run([exe,data],check=True)
         report = (data/'last-layered-launch.txt').read_text()
         assert 'private' not in report and 'profile-uid' not in report
         assert 'stale older launch' not in report and len(report.encode()) < 3072
-        assert (data/'save-lfs-3'/'private.sav').read_text() == 'private save data'
+        assert (data/'saves/slot-3'/'private.sav').read_text() == 'private save data'
         assert (data/'prod.keys').read_text() == 'private key contents'
 print('Launch report: both layouts, interrupted report update, accepted request PID, rejected and legacy evidence, mod order, save routes, exact export and user data passed.')

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "save_backup.h"
+#include "game_layout.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -70,6 +71,7 @@ static void path(char out[512], const char *root, const char *leaf) {
     assert(n > 0 && n < 512);
 }
 static void side_path(char out[512], const char *path, const char *suffix) {
+    if (!strcmp(suffix, ".backups")) { assert(iz_game_slot_backups(path,out,512)); return; }
     const int n = snprintf(out, 512, "%s%s", path, suffix);
     assert(n > 0 && n < 512);
 }
@@ -106,6 +108,10 @@ static void expect_file(const char *p, const void *bytes, size_t count) {
 static int exists(const char *p) { struct stat st; return !lstat(p, &st); }
 static void slot_file(const char *root, const char *name, char slot[512], char user[512], char file[512]) {
     path(slot, root, name); folder(slot);
+    if (!strstr(root, "/backups/")) {
+        char data[512]; strcpy(data,slot); assert(iz_game_layout_prepare(data));
+        assert(iz_game_slot_path(data,1,slot,512)); folder(slot);
+    }
     path(user, slot, uid); folder(user);
     path(file, user, "save.bin");
     write_file(file, "confirmed-save", 14);
@@ -157,7 +163,8 @@ static void test_durability(const char *root) {
     char staged_user[512], staged_mark[512];
     path(staged_user, stage, uid);
     path(staged_mark, stage, SNAPSHOT_SEAL);
-    const char *const before_rename_faults[] = {staged_user, staged_mark, stage, folder_path, root};
+    char parent[512]; strcpy(parent,folder_path); *strrchr(parent,'/')=0;
+    const char *const before_rename_faults[] = {staged_user, staged_mark, stage, folder_path, parent};
     watched_target = target;
     for (size_t i = 0; i < sizeof before_rename_faults / sizeof *before_rename_faults; ++i) {
         target_renamed = false;
@@ -1012,7 +1019,8 @@ static void test_prelaunch_visible_revalidates(const char *root) {
 int main(int argc, char **argv) {
     assert(argc == 2); folder(argv[1]);
     char slot[512], user[512], file[512], output[512], backup[512], other[512];
-    path(slot, argv[1], "missing");
+    path(other, argv[1], "missing"); folder(other); assert(iz_game_layout_prepare(other));
+    assert(iz_game_slot_path(other,1,slot,sizeof slot));
     assert(iz_snapshot_layered_saves(slot, "attempt", output, sizeof output) == IZ_SAVE_BACKUP_EMPTY);
     assert(!*output);
     bool reused = true;
@@ -1042,7 +1050,7 @@ int main(int argc, char **argv) {
     free(bytes);
 
     slot_file(argv[1], "collision", slot, user, file);
-    const int length = snprintf(backup, sizeof backup, "%s.backups", slot); assert(length > 0 && length < 512);
+    assert(iz_game_slot_backups(slot,backup,sizeof backup));
     folder(backup);
     path(other, backup, "attempt-000"); folder(other); path(nested, other, "old"); write_file(nested, "old", 3);
     path(other, backup, ".pending-attempt-001"); folder(other);

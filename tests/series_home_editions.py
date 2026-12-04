@@ -190,8 +190,8 @@ with tempfile.TemporaryDirectory() as temp:
         return r.stdout
     setup={}
     for family,prefix,suffix in [('01','nsz-','-layeredfs'),('04','nup-','')]:
-        id=family+'0013c00e930000'; data=tmp/'sdmc:/switch/nx2-brerun'/(prefix+id+suffix)
-        pack=data/'modsets/Local'; target=tmp/'sdmc:/kaihen/contents'/id/'romfs'
+        id=family+'0013c00e930000'; data=tmp/'sdmc:/switch/nx2-brerun/contents'/id.upper()
+        pack=data/'mods/Local'; target=tmp/'sdmc:/kaihen/contents'/id/'romfs'
         write(pack/'romfs/shared/en.txt',('translation '+family).encode());write(pack/'romfs/textures/tile',family.encode())
         write(target/'shared/manual.bin',b'hand-installed')
         setup[family]=(id,data,pack,target)
@@ -235,9 +235,7 @@ with tempfile.TemporaryDirectory() as temp:
         card=tmp/f'{family}-{launch}-{test_install}'
         id=family+'0013c00e930000'
         other_id=('04' if family=='01' else '01')+id[2:]
-        folder=('nsz-' if family=='01' else 'nup-')+id
-        old_folder=folder+('-layeredfs' if family=='01' and not launch else '')
-        new_folder=folder+('-layeredfs' if family=='01' and launch else '')
+        old_folder=new_folder='contents/'+id.upper()
         old=card/old_root/old_folder
         destination=card/destination_root/new_folder
         self=destination_root+'/launcher.nro'
@@ -245,7 +243,7 @@ with tempfile.TemporaryDirectory() as temp:
         def action_on_card(action,expected=0,cut=None,app=self):
             return run(family,action,expected,cut,card=card,self=app,binary=binary).strip()
 
-        pack=old/'modsets/Local/romfs'
+        pack=old/'mods/Local/romfs'
         record=old/'home-resources'/id/'Local'
         live=card/'sdmc:/kaihen/contents'/id/'romfs'
         original=live/'shared/manual.bin'
@@ -262,7 +260,7 @@ with tempfile.TemporaryDirectory() as temp:
         pending=(record/'enabling').read_bytes()
         assert (live/'shared/en.txt').read_bytes()==b'translation'
 
-        progress=destination/'save-lfs-1'/'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'/'progress.dat'
+        progress=destination/'saves/slot-1'/'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'/'progress.dat'
         write(progress,b'new slot data')
         action='launch' if launch else 'list-path'
         assert action_on_card(action)==('Handoff from ' if launch else '')+str(destination.relative_to(card))
@@ -329,8 +327,7 @@ with tempfile.TemporaryDirectory() as temp:
     def committed_pack(family, old_root, new_root, *, test_install, reverse):
         card=tmp/f'active-{family}-{test_install}-{reverse}-{old_root==new_root}'
         id=family+'0013c00e930000'
-        prefix=('nsz-' if family=='01' else 'nup-')+id
-        canonical=prefix+('-layeredfs' if family=='01' else '')
+        prefix=canonical='contents/'+id.upper()
         old=card/old_root/(prefix if reverse else canonical)
         new=card/new_root/(canonical if reverse else prefix)
         binary='test-menu' if test_install else 'menu'
@@ -351,26 +348,26 @@ with tempfile.TemporaryDirectory() as temp:
         write(original,b'manual')
         other_install='nx2-brerun' if test_install else 'nx2-brerun-test'
         separate=card/'sdmc:/switch'/other_install/canonical
-        write(separate/'modsets/Local/romfs/common/separate.txt',b'other installation')
+        write(separate/'mods/Local/romfs/common/separate.txt',b'other installation')
         run(family,'apply',card=card,binary='menu' if test_install else 'test-menu')
         separate_record=separate/'home-resources'/id/'Local/active'
         separate_plan=separate_record.read_bytes()
-        write(old/'modsets/Local/romfs/common/old.txt',b'older managed copy')
+        write(old/'mods/Local/romfs/common/old.txt',b'older managed copy')
         assert action('list-origins')==row(0,old)
         action('apply')
         assert action('list-origins')==row(1,old)
         first=first_record.read_bytes()
         directories=(first_record.parent/'directories').read_bytes()
 
-        write(new/'save-lfs-1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress.dat',b'new slot data')
-        write(new/'modsets/Local/romfs/common/old.txt',b'conflicting source')
-        write(new/'modsets.enabled',b'/slot=1\nLocal\n')
+        write(new/'saves/slot-1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/progress.dat',b'new slot data')
+        write(new/'mods/Local/romfs/common/old.txt',b'conflicting source')
+        write(new/'profiles/selection.txt',b'/slot=1\nLocal\n')
         assert action('list-path').strip()==str(new.relative_to(card))
         assert action('list-origins')==row(0,new)+row(1,old)
         assert 'Another mod owns' in action('apply',1,select=new)
         assert not second_record.exists() and first_record.read_bytes()==first
-        (new/'modsets/Local/romfs/common/old.txt').unlink()
-        write(new/'modsets/Local/romfs/common/new.txt',b'newer managed copy')
+        (new/'mods/Local/romfs/common/old.txt').unlink()
+        write(new/'mods/Local/romfs/common/new.txt',b'newer managed copy')
         action('apply',select=new)
         second=second_record.read_bytes()
         assert action('list-origins')==row(1,new)+row(1,old)
@@ -389,12 +386,12 @@ with tempfile.TemporaryDirectory() as temp:
         observe(id,card)
 
         # The old managed record remains removable without its original source tree.
-        (old/'modsets/Local').rename(old/'moved-source')
+        (old/'mods/Local').rename(old/'moved-source')
         action('apply',select=old)
         assert action('list-origins')==row(1,new)
         assert not first_record.exists() and not old_file.exists()
         assert second_record.read_bytes()==second and new_file.read_bytes()==b'newer managed copy'
-        assert original.read_bytes()==b'manual' and (new/'modsets.enabled').read_bytes()==b'/slot=1\nLocal\n'
+        assert original.read_bytes()==b'manual' and (new/'profiles/selection.txt').read_bytes()==b'/slot=1\nLocal\n'
         action('apply',select=new)
         assert action('list-origins')==row(0,new)
         assert not new_file.exists() and original.read_bytes()==b'manual'
@@ -408,5 +405,4 @@ with tempfile.TemporaryDirectory() as temp:
         for family in ('01','04'):
             committed_pack(family,kaihen,iz2s,test_install=test_install,reverse=False)
             committed_pack(family,iz2s,kaihen,test_install=test_install,reverse=True)
-        committed_pack('01',kaihen,kaihen,test_install=test_install,reverse=False)
 print('HOME input, exact revisions, cross-layout recovery, disjoint same-name packs and stale selection refusals passed.')

@@ -6,11 +6,10 @@ import subprocess
 
 def check_return_snapshot_offer(tmp, exe, synthetic):
     modes=('kaihen','iz2s','ten','declined','nondirect','rollback','warning','wrong','old','copied','empty','retry',
-           'canonical-kaihen','canonical-iz2s','bare-kaihen','bare-iz2s','mixed-kaihen','mixed-iz2s','mixed-nup-kaihen','mixed-nup-iz2s')
+           'mixed-kaihen','mixed-iz2s','mixed-nup-kaihen','mixed-nup-iz2s')
     for mode in modes:
         nup=mode.startswith('mixed-nup-')
-        game='nup-0100000000010000' if nup else 'nsz-0100000000010000-layeredfs'
-        if mode.startswith('canonical-'): game='contents/0100000000010000'
+        game='contents/0100000000010000'
         kaihen=Path('sdmc:/switch/nx2-brerun-test')/game
         iz2s=Path('sdmc:/iz2s/modules/nx2-brerun')/game
         card=tmp/('post-'+mode)
@@ -21,7 +20,7 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
             data,other=(standard,iz2s) if mode.endswith('kaihen') else (iz2s,standard)
         slot='9' if mode=='kaihen' else '10' if mode=='ten' else '1'
         bare=mode.startswith('bare-')
-        leaf='save-lfs' if bare else 'save-lfs-'+slot
+        leaf='slot-'+slot
         def put(path,contents):
             file=card/path
             file.parent.mkdir(parents=True,exist_ok=True)
@@ -41,13 +40,14 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
         put(home/'exefs/main',b'guest')
         put(home/'romfs.bin',synthetic({'orig':b'x'}))
         put(donor/'original',b'donor')
-        live=data/leaf
+        live=data/'saves'/leaf
         (card/live).mkdir(parents=True)
         uid='12345678123456781234567812345678'
         if mode!='empty': put(live/uid/'progress',b'after playing')
         (card/other).mkdir(parents=True)
-        put(data/'save-lfs-2'/uid/'progress',b'other slot')
-        backups=card/data/(leaf+'.backups')
+        put(data/'saves/slot-2'/uid/'progress',b'other slot')
+        backups=card/data/'backups'/leaf
+        backups.parent.mkdir(exist_ok=True)
         def dirs():
             return [x for x in backups.glob('return-*-000') if x.is_dir()]
         run('report',UNRESOLVED='1')
@@ -77,7 +77,7 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
             marker=Path('sdmc:/iz2s/iz2sciv-sd-manifest.json')
             other_report=other/report.name
             old_report=(card/report).read_bytes()
-            put(other/'save-lfs-1'/uid/'progress',b'progress in the other layout')
+            put(other/'saves/slot-1'/uid/'progress',b'progress in the other layout')
             def marker_enabled(enabled):
                 if enabled: put(marker,b'{"format":"iz2sciv.sd.v1"}')
                 else: (card/marker).unlink(missing_ok=True)
@@ -108,18 +108,12 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
             assert 'View error: Could not open the log' in lookup()
             (card/interrupted).unlink()
 
-            if not nup:
-                other_legacy=other.with_name(game.removesuffix('-layeredfs'))
-                (card/other_legacy).mkdir()
-                run('report',other_legacy,NONCE='abcd')
-                assert 'More than one LayeredFS launch report' in lookup()
-                (card/other_legacy/report.name).unlink()
             put(report,old_report.replace(str(data).encode(),str(other).encode()))
             assert 'Could not match this launch report to its game and folder.' in lookup()
             put(report,old_report)
             assert 'verified copy' in lookup(CONFIRM='1') and len(dirs())==1
             assert (dirs()[0]/uid/'progress').read_bytes()==b'after playing'
-            assert not (card/other/'save-lfs-1.backups').exists()
+            assert not (card/other/'backups/slot-1').exists()
             continue
         if bare:
             original=(card/report).read_bytes()
@@ -129,7 +123,7 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
             assert 'offer 0' in run('receipt',OFFER='1',CONFIRM='1') and not dirs()
             put(report,original)
             # A later numbered folder changes the active route, not this completed session.
-            put(data/'save-lfs-1'/uid/'progress',b'numbered slot')
+            put(data/'saves/slot-1'/uid/'progress',b'numbered slot')
         assert 'no longer matches' in run('receipt',OFFER='1',CONFIRM='1',WRONG_NONCE='1') and not dirs()
         assert 'no longer matches' in run('receipt',OFFER='1',CONFIRM='1',WRONG_SLOT='1') and not dirs()
         if mode=='retry':
@@ -143,11 +137,11 @@ def check_return_snapshot_offer(tmp, exe, synthetic):
             continue
         assert 'verified copy' in output and len(dirs())==1
         assert (dirs()[0]/uid/'progress').read_bytes()==b'after playing'
-        assert (card/data/'save-lfs-2'/uid/'progress').read_bytes()==b'other slot'
+        assert (card/data/'saves/slot-2'/uid/'progress').read_bytes()==b'other slot'
         if bare:
-            assert (card/data/'save-lfs-1'/uid/'progress').read_bytes()==b'numbered slot'
-            assert not (card/data/'save-lfs-1.backups').exists()
+            assert (card/data/'saves/slot-1'/uid/'progress').read_bytes()==b'numbered slot'
+            assert not (card/data/'backups/slot-1').exists()
         put(live/uid/'progress',b'later')
         assert 'verified copy' in run('receipt',OFFER='1',CONFIRM='1') and len(dirs())==1
         assert (dirs()[0]/uid/'progress').read_bytes()==b'after playing'
-    print(f'{len(modes)} post-session offer scenarios passed, including exact bare/numbered slot matching across both layouts.')
+    print(f'{len(modes)} post-session offer scenarios passed, including exact slot matching across both installation roots.')

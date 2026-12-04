@@ -399,12 +399,11 @@ struct Inputs {
             if (hash.empty()) return w.fail("Could not verify the source image.");
             signature.field(hash);
         }
-        auto loose = home + "/romfs", fallback = data + "/mods";
+        auto loose = home + "/romfs";
         if (kind(loose) != Kind::missing && !visit(this, loose.c_str(), false))
             return w.fail("Could not read the game's loose resource overlay.");
-        const bool has_fallback = kind(fallback) != Kind::missing;
         char reason[256] = {};
-        if (iz_modsets_visit(data.c_str(), has_fallback ? fallback.c_str() : nullptr, visit, this, reason,
+        if (iz_modsets_visit(data.c_str(), nullptr, visit, this, reason,
                              sizeof reason) < 0)
             return w.fail(reason[0] ? reason : "Could not read the selected mod sets.");
         key = signature.finish();
@@ -612,19 +611,14 @@ bool game_data_for_slot(const char *value, string &data) {
     string slot(value);
     const auto suffix = slot.rfind('/');
     if (suffix == string::npos || !iz_layered_slot_number(slot.c_str() + suffix + 1)) return false;
-    data = slot.substr(0, suffix);
+    if (suffix < 6 || slot.compare(suffix - 6, 6, "/saves")) return false;
+    data = slot.substr(0, suffix - 6);
     const auto slash = data.rfind('/');
     if (slash == string::npos) return false;
     const string parent = data.substr(0, slash), leaf = data.substr(slash + 1);
     uint64_t id;
-    if (parent == KAIHEN_APP_ROOT "/contents" || parent == IZ2S_APP_ROOT "/contents") {
-        if (!parse_id(fold(leaf), id) || !id || (id & 0xfff)) return false;
-    } else {
-        if (parent != KAIHEN_APP_ROOT && parent != IZ2S_APP_ROOT) return false;
-        if (leaf.size() < 20 || (leaf.compare(0, 4, "nsz-") && leaf.compare(0, 4, "nup-"))) return false;
-        if (!parse_id(leaf.substr(4, 16), id) || !id || (id & 0xfff)) return false;
-        if (leaf.size() != 20 && (leaf.compare(0, 4, "nsz-") || leaf.substr(20) != "-layeredfs")) return false;
-    }
+    if (parent != KAIHEN_APP_ROOT "/contents" && parent != IZ2S_APP_ROOT "/contents") return false;
+    if (!parse_id(fold(leaf), id) || !id || (id & 0xfff)) return false;
     // Do not traverse redirected directories on host-backed filesystems.
     for (size_t i = 6; i < data.size(); ++i)
         if (data[i] == '/' && kind(data.substr(0, i)) != Kind::dir) return false;

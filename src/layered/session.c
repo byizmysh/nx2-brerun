@@ -54,8 +54,7 @@ void iz_layered_log_support(const char *app, const LfsSupport *support) {
 }
 
 static bool ready_folder(const char *directory) {
-    struct stat status;
-    return !mkdir(directory, 0777) || (errno == EEXIST && !stat(directory, &status) && S_ISDIR(status.st_mode));
+    return iz_game_layout_prepare(directory);
 }
 
 static void log_step(const char *path, const IzLayeredSession *l, const char *step, const char *result) {
@@ -381,15 +380,14 @@ static LfsGame make_request(IzLayeredSession *l) {
     const LfsSupport live = iz_path_observe(&l->paths_grant);
     l->support.confirmed_paths = live.confirmed_paths;
     find_launch_slots(l);
-    snprintf(l->mods, sizeof(l->mods), "%.*s/mods", 198, l->data);
-    struct stat st;
+    l->mods[0] = 0;
     return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
         .content_bytes = l->metadata.bytes, .content_parts = l->metadata.romfs_parts,
         .confirmed_paths = live.confirmed_paths, .paths_grant = &l->paths_grant,
         .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
         .data = l->data, .saves = l->slot, .fallback_donor = l->fallback_donor,
         .skip_user_mods = l->clean_once,
-        .mods = !stat(l->mods, &st) && S_ISDIR(st.st_mode) ? l->mods : NULL,
+        .mods = NULL,
         .name = l->name, .title = l->id, .attempt = l->attempt, .kind = l->metadata.kind, .aspace = l->metadata.aspace,
         .save = l->metadata.save, .journal = l->metadata.journal, .mode = (int)l->settings.mode,
         .chosen = l->settings.donor, .self = l->settings.self, .whole = l->settings.whole,

@@ -13,10 +13,10 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(repo/"src/layered/modimport.cpp"), str(repo/"tests/layered_mod_import.cpp"),
                     str(repo/"tests/resource_faults.cpp"), "-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write", "-lminizip", "-lz", "-o", str(exe)], check=True)
     data = root/"card"
-    inbox = data/"modsets.inbox"
+    inbox = data/"downloads"
     inbox.mkdir(parents=True)
     zipname = inbox/"Tex.zip"
-    final = data/"modsets/Tex"
+    final = data/"mods/Tex"
     file = final/"romfs/UI/text"
     def execute(action, expected=0, cut=None, fault=None):
         env = os.environ.copy()
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not final.exists()
     execute("install")
     assert file.read_text() == "v1" and (final/"romfs/Язык.dat").is_file()
-    assert not (data/"modsets.enabled").exists()
+    assert not (data/"profiles/selection.txt").exists()
     game("v2")
     assert "space" in execute("install",1,fault={"BRERUN_CARD_FULL":"1"})
     execute("install",1,fault={"BRERUN_WRITE_FULL":"/new/romfs/UI/text"})

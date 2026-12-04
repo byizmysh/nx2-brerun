@@ -20,6 +20,7 @@
 #include "../language.h"
 #include "../direct_metadata.h"
 #include "../modsets.h"
+#include "../save_slot.h"
 #include "../romfs_paths.h"
 #include "../prepared_romfs.h"
 #include "../save_audit.h"
@@ -924,9 +925,8 @@ static bool sd_slot_valid(const LfsGame *g) {
     if (!g->saves || !g->data || strncmp(g->saves, "sdmc:/", 6) || !g->title ||
         strlen(g->saves) >= 256 || strpbrk(g->saves + 6, "\\:\t\r\n")) return false;
     const size_t parent = strlen(g->data);
-    if (strncmp(g->saves, g->data, parent) || strncmp(g->saves + parent, "/save-lfs", 9)) return false;
-    const char *suffix = g->saves + parent + 9;
-    if (*suffix && (suffix[0] != '-' || suffix[1] < '1' || suffix[1] > '9' || suffix[2])) return false;
+    if (strncmp(g->saves, g->data, parent) || strncmp(g->saves + parent, "/saves/", 7) ||
+        !iz_layered_slot_number(g->saves + parent + 7)) return false;
     for (const char *p = g->saves + 6; *p;) {
         const size_t n = strcspn(p, "/");
         if (!n || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return false;

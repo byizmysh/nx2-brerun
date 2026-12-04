@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "modimport.h"
+#include "../game_layout.h"
 #include "resource_io.hpp"
 #include <minizip/unzip.h>
 #include <algorithm>
@@ -65,6 +66,7 @@ void checkpoint(const char *) {}
 #endif
 bool recover_delete(const std::string &data, Error err);
 bool recover(const std::string &data, Error err) {
+    if (!iz_game_layout_ready(data.c_str())) return err.fail("Finish the game data migration before opening Mods.");
     if (!recover_delete(data, err)) return false;
     const auto work = data + Work;
     if (kind(work) == Kind::missing) return true;
@@ -83,9 +85,9 @@ bool recover(const std::string &data, Error err) {
         record[after-1] != '\n' || record.back() != '\n' || !parse_id(record.substr(start,16),id) || !id ||
         !parse_id(record.substr(start+17,16),prior) || prior == id) return err.fail("The import record is unreadable. The folders were preserved.");
     const auto name = record.substr(after,record.size()-after-1);
-    if (!component(name) || name.size() > 91 || kind(data + "/modsets") != Kind::dir)
+    if (!component(name) || name.size() > 91 || kind(data + "/mods") != Kind::dir)
         return err.fail("The recorded mod destination is invalid. The folders were preserved.");
-    const auto dest = data + "/modsets/" + name, old = work + "/old", fresh = work + "/new";
+    const auto dest = data + "/mods/" + name, old = work + "/old", fresh = work + "/new";
     const auto dk = kind(dest), okind = kind(old), nk = kind(fresh);
     if ((dk != Kind::dir && dk != Kind::missing) || (okind != Kind::dir && okind != Kind::missing) ||
         (nk != Kind::dir && nk != Kind::missing)) return err.fail("An import folder changed type. Its contents were preserved.");
@@ -320,7 +322,7 @@ bool extract(unzFile z,const std::vector<Entry> &list,const std::string &stage,v
     return true;
 }
 bool inspect(const std::string &data, const std::string &archive, unzFile z, std::vector<Entry> &entries, IzModArchive &info, Error err) {
-    const auto name = archive.substr(0,archive.size()-4), parent = data + "/modsets", destination = parent + "/" + name;
+    const auto name = archive.substr(0,archive.size()-4), parent = data + "/mods", destination = parent + "/" + name;
     if (kind(data) != Kind::dir || !ensure(parent) || !alias_free(parent,name) || destination.size() >= 0x300)
         return err.fail("The mod directory is unavailable or the pack name collides on this card.");
     const auto k = kind(destination);
@@ -350,15 +352,15 @@ bool inspect(const std::string &data, const std::string &archive, unzFile z, std
     return available >= dirs.size() || err.fail("There is insufficient free space to stage and verify this pack.");
 }
 bool source_path(const std::string &data,const char *archive,std::string &path,Error err) {
-    if (!archive || !zip_name(archive) || kind(data) != Kind::dir || kind(data + "/modsets.inbox") != Kind::dir)
+    if (!archive || !zip_name(archive) || kind(data) != Kind::dir || kind(data + "/downloads") != Kind::dir)
         return err.fail("Invalid ZIP inbox or archive name.");
-    path = data + "/modsets.inbox/" + archive;
+    path = data + "/downloads/" + archive;
     struct stat st{};
     return (!lstat(path.c_str(),&st) && S_ISREG(st.st_mode) && st.st_size > 0) ||
         err.fail("Choose a non-empty regular ZIP file.");
 }
 bool installed_record(const std::string &data, const std::string &record, std::string &path, Error err) {
-    const auto root = data + "/modsets.inbox/.brerun-installed";
+    const auto root = data + "/downloads/.brerun-installed";
     const std::string owner = "BreRun installed ZIP records 1\n";
     if (!ensure(root) || (read_text(root + "/owner") != owner &&
         resume_owner_marker(root, owner) != OwnerMarker::complete))
@@ -434,7 +436,7 @@ bool legacy_pack_matches(const std::string &root, const std::vector<Entry> &entr
 bool iz_modarchives_list(const char *data,char *error,size_t room) {
     const Error err{error,room}; inbox.clear(); inbox_status.clear();
     if (!data || !*data || !ensure(data)) return err.fail("Could not open the game data folder.");
-    const auto parent = std::string(data) + "/modsets.inbox";
+    const auto parent = std::string(data) + "/downloads";
     if (!recover(data,err)) return false;
     if (!ensure(parent)) return err.fail("Could not open the mod ZIP inbox.");
     DIR *d = opendir(parent.c_str());
@@ -481,7 +483,7 @@ static bool install_archive(const char *data,const char *archive,uint64_t progra
     if (!installed_record(data,source,remembered,err)) return false;
     if (stop && stop(ctx)) return err.fail("ZIP saved. Installation will resume when you open Mods.");
     const auto work = std::string(data) + Work, fresh = work + "/new", old = work + "/old";
-    const auto dest = std::string(data) + "/modsets/" + info.name;
+    const auto dest = std::string(data) + "/mods/" + info.name;
     if (mkdir(work.c_str(),0777)) return err.fail("Another import is already active.");
     uint64_t id = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ info.catalog;
     if (!id || id == info.previous) id = info.previous == 1 ? 2 : 1;
@@ -526,7 +528,7 @@ int iz_modarchive_auto(const char *data,const char *archive,uint64_t program,boo
     const auto record = source_record(archive,info);
     std::string remembered;
     if (!installed_record(data,record,remembered,err)) return -1;
-    const auto destination = std::string(data) + "/modsets/" + std::string(archive).substr(0,std::strlen(archive)-4);
+    const auto destination = std::string(data) + "/mods/" + std::string(archive).substr(0,std::strlen(archive)-4);
     if (read_text(remembered + "/owner") == record && (!uploaded || kind(destination) == Kind::dir)) return 0;
     if (kind(destination) != Kind::missing) {
         // Also completes a publication interrupted before recording success.

@@ -102,7 +102,7 @@ bool iz_mod_remove_review(const char *data, const char *name, bool archive, IzMo
         (archive && !zip_name(name)) || !real_directories(data))
         return err.fail("Select a local mod or ZIP belonging to this game.");
     if (!recover(data, err)) return false;
-    const auto parent = std::string(data) + (archive ? "/modsets.inbox" : "/modsets");
+    const auto parent = std::string(data) + (archive ? "/downloads" : "/mods");
     const auto path = parent + "/" + name;
     if (kind(parent) != Kind::dir || !card_spelling(parent, name) || kind(path) != (archive ? Kind::file : Kind::dir))
         return err.fail("The selected mod is missing or is not an ordinary local file or folder.");
@@ -121,7 +121,7 @@ bool iz_mod_remove(const char *data, const IzModRemoval *reviewed, char *message
     if (current.catalog != reviewed->catalog || current.bytes != reviewed->bytes || current.files != reviewed->files)
         return err.fail("The selected mod changed. Review its deletion again.");
     const auto work = std::string(data) + DeleteWork;
-    const auto path = std::string(data) + (current.archive ? "/modsets.inbox/" : "/modsets/") + current.name;
+    const auto path = std::string(data) + (current.archive ? "/downloads/" : "/mods/") + current.name;
     if (mkdir(work.c_str(), 0777) || !create_text(work + "/owner", std::string(DeleteMagic) +
         (current.archive ? "zip\n" : "pack\n") + current.name + "\n"))
         return err.fail("Could not prepare the mod deletion record.");

@@ -165,7 +165,7 @@ bool context(const char *data,uint64_t title,const char *pack,uint64_t program,b
     if (!id || (program && program!=id) || ((id ^ title) & UINT64_C(0x00fffffffffff000)) || !iz_home_installed(title,id))
         return c.fail("Launch this installed game from HOME, close it and reopen BreRun. Its confirmed kaiHEN Program ID and installed record are required.");
     c.id=id; c.pack=pack; c.target="sdmc:/kaihen/contents/"+hex(id)+"/romfs";
-    c.source=string(data)+"/modsets/"+pack+"/romfs";
+    c.source=string(data)+"/mods/"+pack+"/romfs";
     const auto directory = [existing](const string &path) { return existing ? kind(path)==Kind::dir : ensure(path); };
     if (kind("sdmc:/kaihen")!=Kind::dir || !directory("sdmc:/kaihen/contents") ||
         !directory("sdmc:/kaihen/contents/"+hex(id))) return c.fail("Could not verify the installed game's contents folder.");

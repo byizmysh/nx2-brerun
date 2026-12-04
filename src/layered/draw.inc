@@ -257,6 +257,7 @@ static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
     const bool launch = l->nsz && !l->settings_only;
     const bool cards = l->screen == IZ_LFS_MODSETS;
+    if (cards) draw_background(false);
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
     rounded_panel(cards ? 64 : 464, 73, cards ? 1792 : 992, 878, 24, PANEL, 0x111a2a);
     text(x, 100, l->home_catalog ? ui_label("Installed game mods") : iz_layered_mod_screen(l->screen) ? ui_label("Mods") : launch ? ui_label("Launch with LayeredFS") : l->nsz ? ui_label("LayeredFS settings") : ui_label("Launch settings"),
@@ -331,7 +332,7 @@ static void draw_layered(const Browser *b) {
             game_menu_row(294 + 64*(i-first), label, value, i==l->cursor, false);
         }
         if (!count) layered_text(350, games ? "No HOME applications were found." :
-            versions ? "No installed base or update metadata is available." : "No local packs yet. Add each pack under modsets/<name>/romfs/.", MUTED);
+            versions ? "No installed base or update metadata is available." : "No local packs yet. Add each pack under mods/<name>/romfs/.", MUTED);
         if (games) layered_text(715, "Choose an installed game. Game files in your BreRun library are optional.", MUTED);
         else if (versions && count && !iz_home_versions_have_base()) layered_text(715, "No installed base was reported for these updates. Check the game or card and press X to refresh.", GOLD);
         else if (versions) layered_text(715, "Current is the newest installed revision for that Program ID. HOME seen means LayeredFS last reported that program. Older revisions are listed for reference.", MUTED);
@@ -472,7 +473,7 @@ static void draw_layered(const Browser *b) {
         char path[640], size[40], info[128];
         snprintf(path, sizeof path, "%s%s/%s/%s", !strncmp(l->data, "sdmc:", 5) ? "SD:" : "",
                  !strncmp(l->data, "sdmc:", 5) ? l->data + 5 : l->data,
-                 removal->archive ? "modsets.inbox" : "modsets", removal->name);
+                 removal->archive ? "downloads" : "mods", removal->name);
         bytes_label(size, sizeof size, removal->bytes);
         snprintf(info, sizeof info, "%s: %u  ·  %s", ui_label("Files"), removal->files, size);
         wrapped_title(x, 395, path, FOOTER_TEXT, width);
@@ -551,7 +552,7 @@ static void draw_layered(const Browser *b) {
             mod_info_text(681, ui_label("Local packs take priority over this source."), MUTED, 3);
         } else {
             mod_info_text(486, "Send ZIPs through Transfers. They are checked and installed automatically.", TEXT, 5);
-            mod_info_text(681, ui_label("Translations and texture packs can be enabled separately."), MUTED, 3);
+            mod_info_text(681, "Or copy unpacked packs to this game's mods/ folder.", MUTED, 3);
         }
         char page[64]; snprintf(page, sizeof page, ui_label("Page %d / %d"), first / IZ_CONTENT_PAGE + 1,
                                (total + IZ_CONTENT_PAGE - 1) / IZ_CONTENT_PAGE);

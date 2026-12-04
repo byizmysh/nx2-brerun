@@ -35,14 +35,14 @@ def audit_folder_recovery(work, exe, synthetic):
         assert not (card/donor/'exefs').exists()
 
     for layout in ('switch/nx2-brerun-test', 'iz2s/modules/nx2-brerun'):
-        app_data = sd/layout/'nsz-0100000000010000-layeredfs'
+        app_data = sd/layout/'contents/0100000000010000'
         role = layout.split('/')[0]
         for mode in ('donor-returned', 'receipt-completed', 'finish-commit', 'previous-cleared', 'journal-cleared'):
             card = work/f'audit-{role}-{mode}'
             put(card, donor/'romfs/donor-mod', original)
             put(card, home/'exefs/main', guest)
             put(card, home/'romfs.bin', image)
-            put(card, app_data/'save-lfs-1/12345678123456781234567812345678/save', b'guest progress')
+            put(card, app_data/'saves/slot-1/12345678123456781234567812345678/save', b'guest progress')
             run(card,'stage',app_data)
             run(card,'report',app_data)
             assert (card/parked/'romfs/donor-mod').read_bytes() == original

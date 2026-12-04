@@ -179,44 +179,24 @@ static int slot_progress(const char *path) {
 }
 
 static int game_directory_score(const char *path, bool alternate_install) {
+    (void)alternate_install;
     struct stat st;
+    if (!iz_game_layout_ready(path)) return -1;
     if (lstat(path, &st)) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return -1;
-    DIR *dir = opendir(path);
-    if (!dir) return -1;
-    int score = 0;
-    char slot[768];
-    for (;;) {
-        errno = 0;
-        struct dirent *entry = readdir(dir);
-        if (!entry) { if (errno) score = -1; break; }
-        const char *name = entry->d_name;
-        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
-        if (!score) score = 1;
-        if (strcmp(name, "save") && !iz_layered_slot_number(name)) continue;
-        const int n = snprintf(slot, sizeof slot, "%s/%s", path, name);
-        if (n < 0 || n >= (int)sizeof slot) { score = -1; break; }
-        int inspected;
-        if (alternate_install && !strcmp(name, "save-lfs")) {
-            // Only a live slot can pull a game across installations. The current
-            // installation can retain its own data alongside archived slot 1.
-            if ((size_t)n + sizeof "-1" > sizeof slot) { score = -1; break; }
-            memcpy(slot + n, "-1", sizeof "-1");
-            inspected = lstat(slot, &st);
-            if (inspected && errno == ENOENT) {
-                slot[n] = '\0';
-                inspected = lstat(slot, &st);
-            }
-        } else {
-            inspected = lstat(slot, &st);
-        }
-        if (inspected || !S_ISDIR(st.st_mode)) { score = -1; break; }
+    int score = 1;
+    for (unsigned i = 0; i <= 9; ++i) {
+        char slot[1024];
+        int n = i ? snprintf(slot, sizeof slot, "%s/saves/slot-%u", path, i) :
+                    snprintf(slot, sizeof slot, "%s/saves/direct", path);
+        if (n < 0 || n >= (int)sizeof slot) return -1;
+        if (lstat(slot, &st)) { if (errno == ENOENT) continue; return -1; }
+        if (!S_ISDIR(st.st_mode)) return -1;
         const int saved = slot_progress(slot);
-        if (saved < 0) { score = -1; break; }
-        if (saved) { score = 3; break; }
-        score = 2; // An older empty slot still outranks a newly created log directory.
+        if (saved < 0) return -1;
+        if (saved) return 3;
+        score = 2;
     }
-    if (closedir(dir)) score = -1;
     return score;
 }
 
@@ -228,20 +208,16 @@ bool iz_title_data_candidates(const char *self, uint64_t title, const char *pref
     bool standard;
     if (!app_root(self, root, sizeof root, &standard)) return false;
     const char *roots[2] = {root, !strcmp(root, IZ2S_APP_ROOT) ? KAIHEN_APP_ROOT : IZ2S_APP_ROOT};
+    (void)prefix; (void)suffix; (void)layered_compat;
     out->count = 0;
-    out->primary_count = layered_compat ? 3 : 2;
+    out->primary_count = 1;
     for (unsigned r = 0; r < (standard ? 2u : 1u); ++r) {
-        for (unsigned layout = 0; layout < out->primary_count; ++layout) {
-            char *candidate = out->paths[out->count];
-            const size_t room = sizeof out->paths[0];
-            const char *separator = roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/";
-            const int n = !layout ? snprintf(candidate, room, "%s%scontents/%016llX", roots[r], separator,
-                                             (unsigned long long)title) :
-                snprintf(candidate, room, "%s%s%s%016llx%s", roots[r], separator, prefix,
-                         (unsigned long long)title, layered_compat ? (layout == 2 ? suffix : "") : suffix);
-            if (n < 0 || (size_t)n >= room) return false;
-            ++out->count;
-        }
+        char *candidate = out->paths[out->count];
+        const char *separator = roots[r][strlen(roots[r]) - 1] == '/' ? "" : "/";
+        const int n = snprintf(candidate, sizeof out->paths[0], "%s%scontents/%016llX", roots[r], separator,
+                               (unsigned long long)title);
+        if (n < 0 || (size_t)n >= sizeof out->paths[0]) return false;
+        ++out->count;
     }
     return true;
 }
@@ -253,8 +229,7 @@ bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, co
     size_t chosen = 0;
     int best = -1;
     /* A real slot outranks a newly created diagnostics/settings directory.
-       Ties prefer the selected installation, then contents/<TitleID>.
-       Reuse the whole old directory; never copy or merge account/save trees. */
+       Ties prefer the selected installation. Never merge account/save trees. */
     for (size_t i = 0; i < candidates.count; ++i) {
         const int score = game_directory_score(candidates.paths[i], i >= candidates.primary_count);
         if (score < 0) return false;
@@ -279,28 +254,18 @@ bool iz_save_history_roots(const char *self, uint64_t title, bool switch1,
     if (!app_root(self, local, sizeof local, &standard) ||
         !iz_title_data_path(self, title, prefix, suffix, switch1, roots[0], IZ_HISTORY_PATH)) return false;
     *count = 1;
-    const char *installs[] = {local, !strcmp(local, KAIHEN_APP_ROOT) ? IZ2S_APP_ROOT : KAIHEN_APP_ROOT,
-#ifndef IZ_BRERUN_TEST_INSTALL
-                              "sdmc:/iz2s/modules/nx-brerun",
-#endif
-    };
-    for (size_t i = 0; i < (standard ? sizeof installs / sizeof installs[0] : 1u); ++i) {
-        for (size_t layout = 0; layout < (switch1 ? 3u : 2u); ++layout) {
-            char path[IZ_HISTORY_PATH];
-            const char *separator = installs[i][strlen(installs[i])-1] == '/' ? "" : "/";
-            const int n = !layout ? snprintf(path, sizeof path, "%s%scontents/%016llX", installs[i], separator,
-                                             (unsigned long long)(title & ~UINT64_C(0xfff))) :
-                snprintf(path, sizeof path, "%s%s%s%016llx%s", installs[i], separator, prefix,
-                         (unsigned long long)(title & ~UINT64_C(0xfff)), layout == 2 ? suffix : "");
-            if (n < 0 || (size_t)n >= sizeof path) return false;
-            size_t j = 0;
-            while (j < *count && strcmp(roots[j], path)) ++j;
-            if (j != *count) continue;
-            struct stat st;
-            if (lstat(path, &st)) { if (errno == ENOENT) continue; return false; }
-            if (!S_ISDIR(st.st_mode) || *count >= IZ_HISTORY_ROOTS) return false;
-            strcpy(roots[(*count)++], path);
-        }
+    const char *installs[] = {local, !strcmp(local, KAIHEN_APP_ROOT) ? IZ2S_APP_ROOT : KAIHEN_APP_ROOT};
+    for (size_t i = 0; i < (standard ? 2u : 1u); ++i) {
+        char path[IZ_HISTORY_PATH];
+        const char *separator = installs[i][strlen(installs[i])-1] == '/' ? "" : "/";
+        const int n = snprintf(path, sizeof path, "%s%scontents/%016llX", installs[i], separator,
+                               (unsigned long long)(title & ~UINT64_C(0xfff)));
+        if (n < 0 || (size_t)n >= sizeof path) return false;
+        if (!strcmp(roots[0], path)) continue;
+        struct stat st;
+        if (lstat(path, &st)) { if (errno == ENOENT) continue; return false; }
+        if (!S_ISDIR(st.st_mode) || !iz_game_layout_ready(path) || *count >= IZ_HISTORY_ROOTS) return false;
+        strcpy(roots[(*count)++], path);
     }
     return true;
 }
@@ -352,7 +317,8 @@ bool iz_save_child_path(const char *root, const char *parent, const char *name, 
     const size_t root_size = strlen(root);
     const char *leaf = strrchr(root, '/');
     if (!leaf || strncmp(root, "sdmc:/", 6) ||
-        (strcmp(leaf, IZ_SAVE_SUFFIX) && !(layered && iz_layered_slot_number(leaf + 1))) ||
+        ((strcmp(leaf, "/direct") || (size_t)(leaf - root) < 6 || memcmp(leaf - 6, "/saves", 6)) &&
+         !(layered && iz_layered_slot_number(leaf + 1) && (size_t)(leaf - root) >= 6 && !memcmp(leaf - 6, "/saves", 6))) ||
         strncmp(parent, root, root_size) || (parent[root_size] && parent[root_size] != '/') ||
         !save_component(name, strlen(name))) return false;
     for (const char *part = parent + 6;;) {
@@ -423,12 +389,7 @@ static bool config_data_path(const char *self, uint64_t title, bool switch1, cha
 static FILE *open_game_config(const char *self, uint64_t title, bool switch1) {
     char folder[704];
     if (!config_data_path(self, title, switch1, folder, sizeof(folder))) return NULL;
-    FILE *file = open_config_folder(folder);
-#ifdef IZ_HAS_SWITCH1
-    if (switch1 && !file && errno == ENOENT && iz_switch1_legacy_location(title, folder, sizeof folder))
-        file = open_config_folder(folder);
-#endif
-    return file;
+    return open_config_folder(folder);
 }
 
 unsigned iz_game_room(const char *self, uint64_t title) {
@@ -704,6 +665,7 @@ static bool write_game_config(const char *self, uint64_t title, bool switch1, co
     if (!config_data_path(self, title, switch1, folder, sizeof folder)) return false;
     struct stat status;
     if (mkdir(folder, 0777) && (errno != EEXIST || stat(folder, &status) || !S_ISDIR(status.st_mode))) return false;
+    if (!iz_game_layout_prepare(folder)) return false;
     snprintf(path, sizeof(path), "%s/loader.cfg", folder);
     snprintf(previous, sizeof(previous), "%s/loader.cfg.previous", folder);
     snprintf(temporary, sizeof(temporary), "%s/loader.cfg.tmp", folder);

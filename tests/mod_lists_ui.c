@@ -626,7 +626,7 @@ int main(void) {
     assert(iz_layered_back(l) && l->screen == IZ_LFS_MODS_MENU);
     l->cursor = IZ_MODS_SETS;
 
-    stall("/modsets");
+    stall("/mods");
     assert(update_layered(&b, self, HidNpadButton_A));
     assert(b.dialog == DIALOG_LAYERED_WAIT && b.layered_work.compact_progress);
     wait_for_read();
@@ -642,7 +642,7 @@ int main(void) {
     assert(l->screen == IZ_LFS_MODSETS && iz_modsets_count() == 2 && iz_modsets_edit_binding() == 3);
     assert(!strcmp(iz_modset_name(0), "Translation") && iz_modset_selected(0));
     assert(iz_layered_back(l));
-    unreadable_item = "/modsets/Textures";
+    unreadable_item = "/mods/Textures";
     assert(update_layered(&b, self, HidNpadButton_A));
     wait_for_completion(&b);
     assert(l->screen == IZ_LFS_MESSAGE && strstr(l->message, "Could not read the mod folders"));
@@ -660,7 +660,7 @@ int main(void) {
     assert(update_layered(&b, self, HidNpadButton_B) && l->screen == IZ_LFS_MODSETS && l->cursor == 0);
     assert(update_layered(&b, self, HidNpadButton_A) && iz_modsets_dirty() && iz_modset_selected(0));
     char invalid_tmp[512];
-    assert(snprintf(invalid_tmp, sizeof invalid_tmp, "%s/modsets.enabled.tmp", l->data) < (int)sizeof invalid_tmp);
+    assert(snprintf(invalid_tmp, sizeof invalid_tmp, "%s/profiles/selection.txt.tmp", l->data) < (int)sizeof invalid_tmp);
     assert(!mkdir(invalid_tmp, 0777));
     assert(update_layered(&b, self, HidNpadButton_B) && l->screen == IZ_LFS_MESSAGE && iz_modsets_dirty());
     assert(update_layered(&b, self, HidNpadButton_B) && l->screen == IZ_LFS_MODSETS && l->cursor == 0);
@@ -725,7 +725,7 @@ int main(void) {
     assert(update_layered(&b, self, HidNpadButton_B));
     assert(l->screen == IZ_LFS_MODSETS);
 
-    stall("/modsets.profiles");
+    stall("/profiles/presets");
     assert(request_profiles(&b, self, HidNpadButton_ZL));
     assert(b.dialog == DIALOG_LAYERED_WAIT);
     wait_for_read();
@@ -740,17 +740,17 @@ int main(void) {
     // An external FTP upload becomes visible only once it is complete. Opening
     // Mods installs it on the worker, retaining the existing selection and slot.
     char pending_zip[1024], ready_zip[1024];
-    snprintf(pending_zip,sizeof pending_zip,"%s/modsets.inbox/NewPack.zip.ready",l->data);
-    snprintf(ready_zip,sizeof ready_zip,"%s/modsets.inbox/NewPack.zip",l->data);
+    snprintf(pending_zip,sizeof pending_zip,"%s/downloads/NewPack.zip.ready",l->data);
+    snprintf(ready_zip,sizeof ready_zip,"%s/downloads/NewPack.zip",l->data);
     assert(!rename(pending_zip,ready_zip));
-    stall("/modsets.inbox");
+    stall("/downloads");
     start_layered_work(&b,self,LAYERED_MOD_SETS);
     assert(sleep_disabled);wait_for_read();
     atomic_store(&hold,false);wait_for_completion(&b);
     assert(!sleep_disabled && l->screen==IZ_LFS_MODSETS && iz_modsets_count()==3);
     assert(!strcmp(iz_modset_name(1),"NewPack") && !iz_modset_selected(1));
     assert(iz_modset_selected(0) && iz_modsets_edit_binding()==3);
-    stall("/modsets.inbox");
+    stall("/downloads");
     open_mod_inbox(&b, self);
     assert(b.dialog == DIALOG_LAYERED_WAIT);
     wait_for_read();
@@ -761,7 +761,7 @@ int main(void) {
     strcpy(l->mod_zip, iz_modarchive_name(0));
     assert(iz_modarchive_inspect(l->data, l->mod_zip, l->id, &l->mod_archive, l->message, sizeof l->message));
     iz_layered_show(l, IZ_LFS_MODZIP_CONFIRM);
-    stall("/modsets");
+    stall("/mods");
     start_layered_work(&b, self, LAYERED_MOD_INSTALL);
     assert(sleep_disabled);
     wait_for_read();

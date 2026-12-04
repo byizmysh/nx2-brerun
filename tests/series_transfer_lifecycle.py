@@ -51,7 +51,7 @@ bool iz_transfer_open(IzTransfer *t,const char *dir,uint32_t ip,uint16_t port,un
     t->directory=dir;t->mods=false;t->listener=123;strcpy(t->code,"0042");atomic_store(&t->stop,false);++opened;return true;
 }
 bool iz_transfer_open_mods(IzTransfer *t,const char *dir,const char *game,uint32_t ip,uint16_t port,uint64_t random) {
-    assert(strstr(dir,"/modsets.inbox")&&game[0]);
+    assert(strstr(dir,"/downloads")&&game[0]);
     if(!iz_transfer_open(t,dir,ip,port,0,random))return false;t->mods=true;return true;
 }
 int iz_modarchive_auto(const char *data,const char *archive,uint64_t program,bool uploaded,bool (*stop)(void*),void (*progress)(void*,const char*),void *ctx,char *message,size_t room) {
@@ -87,10 +87,10 @@ int main(void) {
     assert(start_transfer(&owner,&b,"test",false)&&network_owners==2);
     unsigned old_joins=joins;
     assert(start_transfer(&owner,&b,"test",true)&&joins==old_joins+1&&network_owners==2&&exits==exit_before);
-    assert(b.transfer_mods&&!strcmp(owner.directory,"sdmc:/game1/modsets.inbox")&&!strcmp(b.code,"0042"));
+    assert(b.transfer_mods&&!strcmp(owner.directory,"sdmc:/game1/downloads")&&!strcmp(b.code,"0042"));
     char message[256];assert(owner.receiver.install_mod(owner.receiver.install_context,"mod.zip",message,sizeof message));
     strcpy(b.layered.data,"sdmc:/game2");assert(start_transfer(&owner,&b,"test",true));
-    assert(!strcmp(owner.directory,"sdmc:/game2/modsets.inbox"));
+    assert(!strcmp(owner.directory,"sdmc:/game2/downloads"));
     b.transfer_queue.count=7;
     assert(buttons(&owner,&b,HidNpadButton_Down) && b.transfer_queue_page==1);
     assert(buttons(&owner,&b,HidNpadButton_Down) && b.transfer_queue_page==2);

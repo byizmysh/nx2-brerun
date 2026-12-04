@@ -59,6 +59,11 @@ replace("src/nsz_import.c", "        preview->save_size = ctl.save_user;",
         "        preview->save_size = ctl.save_user;")
 
 
+shutil.copyfile(common / "game_layout.h", snapshot / "src/game_layout.h")
+replace("src/settings.h", '#define IZ_SAVE_SUFFIX "/save"',
+        '#include "game_layout.h"\n#define IZ_SAVE_SUFFIX IZ_GAME_SAVE_SUFFIX')
+replace("src/boot.c", '    strcat(iz_dir, "/");',
+        '    if (!iz_game_layout_prepare(iz_dir)) return false;\n    strcat(iz_dir, "/");')
 settings = (snapshot / "src/settings.c").read_text()
 data_path = settings[settings.index("bool iz_game_data_path("):settings.index("bool iz_game_save_path(")]
 replace("src/settings.c", data_path,

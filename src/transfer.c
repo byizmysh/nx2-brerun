@@ -3,6 +3,7 @@
 #include "transfer.h"
 #include "nup_parts.h"
 #include "settings.h"
+#include "game_layout.h"
 #include "switch_archive.h"
 
 #include <arpa/inet.h>
@@ -1022,7 +1023,16 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         // Escape JSON control characters; the page displays game titles as textContent.
         char body[4096], *at = body;
         at += sprintf(at, "{\"mods\":%s,\"destination\":\"", transfer->mods ? "true" : "false");
-        const char *values[] = {transfer->destination, transfer->directory};
+        char installed[PATH_CAP];
+        const char *directory = transfer->directory;
+        if (transfer->mods) {
+            const char *end = strrchr(directory, '/');
+            if (end && !strcmp(end, "/downloads")) {
+                snprintf(installed, sizeof installed, "%.*s/mods", (int)(end - directory), directory);
+                directory = installed;
+            }
+        }
+        const char *values[] = {transfer->destination, directory};
         for (unsigned i = 0; i < 2; ++i) {
             if (i) at += sprintf(at, "\",\"directory\":\"");
             for (const unsigned char *p = (const unsigned char *)values[i]; *p; ++p) {
@@ -1215,10 +1225,10 @@ bool iz_transfer_open_mods(IzTransfer *transfer, const char *directory, const ch
     const int n = snprintf(parent, sizeof parent, "%s", directory);
     if (n <= 0 || (size_t)n >= sizeof parent) return false;
     char *leaf = strrchr(parent, '/');
-    if (!leaf || strcmp(leaf, "/modsets.inbox")) return false;
+    if (!leaf || strcmp(leaf, "/downloads")) return false;
     *leaf = 0;
     struct stat st;
-    if ((mkdir(parent, 0777) && errno != EEXIST) || lstat(parent, &st) || !S_ISDIR(st.st_mode) ||
+    if (!iz_game_layout_prepare(parent) || lstat(parent, &st) || !S_ISDIR(st.st_mode) ||
         (mkdir(directory, 0777) && errno != EEXIST) || lstat(directory, &st) || !S_ISDIR(st.st_mode)) return false;
     if (!iz_transfer_open(transfer, directory, address, port, 0, random)) return false;
     transfer->mods = true;

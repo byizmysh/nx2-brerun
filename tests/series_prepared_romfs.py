@@ -98,12 +98,12 @@ def test(tmp):
     update=home/'romfs.layer.bin'
     put(update,synthetic({'common':b'update','updated':b'revision'}))
     put(home/'romfs'/'common',b'loose')
-    a=data/'modsets'/'A'/'romfs'; b=data/'modsets'/'B'
+    a=data/'mods'/'A'/'romfs'; b=data/'mods'/'B'
     put(a/'common',b'first'); put(b/'common',b'last')
     put(b/'about.txt',b'metadata'); put(b/'exefs'/'main',b'code ignored')
     put(a/'texts'/'line.txt',b'dialogue')
-    save=data/'save-lfs-1'/'slot'; put(save,b'original save')
-    sel=data/'modsets.enabled'; put(sel,b'A\nB\n')
+    save=data/'saves/slot-1'/'slot'; put(save,b'original save')
+    sel=data/'profiles/selection.txt'; put(sel,b'A\nB\n')
     root=data/'.brerun-resource-cache-v1'
     owner=root/'pending'/'owner'
     run(result=86,CUT='owner-directory'); assert not list(owner.parent.iterdir())
@@ -163,9 +163,9 @@ def test(tmp):
     run(result=1); assert (root/'pending'/'private').read_bytes()==b'user' and owner.read_bytes()==b'NX2 BreRun resource'
     shutil.rmtree(root/'pending')
     print('RomFS cache ownership resumed after interruption and ENOSPC. Foreign contents and marker prefixes were preserved.')
-    # No named sets: use mods/. Source replacement and borrowed image paths invalidate the cache.
+    # No named sets: leave every library pack disabled. Borrowed image paths invalidate the cache.
     sel.unlink(); put(data/'mods'/'common',b'fallback'); run()
-    assert read_image(Path(run('use')))['common']==b'fallback'
+    assert read_image(Path(run('use')))['common']==b'loose'
     borrowed=tmp/'borrowed'; shutil.copytree(base,borrowed)
     run('use',1,BORROW=str(borrowed)); run(BORROW=str(borrowed)); run('use',BORROW=str(borrowed))
     assert save.read_bytes()==b'original save' and update.read_bytes()==up
@@ -180,7 +180,7 @@ def test(tmp):
         assert read_image(Path(run('use',BORROW=str(other))))['one/nested.txt']==b'known'
     # Synthetic many-file workload. Size threshold is lowered only in this test build.
     for i in range(1200):
-        put(data/'mods'/'benchmark'/f'{i:04}.txt',b'data'*4)
+        put(data/'romfs'/'benchmark'/f'{i:04}.txt',b'data'*4)
     start=time.monotonic(); run(); build=time.monotonic()-start
     start=time.monotonic(); combined=Path(run('use')); lookup=time.monotonic()-start
     contents=read_image(combined)
@@ -188,7 +188,7 @@ def test(tmp):
     assert contents['benchmark/1199.txt']==b'data'*4
     print(f'Synthetic host filesystem, 1,200 loose files: build {build:.3f}s, input/output verification {lookup:.3f}s')
     # The real image builder and cache lookup must see the external source and toggle.
-    data=tmp/'nsz-0100abcd00001000-layeredfs'; data.mkdir()
+    data=tmp/'contents/0100ABCD00001000'; data.mkdir(parents=True)
     external=tmp/'sdmc:/atmosphere/contents/0100abcd00001000/romfs'
     put(external/'common',b'atmosphere')
     put(external/'added.txt',b'new file')
@@ -205,8 +205,8 @@ def test(tmp):
     contents=read_image(Path(run('use')))
     assert contents['common']==b'loose' and 'added.txt' not in contents
     put(data/'atmosphere.cfg',b'BreRun Atmosphere resources v1\nEnabled: 1\n')
-    put(data/'modsets/Translation/romfs/common',b'local winner')
-    put(data/'modsets.enabled',b'Translation\n')
+    put(data/'mods/Translation/romfs/common',b'local winner')
+    put(data/'profiles/selection.txt',b'Translation\n')
     run('use',1); run()
     contents=read_image(Path(run('use')))
     assert contents['common']==b'local winner' and contents['added.txt']==b'changed!'

@@ -11,14 +11,14 @@ def run(*cmd, cwd=repo):
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     for name in ('Translation/romfs','Textures/romfs'):
-        (root/'data/modsets'/name).mkdir(parents=True)
+        (root/'data/mods'/name).mkdir(parents=True)
     for uid in ('a'*32,'b'*32):
-        (root/'data/save-lfs-7'/uid/'deep/tree').mkdir(parents=True)
+        (root/'data/saves/slot-7'/uid/'deep/tree').mkdir(parents=True)
     # A symlink beneath the profile is irrelevant to the shallow card reader.
-    (root/'data/save-lfs-7'/('a'*32)/'deep/tree/blocked').symlink_to('missing')
-    (root/'data/modsets.profiles/Story').mkdir(parents=True)
+    (root/'data/saves/slot-7'/('a'*32)/'deep/tree/blocked').symlink_to('missing')
+    (root/'data/profiles/presets/Story').mkdir(parents=True)
     config = '/slot=7\nTranslation\nTextures\n'
-    for name in ('modsets.enabled','modsets.profiles/Story/modsets.enabled'):
+    for name in ('profiles/selection.txt','profiles/presets/Story/selection.txt'):
         (root/'data'/name).write_text(config)
     flags = ['-Isrc','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections']
     run('cc','-std=gnu17',*flags,'-c','src/game_card.c','-o',root/'card.o')
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as temp:
     run('cc','-std=gnu17',*flags,'-pthread','tests/game_card_worker.c','-o',root/'worker')
     run(root/'worker')
     for install,stamp in (('switch/nx2-brerun',100),('iz2s/modules/nx2-brerun',200)):
-        slot=root/'sdmc:'/install/'nsz-0100000000001000-layeredfs/save-lfs-2'
+        slot=root/'sdmc:'/install/'contents/0100000000001000/saves/slot-2'
         profile=slot/('0123456789abcdef'*2)/'child'
         profile.mkdir(parents=True)
         save=profile/'progress'
@@ -38,11 +38,11 @@ with tempfile.TemporaryDirectory() as temp:
         # Unrelated metadata and directory changes must never become save timestamps.
         (slot/'diagnostic.log').write_text('ignore')
         os.utime(profile,(999000,999000))
-        backup=slot.with_suffix('.backups')
+        backup=slot.parent.parent/'backups'/slot.name
         (backup/'.pending-manual-000').mkdir(parents=True)
         (backup/'.retired-0011223344556677-000').mkdir()
         (backup/'0011223344556677-999.managed').write_text('BreRun automatic snapshot v1\n')
-    many=root/'sdmc:/switch/nx2-brerun/nsz-0100000000001000-layeredfs/save-lfs-8'/('a'*32)
+    many=root/'sdmc:/switch/nx2-brerun/contents/0100000000001000/saves/slot-8'/('a'*32)
     many.mkdir(parents=True)
     for i in range(1200):
         (many/str(i)).touch()
@@ -50,6 +50,6 @@ with tempfile.TemporaryDirectory() as temp:
         'src/save_history.c','src/save_backup.c','-Wl,--gc-sections','-lcrypto','-o',root/'dates')
     run(root/'dates',cwd=root)
     assert not (root/'defaults').exists()
-    assert not (root/'data/save-lfs-3').exists()
-    assert (root/'data/modsets.profiles/Story/modsets.enabled').read_text() == config
+    assert not (root/'data/saves/slot-3').exists()
+    assert (root/'data/profiles/presets/Story/selection.txt').read_text() == config
 print('Game card: direct and LayeredFS routes, profile-bound/self slots, saved accounts, read-only lookup and stale background jobs passed.')

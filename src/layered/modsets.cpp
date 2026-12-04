@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "modsets.h"
+#include "../game_layout.h"
 #include "modimport.h"
 #include "home_resources.h"
 #include <algorithm>
@@ -50,7 +51,8 @@ bool valid_name(const std::string &name) {
 
 bool read_selection(const std::string &dir, Names &out, std::vector<std::string> *order = nullptr,
                     int *bound = nullptr, bool required = false, bool *present = nullptr) {
-    const std::string path = dir + "/modsets.enabled";
+    if (!required && !iz_game_layout_ready(dir.c_str())) return false;
+    const std::string path = dir + (required ? "/selection.txt" : "/profiles/selection.txt");
     std::string source = path;
     struct stat st{};
     if (lstat(source.c_str(), &st)) {
@@ -144,8 +146,8 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
         return -1;
     }
     std::vector<std::string> roots;
-    for (const auto &name : order) roots.emplace_back(std::string(data) + "/modsets/" + name);
-    if (roots.empty() && fallback && *fallback) roots.emplace_back(fallback);
+    for (const auto &name : order) roots.emplace_back(std::string(data) + "/mods/" + name);
+    (void)fallback;
     IzAtmosphereMods atmosphere{};
     if (!iz_atmosphere_inspect(data, &atmosphere)) {
         std::snprintf(error, capacity, "%s", atmosphere.message);
@@ -186,7 +188,7 @@ static bool read_editor(const char *data, Editor &next) {
     if (!data || !*data || !iz_modarchive_recover(data, nullptr, 0) ||
         !read_selection(data, next.enabled, &next.rows, &next.bound_slot)) return false;
     next.folder = data;
-    const auto parent = next.folder + "/modsets";
+    const auto parent = next.folder + "/mods";
     if (DIR *d = opendir(parent.c_str())) {
         bool ok = true;
         for (;;) {
@@ -274,9 +276,10 @@ int iz_modset_move(int row, int direction) {
     }
     return row;
 }
-static bool write_selection(const std::string &folder, const std::vector<std::string> &rows, const Names &enabled, int slot) {
+static bool write_selection(const std::string &folder, const std::vector<std::string> &rows, const Names &enabled, int slot, bool profile = false) {
     if (folder.empty() || (mkdir(folder.c_str(), 0777) && (errno != EEXIST || !directory(folder)))) return false;
-    const auto path = folder + "/modsets.enabled", tmp = path + ".tmp", previous = path + ".previous";
+    if (!profile && !iz_game_layout_prepare(folder.c_str())) return false;
+    const auto path = folder + (profile ? "/selection.txt" : "/profiles/selection.txt"), tmp = path + ".tmp", previous = path + ".previous";
     struct stat st{};
     const bool active = !lstat(path.c_str(), &st);
     if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
@@ -332,7 +335,7 @@ int iz_modsets_rebind_if_set(const char *data, unsigned slot) {
     return 1;
 }
 
-static std::string profile_root() { return editor.folder + "/modsets.profiles"; }
+static std::string profile_root() { return editor.folder + "/profiles/presets"; }
 static bool profile_name(const std::string &name) {
     if (name.empty() || name.size() > 64 || name.front() == '.' || name.back() == '.' || name.back() == ' ') return false;
     if (!valid_name(name) || name.find_first_of("\"*?<>|") != std::string::npos) return false;
@@ -346,7 +349,7 @@ static bool profile_name(const std::string &name) {
 void iz_modsets_matching_profile(const std::string &data, const std::vector<std::string> &order,
                                  int slot, char out[65], IzModReadContinue keep_reading, void *context) {
     out[0] = 0;
-    const auto parent = data + "/modsets.profiles";
+    const auto parent = data + "/profiles/presets";
     struct stat st{};
     if (lstat(parent.c_str(), &st) || !S_ISDIR(st.st_mode)) return;
     DIR *d = opendir(parent.c_str());
@@ -375,6 +378,7 @@ void iz_modsets_matching_profile(const std::string &data, const std::vector<std:
 }
 
 void iz_modsets_request_report(const char *data, bool skip, bool fallback, char out[IZ_MOD_REPORT_CAP]) {
+    (void)fallback;
     std::string report;
     Names names;
     std::vector<std::string> order;
@@ -389,7 +393,7 @@ void iz_modsets_request_report(const char *data, bool skip, bool fallback, char 
         if (present) iz_modsets_matching_profile(data, order, slot, profile);
         if (profile[0]) report = std::string("Matching profile: ") + profile + "\n";
         if (order.empty()) {
-            report += fallback ? "Fallback mods/ folder" : "No selected RomFS sets";
+            report += "No selected RomFS sets";
         } else {
             report += "Selected sets in priority order (last wins): " + std::to_string(order.size());
             size_t shown = 0;
@@ -426,20 +430,13 @@ bool iz_modsets_summary(const char *data, IzModSummary *out) {
     std::string first;
     for (size_t i = 0; i < order.size(); ++i) {
         struct stat st{};
-        if (lstat((std::string(data) + "/modsets/" + order[i]).c_str(), &st)) {
+        if (lstat((std::string(data) + "/mods/" + order[i]).c_str(), &st)) {
             if (errno != ENOENT) return false;
             out->missing = true;
         } else if (!S_ISDIR(st.st_mode)) out->missing = true;
         if (i < 2) { if (i) first += ", "; first += order[i]; }
     }
     std::snprintf(out->names, sizeof out->names, "%s", first.c_str());
-    if (order.empty()) {
-        struct stat st{};
-        if (!lstat((std::string(data) + "/mods").c_str(), &st)) {
-            if (!S_ISDIR(st.st_mode)) return false;
-            out->fallback = true;
-        } else if (errno != ENOENT) return false;
-    }
     if (present) iz_modsets_matching_profile(data, order, out->slot, out->profile);
     IzAtmosphereMods atmosphere{};
     if (!iz_atmosphere_inspect(data, &atmosphere)) return false;
@@ -502,7 +499,7 @@ int iz_modprofile_slot(int row) {
 }
 bool iz_modprofile_save(const char *label, int slot, bool replace) {
     if (!label || !profile_name(label) || slot < 0 || slot > 9 || editor.folder.empty()) return false;
-    if (mkdir(editor.folder.c_str(), 0777) && (errno != EEXIST || !directory(editor.folder))) return false;
+    if (!iz_game_layout_prepare(editor.folder.c_str())) return false;
     const auto parent = profile_root();
     if (mkdir(parent.c_str(), 0777) && (errno != EEXIST || !directory(parent))) return false;
     const std::string name(label), dest = parent + "/" + name;
@@ -511,7 +508,7 @@ bool iz_modprofile_save(const char *label, int slot, bool replace) {
         [&](const SavedProfile &other) { return !strcasecmp(other.name.c_str(), name.c_str()); });
     if (replace ? match == profiles.end() || match->name != name : match != profiles.end()) return false;
     if (!replace && (profiles.size() >= 128 || mkdir(dest.c_str(), 0777))) return false;
-    const bool ok = write_selection(dest, editor.rows, editor.enabled, slot);
+    const bool ok = write_selection(dest, editor.rows, editor.enabled, slot, true);
     if (!ok && !replace) rmdir(dest.c_str());
     return ok && iz_modprofiles_list();
 }
@@ -524,7 +521,7 @@ bool iz_modprofile_apply(int row) {
     for (const auto &name : names) {
         std::string path;
         bool flat;
-        if (resource_directory(editor.folder + "/modsets/" + name, path, flat)) return false;
+        if (resource_directory(editor.folder + "/mods/" + name, path, flat)) return false;
     }
     if (!write_selection(editor.folder, order, names, slot)) return false;
     editor.installed.insert(names.begin(), names.end());
@@ -536,7 +533,7 @@ bool iz_modprofile_apply(int row) {
 bool iz_modprofile_delete(int row) {
     if (row < 0 || row >= iz_modprofiles_count()) return false;
     const auto dir = profile_root() + "/" + profiles[row].name;
-    for (const char *file : {"modsets.enabled.previous", "modsets.enabled.tmp", "modsets.enabled"}) {
+    for (const char *file : {"selection.txt.previous", "selection.txt.tmp", "selection.txt"}) {
         const auto path = dir + "/" + file;
         if (unlink(path.c_str()) && errno != ENOENT) return false;
     }

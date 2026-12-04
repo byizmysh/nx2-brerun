@@ -9,17 +9,15 @@ static bool foreign_save_path(u64 title, char path[FS_MAX_PATH]) {
     const char *slash = strrchr(SAVE_UP, '/');
     if (!title || !slash) return false;
     const size_t parent_length = (size_t)(slash - SAVE_UP) + 1;
-    const bool canonical = parent_length >= 9 && !memcmp(SAVE_UP + parent_length - 9,"contents/",9);
-    const char *hex = canonical ? "0123456789ABCDEF" : "0123456789abcdef";
-    if (parent_length + sizeof("nup-0000000000000000/save") > FS_MAX_PATH) return false;
+    if (parent_length < 9 || memcmp(SAVE_UP + parent_length - 9, "contents/", 9) ||
+        parent_length + sizeof("0000000000000000/saves/direct") > FS_MAX_PATH) return false;
+    const char *hex = "0123456789ABCDEF";
 
     memset(path, 0, FS_MAX_PATH);
     memcpy(path, SAVE_UP, parent_length);
     char *leaf = path + parent_length;
-    const size_t prefix = canonical ? 0 : 4;
-    if (prefix) memcpy(leaf, "nup-", prefix);
-    for (unsigned i = 0; i < 16; ++i) leaf[prefix + i] = hex[(title >> (60 - 4 * i)) & 15];
-    memcpy(leaf + prefix + 16, "/save", sizeof("/save"));
+    for (unsigned i = 0; i < 16; ++i) leaf[i] = hex[(title >> (60 - 4 * i)) & 15];
+    memcpy(leaf + 16, "/saves/direct", sizeof("/saves/direct"));
     return true;
 }
 

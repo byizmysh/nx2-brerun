@@ -8,7 +8,7 @@ This inventory covers the NX2 BreRun 0.9 release. Individual source headers and 
 | --- | --- |
 | ftpsrv | FTP protocol by TotalJustice, MIT. Vendored from the IZ2S 0.5.0 adaptation of upstream revision `99253bdd62fac99f251f1bf25043afdf3f4b38e7`. BreRun adds a per-game virtual filesystem, upload transaction handling, an optional login-free endpoint, and fixes for disconnected clients and partial replies. [Source](https://github.com/TotalJustice/ftpsrv) · [Retained license](licenses/common/ftpsrv-MIT.txt) |
 | kaiHEN configuration parser | The read-only environment view uses the official 20261201.1 parser under GPL-2.0-only. The local header uses portable integer types. [Source](https://github.com/ouncebrew/kaihen/blob/20261201.1/hen/source/config.cpp) |
-| nx2-relink | The direct-launch runtime is adapted from 0.1.12. MIT. [Source](https://github.com/Olmectron/nx2-relink/tree/v0.1.12) |
+| nx2-relink | The direct-launch runtime is adapted from 0.1.12, including the unified per-title save paths. MIT. [Source](https://github.com/Olmectron/nx2-relink/tree/v0.1.12) |
 | nx2-flow | Loader and shared format routines use MIT. The ported menu archive reader and LayeredFS runner have GPL-2.0-or-later headers. [Source](https://github.com/Olmectron/nx2-flow) |
 | kaiHEN stand-in | The original `standin.nso` from nx2-flow v0.6.4. The source is from Olmectron/kaihen revision `b1f31b5a5b137275051c458d2bb230d4fda53cb5`, under GPL-2.0-only. The client headers use ISC. The source, license and provenance are under `standin/`. |
 | nx2-layered | Shared LayeredFS and donor helpers inherited through the port. MIT. [Source](https://github.com/Olmectron/nx2-layered) |

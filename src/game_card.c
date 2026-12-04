@@ -95,13 +95,13 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     if (own) {
         slot = cfg.self_slot;
         if (slot) snprintf(out->route, sizeof out->route, may_run_direct ?
-            "Auto  /  self slot %u or direct save/" : "Own installed game  /  self slot %u", slot);
+            "Auto  /  self slot %u or direct saves/direct/" : "Own installed game  /  self slot %u", slot);
         else {
-            strcpy(out->route, may_run_direct ? "Auto  /  system save or direct save/" : "Own installed game  /  system save");
+            strcpy(out->route, may_run_direct ? "Auto  /  system save or direct saves/direct/" : "Own installed game  /  system save");
             return;
         }
     } else if (may_run_direct) {
-        snprintf(out->route, sizeof out->route, "Auto  /  LayeredFS slot %u or direct save/", slot);
+        snprintf(out->route, sizeof out->route, "Auto  /  LayeredFS slot %u or direct saves/direct/", slot);
     } else if (!donor && cfg.self) {
         if (cfg.self_slot) snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: slot %u", slot, cfg.self_slot);
         else snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: system save", slot);

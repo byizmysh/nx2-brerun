@@ -103,25 +103,25 @@ with tempfile.TemporaryDirectory() as work:
         if layout == 'IZ2S':
             (card / 'iz2s').mkdir(parents=True)
             (card / 'iz2s/iz2sciv-sd-manifest.json').write_text('{"format":"iz2sciv.sd.v1"}')
-        game = card / install / 'nx2-brerun/nsz-0100000000001000-layeredfs'
-        (card / install / 'nx2-brerun/nsz-0100000000003000-layeredfs/modsets').mkdir(parents=True)
-        for path in ('modsets/Translation/romfs', 'modsets/Textures/romfs', 'modsets.inbox',
-                     'modsets.profiles/Default', 'save-import', 'history-save', 'history-targets'):
+        game = card / install / 'nx2-brerun/contents/0100000000001000'
+        (card / install / 'nx2-brerun/contents/0100000000003000/mods').mkdir(parents=True)
+        for path in ('mods/Translation/romfs', 'mods/Textures/romfs', 'downloads',
+                     'profiles/presets/Default', 'save-import', 'history-save', 'history-targets'):
             (game / path).mkdir(parents=True)
         (card/'Games').mkdir(parents=True,exist_ok=True)
         (card/'Games/test.nsp').write_bytes(b'PFS0'+bytes(60))
         (card/'Games/test.nsp.update.nsp').write_bytes(b'PFS0'+b'U'*60)
         selection = '/slot=3\nTranslation\n'
-        (game / 'modsets.enabled').write_text(selection)
-        (game / 'modsets.profiles/Default/modsets.enabled').write_text(selection)
-        with ZipFile(game / 'modsets.inbox/NewPack.zip.ready', 'w') as archive:
+        (game / 'profiles/selection.txt').write_text(selection)
+        (game / 'profiles/presets/Default/selection.txt').write_text(selection)
+        with ZipFile(game / 'downloads/NewPack.zip.ready', 'w') as archive:
             archive.writestr('romfs/menu.txt', 'translation resources')
         subprocess.run([executable], cwd=root, check=True, timeout=15)
-        assert not (game / 'modsets/NewPack').exists()
-        assert not (game / 'modsets.inbox/NewPack.zip').exists()
-        assert (game / 'modsets.profiles/Default/modsets.enabled').read_text() == selection
-        assert (game / 'modsets/Textures/romfs').is_dir()
-        assert (game / 'modsets.enabled').read_text() == selection
+        assert not (game / 'mods/NewPack').exists()
+        assert not (game / 'downloads/NewPack.zip').exists()
+        assert (game / 'profiles/presets/Default/selection.txt').read_text() == selection
+        assert (game / 'mods/Textures/romfs').is_dir()
+        assert (game / 'profiles/selection.txt').read_text() == selection
 print('Mod/ZIP deletion confirmation, B cancellation, worker execution, selection disabling and profile preservation passed. RomFS mod sets, profiles, ZIP inbox and import refresh use the worker. Back, failed reads, retry and unchanged selections passed in both SD layouts.')
 print('Direct save import uses the real confirmation and worker; blocked I/O, start failures, input suppression, sleep ownership and joined shutdown passed.')
 print('History save and restore-target jobs use the same scheduler; blocked I/O, no double start, wait input suppression, sleep ownership, failed starts and joined shutdown passed.')

@@ -39,7 +39,7 @@ def action(card, app, selected, target=0, fault=''):
                                    cwd=card, timeout=5, text=True).strip()
 
 def interrupted_restores(card, app, root, snapshot, another_snapshot):
-    target = root/'save-lfs-5'
+    target = root/'saves/slot-5'
     legacy = root/'.pending-save-lfs-5'
     populate(legacy, b'legacy partial')
     ambiguous = root/'.restore-u9K4rB'
@@ -55,7 +55,7 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
         candidates = set(root.glob('.restore-*')) - {ambiguous} - owned
         assert len(candidates) == 1
         stage = candidates.pop()
-        assert (stage/'BreRun-restore.txt').read_text() == 'BreRun save restore staging v2\nTarget: save-lfs-5\n'
+        assert (stage/'BreRun-restore.txt').read_text() == 'BreRun save restore staging v2\nTarget: slot-5\n'
         if mode == 'cut-copy':
             copied = [p for p in (stage/'tmp').rglob('*') if p.is_file()]
             assert len(copied) == 1
@@ -95,11 +95,11 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
                 work.kill()
     assert pending_payload(working_stage/'ready') == source_files
     owned.add(working_stage)
-    assert inventory(root/'save-lfs-6') == inventory(another_snapshot)
+    assert inventory(root/'saves/slot-6') == inventory(another_snapshot)
     assert inventory(snapshot) == source_files and inventory(target) == source_files
 
     # Fail the actual nested-directory flush before publishing.
-    before_flush = root/'save-lfs-7'
+    before_flush = root/'saves/slot-7'
     warning = action(card, app, snapshot, 7, 'sync-stage')
     assert any(stage.name in warning for stage in owned)
     assert not before_flush.exists() and set(root.glob('.restore-*')) == owned | {ambiguous}
@@ -107,7 +107,7 @@ def interrupted_restores(card, app, root, snapshot, another_snapshot):
     assert inventory(before_flush) == source_files
 
     assert inventory(snapshot) == source_files
-    assert (root/'save-lfs-1').is_dir() and (root/'save-lfs-2').is_dir()
+    assert (root/'saves/slot-1').is_dir() and (root/'saves/slot-2').is_dir()
     assert set(root.glob('.restore-*')) == owned | {ambiguous}
 
 def card_fixture(card,iz):
@@ -116,10 +116,12 @@ def card_fixture(card,iz):
         (sd/'iz2s').mkdir(parents=True)
         (sd/'iz2s/iz2sciv-sd-manifest.json').write_text('{"format":"iz2sciv.sd.v1"}')
     root=sd/('iz2s/modules/nx2-brerun' if iz else 'switch/nx2-brerun')
-    game='nsz-0100000000001000'
-    active=root/(game+'-layeredfs')/'save-lfs-1'
-    old=root/game/'save-lfs.backups/1234567890abcdef-000'
-    occupied=active.parent/'save-lfs-2'
+    game='contents/0100000000001000'
+    active=root/game/'saves/slot-1'
+    other=sd/('switch/nx2-brerun' if iz else 'iz2s/modules/nx2-brerun')
+    old=other/game/'backups/slot-1/1234567890abcdef-000'
+    (root/game/'backups').mkdir(parents=True,exist_ok=True)
+    occupied=active.parent/'slot-2'
     app=str((root/'launcher.nro').relative_to(card))
     for directory,marker in ((active,b'active'),(old,b'old snapshot'),(occupied,b'other slot')):
         populate(directory,marker)
@@ -131,31 +133,31 @@ def exercise(card,iz):
     assert action(card,app,old,2)=='Occupied'
     for fault in ('ENOSPC', b, '進行 100%.bin'):
         assert 'Restore failed' in action(card,app,old,3,fault),fault
-        assert not (active.parent/'save-lfs-3').exists() and not (active.parent/'.pending-save-lfs-3').exists()
+        assert not (active.parent/'slot-3').exists() and not (active.parent/'.pending-save-lfs-3').exists()
     assert 'restored to slot 3' in action(card,app,old,3)
-    restored=active.parent/'save-lfs-3'
+    restored=active.parent/'slot-3'
     assert inventory(restored)==history and action(card,app,old,3)=='Occupied'
     for fault in ('ENOSPC',b,'進行 100%.bin'):
         assert 'Snapshot failed' in action(card,app,active,fault=fault),fault
-        assert not any(active.with_suffix('.backups').iterdir())
+        assert not any((active.parent.parent/'backups'/active.name).iterdir())
     assert action(card,app,active)=='Snapshot created and verified.'
-    shots=[p for p in active.with_suffix('.backups').iterdir() if p.is_dir()]
+    shots=[p for p in (active.parent.parent/'backups'/active.name).iterdir() if p.is_dir()]
     assert len(shots)==1 and inventory(shots[0])==before
     assert 'restored to slot 4' in action(card,app,shots[0],4)
-    assert inventory(active.parent/'save-lfs-4')==before
+    assert inventory(active.parent/'slot-4')==before
     assert [inventory(p) for p in (active,old,occupied,restored)]==[before,history,other,history]
-    interrupted_restores(card, app, active.parent, old, shots[0])
+    interrupted_restores(card, app, active.parent.parent, old, shots[0])
     return restored
 
 def prepared_restores(card, iz):
     active, source, occupied, app = card_fixture(card, iz)
-    root = active.parent
-    target = root/'save-lfs-3'
+    root = active.parent.parent
+    target = root/'saves/slot-3'
     source_files, occupied_files = map(inventory, (source, occupied))
 
     def fake_stage(folder, version, slot=3):
         shutil.copytree(source, folder/'ready')
-        (folder/'BreRun-restore.txt').write_text(f'BreRun save restore staging v{version}\nTarget: save-lfs-{slot}\n')
+        (folder/'BreRun-restore.txt').write_text(f'BreRun save restore staging v{version}\nTarget: slot-{slot}\n')
 
     # A previous build never sealed data. Unknown contents, unrelated slots,
     # and ready trees in the other layout also stay where they were found.
@@ -167,7 +169,7 @@ def prepared_restores(card, iz):
     wrong_slot = root/'.restore-Slot04'
     fake_stage(wrong_slot, 2, 4)
     other_install = 'switch/nx2-brerun' if iz else 'iz2s/modules/nx2-brerun'
-    other_root = card/'sdmc:'/other_install/root.name
+    other_root = card/'sdmc:'/other_install/'contents'/root.name
     other = other_root/'.restore-mirror'
     fake_stage(other, 2)
     foreign = {folder: inventory(folder) for folder in (legacy, extra, wrong_slot, other)}
@@ -187,7 +189,7 @@ def prepared_restores(card, iz):
     retry = f'Prepared copy {attempt.name}. Retry its snapshot for slot 3.'
 
     assert action(card, app, active) == 'Snapshot created and verified.'
-    another_snapshot, = (entry for entry in active.with_suffix('.backups').iterdir() if entry.is_dir())
+    another_snapshot, = (entry for entry in (active.parent.parent/'backups'/active.name).iterdir() if entry.is_dir())
     assert inventory(another_snapshot) != source_files
     assert action(card, app, another_snapshot, 3, 'low-space') == inspect
     assert not target.exists() and pending_payload(ready) == source_files
@@ -207,9 +209,9 @@ def prepared_restores(card, iz):
     failed = action(card, app, source, 7, 'publish-ready')
     fresh, = set(root.glob('.restore-*')) - set(foreign)
     assert failed == f'Prepared copy {fresh.name}. Retry its snapshot for slot 7.'
-    assert not (root/'save-lfs-7').exists() and pending_payload(fresh/'ready') == source_files
+    assert not (root/'saves/slot-7').exists() and pending_payload(fresh/'ready') == source_files
     assert action(card, app, source, 7, 'low-space') == 'Verified copy restored to slot 7.'
-    assert not fresh.exists() and inventory(root/'save-lfs-7') == source_files
+    assert not fresh.exists() and inventory(root/'saves/slot-7') == source_files
 
     # At the publication boundary the other process owns no writers in the
     # prepared tree. The resumed attempt wins without creating a second copy.
@@ -227,7 +229,7 @@ def prepared_restores(card, iz):
             assert action(card, app, source, 5, 'low-space') == 'Verified copy restored to slot 5.'
             work.communicate('\n', timeout=5)
             assert work.returncode == 0 and not publishing.exists()
-            winner = root/'save-lfs-5'
+            winner = root/'saves/slot-5'
             assert winner.stat().st_ino == publishing_inode and inventory(winner) == source_files
         finally:
             if work.poll() is None:
@@ -237,9 +239,9 @@ def prepared_restores(card, iz):
 
 def publication_confirmation(card, iz):
     active, source, occupied, app = card_fixture(card, iz)
-    root = active.parent
+    root = active.parent.parent
     assert action(card, app, active) == 'Snapshot created and verified.'
-    another_snapshot, = (entry for entry in active.with_suffix('.backups').iterdir() if entry.is_dir())
+    another_snapshot, = (entry for entry in (active.parent.parent/'backups'/active.name).iterdir() if entry.is_dir())
     protected = {directory: inventory(directory) for directory in (active, source, occupied, another_snapshot)}
     source_files = protected[source]
     assert protected[another_snapshot] != source_files
@@ -261,7 +263,7 @@ def publication_confirmation(card, iz):
             stopped = subprocess.run(restore_command(card, app, source, slot, fault), cwd=card, timeout=5)
             assert stopped.returncode == 86
         stage, = set(root.glob('.restore-*')) - before
-        target = root/f'save-lfs-{slot}'
+        target = root/f'saves/slot-{slot}'
         assert pending_payload(target) == source_files and not (stage/'ready').exists()
         return target, stage
 
@@ -272,6 +274,8 @@ def publication_confirmation(card, iz):
         extracted = work/'card'
         layout = 'iz2s' if iz else 'switch'
         if fat32_roundtrip(work, card/'sdmc:'/layout, extracted/'sdmc:'):
+            peer=work/'peer';peer.mkdir()
+            assert fat32_roundtrip(peer,card/'sdmc:'/('switch' if iz else 'iz2s'),extracted/'sdmc:')
             copied_source = extracted/source.relative_to(card)
             copied_target = extracted/target.relative_to(card)
             copied_stage = extracted/stage.relative_to(card)
@@ -321,7 +325,7 @@ def publication_confirmation(card, iz):
     stopped = subprocess.run(restore_command(card, app, source, 6, 'cut-ready'), cwd=card, timeout=5)
     assert stopped.returncode == 86
     unpublished, = (attempt for attempt in root.glob('.restore-*') if (attempt/'ready').is_dir())
-    target = root/'save-lfs-6'
+    target = root/'saves/slot-6'
     assert not target.exists()
     shutil.copytree(source, target)
     before_target, proof, identities = inventory(target), inventory(unpublished), payload_identity(target)
@@ -336,7 +340,7 @@ def publication_confirmation(card, iz):
     assert pending_payload(ready) == source_files
     (ready/publication_proof).unlink()  # A verified v2 tree left by an earlier release.
     identities, inode = payload_identity(ready), ready.stat().st_ino
-    target = root/'save-lfs-7'
+    target = root/'saves/slot-7'
     assert action(card, app, source, 7, 'sync-published') == 'Slot 7 is visible. Card write unconfirmed.'
     assert target.stat().st_ino == inode and pending_payload(target) == source_files
     assert payload_identity(target) == identities and set(root.glob('.restore-*')) == before | {legacy}
@@ -352,7 +356,7 @@ def fat32_roundtrip(work, source, destination):
     with image.open('wb') as f: f.truncate(64*1024*1024)
     subprocess.run(['mkfs.fat','-F','32',image],check=True,stdout=subprocess.DEVNULL)
     subprocess.run(['mcopy','-s','-i',image,source,'::/'],check=True)
-    destination.mkdir(parents=True)
+    destination.mkdir(parents=True,exist_ok=True)
     subprocess.run(['mcopy','-s','-i',image,'::/'+source.name,destination],check=True)
     return True
 
@@ -364,7 +368,7 @@ def check_fat32(work,slot):
 
 def restore_returned_snapshot(card, iz):
     active, old, occupied, app = card_fixture(card, iz)
-    root = active.parent
+    root = active.parent.parent
     before = {path: inventory(path) for path in (active, old, occupied)}
     relative = subprocess.check_output([exe, '--returned-slot', str(active.relative_to(card))],
                                        cwd=card, timeout=5, text=True).strip()
@@ -377,7 +381,7 @@ def restore_returned_snapshot(card, iz):
     receipt = seal.read_bytes()
     ready = snapshot/'.brerun-return-verified'
     complete = inventory(snapshot)
-    target = root/'save-lfs-3'
+    target = root/'saves/slot-3'
 
     def reject(selected):
         assert action(card, app, selected, 3) == invalid
@@ -433,7 +437,7 @@ with tempfile.TemporaryDirectory() as work:
         prepared_restores(work/(name+'-ready'), iz)
         publication_confirmation(work/(name+'-publication'), iz)
     check_fat32(work,restored)
-print('Both History UIs restored two complete profiles from active and legacy sources. ENOSPC, omitted entries, retry, occupied destinations, Unicode and empty files passed.')
+print('Both History UIs restored two complete profiles from active slots and snapshots. ENOSPC, omitted entries, retry, occupied destinations, Unicode and empty files passed.')
 print('Both History UIs recovered after real process cuts at the receipt and file flush, preserved old staging, and kept the winner of concurrent restores.')
 print('Both History UIs retried after a failed nested-directory flush and kept complete slot data after an unconfirmed publication.')
 print('Both History UIs confirmed the same visible restore after a cut or fsync failure and preserved tampered and foreign occupied slots.')

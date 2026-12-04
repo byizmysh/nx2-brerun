@@ -146,7 +146,7 @@ static bool component(const char *s) {
     for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
         if (*p < 32) return false;
     static const char *const excluded[] = {"data",      "saves",   "save",         "exefs",         "romfs",
-                                           "romfs.bin", "modsets", "mods",         "exefs_patches", "cache",
+                                           "romfs.bin", "mods", "downloads",         "exefs_patches", "cache",
                                            "control",   "backups", "save-backups", "sdmc"};
     for (size_t i = 0; i < sizeof excluded / sizeof *excluded; ++i)
         if (!strcasecmp(s, excluded[i])) return false;

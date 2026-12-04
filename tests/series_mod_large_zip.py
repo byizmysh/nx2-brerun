@@ -34,13 +34,13 @@ with tempfile.TemporaryDirectory(prefix='brerun-large-zip-') as tmp:
         connection.close()
     finally:
         process.stdin.write('quit 0\n');process.stdin.flush();process.communicate(timeout=15);assert process.returncode==0
-    game=root/'mods1';uploaded=game/'modsets.inbox/Tex.zip'
+    game=root/'mods1';uploaded=game/'downloads/Tex.zip'
     assert digest(uploaded)==digest(source)
     full=subprocess.run([importer,game,'install'],env={**os.environ,'BRERUN_CARD_FULL':'1'},capture_output=True,text=True)
     assert full.returncode==1 and 'space' in full.stdout
-    assert not (game/'modsets/Tex').exists()
+    assert not (game/'mods/Tex').exists()
     subprocess.run([importer,game,'install'],check=True)
-    extracted=game/'modsets/Tex/romfs/texture.bin'
+    extracted=game/'mods/Tex/romfs/texture.bin'
     assert extracted.stat().st_size==513*1024*1024 and digest(extracted)==expected.hexdigest()
 
     # The same pack must also pass HOME review/install; there is no hidden

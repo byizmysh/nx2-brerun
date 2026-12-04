@@ -8,11 +8,11 @@ with tempfile.TemporaryDirectory(prefix='brerun-delete-') as tmp:
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-g','-O1',
         '-fsanitize=address,undefined','-fno-omit-frame-pointer','-DIZ_MODIMPORT_TEST',
         repo/'src/layered/modimport.cpp',repo/'tests/mod_delete.cpp','-lminizip','-lz','-o',exe],check=True)
-    pack = data/'modsets/Pack'; work = data/'.brerun-mod-delete'
+    pack = data/'mods/Pack'; work = data/'.brerun-mod-delete'
     def write(path, content=b'keep'):
         path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(content)
-    protected = [data/'save-lfs-1/user/progress',data/'modsets/Other/romfs/file',
-                 root/'atmosphere/contents/game/romfs/file',data/'modsets.inbox/Pack.zip']
+    protected = [data/'saves/slot-1/user/progress',data/'mods/Other/romfs/file',
+                 root/'atmosphere/contents/game/romfs/file',data/'downloads/Pack.zip']
     for p in protected:write(p)
     def fresh():
         write(pack/'romfs/a',b'abcd');write(pack/'romfs/b',b'12345')
@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-delete-') as tmp:
     fresh();assert '2 files, 9 bytes' in run(mode='review')
     assert (pack/'romfs/a').read_bytes()==b'abcd'
     run(mode='changed',expected=1);assert pack.is_dir();intact()
-    for name in ['../save-lfs-1','Pack/romfs','.', '..','PACK']:
+    for name in ['../saves/slot-1','Pack/romfs','.', '..','PACK']:
         run(name=name,mode='review',expected=1)
     # A pending/active HOME copy must be removed through HOME's owned manifest first.
     home=data/'home-resources/0100000000001000/Pack'
@@ -36,10 +36,10 @@ with tempfile.TemporaryDirectory(prefix='brerun-delete-') as tmp:
         assert 'HOME first' in run(mode='review',expected=1)
         (home/marker).unlink()
     # A link inside a pack, at its root, or in an ancestor is never traversed.
-    (pack/'romfs/link').symlink_to(data/'save-lfs-1',target_is_directory=True)
+    (pack/'romfs/link').symlink_to(data/'saves/slot-1',target_is_directory=True)
     run(expected=1);intact();(pack/'romfs/link').unlink()
-    (data/'modsets/Linked').symlink_to(data/'save-lfs-1',target_is_directory=True)
-    run(name='Linked',expected=1);intact();(data/'modsets/Linked').unlink()
+    (data/'mods/Linked').symlink_to(data/'saves/slot-1',target_is_directory=True)
+    run(name='Linked',expected=1);intact();(data/'mods/Linked').unlink()
     alias=root/'alias';alias.symlink_to(data,target_is_directory=True)
     p=subprocess.run([exe,alias,'Pack','delete'],capture_output=True);assert p.returncode==1
     intact()
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-delete-') as tmp:
         if pack.exists():run()
     # An interrupted deletion with a later unsafe entry is preserved for inspection.
     fresh();run(expected=77,cut='delete-staged')
-    (work/'payload/romfs/link').symlink_to(data/'save-lfs-1',target_is_directory=True)
+    (work/'payload/romfs/link').symlink_to(data/'saves/slot-1',target_is_directory=True)
     run(mode='recover',expected=1);intact();assert (work/'payload/romfs/a').exists()
     (work/'payload/romfs/link').unlink();run(mode='recover');intact()
     # Foreign records must never authorise removing the payload.

@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert 'maxlength=4' in text and "pattern='[0-9]{4}'" in text
         assert len(code)==4 and re.fullmatch('[0-9]{4}',code)
         status,body=request('GET','/config'); config=json.loads(body)
-        assert status==200 and config=={'mods':True,'destination':'Игра <test> "quoted"','directory':str(root/'mods1/modsets.inbox')}
+        assert status==200 and config=={'mods':True,'destination':'Игра <test> "quoted"','directory':str(root/'mods1/mods')}
         # Exact string comparison preserves leading zeroes. Success resets mistakes.
         for wrong in ['42','00000042','0043','abcd']:
             assert resume(pin=wrong)[0]==403
@@ -121,9 +121,9 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         deadline=time.monotonic()+5
         while queue_state()['items'][2]['state']!=5:
             assert time.monotonic()<deadline;time.sleep(.01)
-        inbox=root/'mods1/modsets.inbox'
-        (root/'mods1/save-lfs-1').mkdir(); secret=root/'mods1/save-lfs-1/secret';secret.write_bytes(b'save')
-        for name in ['../save-lfs-1/secret.zip','%2e%2e%2fsave-lfs-1%2fsecret.zip','%2Ftmp%2Fevil.zip','bad%00.zip','game.nsp','x'*96+'.zip','bad..zip']:
+        inbox=root/'mods1/downloads'
+        (root/'mods1/saves/slot-1').mkdir(parents=True); secret=root/'mods1/saves/slot-1/secret';secret.write_bytes(b'save')
+        for name in ['../saves/slot-1/secret.zip','%2e%2e%2fsave-lfs-1%2fsecret.zip','%2Ftmp%2Fevil.zip','bad%00.zip','game.nsp','x'*96+'.zip','bad..zip']:
             assert resume(name=name)[0]==400,name
         status,body=resume(size=536870913);assert status==200 and json.loads(body)['offset']==0
         assert upload('pack.zip',payload)[0]==201
@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert not (inbox/'resume.zip').exists()
         port,code=start('mods2',99)
         assert upload('pack.zip',payload)[0]==201
-        assert (root/'mods2/modsets.inbox/pack.zip').read_bytes()==payload
+        assert (root/'mods2/downloads/pack.zip').read_bytes()==payload
         port,code=start('mods1',42)
         status,body=resume(name='resume.zip');assert json.loads(body)['offset']==saved
         assert upload('resume.zip',payload,offset=saved)[0]==201
@@ -174,8 +174,8 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
             assert f.pwd()=='/' and request('GET','/')[0]==200
             port,code=start('mods2',13)
             assert f.voidcmd('NOOP').startswith('200')
-            f.storbinary('STOR /modsets.inbox/coexist.zip',io.BytesIO(payload))
-            assert (root/'ftp/modsets.inbox/coexist.zip').read_bytes()==payload
+            f.storbinary('STOR /downloads/coexist.zip',io.BytesIO(payload))
+            assert (root/'ftp/downloads/coexist.zip').read_bytes()==payload
             assert command('stopftp 0')=='ftp stopped'
             assert request('GET','/')[0]==200
             assert command(f'ftp {ftp_port}')=='ftp ready'
@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert (root/'rom/game.nsp').read_bytes()==archive
         assert not (root/'rom/pack.zip').exists()
         # A symlinked inbox must not expose saved data.
-        (root/'unsafe').mkdir();(root/'unsafe/modsets.inbox').symlink_to(root/'mods1/save-lfs-1',target_is_directory=True)
+        (root/'unsafe').mkdir();(root/'unsafe/downloads').symlink_to(root/'mods1/saves/slot-1',target_is_directory=True)
         p.stdin.write('unsafe 1\n');p.stdin.flush();assert p.stdout.readline().strip()=='failed'
         port,code=start('mods1',9);assert resume()[0]==200
         assert secret.read_bytes()==b'save'

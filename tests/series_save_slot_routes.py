@@ -135,29 +135,32 @@ int main(int argc, char **argv) {
     data_path(&l, app);
     assert(!strcmp(l.data, data) && l.profile_slot == 1);
     char alias[512], numbered[512], other[512];
-    snprintf(alias, sizeof alias, "%s/save-lfs", l.data);
-    snprintf(numbered, sizeof numbered, "%s/save-lfs-1", l.data);
-    snprintf(other, sizeof other, "%s/save-lfs-9", l.data);
+    snprintf(alias, sizeof alias, "%s/saves/slot-1", l.data);
+    snprintf(numbered, sizeof numbered, "%s/saves/slot-2", l.data);
+    snprintf(other, sizeof other, "%s/saves/slot-9", l.data);
     check(&l, app, alias, 11, "aaaaaaaa");
     check(&l, app, alias, 11, "bbbbbbbb");
     check_launch_retry(&l, app, alias);
     assert(access(numbered, F_OK) && errno == ENOENT);
 
-    fault = numbered;
-    check(&l, app, NULL, 0, NULL);
     fault = alias;
     check(&l, app, NULL, 0, NULL);
     fault = NULL;
 
+    l.profile_slot = 2;
+    char selection[512]; snprintf(selection,sizeof selection,"%s/profiles/selection.txt",l.data);
+    FILE *binding=fopen(selection,"wb"); assert(binding && fputs("/slot=2\n",binding)>=0 && !fclose(binding));
     FILE *invalid = fopen(numbered, "wb");
     assert(invalid && !fclose(invalid));
     check(&l, app, NULL, 0, NULL);
-    assert(!unlink(numbered) && !symlink("save-lfs", numbered));
+    assert(!unlink(numbered) && !symlink("slot-1", numbered));
     check(&l, app, NULL, 0, NULL);
     assert(!unlink(numbered) && !mkdir(numbered, 0700));
     check(&l, app, numbered, 0, "No SD profiles");
     assert(!rmdir(numbered));
 
+    l.profile_slot = 1;
+    binding=fopen(selection,"wb"); assert(binding && fputs("/slot=1\n",binding)>=0 && !fclose(binding));
     l.settings.donor = TITLE;
     l.settings.self = true;
     l.settings.self_slot = 1;
@@ -166,7 +169,7 @@ int main(int argc, char **argv) {
     l.settings.self = false;
     l.profile_slot = 9;
     char mod_config[512];
-    snprintf(mod_config, sizeof mod_config, "%s/modsets.enabled", l.data);
+    snprintf(mod_config, sizeof mod_config, "%s/profiles/selection.txt", l.data);
     FILE *config = fopen(mod_config, "wb");
     assert(config && fputs("/slot=9\n",config) >= 0 && !fclose(config));
     check(&l, app, other, 0, "No SD profiles");
@@ -199,32 +202,32 @@ with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
         entries = (f"sdmc:/{root}/{name}", name, f"/{root}/{name}", f"{root}/{name}", "")
         for variant, entry in enumerate(entries):
             card = temp / f"{layout}-{variant}"
-            # The canonical fixture has two saved copies. Alias fixtures
+            # The canonical fixture has two saved copies. Alternate-install fixtures
             # put the only live slot across the marker's preferred layout.
             live = roots[1-layout] if variant else root
             other = root if variant else roots[1-layout]
-            data = Path("sdmc:") / live / "nsz-0100000000001000-layeredfs"
-            fallback = Path("sdmc:") / other / "nsz-0100000000001000"
+            data = Path("sdmc:") / live / "contents/0100000000001000"
+            fallback = Path("sdmc:") / other / "contents/0100000000001000"
             def put(path, content):
                 path = card / path
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-            saves = {data / "save-lfs" / ("a"*32) / "file": b"first",
-                     data / "save-lfs" / ("b"*32) / "file": b"second"}
+            saves = {data / "saves/slot-1" / ("a"*32) / "file": b"first",
+                     data / "saves/slot-1" / ("b"*32) / "file": b"second"}
             if not variant:
-                saves[fallback / "save-lfs" / ("c"*32) / "file"] = b"earlier root"
+                saves[fallback / "saves/slot-1" / ("c"*32) / "file"] = b"earlier root"
             else:
                 put(fallback / "layered-log.txt", b"diagnostics without a save")
             for path, contents in saves.items():
                 put(path, contents)
             before = {path: ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) for path in saves}
-            put(data / "modsets.enabled", b"/slot=1\n")
+            put(data / "profiles/selection.txt", b"/slot=1\n")
             if layout:
                 put(Path("sdmc:/iz2s/iz2sciv-sd-manifest.json"), b'{"format":"iz2sciv.sd.v1"}')
             subprocess.run([exe, entry, data], cwd=card, check=True)
             for path, contents in saves.items():
                 assert (card/path).read_bytes() == contents
                 assert ((card/path).stat().st_ino, (card/path).stat().st_mtime_ns) == before[path]
-            assert not (card/data/"save-lfs-1").exists()
-            assert (card/fallback/"save-lfs").exists() == (variant == 0)
-print("Both SD layouts passed entry path variants, legacy-slot choice, unchanged profiles and launch retry after an immutable donor audit.")
+            assert (card/data/"saves/slot-1").exists()
+            assert (card/fallback/"saves/slot-1").exists() == (variant == 0)
+print("Both SD layouts passed entry path variants, canonical slot choice, unchanged profiles and launch retry after an immutable donor audit.")

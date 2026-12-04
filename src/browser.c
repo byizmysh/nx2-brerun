@@ -3234,7 +3234,7 @@ static bool install_transferred_mod(void *context, const char *archive, char *me
 
 static bool start_transfer(NetworkTransfer *network, Browser *b, const char *self, bool mods) {
     char destination[sizeof network->directory];
-    const int n = mods ? snprintf(destination, sizeof destination, "%s/modsets.inbox", b->layered.data) :
+    const int n = mods ? snprintf(destination, sizeof destination, "%s/downloads", b->layered.data) :
         snprintf(destination, sizeof destination, "sdmc:/Games");
     if (n <= 0 || (size_t)n >= sizeof destination || (mods && !b->layered.data[0])) return false;
     if (network->active && network->receiver.mods == mods && !strcmp(network->directory, destination)) {
@@ -3287,7 +3287,8 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
     b->transfer_name[0] = 0;
     b->transfer_install_message[0] = 0;
     b->transfer_pending = b->transfer_completed = b->transfer_job = 0;
-    snprintf(b->transfer_directory, sizeof b->transfer_directory, "SD:%s", network->directory + 5);
+    if (mods) snprintf(b->transfer_directory, sizeof b->transfer_directory, "SD:%s/mods", b->layered.data + 5);
+    else snprintf(b->transfer_directory, sizeof b->transfer_directory, "SD:%s", network->directory + 5);
     b->transfer_speed = b->transfer_redraw_ms = 0;
     b->transfer_eta = UINT64_MAX;
     memset(&b->transfer_queue, 0, sizeof b->transfer_queue);
@@ -3404,37 +3405,13 @@ static void add_layered_slots(SaveSlotReader *reader, const char *root, bool old
     }
 }
 
-#ifdef IZ_HAS_SWITCH1
-static void switch_save_locations(const char *self, uint64_t title, char roots[3][512], const atomic_bool *cancel) {
-    memset(roots, 0, 3 * sizeof *roots);
-    if (!cancel || !atomic_load(cancel)) iz_switch1_data_location(self, title, roots[0], sizeof roots[0]);
-    if (!cancel || !atomic_load(cancel)) iz_switch1_layered_location(self, title, roots[1], sizeof roots[1]);
-    if (!cancel || !atomic_load(cancel)) iz_switch1_legacy_location(title, roots[2], sizeof roots[2]);
-}
-#endif
-
 static void read_save_slots(void *context) {
     SaveSlotReader *reader = context;
-#ifdef IZ_HAS_SWITCH1
-    if (reader->switch1) {
-        char roots[3][512];
-        switch_save_locations(reader->self, reader->title, roots, &reader->cancel);
-        const char *direct = roots[0], *layered = roots[1], *legacy = roots[2];
-        if ((!direct[0] || !add_switch_save_folder(reader, direct, "save", "Compatibility mode")) && legacy[0])
-            add_switch_save_folder(reader, legacy, "save", "Compatibility mode (earlier folder)");
-        add_layered_slots(reader, layered, false);
-        add_layered_slots(reader, direct, true);
-        add_layered_slots(reader, legacy, true);
-        reader->resolved = true;
-    } else
-#endif
-    {
-        char root[512];
-        reader->resolved = iz_game_data_path(reader->self, reader->title, root, sizeof root);
-        if (reader->resolved) {
-            add_switch_save_folder(reader, root, "save", "Direct-loader save");
-            add_layered_slots(reader, root, false);
-        }
+    char root[512];
+    reader->resolved = iz_game_data_path(reader->self, reader->title, root, sizeof root);
+    if (reader->resolved && !atomic_load(&reader->cancel)) {
+        add_switch_save_folder(reader, root, "saves/direct", "Direct-loader save");
+        add_layered_slots(reader, root, false);
     }
     atomic_store_explicit(&reader->done, true, memory_order_release);
 }
@@ -3632,12 +3609,11 @@ static bool clear_save_directory(FsFileSystem *sd, const char *path, unsigned *c
 
 static bool clear_game_save_dirs(FsFileSystem *sd, const char *root, unsigned *cleared) {
     if (!root[0]) return false;
-    static const char *const slots[] = {"save", "save-lfs", "save-lfs-1", "save-lfs-2", "save-lfs-3",
-        "save-lfs-4", "save-lfs-5", "save-lfs-6", "save-lfs-7", "save-lfs-8", "save-lfs-9"};
-    bool ok = true;
-    for (size_t i = 0; i < sizeof slots / sizeof *slots; ++i) {
-        char path[512];
-        if (!join_path(path, root, slots[i]) || !clear_save_directory(sd, path, cleared)) ok = false;
+    char path[512], saves[512];
+    if (!join_path(saves, root, "saves")) return false;
+    bool ok = join_path(path, saves, "direct") && clear_save_directory(sd, path, cleared);
+    for (unsigned i = 1; i <= 9; ++i) {
+        if (!iz_game_slot_path(root, i, path, sizeof path) || !clear_save_directory(sd, path, cleared)) ok = false;
     }
     return ok;
 }
@@ -3656,20 +3632,9 @@ static void delete_all_saves(Browser *b, const char *self) {
     }
     unsigned cleared = 0;
     bool ok = true;
-#ifdef IZ_HAS_SWITCH1
-    if (b->options_game.switch1) {
-        char roots[3][512];
-        switch_save_locations(self, b->options_game.title_id, roots, NULL);
-        for (size_t i = 0; i < sizeof roots / sizeof *roots; ++i) {
-            if (!clear_game_save_dirs(sd, roots[i], &cleared)) ok = false;
-        }
-    } else
-#endif
-    {
-        char root[512];
-        ok = iz_game_data_path(self, b->options_game.title_id, root, sizeof root) &&
-            clear_game_save_dirs(sd, root, &cleared);
-    }
+    char root[512];
+    ok = iz_game_data_path(self, b->options_game.title_id, root, sizeof root) &&
+        clear_game_save_dirs(sd, root, &cleared);
     notice(b, !ok ? "Could not finish deleting this game's saved data." :
            cleared ? "Saved data deleted." : "This game has no saved data.");
 }

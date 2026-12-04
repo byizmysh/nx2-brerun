@@ -5,7 +5,7 @@ repo=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
     card=Path(tmp); exe=card/'test'
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror','-DIZ_HOME_TEST',str(repo/'src/layered/home_resources.cpp'),str(repo/'tests/layered_home_resources.cpp'),str(repo/'tests/resource_faults.cpp'),'-Wl,--wrap=statvfs,--wrap=statvfs64,--wrap=write,--wrap=readdir','-lcrypto','-o',exe],check=True)
-    data=card/'data/modsets/Tex/romfs'
+    data=card/'data/mods/Tex/romfs'
     data.mkdir(parents=True)
     def write(path, value):
         path.parent.mkdir(parents=True,exist_ok=True)
@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as tmp:
         idle = []
         for index in range(129):
             pack=f'Reviewed-{index:03d}'
-            write(data_root/'modsets'/pack/'romfs/unused.txt','source only')
+            write(data_root/'mods'/pack/'romfs/unused.txt','source only')
             action('review',pack=pack)
             entry=records/pack
             assert sorted(path.name for path in entry.iterdir())==['owner']
@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
         action()
         assert not (live/'unused.txt').exists()
 
-        write(data_root/'modsets/Stable/romfs/common/stable.txt','active pack')
+        write(data_root/'mods/Stable/romfs/common/stable.txt','active pack')
         action('versioned',pack='Stable')
         stable_record=(records/'Stable/active').read_bytes()
         protected = {
@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         resources = ('one/translation.txt','two/texture.bin')
         for resource in resources:
-            write(data_root/'modsets/Cut/romfs'/resource,resource)
+            write(data_root/'mods/Cut/romfs'/resource,resource)
         action('versioned',code=77,cut='file')
         pending=records/'Cut/enabling'
         assert pending.is_file() and sum((live/resource).is_file() for resource in resources)==1

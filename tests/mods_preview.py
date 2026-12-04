@@ -83,7 +83,7 @@ int main(int argc,char **argv){
 
  m.layered.screen=IZ_LFS_MOD_DELETE;strcpy(m.layered.mod_removal.name,"Russian translation");m.layered.mod_removal.files=12;m.layered.mod_removal.bytes=7543210;
  mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"mod-delete-confirm",ru);
- b.dialog=DIALOG_TRANSFER;b.transfer_mods=true;strcpy(b.transfer_game,"SUPER MARIO ODYSSEY");strcpy(b.transfer_directory,"SD:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/modsets.inbox");
+ b.dialog=DIALOG_TRANSFER;b.transfer_mods=true;strcpy(b.transfer_game,"SUPER MARIO ODYSSEY");strcpy(b.transfer_directory,"SD:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/mods");
  strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"0042");
  for(int state=0;state<6;++state){
  b.transfer_status=(IzTransferStatus[]){IZ_TRANSFER_READY,IZ_TRANSFER_RECEIVING,IZ_TRANSFER_INTERRUPTED,IZ_TRANSFER_INSTALLED,IZ_TRANSFER_INSTALLING,IZ_TRANSFER_INSTALL_ERROR}[state];

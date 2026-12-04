@@ -121,10 +121,10 @@ static void expect(Browser *b,size_t i,const char *path,const char *label){
 }
 static void *restore_second_slot(void *ignored){
     (void)ignored;
-    const char *root=KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs";
-    const char *slot=KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-1";
-    char snapshot[512];assert(iz_snapshot_layered_saves(slot,"manual-selector",snapshot,sizeof snapshot)==IZ_SAVE_BACKUP_DONE);
-    assert(iz_copy_save_accounts_new(snapshot,root,"save-lfs-2",true,NULL)==IZ_SAVE_BACKUP_DONE);
+    const char *root=KAIHEN_APP_ROOT "/contents/" NEW "";
+    const char *slot=KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-1";
+    char snapshot[512];assert(iz_game_layout_prepare(root));assert(iz_snapshot_layered_saves(slot,"manual-selector",snapshot,sizeof snapshot)==IZ_SAVE_BACKUP_DONE);
+    assert(iz_copy_save_accounts_new(snapshot,root,"slot-2",true,NULL)==IZ_SAVE_BACKUP_DONE);
     return NULL;
 }
 static void return_after_restore(Browser *b){
@@ -137,10 +137,10 @@ static void return_after_restore(Browser *b){
     b->dialog=DIALOG_SWITCH_SAVES;
     assert(!b->switch_save_count && key(b,HidNpadButton_A) && b->dialog==DIALOG_SWITCH_SAVES);
     wait_list(b);assert(b->switch_save_count==old_count+1 && b->switch_save_cursor==3);
-    expect(b,2,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-2","LayeredFS slot 2");
-    expect(b,3,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-9","LayeredFS slot 9");
+    expect(b,2,KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-2","LayeredFS slot 2");
+    expect(b,3,KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-9","LayeredFS slot 9");
     assert(key(b,HidNpadButton_X) && b->dialog==DIALOG_SAVE_HISTORY);
-    assert(!rmdir(KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-9"));
+    assert(!rmdir(KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-9"));
     b->dialog=DIALOG_SWITCH_SAVES;
     wait_list(b);assert(b->switch_save_count==old_count && !b->switch_save_cursor);
 }
@@ -150,28 +150,22 @@ int main(void){
     double worst=wait_list(&b);double elapsed=(nanos()-t)/1e6;
     assert(enter<55 && worst<55 && elapsed>=100);
     assert(b.switch_save_count==3);
-    expect(&b,0,KAIHEN_APP_ROOT "/nup-" OLD "/save","Direct-loader save");
-    expect(&b,1,KAIHEN_APP_ROOT "/nup-" OLD "/save-lfs","LayeredFS slot 1");
-    expect(&b,2,KAIHEN_APP_ROOT "/nup-" OLD "/save-lfs-5","LayeredFS slot 5");
+    expect(&b,0,KAIHEN_APP_ROOT "/contents/" OLD "/saves/direct","Direct-loader save");
+    expect(&b,1,KAIHEN_APP_ROOT "/contents/" OLD "/saves/slot-1","LayeredFS slot 1");
+    expect(&b,2,KAIHEN_APP_ROOT "/contents/" OLD "/saves/slot-5","LayeredFS slot 5");
     assert(key(&b,grid_down) && b.switch_save_cursor==1);
     assert(key(&b,HidNpadButton_A) && b.view==VIEW_SAVES && b.dialog==DIALOG_NONE &&
-        !strcmp(b.save_path,KAIHEN_APP_ROOT "/nup-" OLD "/save-lfs") && !strcmp(b.save_root,b.save_path));
+        !strcmp(b.save_path,KAIHEN_APP_ROOT "/contents/" OLD "/saves/slot-1") && !strcmp(b.save_root,b.save_path));
     b.view=VIEW_FILES;
     held_game(&b);t=nanos();assert(key(&b,HidNpadButton_B) && b.dialog==DIALOG_OPTIONS && !b.switch_saves_active);
     game(&b,NEW_ID,true,"New");assert(b.save_return_view==VIEW_FILES);
     for(unsigned i=0;i<10000;++i){poll_save_slots(&b);assert(!b.switch_save_count);}
     double back=(nanos()-t)/1e6;assert(back<55);
     atomic_store(&release_read,true);wait_list(&b);
-    expect(&b,0,KAIHEN_APP_ROOT "/nsz-" NEW "/save","Compatibility mode");
-    expect(&b,1,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-1","LayeredFS slot 1");
-    expect(&b,2,KAIHEN_APP_ROOT "/nsz-" NEW "-layeredfs/save-lfs-9","LayeredFS slot 9");
-    expect(&b,3,KAIHEN_APP_ROOT "/nsz-" NEW "/save-lfs-3","LayeredFS slot 3 (earlier folder)");
-#ifdef IZ_BRERUN_TEST_INSTALL
-    assert(b.switch_save_count==4);
-#else
-    expect(&b,4,"sdmc:/iz2s/modules/nx-brerun/nsz-" NEW "/save-lfs-4","LayeredFS slot 4 (earlier folder)");
-    assert(b.switch_save_count==5);
-#endif
+    expect(&b,0,KAIHEN_APP_ROOT "/contents/" NEW "/saves/direct","Direct-loader save");
+    expect(&b,1,KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-1","LayeredFS slot 1");
+    expect(&b,2,KAIHEN_APP_ROOT "/contents/" NEW "/saves/slot-9","LayeredFS slot 9");
+    assert(b.switch_save_count==3);
     return_after_restore(&b);
     // History stays accessible while looking for slots; returning starts a fresh search.
     held_game(&b);assert(key(&b,HidNpadButton_X) && b.dialog==DIALOG_SAVE_HISTORY);
@@ -197,14 +191,12 @@ with tempfile.TemporaryDirectory() as temp:
         card = tmp / install
         for layout in ("nx2-brerun", "nx2-brerun-test"):
             base = card / "sdmc:/switch" / layout
-            for slot in ("save", "save-lfs", "save-lfs-5", "save-lfs-10"):
-                (base / "nup-0100101000001000" / slot).mkdir(parents=True)
-            for slot in ("save", "save-lfs-3"):
-                (base / "nsz-0100101000002000" / slot).mkdir(parents=True)
-            for slot in ("save-lfs", "save-lfs-1", "save-lfs-9"):
-                (base / "nsz-0100101000002000-layeredfs" / slot).mkdir(parents=True)
-        profile=(card / "sdmc:/switch" / install / "nsz-0100101000002000-layeredfs" /
-                 "save-lfs-1/0123456789abcdef0123456789abcdef")
+            for slot in ("direct", "slot-1", "slot-5", "slot-10"):
+                (base / "contents/0100101000001000/saves" / slot).mkdir(parents=True)
+            for slot in ("direct", "slot-1", "slot-9"):
+                (base / "contents/0100101000002000/saves" / slot).mkdir(parents=True)
+        profile=(card / "sdmc:/switch" / install / "contents/0100101000002000/saves" /
+                 "slot-1/0123456789abcdef0123456789abcdef")
         profile.mkdir()
         (profile/"progress.bin").write_bytes(b"fixture")
         (card / "sdmc:/iz2s/modules/nx-brerun/nsz-0100101000002000/save-lfs-4").mkdir(parents=True)
