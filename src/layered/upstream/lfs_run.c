@@ -1171,10 +1171,12 @@ static u64 a_card(void) {
 static u8 native_memory_file[sizeof donor_image];
 static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int missing_card, bool *failed) {
     *failed = false;
-    if (!g->native_resources || is_self(donor) || (!game_srs && !game_stack && !game_gpu)) return 0;
+    if (!g->native_resources || (!game_srs && !game_stack && !game_gpu)) return 0;
     // GPU requirements cannot be compared against the cached stack/SRS fit.
     // If the fresh descriptor is unavailable, do not claim that they were applied.
-    *failed = game_gpu != 0;
+    // The installed copy can be older than the prepared game. Its identity alone
+    // does not prove that its original memory settings satisfy the newer copy.
+    *failed = game_gpu != 0 || is_self(donor);
     if (missing_card) return 0;
     char guest_exefs[300];
     if (snprintf(guest_exefs, sizeof guest_exefs, "%s/exefs", g->home) >= (int)sizeof guest_exefs ||
@@ -1187,7 +1189,9 @@ static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int
     if (flags < 0 || !live_donor_bytes || !donor_snapshot_valid(donor_image, live_donor_bytes, run)) return 0;
     memcpy(native_memory_file, donor_image, live_donor_bytes);
     const bool changed = iz_native_resource_sizes(native_memory_file, live_donor_bytes, run, game_srs, game_stack, game_gpu);
-    *failed = game_gpu > donor_word(native_memory_file + 0x10);
+    *failed = game_gpu > donor_word(native_memory_file + 0x10) ||
+        (is_self(donor) && ((!(game_srs % 4096) && game_srs > donor_word(native_memory_file + 0x14)) ||
+                           (!(game_stack % 4096) && game_stack > donor_word(native_memory_file + 0x1c))));
     return !*failed && changed ? live_donor_bytes : 0;
 }
 
@@ -2234,11 +2238,11 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     const int card_out = !usable(donor);
     bool native_failed = false;
-    const size_t native_bytes = g->native_resources && (game_gpu || donor_fit(donor) != IZ_DONOR_MEMORY_FITS)
+    const size_t native_bytes = g->native_resources && (game_gpu || is_self(donor) || donor_fit(donor) != IZ_DONOR_MEMORY_FITS)
         ? prepare_native_resources(g, run, donor, card_out, &native_failed) : 0;
     if (native_failed) {
         nsExit();
-        snprintf(msg, size, "Could not verify the donor's graphics memory settings. Insert its game card or choose another installed donor.");
+        snprintf(msg, size, "Could not verify the selected title's memory settings. Insert its game card or choose another installed donor.");
         say("%s\n", msg);
         goto end;
     }

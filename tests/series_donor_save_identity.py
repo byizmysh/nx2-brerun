@@ -44,8 +44,8 @@ def compile_harness(temp):
 
 def check(exe, temp, layout):
     card = temp/layout.replace('/', '-')
-    data = Path('sdmc:')/layout/'nsz-0100000000101000-layeredfs'
-    slot = card/data/'save-lfs-1'
+    data = Path('sdmc:')/layout/'contents/0100000000101000'
+    slot = card/data/'saves/slot-1'
     journal = card/'sdmc:/nx2-flow/.layered'
     backups = card/'sdmc:/nx2/.donor-saves/0100000000001000/current'
     roster = backups/'users'
@@ -340,8 +340,8 @@ def check(exe, temp, layout):
     assert empty.is_dir()
     history = journal.read_bytes()
     future = 'iz2s/modules/nx2-brerun' if layout.startswith('switch') else 'switch/nx2-brerun'
-    other_data = Path('sdmc:')/future/data.name
-    unrelated = card/other_data/'save-lfs-1'/account(2)/'progress'
+    other_data = Path('sdmc:')/future/'contents'/data.name
+    unrelated = card/other_data/'saves/slot-1'/account(2)/'progress'
     write(unrelated, b'other installation progress')
     if future.startswith('iz2s'):
         write(card/'sdmc:/iz2s/iz2sciv-sd-manifest.json', b'{"format":"iz2sciv.sd.v1"}')

@@ -422,7 +422,7 @@ int main(int argc, char **argv) {
         game.data = data;
         FlowState s = {.folder=donor, .donor=donor, .content_restored=1};
         strcpy(s.home, "sdmc:/game");
-        assert(snprintf(s.slot, sizeof s.slot, "%s/save-lfs-1", data) < (int)sizeof s.slot);
+        assert(snprintf(s.slot, sizeof s.slot, "%s/saves/slot-1", data) < (int)sizeof s.slot);
         assert(snprintf(second_game_save, sizeof second_game_save, "%s/00000000000000000000000000000002/progress", s.slot) <
                (int)sizeof second_game_save);
         staging_saves = true;

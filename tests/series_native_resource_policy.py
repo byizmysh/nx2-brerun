@@ -103,7 +103,6 @@ int main(void) {
     game.native_resources = 0;
     assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && !reads);
     game.native_resources = 1;
-    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && !failed && !reads);
     assert(!prepare_native_resources(&game, 0x1000, 0x1000, 1, &failed) && failed && !reads);
     game.home = "absent";
     assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed && !reads);
@@ -122,8 +121,30 @@ int main(void) {
     assert(donor_word(donor_image + 0x10) == 32u << 20); // native source wasn't modified
     put32(fixture + 0x10, 128u << 20);
     assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && reads == 7);
-    game_gpu = game_stack = game_srs = 0;
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && reads == 7);
+    // Its own installed copy may have lower requirements than the prepared update.
+    game_gpu = 256u << 20; game_srs = 32768; game_stack = 65536;
+    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+    memcpy(expected, fixture, sizeof expected); run = 0x2000; memcpy(expected + 0x90, &run, 8);
+    put32(expected + 0x10, game_gpu); put32(expected + 0x14, game_srs); put32(expected + 0x1c, game_stack);
+    assert(!memcmp(expected, native_memory_file, sizeof expected));
+    assert(donor_word(donor_image + 0x10) == 128u << 20 && donor_word(donor_image + 0x1c) == 16384);
+    // No GPU request must still check a known larger stack/system reserve.
+    game_gpu = 0;
+    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+    put32(expected + 0x10, 128u << 20);
+    assert(!memcmp(expected, native_memory_file, sizeof expected));
+    for (read_mode = 1; read_mode <= 5; ++read_mode) {
+        assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && failed);
+        assert(!npdm_id_now);
+    }
+    read_mode = 0;
+    int before = reads;
+    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 1, &failed) && failed && reads == before);
+    game_srs = 4096; game_stack = 8192;
+    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && !failed);
+    game_gpu = game_stack = game_srs = 0; before = reads;
+    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && !failed && reads == before);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && reads == before);
     puts("Native resource policy: metadata bounds/priority, host support, fresh exact-title reads, grow-only edits and failures passed.");
 }
 '''
