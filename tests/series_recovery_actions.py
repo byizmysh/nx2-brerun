@@ -19,7 +19,8 @@ code = r'''
 typedef uint64_t u64;
 typedef struct { uint64_t title_id; bool switch1; char name[256],title[128]; } Entry;
 typedef struct { IzLayeredSession layered; Entry layered_entry,options_game;
-    bool layered_recovery_tools; int diagnostic,dialog; unsigned history_slot; } Browser;
+    bool layered_recovery_tools, options_from_layered, diagnostic_ok;
+    char diagnostic_nup[512]; const char* diagnostic_status; int diagnostic,dialog; unsigned history_slot; } Browser;
 enum { HidNpadButton_A=1,HidNpadButton_R=2,HidNpadButton_ZL=4,HidNpadButton_ZR=8,HidNpadButton_L=16,
        HidNpadButton_X=32,DIAG_SUPPORT=21,DIAG_IMAGE,DIALOG_LAYERED,DIALOG_SAVE_HISTORY,DIALOG_DIAGNOSTICS };
 static unsigned refreshes, picks, checks;
@@ -37,12 +38,26 @@ static void choose_another_donor(Browser *b,const char *self,const char *why) {
 void iz_layered_show(IzLayeredSession *l,IzLayeredScreen screen) { l->screen=screen; }
 static const char *view_path(const Browser *b) { (void)b;return "other-folder/"; }
 static bool join_path(char *out,const char *base,const char *name) { return snprintf(out,512,"%s%s",base,name)<512; }
+static const char* receipt_path;
+static bool expected_match;
+static int nup_checks;
+bool iz_layered_source_nup(const char *folder,uint64_t id,char *out,size_t cap) {
+    assert(!strcmp(folder,"sdmc:/nx2-flow/prepared/0400000000010000") && id==99);
+    return receipt_path && snprintf(out,cap,"%s",receipt_path) < (int)cap;
+}
+static bool iz_check_game_image(const char *source,bool loose,uint64_t id,const char **why) {
+    assert(!strcmp(source,"sdmc:/Games/source.nup") && !loose && id==99);
+    ++nup_checks;
+    if (!expected_match) *why="Different game";
+    return expected_match;
+}
 '''
 code += function(actions, 'static Entry layered_game(')
 code += function(actions, 'static void layered_end_clean(IzLayeredSession *l) {')
 code += function(actions, 'static bool layered_recovery_action(')
 code += function(browser, 'static bool return_from_recovery_tool(')
 code += function(browser, 'static bool diagnostic_image_path(')
+code += function(browser, 'static void check_diagnostic_source(')
 code += r'''
 int main(void) {
     Browser b={0}; IzLayeredSession *l=&b.layered;const char *app="app";char path[512];
@@ -54,6 +69,19 @@ int main(void) {
     assert(diagnostic_image_path(&b,&b.options_game,path) && !strcmp(path,l->path));
     assert(return_from_recovery_tool(&b) && b.dialog==DIALOG_LAYERED && !b.layered_recovery_tools && l->screen==IZ_LFS_DONOR_ERROR);
     assert(diagnostic_image_path(&b,&b.options_game,path) && !strcmp(path,"other-folder/Archive.nsz"));
+    b.options_from_layered=true;
+    strcpy(l->path,"sdmc:/nx2-flow/prepared/0400000000010000");
+    assert(diagnostic_image_path(&b,&b.options_game,path) && !strcmp(path,l->path));
+    receipt_path="sdmc:/Games/source.nup";strcpy(b.diagnostic_nup,receipt_path);
+    expected_match=true;
+    check_diagnostic_source(&b);assert(b.diagnostic_ok && nup_checks==1);
+    expected_match=false;
+    check_diagnostic_source(&b);assert(!b.diagnostic_ok && nup_checks==2 && !strcmp(b.diagnostic_status,"Different game"));
+    receipt_path="sdmc:/Games/other.nup";
+    check_diagnostic_source(&b);assert(!b.diagnostic_ok && !b.diagnostic_nup[0] && nup_checks==2);
+    strcpy(b.diagnostic_nup,"sdmc:/Games/source.nup");receipt_path=NULL;
+    check_diagnostic_source(&b);assert(!b.diagnostic_ok && !b.diagnostic_nup[0] && nup_checks==2);
+    b.options_from_layered=false;
     assert(!return_from_recovery_tool(&b));
     l->profile_slot=7; l->settings.slot=2;
     assert(layered_recovery_action(&b,app,HidNpadButton_ZL) && !b.history_slot && refreshes==1);

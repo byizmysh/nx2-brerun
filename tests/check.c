@@ -274,6 +274,11 @@ int main(int argc, char **argv) {
             expect(nup_parts_append(&parts, part_sizes[i]), "append fixture part");
         source = (NupSource){nup_parts_read, hash_matches, &parts, nup_parts_size(&parts)};
         expect(nup_preview(source, &preview) && !preview.incomplete, "read NUP header and table across parts");
+        expect(preview.title_id && nup_check_game(source, preview.title_id, &error), "check the selected source NUP across parts");
+        expect(!nup_check_game(source, preview.title_id + 1, &error) && strstr(error, "different title"),
+               "reject a different title even when its source path and index are valid");
+        expect(!nup_check_game(incomplete, preview.title_id, &error) && !strcmp(error, NUP_INCOMPLETE_MESSAGE),
+               "report a missing part when checking a recorded source");
     }
     const bool opened = nup_open(&nup, source, &error);
     expect(opened, error);

@@ -15,6 +15,8 @@ test = r'''
 #include <unistd.h>
 #include <vector>
 #include "layered/bridge.h"
+#include "layered/nup_work.h"
+#include "layered/prepared_state.h"
 #include "layered/upstream/extract.h"
 
 static uint64_t chosen = 0x0400000000010000ULL, need = 8192, free_bytes = 32u << 20;
@@ -134,6 +136,42 @@ int main() {
     assert(iz_layered_switch_folder("prepared/borrow-gate", "Games/shared.bin", &metadata) && metadata.bytes == 7);
     put("Games/shared.bin", "123456", 6);
     assert(!iz_layered_switch_folder("prepared/borrow-gate", "Games/shared.bin", &metadata));
+    assert(!mkdir("sdmc:", 0777) && !mkdir("sdmc:/Games", 0777) && !mkdir("sdmc:/prepared", 0777));
+    const char* folder = "sdmc:/prepared";
+    const char* input = "sdmc:/Games/source.nup";
+    put(input, reinterpret_cast<const char*>(data), sizeof data);
+    char path[512]{};
+    auto record = [&](const char* dest, const char* from, bool corrupt = false) {
+        IzNupWork::Receipt receipt{};
+        assert(IzNupWork::make(dest, from, chosen, 512, receipt));
+        if (corrupt) ++receipt.digest[0];
+        put("sdmc:/prepared/.brerun-nup-intent", reinterpret_cast<const char*>(&receipt), sizeof receipt);
+    };
+    assert(!iz_layered_source_nup(folder, chosen, path, sizeof path));
+    record(folder, input);
+    put("sdmc:/prepared/" IZ_PREPARE_INTENT_NAME, IZ_PREPARE_RECORD, sizeof(IZ_PREPARE_RECORD)-1);
+    assert(!iz_layered_source_nup(folder, chosen, path, sizeof path)); // Interrupted publication.
+    put("sdmc:/prepared/" IZ_PREPARE_READY_NAME, IZ_PREPARE_RECORD, sizeof(IZ_PREPARE_RECORD)-1);
+    assert(iz_layered_source_nup(folder, chosen, path, sizeof path) && !strcmp(input, path));
+    assert(!iz_layered_source_nup(folder, chosen + 1, path, sizeof path) && !path[0]);
+    assert(!iz_layered_source_nup(folder, chosen, path, 4) && !path[0]);
+    record(folder, input, true);
+    assert(!iz_layered_source_nup(folder, chosen, path, sizeof path));
+    record("sdmc:/other", input);
+    assert(!iz_layered_source_nup(folder, chosen, path, sizeof path));
+    record(folder, "sdmc:/Games/../Games/source.nup");
+    assert(!iz_layered_source_nup(folder, chosen, path, sizeof path));
+    record(folder, input);
+    assert(!unlink(input));
+    put("sdmc:/Games/other.nup", reinterpret_cast<const char*>(data), sizeof data);
+    assert(!iz_layered_source_nup(folder, chosen, path, sizeof path)); // No substitute with the same title.
+    assert(!symlink("other.nup", input));
+    assert(!iz_layered_source_nup(folder, chosen, path, sizeof path));
+    assert(!mkdir("sdmc:/Games/split", 0777));
+    put("sdmc:/Games/split/00", reinterpret_cast<const char*>(data), 120);
+    put("sdmc:/Games/split/01", reinterpret_cast<const char*>(data + 120), sizeof data - 120);
+    record(folder, "sdmc:/Games/split");
+    assert(iz_layered_source_nup(folder, chosen, path, sizeof path) && !strcmp(path, "sdmc:/Games/split/00"));
     puts("NUP bridge: title, space, existing target, image size, missing split tail and shared image OK");
 }
 '''
