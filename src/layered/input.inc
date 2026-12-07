@@ -779,7 +779,7 @@ static void layered_pick_donor(Browser *b, const char *self) {
             l->support.why);
     else if (!l->external.title && l->settings.method == IZ_LAYERED_DIRECT)
         layered_note(l, "Set Launch method to Automatic or LayeredFS to choose a donor.");
-    else if (!l->folder[0] && !l->nsz) {
+    else if (!l->folder[0] && !l->nsz && !l->external.title) {
         if (l->archive) layered_request_start(b, self);
         else layered_note(l, "Choosing a donor requires the original ExeFS and a romfs.bin image, a romfs.bin part folder or a romfs folder.");
     } else start_layered_work(b, self, LAYERED_DONORS);
@@ -1069,7 +1069,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         }
         return;
     }
-    if ((keys & HidNpadButton_L) && l->screen == IZ_LFS_SETTINGS && !l->nsz) {
+    if ((keys & HidNpadButton_L) && l->screen == IZ_LFS_SETTINGS && !l->nsz && !l->external.title) {
         iz_layered_settings_read(l->settings_root, &l->defaults);
         l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
         iz_layered_show(l, IZ_LFS_DEFAULTS);
@@ -1128,7 +1128,8 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
                 }
             }
             s->gpu_mib = next;
-            if (!iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW)) l->cursor = IZ_LAYERED_ROMFS_ROW;
+            if (!iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW))
+                l->cursor = l->external.title ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_ROMFS_ROW;
             break;
         }
         case IZ_LAYERED_ROMFS_ROW: s->whole = !s->whole; break;
@@ -1421,7 +1422,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         else if (keys & HidNpadButton_X) start_layered_work(b, self, LAYERED_ATMOSPHERE_READ);
         return keys != 0;
     }
-    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickR)) {
+    if (l->screen == IZ_LFS_MODSETS && !l->external.title && (keys & HidNpadButton_StickR)) {
         if (lfs_in_place()) layered_note(l,ui_label("Finish recovery of the previous game first."));
         else if (!l->folder[0]) layered_note(l,ui_label("Prepare the game on microSD first."));
         else iz_layered_show(l,IZ_LFS_PREPARE_IMAGE);
@@ -1434,7 +1435,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         }
         return keys != 0;
     }
-    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL) && l->cursor < iz_modsets_count()) {
+    if (l->screen == IZ_LFS_MODSETS && !l->external.title && (keys & HidNpadButton_StickL) && l->cursor < iz_modsets_count()) {
         if (save_mod_edits(l)) start_layered_work(b, self, LAYERED_HOME_REVIEW);
         return true;
     }
@@ -1467,7 +1468,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return keys != 0;
     }
     if ((l->screen == IZ_LFS_MODSETS || (l->screen == IZ_LFS_SETTINGS && l->cursor == IZ_LAYERED_MODS_ROW))
-        && (keys & HidNpadButton_ZR)) {
+        && !l->external.title && (keys & HidNpadButton_ZR)) {
         if (l->screen == IZ_LFS_MODSETS && !save_mod_edits(l)) return true;
         iz_layered_show(l, IZ_LFS_CLEAN_CONFIRM);
         return true;
@@ -1535,7 +1536,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         }
         return keys != 0;
     }
-    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y)) {
+    if (l->screen == IZ_LFS_MODSETS && !l->external.title && (keys & HidNpadButton_Y)) {
         if (!save_mod_edits(l)) return true;
         l->mod_focus = l->cursor;
         iz_layered_show(l, IZ_LFS_MODS_MENU);

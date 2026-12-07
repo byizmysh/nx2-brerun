@@ -128,6 +128,14 @@ static inline bool iz_layered_card_saves(const IzLayeredSession *l) {
 }
 
 static inline bool iz_layered_row_visible(const IzLayeredSession *l, int row) {
+    if (l->external.title && l->settings_only) {
+        if (l->screen == IZ_LFS_SAVED_DATA)
+            return row == IZ_LAYERED_SLOT_ROW || (row == IZ_LAYERED_SD_ROW && iz_layered_standin_on(l)) ||
+                   (row == IZ_LAYERED_SELF_SLOT_ROW && l->settings.self);
+        return row == IZ_LAYERED_DONOR_ROW || row == IZ_LAYERED_SAVED_DATA_ROW || row == IZ_LAYERED_SELF_ROW ||
+               row == IZ_LAYERED_MODS_ROW || (row == IZ_LAYERED_STANDIN_ROW && l->metadata.kind != 4) ||
+               (row == IZ_LAYERED_GPU_ROW && (iz_gpu_override_available(&l->support) || l->settings.gpu_mib));
+    }
     if (l->screen == IZ_LFS_SAVED_DATA)
         return row == IZ_LAYERED_SLOT_ROW || row == IZ_LAYERED_SD_ROW ||
             (row == IZ_LAYERED_SELF_SLOT_ROW && l->settings.self) || row == IZ_LAYERED_IMPORT_ROW;
@@ -154,6 +162,7 @@ static inline bool iz_layered_uses_host(const IzLayeredSession *l) {
         (l->settings.mode == IZ_DONOR_AUTO || l->settings.mode == IZ_DONOR_CURRENT);
 }
 
+int iz_layered_external_options_begin(IzLayeredSession *, const char *app, const IzExternalGame *, const IzExternalOptions *);
 int iz_layered_external_begin(IzLayeredSession *, const char *app, const IzExternalGame *,
                               const char *local_folder, IzExternalKind, const char *endpoint, IzPathHost grant);
 void iz_layered_open(IzLayeredSession *, const char *app, const char *path, const char *name,

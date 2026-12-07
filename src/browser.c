@@ -893,7 +893,10 @@ static void collect_footer(const Browser *b) {
         } else if (ext->review) {
             shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else {
-            if (ext->count && !ext->job) next = shortcut(next, "A", "Play");
+            if (ext->count && !ext->job) {
+                next = shortcut(next, "A", "Play");
+                next = shortcut(next, "Y", "Options");
+            }
             shortcut(next, "X", "Refresh");
         }
         return;
@@ -990,7 +993,7 @@ static void collect_footer(const Browser *b) {
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_LAYERED) {
         const IzLayeredScreen screen = b->layered.screen;
-        const bool launch = b->layered.nsz && !b->layered.settings_only;
+        const bool launch = (b->layered.nsz || b->layered.external.title) && !b->layered.settings_only;
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
                             screen == IZ_LFS_MODSETS && b->layered.mods_loaded && iz_modsets_dirty() ? "Save & back" : "Back");
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
@@ -1069,7 +1072,7 @@ static void collect_footer(const Browser *b) {
                     next = shortcut(next, "A", b->layered.atmosphere.enabled ? "Disable" : "Enable");
                 next = shortcut(next, "X", "Details");
             } else next = shortcut(next, "A", "Upload mods");
-            next = shortcut(next, "Y", "More");
+            if (!b->layered.external.title) next = shortcut(next, "Y", "More");
             if (row < count && count > 1) shortcut(next, "L/R", "Priority");
             return;
         }
@@ -1101,7 +1104,7 @@ static void collect_footer(const Browser *b) {
             shortcut(next, "Plus", "Atmosphere folder");
             return;
         }
-        if (screen == IZ_LFS_SETTINGS && !b->layered.nsz) next = shortcut(next, "L", "Library defaults");
+        if (screen == IZ_LFS_SETTINGS && !b->layered.nsz && !b->layered.external.title) next = shortcut(next, "L", "Library defaults");
         if (screen == IZ_LFS_DEFAULTS) next = shortcut(next, "ZR", "Check duplicates");
         if (screen == IZ_LFS_DUPLICATES) {
             next = shortcut(next, "X", "Review marked");

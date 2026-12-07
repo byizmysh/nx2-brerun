@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "layered/bridge.h"
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -29,6 +30,27 @@ static void npdm(uint64_t title, unsigned flags, unsigned offset = 128) {
     write_file("cache/exefs/main.npdm",bytes,sizeof bytes);
 }
 
+// Exercise the remote reader using the same game fixture with no image file.
+static int options_list(void*, const char* path, IzExternalVisit visit, void* context) {
+    assert(!std::strcmp(path,"/"));
+    for (const auto& entry : std::filesystem::directory_iterator("cache")) {
+        bool dir=entry.is_directory();
+        if (!visit(entry.path().filename().string().c_str(), dir, dir ? 0 : entry.file_size(), context)) break;
+    }
+    return 0;
+}
+static int options_read(void*, const char* path, uint64_t expected, uint64_t offset, void* out, size_t count) {
+    assert(!std::strcmp(path,"/exefs/main.npdm") || !std::strcmp(path,"/info.txt") || !std::strcmp(path,"/direct.txt"));
+    std::string local=std::string("cache")+path;
+    if (!std::filesystem::exists(local)) return ENOENT;
+    if (std::filesystem::file_size(local)!=expected) return ESTALE;
+    FILE* file=std::fopen(local.c_str(),"rb");
+    assert(file && !std::fseek(file,static_cast<long>(offset),SEEK_SET));
+    bool ok=std::fread(out,1,count,file)==count;
+    assert(!std::fclose(file));
+    return ok ? 0 : EIO;
+}
+
 int main() {
     namespace fs = std::filesystem;
     fs::create_directories("cache/exefs");
@@ -40,16 +62,22 @@ int main() {
     game.image_bytes = 8192;
     game.parts = 2;
     IzLayeredMetadata metadata;
+    strcpy(game.folder,"/");
+    IzExternalSource device{.list=options_list,.read=options_read};
+    IzExternalOptions options{};
+    auto read_options=[&]{ return iz_layered_external_options_metadata(&device,&game,&options); };
     auto read = [&]{ return iz_layered_external_folder("cache", &game, &metadata); };
-    assert(!read());
+    assert(!read() && read_options()==ENOENT);
     npdm(tid,1);
+    assert(!read_options() && options.kind==1 && options.aspace==-1);
     assert(read() && metadata.title == tid && metadata.kind == 1 && metadata.bytes == 8192 && metadata.romfs_parts == 2);
     assert(!iz_layered_folder("cache",&metadata));
     info("title_id=0100000000010000\nkind=3\ntitle=An Edition\nversion=1.2\nsave=12\njournal=34\nromfs_size=8192\nborrow_romfs=0\n");
     assert(read() && metadata.kind == 3 && !std::strcmp(metadata.name,"An Edition") && metadata.save==12 && metadata.journal==34);
+    assert(!read_options() && options.kind==3 && !std::strcmp(options.name,"An Edition"));
     direct("0100000000010000 3 An Edition\n");
     assert(read());
-    direct("0100000000010000 1 Wrong build\n"); assert(!read());
+    direct("0100000000010000 1 Wrong build\n"); assert(!read() && read_options()==EBADMSG);
     direct("0100000000020000 3 Wrong game\n"); assert(!read());
     direct("0100000000010000 8888888888888888888888 Unreadable\n"); assert(!read());
     fs::remove("cache/direct.txt");
@@ -59,12 +87,13 @@ int main() {
         info(bad); assert(!read());
     }
     fs::remove("cache/info.txt");
-    npdm(tid2,1); assert(!read());
+    npdm(tid2,1); assert(!read() && read_options()==ESTALE);
     npdm(tid,1,UINT32_MAX); assert(!read());
     npdm(tid,0); assert(!read());
     game.kind=4;
-    npdm(tid,6); assert(read() && metadata.kind==4 && metadata.aspace==3);
-    info("kind=4\naspace=2\n"); assert(!read());
+    npdm(tid,6); assert(!read_options() && options.kind==4 && options.aspace==3); assert(read() && metadata.kind==4 && metadata.aspace==3);
+    info("kind=4\naspace=2\n"); assert(!read() && read_options()==EBADMSG);
+    info(std::string(65537, 'x').c_str()); assert(read_options()==EBADMSG);
     fs::remove("cache/info.txt");
     direct("0100000000010000 4 Game\nflags 1\n"); assert(!read());
     fs::remove("cache/direct.txt");

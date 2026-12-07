@@ -78,11 +78,11 @@ with tempfile.TemporaryDirectory() as work:
                                     '    if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING)'),
         'mod_cards': case(ui, 'IZ_LFS_MODSETS'),
         'mod_zip_upload': section(ui, '    if (l->screen == IZ_LFS_MODZIP && (keys & HidNpadButton_Y))', '    if (l->screen == IZ_LFS_EXTRACTING)'),
-        'mod_tools': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_Y))', '    if ((keys & HidNpadButton_Y) && b->layered_entry.name[0])'),
+        'mod_tools': section(ui, '    if (l->screen == IZ_LFS_MODSETS && !l->external.title && (keys & HidNpadButton_Y))', '    if ((keys & HidNpadButton_Y) && b->layered_entry.name[0])'),
         'mod_delete_buttons': section(ui, '    if (l->screen == IZ_LFS_MOD_DELETE) {', '    if ((l->screen == IZ_LFS_MODSETS ||'),
         'mods_menu': section(ui, '    if (l->screen == IZ_LFS_MODS_MENU) {', '    if (l->screen == IZ_LFS_MODSETS && !l->mods_loaded)'),
         'atmosphere_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && !l->mods_loaded)',
-                                     '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickR))'),
+                                     '    if (l->screen == IZ_LFS_MODSETS && !l->external.title && (keys & HidNpadButton_StickR))'),
         'profiles_button': section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_ZL))',
                                    '    if (l->screen == IZ_LFS_MODPROFILES)'),
     }

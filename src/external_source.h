@@ -19,6 +19,7 @@ typedef struct {
     unsigned parts;
     int kind;
 } IzExternalGame;
+typedef struct { int kind, aspace; char name[128]; } IzExternalOptions;
 typedef enum { IZ_EXT_LINK_UNKNOWN, IZ_EXT_LINK_WIFI, IZ_EXT_LINK_WIRED } IzExternalLink;
 typedef struct {
     uint64_t bytes, elapsed_ns;
@@ -28,7 +29,7 @@ typedef struct {
 } IzExternalSpeed;
 int iz_external_measure(const IzExternalSource *, const IzExternalGame *, bool pc, IzExternalSpeed *);
 bool iz_external_component(const char *name);
-int iz_external_title(const IzExternalSource *, const char *folder, uint64_t npdm_bytes, uint64_t *title, int *kind);
+int iz_external_title(const IzExternalSource *, const char *folder, uint64_t npdm_bytes, uint64_t *title, int *kind, int *flags);
 int iz_external_game_at(const IzExternalSource *, const char *folder, IzExternalGame *);
 // Invalid games are skipped. Discard collected entries on any other error.
 int iz_external_scan(const IzExternalSource *, bool (*cancelled)(void *),

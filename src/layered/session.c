@@ -485,6 +485,49 @@ static void load_layered_defaults(IzLayeredSession *l, const char *app) {
     l->defaults.slot = iz_load_library_settings().save_slot;
 }
 
+static int load_external_game_settings(IzLayeredSession *l, const char *app, const IzExternalGame *game,
+                                       const IzLayeredMetadata *metadata) {
+    l->external = *game;
+    l->metadata = *metadata;
+    l->id = metadata->title;
+    const char *base = strrchr(game->folder, '/');
+    const char *name = l->metadata.name[0] ? l->metadata.name : base && base[1] ? base + 1 : game->folder;
+    snprintf(l->name, sizeof l->name, "%.*s", (int)sizeof l->name - 1, name);
+    load_layered_defaults(l, app);
+    data_path(l, app);
+    if (!l->data[0] || l->profile_slot < 0) {
+        reset_layered_session(l, 0);
+        return EIO;
+    }
+    if (!iz_layered_settings_read(l->data, &l->settings)) {
+        l->settings = l->defaults;
+        if (iz_layered_switch1_data(l)) {
+            l->settings.self = false;
+            l->settings.mode = IZ_DONOR_AUTO;
+            l->settings.donor = 0;
+        }
+    }
+    return 0;
+}
+
+int iz_layered_external_options_begin(IzLayeredSession *l, const char *app, const IzExternalGame *game,
+                                      const IzExternalOptions *options) {
+    if (!l) return EINVAL;
+    reset_layered_session(l, 0);
+    if (!app || !game || !options || !game->title || !game->folder[0] ||
+        !memchr(game->folder, 0, sizeof game->folder) || !memchr(options->name, 0, sizeof options->name) ||
+        (game->kind != 1 && game->kind != 2 && game->kind != 4) ||
+        (game->kind != options->kind && !(game->kind == 1 && options->kind == 3)) ||
+        (options->kind == 4 && (options->aspace < 0 || options->aspace > 7))) return EINVAL;
+    IzLayeredMetadata metadata = {.title=game->title, .kind=options->kind, .aspace=options->aspace,
+        .bytes=game->image_bytes, .romfs_parts=game->parts};
+    strcpy(metadata.name, options->name);
+    l->support = iz_path_observe(&l->paths_grant);
+    l->settings_only = true;
+    l->cursor = IZ_LAYERED_DONOR_ROW;
+    return load_external_game_settings(l, app, game, &metadata);
+}
+
 int iz_layered_external_begin(IzLayeredSession *l, const char *app, const IzExternalGame *game,
                               const char *local_folder, IzExternalKind kind, const char *endpoint, IzPathHost grant) {
     if (!l) return EINVAL;
@@ -502,29 +545,9 @@ int iz_layered_external_begin(IzLayeredSession *l, const char *app, const IzExte
     if (!iz_layered_external_folder(local_folder, game, &metadata)) return EBADMSG;
     l->external_grant = grant;
     l->support.confirmed_paths = true;
-    l->external = *game;
-    l->metadata = metadata;
-    l->id = metadata.title;
     strcpy(l->folder, local_folder);
     if (kind == IZ_EXTERNAL_PC) strcpy(l->external_endpoint, endpoint);
-    const char *base = strrchr(game->folder, '/');
-    const char *name = metadata.name[0] ? metadata.name : base && base[1] ? base + 1 : game->folder;
-    snprintf(l->name, sizeof l->name, "%.*s", (int)sizeof l->name - 1, name);
-    load_layered_defaults(l, app);
-    data_path(l, app);
-    if (!l->data[0] || l->profile_slot < 0) {
-        reset_layered_session(l, 0);
-        return EIO;
-    }
-    if (!iz_layered_settings_read(l->data, &l->settings)) {
-        l->settings = l->defaults;
-        if (iz_layered_switch1_data(l)) {
-            l->settings.self = false;
-            l->settings.mode = IZ_DONOR_AUTO;
-            l->settings.donor = 0;
-        }
-    }
-    return 0;
+    return load_external_game_settings(l, app, game, &metadata);
 }
 
 void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,

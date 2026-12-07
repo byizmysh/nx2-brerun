@@ -117,8 +117,23 @@ static void gpu_settings(void) {
     l->support.ready_host_pid=5; l->settings.method=IZ_LAYERED_DIRECT;
     assert(!iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW));
 }
+static void external_options(void) {
+    Browser b={0}; IzLayeredSession *l=&b.layered;
+    l->external.title=l->id=0x1000;
+    l->settings_only=true; l->metadata.kind=4; l->cursor=IZ_LAYERED_DONOR_ROW;
+    l->settings.method=IZ_LAYERED_DIRECT; l->settings.slot=1;
+    press(&b,HidNpadButton_L); assert(l->screen==IZ_LFS_SETTINGS);
+    press(&b,grid_down);assert(l->cursor==IZ_LAYERED_SAVED_DATA_ROW);
+    press(&b,HidNpadButton_A);press(&b,HidNpadButton_Right);
+    summary(l,"SD card · Slot 2");
+    press(&b,grid_down);assert(l->cursor==IZ_LAYERED_SLOT_ROW);
+    press(&b,HidNpadButton_X);assert(persisted.slot==2 && persisted.method==IZ_LAYERED_DIRECT);
+    assert(iz_layered_back(l) && iz_layered_back(l) && l->cursor==IZ_LAYERED_SAVED_DATA_ROW);
+    l->settings.gpu_mib=96; l->cursor=IZ_LAYERED_GPU_ROW;
+    press(&b,HidNpadButton_A);assert(!l->settings.gpu_mib && l->cursor==IZ_LAYERED_DONOR_ROW);
+}
 int main(void) {
-    gpu_settings();check(true);check(false);assert(writes==4 && !jobs && changed);
+    gpu_settings();check(true);check(false);external_options();assert(writes==5 && !jobs && changed);
     puts("Saved data: real navigation, hidden installed-copy controls, preserved routes, profile binding, slot cycling, import confirmation, save/failure and Back passed.");
 }
 '''

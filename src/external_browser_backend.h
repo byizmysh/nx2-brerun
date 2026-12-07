@@ -10,6 +10,8 @@ typedef enum { IZ_EXTERNAL_USB = 1, IZ_EXTERNAL_PC = 2 } IzExternalKind;
 int iz_external_browse(IzExternalKind, const char *endpoint, bool (*cancelled)(void *),
                        bool (*found)(const IzExternalGame *, void *), void *ctx,
                        unsigned *invalid, char resolved_endpoint[22]);
+int iz_external_read_options(IzExternalKind, const char *endpoint, const IzExternalGame *,
+                             bool (*cancelled)(void *), void *ctx, IzExternalOptions *options);
 int iz_external_prepare(IzExternalKind, const char *endpoint, const IzExternalGame *,
                         bool (*cancelled)(void *), void *ctx, char *local_folder, size_t capacity);
 int iz_external_prepare_measured(IzExternalKind, const char *endpoint, const IzExternalGame *,

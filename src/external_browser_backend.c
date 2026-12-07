@@ -4,6 +4,7 @@
 #include "external_pc.h"
 #include "usb_source.h"
 #include "layered/external_image.h"
+#include "layered/bridge.h"
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -78,6 +79,20 @@ static int same_game(const IzExternalSource *src, const IzExternalGame *expected
         return ESTALE;
     return iz_external_image_layout(src, &actual, pc);
 }
+int iz_external_read_options(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+                             bool (*cancel)(void *), void *ctx, IzExternalOptions *out) {
+    if (!game || !out || !game->title || !memchr(game->folder, 0, sizeof game->folder) ||
+        (kind == IZ_EXTERNAL_PC && (!endpoint || !*endpoint))) return EINVAL;
+    Connection c = {.cancel = cancel, .user = ctx};
+    char address[22] = {0};
+    int rc = connect_device(&c, kind, endpoint, address);
+    if (rc) return rc;
+    IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
+    rc = iz_layered_external_options_metadata(&source, game, out);
+    disconnect_device(&c, kind);
+    return rc;
+}
+
 static int ensure_directory(const char *path) {
     if (mkdir(path, 0700) && errno != EEXIST) return errno;
     struct stat st;

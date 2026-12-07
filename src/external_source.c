@@ -35,7 +35,7 @@ static bool join(char out[IZ_EXT_PATH], const char *dir, const char *leaf) {
     int n = snprintf(out, IZ_EXT_PATH, "%s/%s", strcmp(dir, "/") ? dir : "", leaf);
     return n >= 0 && n < IZ_EXT_PATH;
 }
-int iz_external_title(const IzExternalSource *src, const char *dir, uint64_t bytes, uint64_t *title, int *kind) {
+int iz_external_title(const IzExternalSource *src, const char *dir, uint64_t bytes, uint64_t *title, int *kind, int *flags) {
     unsigned char meta[128], aci[24];
     char path[IZ_EXT_PATH];
     *title = 0; *kind = 0;
@@ -50,6 +50,7 @@ int iz_external_title(const IzExternalSource *src, const char *dir, uint64_t byt
     uint64_t id = iz_le64(aci + 16) & ~UINT64_C(0xfff);
     if (memcmp(aci, "ACI0", 4) || !id || (id >> 56 != 1 && id >> 56 != 4)) return EBADMSG;
     *title = id;
+    if (flags) *flags = meta[0x0c];
     *kind = !(meta[0x0c] & 1) ? 4 : id >> 56 == 4 ? 2 : 1;
     return 0;
 }
@@ -179,7 +180,7 @@ static int probe(const IzExternalSource *src, Walk *w, IzExternalGame *game) {
     int rc = src->list(src->ctx, path, code_entry, &code);
     if (rc) return rc;
     if (!code.main || !code.npdm) return EBADMSG;
-    rc = iz_external_title(src, dir, code.npdm, &game->title, &game->kind);
+    rc = iz_external_title(src, dir, code.npdm, &game->title, &game->kind, NULL);
     if (rc) return rc;
     if (!join(path, dir, "romfs.bin")) return EBADMSG;
     unsigned char head[80];

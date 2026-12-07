@@ -128,6 +128,11 @@ int main(int argc,char **argv){
  m.layered.screen=IZ_LFS_SETTINGS;m.layered.id=rows[0].title_id;m.layered.support.usable=true;
  m.layered.settings.sdsaves=true;m.layered.settings.slot=1;m.layered.cursor=IZ_LAYERED_SAVED_DATA_ROW;
  strcpy(m.layered.folder,"sdmc:/prepared/game");draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"launch-settings",ru);
+ ModFixture external=m;
+ external.layered.nsz=false;external.layered.external.title=external.layered.id;external.layered.folder[0]=0;
+ external.layered.metadata.kind=1;external.layered.settings.method=IZ_LAYERED_DIRECT;
+ external.layered.support=(LfsSupport){.answered=1,.usable=1,.protocol=14,.ready_host_pid=5};
+ draw_background(false);draw_mods(&external);mods_footer(&external);save_image(argv[1],"external-settings",ru);
  m.layered.screen=IZ_LFS_SAVED_DATA;m.layered.cursor=IZ_LAYERED_SLOT_ROW;
  draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data",ru);
  m.layered.settings.self=true;m.layered.cursor=IZ_LAYERED_SELF_SLOT_ROW;

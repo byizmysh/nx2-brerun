@@ -123,6 +123,26 @@ int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)
     *invalid = 1;
     return 0;
 }
+static unsigned options_open, options_reads;
+static int options_error;
+int iz_external_read_options(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+                             bool (*cancel)(void *), void *ctx, IzExternalOptions *options) {
+    assert(!pthread_equal(pthread_self(), main_thread));
+    assert(kind == IZ_EXTERNAL_PC && net_refs && !strcmp(endpoint,"192.0.2.11:33000"));
+    assert(game->title == title && !strcmp(game->folder,"Beta"));
+    maybe_wait(cancel,ctx);
+    ++options_reads;
+    *options = (IzExternalOptions){.kind=3, .aspace=-1, .name="An Edition"};
+    return options_error;
+}
+static int iz_layered_external_options_begin(Layered *l, const char *app, const IzExternalGame *game,
+                                             const IzExternalOptions *options) {
+    assert(pthread_equal(pthread_self(),main_thread) && !net_refs && app);
+    assert(game->title == title && options->kind == 3 && !strcmp(options->name,"An Edition"));
+    strcpy(l->name, options->name);
+    ++options_open;
+    return 0;
+}
 int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint,const IzExternalGame *game,
                         bool (*cancel)(void *),void *ctx,char *local,size_t cap,IzExternalSpeed *speed) {
     *speed = sample;
@@ -311,6 +331,27 @@ int main(int argc, char **argv) {
     begin_error=0;
     unsigned before = prepare_calls;
     probe_error=ENOTSUP;
+    ext->selected=1;
+    update_external_library(&b,&scan,"self",HidNpadButton_Y);
+    finish(&b);
+    assert(options_reads==1 && options_open==1 && !ext->review && b.dialog==DIALOG_LAYERED);
+    assert(b.layered_parent==DIALOG_EXTERNAL_GAMES && ext->selected==1 && b.layered_entry.switch2_edition);
+    assert(!strcmp(b.layered_entry.title,"An Edition") && prepare_calls==before && launches==1);
+    b.dialog=b.layered_parent;
+    options_error=ESTALE;
+    update_external_library(&b,&scan,"self",HidNpadButton_Y);
+    finish(&b);
+    assert(options_open==1 && b.dialog==DIALOG_EXTERNAL_GAMES && strstr(ext->message,"Open options") && ext->selected==1);
+    hold();
+    update_external_library(&b,&scan,"self",HidNpadButton_Y);
+    wait_active();
+    update_external_library(&b,&scan,"self",HidNpadButton_B);
+    finish(&b);
+    assert(options_open==1 && b.dialog==DIALOG_EXTERNAL_SOURCES && !net_refs && acquired==released);
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    finish(&b);
+    assert(ext->selected==1);
+    options_error=0;
     update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
     assert(!ext->review && prepare_calls==before && strstr(ext->message,"protocol 14"));

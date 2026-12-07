@@ -7,9 +7,10 @@ typedef struct {
     Thread thread;
     atomic_bool cancelled, finished;
     IzExternalKind kind;
-    bool preparing, needs_grant, grant_confirmed, checked_host;
+    bool preparing, options_only, needs_grant, grant_confirmed, checked_host;
     IzPathHost grant, observed;
     IzExternalSpeed speed;
+    IzExternalOptions options;
     char endpoint[22], resolved[22], local_folder[512];
     IzExternalGame chosen, *items;
     size_t count, capacity;

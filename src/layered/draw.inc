@@ -88,7 +88,7 @@ static bool layered_own_save_selected(const IzLayeredSession *l) {
 }
 
 static void layered_save_summary(const IzLayeredSession *l, char *out, size_t size) {
-    if (!l->nsz && l->settings.method == IZ_LAYERED_DIRECT)
+    if (!l->external.title && !l->nsz && l->settings.method == IZ_LAYERED_DIRECT)
         snprintf(out, size, "Direct-loader save");
     else if (layered_own_save_selected(l) && !l->settings.self_slot)
         snprintf(out, size, "System save · installed copy");
@@ -108,7 +108,7 @@ static void draw_layered_saved_data(const IzLayeredSession *l) {
     text(524, 217, "Launch settings / Saved data", TEAL, PANEL, FOOTER_TEXT, 872);
     rounded_panel(524, 268, 872, 112, 14, CARD, CARD);
     text(548, 283, summary, TEXT, CARD, BODY_TEXT, 824);
-    const char *scope = !l->nsz && l->settings.method == IZ_LAYERED_DIRECT ?
+    const char *scope = !l->external.title && !l->nsz && l->settings.method == IZ_LAYERED_DIRECT ?
         "The options below apply to LayeredFS launches." : layered_own_save_selected(l) ?
         "Using this game's installed copy as the donor." : "Used when launching through another game as the donor.";
     text(548, 330, scope, MUTED, CARD, FOOTER_TEXT, 824);
@@ -328,11 +328,12 @@ static void draw_layered_space(const IzLayeredSession *l, int y) {
 
 static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
-    const bool launch = l->nsz && !l->settings_only;
+    const bool launch = (l->nsz || l->external.title) && !l->settings_only;
     const bool cards = l->screen == IZ_LFS_MODSETS;
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
     const char *title = l->screen == IZ_LFS_SAVED_DATA ? "Saved data" : l->home_catalog ? "Installed game mods" :
-        iz_layered_mod_screen(l->screen) ? "Mods" : launch ? "Launch with LayeredFS" : l->nsz ? "LayeredFS settings" : "Launch settings";
+        iz_layered_mod_screen(l->screen) ? "Mods" : launch ? "Launch with LayeredFS" :
+        (l->nsz || l->external.title) ? "LayeredFS settings" : "Launch settings";
     const char *subtitle = l->screen == IZ_LFS_HOME_TITLES ? "Console library" : l->name;
     const IzMenuIcon icon = l->screen == IZ_LFS_SAVED_DATA ? MENU_ICON_SAVE :
         iz_layered_mod_screen(l->screen) || l->home_catalog ? MENU_ICON_PUZZLE : MENU_ICON_SETTINGS_2;
@@ -835,7 +836,7 @@ static void draw_layered(const Browser *b) {
     }
 
     text(x, 217, iz_layered_kind(l), TEAL, PANEL, FOOTER_TEXT, width);
-    const bool active = l->support.usable && l->settings.method != IZ_LAYERED_DIRECT;
+    const bool active = l->support.usable && (l->external.title || l->settings.method != IZ_LAYERED_DIRECT);
     const char *donor_modes[] = {"Automatic", "Current title", "Random compatible title", "Choose an installed title"};
     const char *start_modes[] = {"Automatic", "Direct loader", "LayeredFS"};
     char saved_data[128], donor[256], graphics[72];
@@ -849,7 +850,7 @@ static void draw_layered(const Browser *b) {
         snprintf(donor, sizeof(donor), "LayeredFS unavailable · A for details");
     else if (!active)
         snprintf(donor, sizeof(donor), "Requires the LayeredFS launch method");
-    else if (!l->folder[0] && !l->nsz)
+    else if (!l->folder[0] && !l->nsz && !l->external.title)
         snprintf(donor, sizeof(donor), "%s", l->archive ? "A to prepare game" : "Game files required · A for details");
     else if (l->preview.name[0])
         snprintf(donor, sizeof(donor), "%s: %.*s", donor_modes[l->settings.mode], 170, l->preview.name);

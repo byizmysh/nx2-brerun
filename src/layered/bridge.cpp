@@ -418,6 +418,84 @@ static bool external_info_field(const char* key, const char* value, const IzExte
     return aspace ? number <= 7 : number <= INT64_MAX;
 }
 
+struct ExternalOptionFiles {
+    struct File { bool present{}; uint64_t bytes{}; } info, direct;
+    int error{};
+};
+
+static bool external_option_file(const char* name, bool directory, uint64_t bytes, void* context) {
+    auto& files = *static_cast<ExternalOptionFiles*>(context);
+    auto* entry = !std::strcmp(name, "info.txt") ? &files.info : !std::strcmp(name, "direct.txt") ? &files.direct : nullptr;
+    if (!entry) return true;
+    if (entry->present || directory || bytes > 64 * 1024) { files.error = EBADMSG; return false; }
+    *entry = {true, bytes};
+    return true;
+}
+
+extern "C" int iz_layered_external_options_metadata(const IzExternalSource* source, const IzExternalGame* game,
+                                                    IzExternalOptions* out) {
+    if (!source || !source->read || !source->list || !out || !game ||
+        !std::memchr(game->folder, 0, sizeof game->folder) || !game->folder[0]) return EINVAL;
+    *out = {};
+    uint64_t actual_title;
+    int actual_kind, flags = 0;
+    int rc = iz_external_title(source, game->folder, game->npdm_bytes, &actual_title, &actual_kind, &flags);
+    if (rc) return rc;
+    if (actual_title != game->title || actual_kind != game->kind) return ESTALE;
+    IzExternalOptions options{.kind = actual_kind, .aspace = -1};
+    const std::string dir = std::string(game->folder) == "/" ? "" : game->folder;
+    if (actual_kind == 4 && (actual_title >> 56) != 1) return EBADMSG;
+    if (actual_kind == 4) options.aspace = (flags >> 1) & 7;
+    ExternalOptionFiles files{};
+    rc = source->list(source->ctx, game->folder, external_option_file, &files);
+    if (files.error || rc) return files.error ? files.error : rc;
+    bool kind_from_info = false;
+    for (bool info : {true,false}) {
+        const auto file = info ? files.info : files.direct;
+        if (!file.present) continue;
+        std::string contents(static_cast<size_t>(file.bytes), '\0');
+        if (!contents.empty()) {
+            rc = source->read(source->ctx, (dir + (info ? "/info.txt" : "/direct.txt")).c_str(),
+                              file.bytes, 0, contents.data(), contents.size());
+            if (rc) return rc;
+            if (contents.find('\0') != std::string::npos) return EBADMSG;
+        }
+        if (!info) {
+            uint64_t title = 0;
+            int kind = 0;
+            char name[128]{};
+            if (!external_direct_header(contents.c_str(), &title, &kind, name) ||
+                (title & ~UINT64_C(0xfff)) != game->title || !external_kind_matches(*game, kind) ||
+                (kind_from_info && kind != options.kind)) return EBADMSG;
+            options.kind = kind;
+            if (!options.name[0]) std::memcpy(options.name, name, sizeof(name));
+            continue;
+        }
+        for (size_t pos = 0; pos < contents.size();) {
+            const size_t end = contents.find_first_of("\r\n", pos);
+            const std::string line = contents.substr(pos, end == std::string::npos ? end : end - pos);
+            const size_t equal = line.find('=');
+            if (equal != std::string::npos) {
+                const auto key = line.substr(0, equal);
+                const char* value = line.c_str() + equal + 1;
+                if (!external_info_field(key.c_str(), value, *game)) return EBADMSG;
+                if (key == "kind") {
+                    const int kind = std::atoi(value);
+                    if (kind_from_info && options.kind != kind) return EBADMSG;
+                    options.kind = kind;
+                    kind_from_info = true;
+                } else if (key == "title") std::snprintf(options.name, sizeof options.name, "%s", value);
+                else if (key == "aspace" && actual_kind == 4 && std::atoi(value) >= 0 &&
+                         options.aspace != std::atoi(value)) return EBADMSG;
+            }
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
+    }
+    *out = options;
+    return 0;
+}
+
 static bool read_game_folder(const char* path, const char* romfs_source, const IzExternalGame* external,
                              IzLayeredMetadata* result) {
     const std::string root(path);

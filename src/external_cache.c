@@ -199,7 +199,7 @@ static int verify(const char *folder, const Inventory *inv, uint64_t title, bool
     const IzExternalSource local = {.read = local_read};
     uint64_t actual = 0;
     int kind = 0;
-    if (!rc) rc = iz_external_title(&local, folder, npdm_bytes, &actual, &kind);
+    if (!rc) rc = iz_external_title(&local, folder, npdm_bytes, &actual, &kind, NULL);
     if (!rc && actual != title) rc = EINVAL;
     return rc;
 }
