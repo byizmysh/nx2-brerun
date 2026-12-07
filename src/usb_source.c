@@ -178,7 +178,7 @@ static int open_volume(IzExternalSource *out, bool (*cancel)(void *), void *ctx,
         if (hs_needs_restart()) rc = ENOTRECOVERABLE;
         else if (usbms_open(open_service, NULL, 2000)) rc = ENOTSUP;
         else {
-            int attach = usbms_attach_cancellable(0x1000, 4, cancel, ctx);
+            int attach = usbms_attach_cancellable(writable ? 0x4000 : 0x1000, 4, cancel, ctx);
             if (attach) rc = attach == USBMS_NO_DRIVE ? ENODEV : EIO;
             else if (usbms_mount_mode(writable)) rc = EIO;
         }

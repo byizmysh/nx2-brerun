@@ -24,6 +24,10 @@ static u32 g_volume_blocks;
 // Combine those calls without reordering writes or exposing stale reads.
 static u8 *g_write_buffer;
 static u32 g_write_start, g_write_count;
+// Read ahead only on an explicit preparation mount, after consecutive
+// physical reads. A nonsequential miss still reads only what FatFs asked for.
+static u8 *g_read_buffer;
+static u32 g_read_start, g_read_count, g_read_next = UINT32_MAX;
 static FATFS g_fs;
 static bool (*g_cancel)(void*);
 static void* g_cancel_user;
@@ -196,13 +200,35 @@ static bool flush_writes(void) {
     return false;
 }
 
+static bool overlaps(u32 start, u32 count, u32 other, u32 other_count) {
+    return count && other_count && start < (u64)other + other_count && other < (u64)start + count;
+}
+
 DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count) {
     if (pdrv || !g_ready) return RES_NOTRDY;
-    if (!count || (u64)sector + count > g_volume_blocks) return RES_PARERR;
+    if (!buff || !count || (u64)sector + count > g_volume_blocks) return RES_PARERR;
     const u32 lba = g_info.partition_lba + sector;
-    if (g_write_count && lba < (u64)g_write_start + g_write_count &&
-        g_write_start < (u64)lba + count && !flush_writes()) return RES_ERROR;
-    return read_blocks(lba, count, buff) ? RES_ERROR : RES_OK;
+    if (overlaps(lba, count, g_write_start, g_write_count) && !flush_writes()) return RES_ERROR;
+
+    if (!g_read_buffer) return read_blocks(lba, count, buff) ? RES_ERROR : RES_OK;
+    const u32 block_size = g_info.block_size;
+    const bool sequential = lba == g_read_next;
+    g_read_next = lba + count;
+    if (g_read_count && lba >= g_read_start && (u64)lba + count <= (u64)g_read_start + g_read_count) {
+        memcpy(buff, g_read_buffer + (lba - g_read_start) * block_size, (size_t)count * block_size);
+        return RES_OK;
+    }
+    const u32 max_blocks = g_bound_data / block_size;
+    u32 ahead = g_volume_blocks - sector;
+    if (ahead > max_blocks) ahead = max_blocks;
+    if (g_write_count && g_write_start > lba && ahead > g_write_start - lba) ahead = g_write_start - lba;
+    if (!sequential || ahead <= count) return read_blocks(lba, count, buff) ? RES_ERROR : RES_OK;
+    g_read_count = 0;
+    if (read_blocks(lba, ahead, g_read_buffer)) return RES_ERROR;
+    g_read_start = lba;
+    g_read_count = ahead;
+    memcpy(buff, g_read_buffer, (size_t)count * block_size);
+    return RES_OK;
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
@@ -212,6 +238,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
     const u32 block_size = g_info.block_size;
     const u32 max_blocks = HS_OUT_BYTES / block_size;
     u32 lba = g_info.partition_lba + sector;
+    if (overlaps(lba, count, g_read_start, g_read_count)) g_read_count = 0;
     while (count) {
         if (g_write_count && lba != (u64)g_write_start + g_write_count && !flush_writes())
             return RES_ERROR;
@@ -408,8 +435,9 @@ int usbms_mount_mode(bool writable) {
             char text[64];
             snprintf(text, sizeof(text), "mount failed (FatFs %d)", fr);
             fail(text);
-        } else if (writable && !(g_write_buffer = malloc(HS_OUT_BYTES))) {
-            fail("could not allocate the USB write buffer");
+        } else if (writable && (!(g_write_buffer = malloc(HS_OUT_BYTES)) ||
+                                 !(g_read_buffer = malloc(g_bound_data)))) {
+            fail("could not allocate the USB preparation buffers");
         } else {
             g_info.fs_type = g_fs.fs_type;
             g_writable = writable;
@@ -430,6 +458,10 @@ void usbms_close(void) {
     free(g_write_buffer);
     g_write_buffer = NULL;
     g_write_count = 0;
+    free(g_read_buffer);
+    g_read_buffer = NULL;
+    g_read_count = 0;
+    g_read_next = UINT32_MAX;
     g_volume_blocks = 0;
     hs_close();
     g_cancel = NULL;

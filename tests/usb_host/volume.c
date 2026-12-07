@@ -95,8 +95,8 @@ int RemoveDevice(const char *name) {
     return 0;
 }
 
-static u8 cbw[HS_CBW_LEN], input[HS_PAGE * HS_MAX_URB];
-static unsigned blocks, faults, attempts, writes, syncs;
+static u8 cbw[HS_CBW_LEN], input[0x4000 * HS_MAX_URB];
+static unsigned blocks, faults, attempts, reads, writes, syncs;
 static bool write_test, awaiting_output;
 static const u8 *unplug_after_first_sector;
 enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE, WRITE_DISCONNECT };
@@ -121,7 +121,7 @@ int hs_watch_drive(bool first) {
 int hs_attach(u32 bytes, HsDrive *d, bool (*cancelled)(void)) {
     if (cancelled && cancelled()) return -1;
     ++attaches;
-    memset(d, 0, sizeof *d); assert(bytes == sizeof input); return faults == NO_DRIVE ? USBMS_NO_DRIVE : 0;
+    memset(d, 0, sizeof *d); assert(bytes == HS_PAGE * HS_MAX_URB || (write_test && bytes == sizeof input)); return faults == NO_DRIVE ? USBMS_NO_DRIVE : 0;
 }
 static bool needs_restart;
 bool hs_needs_restart(void) { return needs_restart; }
@@ -159,6 +159,7 @@ int hs_receive(u32 bytes, u32 n, u32 *got) {
     if (cbw[15] == 0x25) {
         assert(len == 8); put_be(input, blocks - 1); put_be(input + 4, SECTOR);
     } else if (cbw[15] == 0x28) {
+        ++reads;
         u32 lba = get_be(cbw + 17), sectors = (u32)cbw[22] << 8 | cbw[23];
         assert(sectors && (u64)lba + sectors <= blocks && len == sectors * SECTOR);
         // Wait until actual file bytes have reached the caller's buffer.
@@ -268,6 +269,25 @@ static void check_writes(const char *path) {
     assert(device->mkdir_r(&reent,"brusb:/Games/Switch1/.foreign",0) == 0);
     assert(device->rename_r(&reent,"brusb:/Games/Switch1/Prepared","brusb:/Games/Switch1/.foreign") < 0);
     assert(reent._errno == EEXIST && iz_usb_preparation_commit() && writes && syncs);
+    // A sequential run crosses small FatFs clusters without dozens of commands.
+    const u32 read_start = volume / 2;
+    u8 expected[HS_OUT_BYTES];
+    assert(disk_read(0, expected, read_start, HS_OUT_BYTES / SECTOR) == RES_OK);
+    unsigned before_reads = reads;
+    u8 page[HS_PAGE];
+    for (unsigned j = 0; j < HS_OUT_BYTES / HS_PAGE; ++j) {
+        assert(disk_read(0, page, read_start + j * HS_PAGE / SECTOR, HS_PAGE / SECTOR) == RES_OK);
+        assert(!memcmp(page, expected + j * HS_PAGE, sizeof page));
+    }
+    assert(reads - before_reads == 2);
+    // A queued write must invalidate any cached view of the same sectors.
+    memcpy(block, expected + 2 * HS_PAGE, sizeof block);
+    block[0] ^= 0x80;
+    const u32 changed = read_start + 2 * HS_PAGE / SECTOR;
+    assert(disk_write(0, block, changed, 1) == RES_OK);
+    assert(disk_read(0, page, changed, 1) == RES_OK && !memcmp(page, block, sizeof block));
+    assert(disk_write(0, expected + 2 * HS_PAGE, changed, 1) == RES_OK);
+    assert(disk_ioctl(0, CTRL_SYNC, NULL) == RES_OK);
     // A chain of 4 KiB FatFs writes generates one 64 KiB bulk command.
     const u32 tail = volume - HS_OUT_BYTES / SECTOR;
     u8 window[HS_OUT_BYTES];
