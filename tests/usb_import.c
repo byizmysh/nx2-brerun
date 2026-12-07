@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "usb_import.h"
+#include "virtual_romfs.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -100,6 +101,28 @@ int main(int argc, char **argv) {
                   .count = 2, .data = data, .size = (uint64_t)length, .fail_at = UINT64_MAX};
     assert(import(&f,destination) == 0 && !strcmp(destination, "Games/Switch2/Native"));
     check_file("Games/Switch2/Native/Native.nup", &f);
+    IzExternalSource usb = {&f, list, read_file};
+    IzUsbDumpReader *reader = NULL;
+    NupSource source;
+    assert(!iz_usb_nup_reader_open(&usb, "/Native.nup.00", stop, &f, &reader, &source));
+    assert(reader && source.size == f.size);
+    Nup container;
+    assert(nup_open(&container, source, NULL));
+    const NupPackage *layers[NUP_PACKAGE_LIMIT];
+    const size_t count = nup_layers(&container, layers);
+    NupRomSet rom;
+    assert(nup_rom_set_open(&rom, &container, layers, count, true, NULL));
+    unsigned char rom_header[80];
+    assert(virtual_romfs_read(rom.images[0], 0, rom_header, sizeof rom_header));
+    const uint64_t payload = iz_le64(rom_header + 72);
+    unsigned char actual[16];
+    f.fail_at = 0;
+    assert(!virtual_romfs_read(rom.images[0], payload, actual, sizeof actual));
+    f.fail_at = UINT64_MAX;
+    assert(virtual_romfs_read(rom.images[0], payload, actual, sizeof actual));
+    nup_rom_set_close(&rom);
+    nup_close(&container);
+    iz_usb_nup_reader_close(reader);
     --f.sizes[1];
     f.names[0] = "Short.nup.00"; f.names[1] = "Short.nup.01";
     assert(import(&f,destination) == EBADMSG && access("Games/Switch2/Short",F_OK));

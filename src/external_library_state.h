@@ -18,7 +18,8 @@ typedef struct {
     Thread thread;
     atomic_bool cancelled, finished;
     IzExternalKind kind;
-    bool preparing, options_only, needs_grant, grant_confirmed, checked_host;
+    bool preparing, options_only, needs_grant, grant_confirmed, checked_host, play_nup;
+    int startup_account;
     IzPathHost grant, observed;
     IzExternalSpeed speed;
     IzExternalOptions options;

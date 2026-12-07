@@ -136,7 +136,8 @@ int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel
     maybe_wait(cancel, ctx);
     if (cancel(ctx)) return ECANCELED;
     if (!strcmp(path, "/")) {
-        assert(visit("Wonder.nup.001", false, 1048576, ctx));
+        assert(visit("Mario.nsp", false, 1048576, ctx));
+        assert(visit("Wonder.nup.001", false, 2097152, ctx));
         assert(visit("Zelda", true, 0, ctx));
         assert(visit("mods", true, 0, ctx));
     } else assert(!strcmp(path, "/Zelda"));
@@ -144,13 +145,50 @@ int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel
 }
 
 static int copy_error;
-bool iz_usb_dump_candidate(const char *name) { return !strcmp(name, "Wonder.nup.001"); }
+#include "usb_import.h"
+bool iz_usb_nup_candidate(const char *name) { return !strcmp(name, "Wonder.nup.001"); }
+bool iz_usb_dump_candidate(const char *name) {
+    return iz_usb_nup_candidate(name) || !strcmp(name, "Mario.nsp");
+}
+static unsigned direct_launches;
+static int direct_error;
+int iz_usb_nup_reader_open(const IzExternalSource *src, const char *path, bool (*cancel)(void *),
+                           void *user, struct IzUsbDumpReader **reader, NupSource *source) {
+    (void)src; (void)reader;
+    assert(!pthread_equal(pthread_self(), main_thread));
+    assert(!strcmp(path,"/Wonder.nup.001"));
+    maybe_wait(cancel,user);
+    *source = (NupSource){.size = 2097152};
+    return cancel(user) ? ECANCELED : direct_error;
+}
+void iz_usb_nup_reader_close(struct IzUsbDumpReader *reader) { assert(!reader); }
+bool nup_open(Nup *nup, NupSource source, const char **error) { (void)nup; (void)error; return source.size == 2097152; }
+void nup_close(Nup *nup) { (void)nup; }
+size_t nup_layers(const Nup *nup, const NupPackage **layers) { (void)nup; (void)layers; return 0; }
+const NupPackage *nup_program(const Nup *nup, const NupPackage *const *layers, size_t count, uint64_t *id) {
+    (void)nup; (void)layers;
+    assert(!count);
+    static const NupPackage program = {0};
+    *id = UINT64_C(0x040015100b514000);
+    return &program;
+}
+int iz_nup_startup_account(const Nup *nup, const NupPackage *const *layers, size_t count) {
+    (void)nup; (void)layers; (void)count;
+    return 0;
+}
+static bool queue_direct_with_account(Browser *b, const char *self, const char *path, uint64_t id,
+                                      const uint64_t profile[2], int account) {
+    (void)b;
+    assert(self && !profile && account == 0 && id == UINT64_C(0x040015100b514000));
+    assert(!strcmp(path,"usb:/040015100b514000/Wonder.nup.001"));
+    direct_launches++;
+    return true;
+}
 int iz_usb_source_open_cancellable(IzExternalSource *src, bool (*cancel)(void *), void *ctx) {
     (void)src;
     return cancel(ctx) ? ECANCELED : 0;
 }
 int iz_usb_source_close(IzExternalSource *src) { (void)src; return 0; }
-#include "usb_import.h"
 int iz_usb_import_dump(const IzExternalSource *src, const char *path, const char *name, uint64_t bytes,
                        const char *games_dir, bool (*cancel)(void *), IzUsbImportProgress progress,
                        void *ctx, char destination[512]) {
@@ -294,7 +332,7 @@ static void check_usb_files(void) {
     ext->source_row = LIBRARY_SOURCE_USB_FILES;
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);
-    assert(ext->files.count == 3 && !ext->count && !strcmp(ext->file_path, "/"));
+    assert(ext->files.count == 4 && !ext->count && !strcmp(ext->file_path, "/"));
     assert(!strcmp(ext->files.rows[0].name, "mods") && !strcmp(ext->files.rows[1].name, "Zelda"));
     draw_external_library(&b);
     update_external_library(&b, &scan, "self", grid_down);
@@ -303,7 +341,7 @@ static void check_usb_files(void) {
     assert(!strcmp(ext->file_path, "/Zelda") && !ext->files.count && strstr(ext->message, "empty"));
     update_external_library(&b, &scan, "self", HidNpadButton_B);
     finish(&b);
-    assert(ext->file_selected == 1 && ext->files.count == 3);
+    assert(ext->file_selected == 1 && ext->files.count == 4);
     update_external_library(&b, &scan, "self", grid_down);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     assert(strstr(ext->message, "Press Y"));
@@ -317,7 +355,7 @@ static void check_usb_files(void) {
     hold();
     assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
     wait_active();
-    assert(ext->job && !strcmp(ext->job->copy_name, "Wonder.nup.001"));
+    assert(ext->job && !strcmp(ext->job->copy_name, "Mario.nsp"));
     draw_external_library(&b);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
     finish(&b);
@@ -329,7 +367,22 @@ static void check_usb_files(void) {
     copy_error = 0;
     assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
     finish(&b);
-    assert(ext->sd_changed && strstr(ext->message, "Games/Switch2/Wonder") && ext->files.count == 3);
+    assert(ext->sd_changed && strstr(ext->message, "Games/Switch2/Wonder") && ext->files.count == 4);
+    update_external_library(&b, &scan, "self", grid_down);
+    direct_error = EBADMSG;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(!direct_launches && strstr(ext->message, "Check the game"));
+    direct_error = 0;
+    hold();
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    wait_active();
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
+    finish(&b);
+    assert(!direct_launches && strstr(ext->message,"Launch cancelled"));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(direct_launches == 1);
     directory_error = EIO;
     update_external_library(&b, &scan, "self", HidNpadButton_X);
     finish(&b);
@@ -338,7 +391,7 @@ static void check_usb_files(void) {
     watch_result = 1;
     assert(poll_external_library(&b, "self") && ext->job);
     finish(&b);
-    assert(ext->files.count == 3 && !ext->count);
+    assert(ext->files.count == 4 && !ext->count);
     watch_result = 2;
     assert(poll_external_library(&b, "self") && !ext->files.count && !ext->job);
     assert(strstr(ext->message, "disconnected"));
@@ -351,7 +404,7 @@ static void check_usb_files(void) {
     wait_active();
     update_external_library(&b, &scan, "self", HidNpadButton_R);
     finish(&b);
-    assert(!ext->count && ext->files.count == 3 && !net_refs);
+    assert(!ext->count && ext->files.count == 4 && !net_refs);
     update_external_library(&b, &scan, "self", HidNpadButton_B);
     finish(&b);
     assert(ext->count && !ext->file_path[0]);

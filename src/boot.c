@@ -20,6 +20,8 @@
 #include "settings.h"
 #include "switch_archive.h"
 #include "virtual_romfs.h"
+#include "usb_import.h"
+#include "usb_source.h"
 
 static const char *const module_names[] = {
     "main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5",
@@ -68,6 +70,8 @@ typedef struct {
     FsFile files[NUP_PART_LIMIT];
 } SdNup;
 static SdNup input;
+static IzExternalSource usb_input;
+static IzUsbDumpReader *usb_reader;
 static NupRomSet rom;
 static unsigned rom_busy;
 
@@ -460,6 +464,13 @@ int iz_probe_startup_account(const char *path) {
     return mode;
 }
 
+static void close_usb_input(void) {
+    if (!usb_reader) return;
+    iz_usb_nup_reader_close(usb_reader);
+    usb_reader = NULL;
+    iz_usb_source_close(&usb_input);
+}
+
 static void clear_game(void) {
     iz_game_startup_account = -1;
     iz_rom_program_index = 0;
@@ -475,6 +486,7 @@ static void clear_game(void) {
     nx2_module_count = nx2_whole = 0;
     nup_close(&container);
     close_nup(&input);
+    close_usb_input();
 }
 
 typedef struct {
@@ -576,6 +588,33 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
     return true;
 }
 
+static int digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+
+static int open_usb_game(const char *path, uint64_t *expected_title, NupSource *source) {
+    // The title recorded by the browser protects the handoff if the user
+    // replaces the flash drive with another drive containing the same path.
+    if (strlen(path) < 19 || path[16] != '/') return EINVAL;
+    uint64_t title = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        const int value = digit(path[i]);
+        if (value < 0) return EINVAL;
+        title = (title << 4) | (unsigned)value;
+    }
+    if (!title) return EINVAL;
+    int error = iz_usb_source_open(&usb_input);
+    if (error) return error;
+    error = iz_usb_nup_reader_open(&usb_input, path + 16, NULL, NULL, &usb_reader, source);
+    if (error) {
+        iz_usb_source_close(&usb_input);
+        return error;
+    }
+    *expected_title = title;
+    return 0;
+}
+
 static bool prepare_game(const char *self, IzLaunchError *report) {
     iz_game_startup_account = -1;
     const char *path = report->path;
@@ -588,20 +627,33 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     if (!strncmp(path, "sdmc:/", 6) && !lstat(path, &info) && S_ISDIR(info.st_mode))
         return prepare_loose(self, path, report);
     report->stage = "Open NUP";
-    if (!open_nup(&input, path)) {
-        report->reason = "Could not open this NUP or its split parts.";
-        return false;
+    NupSource source;
+    uint64_t expected_title = 0;
+    if (!strncmp(path, "usb:/", 5)) {
+        if (open_usb_game(path + 5, &expected_title, &source)) {
+            report->reason = "Could not open the NUP on the USB drive. Check the drive and keep all split parts together.";
+            return false;
+        }
+    } else {
+        if (!open_nup(&input, path)) {
+            report->reason = "Could not open this NUP or its split parts.";
+            return false;
+        }
+        source = (NupSource){.read = nup_parts_read, .user = &input.parts, .size = nup_parts_size(&input.parts)};
     }
+    source.hash = sha256_matches;
     report->stage = "Read NUP index";
-    const uint64_t size = nup_parts_size(&input.parts);
-    if (!nup_open(&container, (NupSource){nup_parts_read, sha256_matches, &input.parts, size}, &report->reason))
-        goto fail;
+    if (!nup_open(&container, source, &report->reason)) goto fail;
     const NupPackage *layers[NUP_PACKAGE_LIMIT];
     const size_t layers_count = nup_layers(&container, layers);
     uint64_t title;
     const NupPackage *code = nup_program(&container, layers, layers_count, &title);
     if (!code || !title) {
         report->reason = "No Switch 2 program and title ID were found in this NUP.";
+        goto fail;
+    }
+    if (expected_title && expected_title != title) {
+        report->reason = "The NUP on the USB drive changed. Select the game again.";
         goto fail;
     }
     const ExefsLimits limits = exefs_limits(self, title, report);
@@ -636,7 +688,7 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     nup_display_version(&container, layers, layers_count, iz_game_display_version);
     if (code->version >> 16)
         snprintf(iz_game_update_label, sizeof(iz_game_update_label), "update %u", code->version >> 16);
-    input.parts.read = read_game_part;
+    if (!usb_reader) input.parts.read = read_game_part;
     nx2_whole = (int)nx2_module_count;
     return true;
 
@@ -661,9 +713,6 @@ bool iz_rom_read(unsigned image, uint64_t offset, void *out, uint64_t bytes) {
     return ok;
 }
 
-static int digit(char c) {
-    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-}
 
 bool iz_decode_path(const char *arg, char *path, unsigned capacity) {
     const char prefix[] = "--nup=";
@@ -677,7 +726,7 @@ bool iz_decode_path(const char *arg, char *path, unsigned capacity) {
         path[i] = (char)(a * 16 + b);
     }
     path[length / 2] = 0;
-    return !strncmp(path, "sdmc:/", 6);
+    return !strncmp(path, "sdmc:/", 6) || !strncmp(path, "usb:/", 5);
 }
 
 static bool decode_launch_profile(const char *arg, uint64_t profile[2]) {
@@ -794,6 +843,7 @@ int main(int argc, char **argv) {
                 report.runtime_exit = result;
                 iz_log_launch_error(self, &report);
             }
+            close_usb_input();
             return result;
         }
         memset(iz_requested_profile, 0, sizeof iz_requested_profile);

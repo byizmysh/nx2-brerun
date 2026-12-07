@@ -3,6 +3,14 @@
 
 #include "external_source.h"
 
+#include "nup.h"
+
+typedef struct IzUsbDumpReader IzUsbDumpReader;
+bool iz_usb_nup_candidate(const char *name);
+int iz_usb_nup_reader_open(const IzExternalSource *src, const char *path, bool (*cancel)(void *),
+                           void *user, IzUsbDumpReader **reader, NupSource *source);
+void iz_usb_nup_reader_close(IzUsbDumpReader *reader);
+
 typedef void (*IzUsbImportProgress)(void *, uint64_t copied, uint64_t total);
 
 bool iz_usb_dump_candidate(const char *name);

@@ -146,6 +146,14 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (!ext->job) return false;
     if (!atomic_load_explicit(&ext->job->finished, memory_order_acquire)) return ext->job->copy_name[0];
     ExternalLibraryJob *job = external_join(ext);
+    if (job->play_nup) {
+        if (external_cancelled(job)) strcpy(ext->message, "Launch cancelled.");
+        else if (job->result == EBADMSG) strcpy(ext->message, "Could not read the NUP. Check the game and all of its parts.");
+        else if (job->result) external_error(ext, "Open USB game", job->result);
+        else queue_direct_with_account(b, self, job->local_folder, job->chosen.title, NULL, job->startup_account);
+        external_dispose_job(job);
+        return true;
+    }
     if (job->copy_name[0]) {
         if (job->result == ECANCELED) strcpy(ext->message, "Copy cancelled.");
         else if (job->result == EBADMSG) strcpy(ext->message, "The game archive is damaged or missing parts.");
@@ -227,10 +235,11 @@ static void draw_external_library(const Browser *b) {
     const ExternalLibrary *ext = &b->external;
     if (b->dialog == DIALOG_EXTERNAL_GAMES && ext->job && ext->job->copy_name[0]) {
         const ExternalLibraryJob *job = ext->job;
-        game_menu_page("Copy to SD card", job->copy_name, MENU_ICON_HARD_DRIVE);
+        game_menu_page(job->play_nup ? "Play from USB" : "Copy to SD card", job->copy_name, MENU_ICON_HARD_DRIVE);
         const uint64_t total = atomic_load(&job->copy_total), copied = atomic_load(&job->copied);
         char progress[112];
         if (atomic_load(&job->cancelled)) strcpy(progress, "Cancelling…");
+        else if (job->play_nup) strcpy(progress, "Reading the NUP from USB…");
         else if (!total) strcpy(progress, "Checking the archive…");
         else snprintf(progress, sizeof progress, "%.1f / %.1f MiB copied%s", copied / 1048576.0,
                       total / 1048576.0, copied == total ? "  ·  Verifying" : "");
@@ -309,7 +318,8 @@ static void draw_external_library(const Browser *b) {
             }
             game_menu_icon_row_with_action(GAME_MENU_BODY_Y + (int)(i-first) * GAME_MENU_ROW_STEP,
                                           row->name, detail, ext->file_selected == i, false,
-                                          row->directory ? MENU_ICON_FOLDER_OPEN : MENU_ICON_FILES, row->directory);
+                                          row->directory ? MENU_ICON_FOLDER_OPEN : MENU_ICON_FILES,
+                                          row->directory || iz_usb_nup_candidate(row->name));
         }
         char position[64];
         snprintf(position, sizeof position, "%zu / %zu", ext->file_selected + 1, ext->files.count);
@@ -425,9 +435,17 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
             ext->file_selected++;
             ext->message[0] = 0;
         } else if ((keys & HidNpadButton_Y) && row && !row->directory && iz_usb_dump_candidate(row->name)) {
-            int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row);
+            int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, false);
             if (result) external_error(ext, "Copy to SD", result);
         } else if ((keys & HidNpadButton_A) && row) {
+            if (!row->directory && iz_usb_nup_candidate(row->name)) {
+                if (b->host_platform == IZ_HOST_SWITCH1) show_switch2_host_required(b, row->name);
+                else {
+                    int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, true);
+                    if (result) external_error(ext, "Open USB game", result);
+                }
+                return true;
+            }
             if (!row->directory) {
                 strcpy(ext->message, iz_usb_dump_candidate(row->name) ?
                        "Press Y to copy this game archive to the SD card library." :

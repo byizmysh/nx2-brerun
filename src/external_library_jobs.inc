@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "usb_source.h"
 #include "usb_import.h"
+#include "game_account.h"
 static void external_stop_watch(ExternalLibrary *ext) {
     if (ext->watching) iz_usb_watch_close();
     ext->watching = ext->watch_attempted = false;
@@ -92,9 +93,45 @@ static int usb_copy_dump(ExternalLibraryJob *job) {
     return result ? (close_result ? close_result : result) : 0;
 }
 
+static int usb_check_game(ExternalLibraryJob *job) {
+    char path[IZ_EXT_PATH];
+    const int size = snprintf(path, sizeof path, "%s/%s", strcmp(job->file_path, "/") ? job->file_path : "",
+                              job->copy_name);
+    if (size < 0 || (size_t)size >= sizeof path) return ENAMETOOLONG;
+    IzExternalSource usb = {0};
+    int result = iz_usb_source_open_cancellable(&usb, external_cancelled, job);
+    if (result) return result;
+    IzUsbDumpReader *reader = NULL;
+    NupSource source;
+    result = iz_usb_nup_reader_open(&usb, path, external_cancelled, job, &reader, &source);
+    if (!result) {
+        Nup nup;
+        if (!nup_open(&nup, source, NULL)) result = EBADMSG;
+        else {
+            const NupPackage *layers[NUP_PACKAGE_LIMIT];
+            const size_t count = nup_layers(&nup, layers);
+            uint64_t title = 0;
+            if (!nup_program(&nup, layers, count, &title) || !title) result = EBADMSG;
+            if (!result) {
+                job->chosen.title = title;
+                job->startup_account = iz_nup_startup_account(&nup, layers, count);
+                int written = snprintf(job->local_folder, sizeof job->local_folder, "usb:/%016llx%s",
+                                       (unsigned long long)title, path);
+                if (written < 0 || (size_t)written >= sizeof job->local_folder) result = ENAMETOOLONG;
+            }
+        }
+        nup_close(&nup);
+    }
+    iz_usb_nup_reader_close(reader);
+    const int close_result = iz_usb_source_close(&usb);
+    return close_result ? close_result : result;
+}
+
 static void external_worker(void *ctx) {
     ExternalLibraryJob *job = ctx;
-    if (job->copy_name[0]) {
+    if (job->play_nup) {
+        job->result = usb_check_game(job);
+    } else if (job->copy_name[0]) {
         job->result = usb_copy_dump(job);
     } else if (job->file_path[0]) {
         job->result = iz_usb_list_directory(job->file_path, usb_collect_row, external_cancelled, job);
@@ -127,7 +164,7 @@ static void external_worker(void *ctx) {
 }
 
 static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed,
-                          bool options_only, const UsbFileRow *copy) {
+                          bool options_only, const UsbFileRow *file, bool play_nup) {
     if (ext->job) return EBUSY;
     external_stop_watch(ext);
     ExternalLibraryJob *job = calloc(1, sizeof(*job));
@@ -136,9 +173,10 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
     atomic_init(&job->cancelled, false);
     atomic_init(&job->copied, 0);
     atomic_init(&job->copy_total, 0);
-    if (copy) {
-        snprintf(job->copy_name, sizeof job->copy_name, "%s", copy->name);
-        job->copy_bytes = copy->bytes;
+    if (file) {
+        snprintf(job->copy_name, sizeof job->copy_name, "%s", file->name);
+        job->copy_bytes = file->bytes;
+        job->play_nup = play_nup;
     }
     job->kind = ext->kind;
     strcpy(job->file_path, ext->file_path);
@@ -169,7 +207,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
 }
 
 static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed, bool options_only) {
-    return external_start(ext, game, grant, confirmed, options_only, NULL);
+    return external_start(ext, game, grant, confirmed, options_only, NULL, false);
 }
 
 static void external_remember(ExternalLibrary *ext) {

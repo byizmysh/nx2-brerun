@@ -889,7 +889,7 @@ static void collect_footer(const Browser *b) {
     if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES) {
         const ExternalLibrary *ext = &b->external;
         if (ext->job && ext->job->copy_name[0]) {
-            shortcut(64, "B", "Cancel copy");
+            shortcut(64, "B", ext->job->play_nup ? "Cancel launch" : "Cancel copy");
             return;
         }
         int next = shortcut(64, "B", "Back");
@@ -898,8 +898,10 @@ static void collect_footer(const Browser *b) {
             if (ext->source_row == LIBRARY_SOURCE_PC) shortcut(next, "Y", "Server address");
         } else if (ext->file_path[0]) {
             if (ext->files.count) {
-                const bool folder = ext->files.rows[ext->file_selected].directory;
-                next = shortcut(next, "A", folder ? "Open folder" : "File info");
+                const UsbFileRow *row = &ext->files.rows[ext->file_selected];
+                const bool folder = row->directory;
+                next = shortcut(next, "A", folder ? "Open folder" : iz_usb_nup_candidate(row->name) ?
+                                "Play from USB" : "File info");
                 if (!folder && iz_usb_dump_candidate(ext->files.rows[ext->file_selected].name))
                     next = shortcut(next, "Y", "Copy to SD");
             }

@@ -28,7 +28,7 @@ static const uint64_t selected[2] = {UINT64_C(0x1234), UINT64_C(0xff001234abcd56
 static uint64_t host_id = UINT64_C(0x0400000000010000);
 uint64_t iz_requested_profile[2];
 static unsigned queued, verified, prepared, started, returned, logged;
-static bool expected_profile, valid_account = true, can_queue = true, loader_present = true;
+static bool usb_launch, expected_profile, valid_account = true, can_queue = true, loader_present = true;
 static Result queue_result;
 static char next_path[512], next_args[2048];
 
@@ -54,12 +54,14 @@ bool iz_confirm_launch_profile(const uint64_t profile[2]) {
     return valid_account;
 }
 static bool prepare_game(const char *self, IzLaunchError *report) {
-    assert(self && !strcmp(report->path, "sdmc:/Games/Zelda Collection"));
+    assert(self && !strcmp(report->path, usb_launch ? "usb:/0400486024dec000/Games/Zelda.nup.001" :
+                           "sdmc:/Games/Zelda Collection"));
     if (expected_profile) assert(!memcmp(iz_requested_profile, selected, sizeof selected));
     else assert(!iz_requested_profile[0] && !iz_requested_profile[1]);
     ++prepared;
     return true;
 }
+static void close_usb_input(void) {}
 int nx2_game_main(int argc, char **argv) {
     if (expected_profile) assert(!argc && !argv);
     else assert(argc == 3 && !strcmp(argv[2], "room=384"));
@@ -148,6 +150,18 @@ int main(void) {
     loader_present = true;
     queue_result = 23;
     assert(!iz_queue_game(layouts[0], game, game_id, selected, &error) && queued == 4 && error.result == 23);
+    usb_launch = true;
+    can_queue = loader_present = true;
+    queue_result = 0;
+    const char *usb = "usb:/0400486024dec000/Games/Zelda.nup.001";
+    assert(iz_queue_game(layouts[0], usb, game_id, NULL, &error));
+    char *usb_path = strstr(next_args, "--nup=");
+    char *usb_room = strchr(usb_path, ' ');
+    *usb_room++ = 0;
+    char *usb_args[] = {layouts[0], usb_path, usb_room, NULL};
+    host_id = UINT64_C(0x0400000000010000);
+    unsigned previous_starts = started;
+    assert(!reload_brerun(3, usb_args) && started == previous_starts + 1);
     puts("Direct profile: one reload for both layouts, ordinary launch, invalid/removed profile, Switch 1 host and failed queue passed.");
 }
 '''

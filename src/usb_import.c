@@ -8,9 +8,9 @@
 enum { USB_DUMP_NONE, USB_DUMP_NUP, USB_DUMP_PFS, USB_DUMP_XCI };
 #define FAT_PART_BYTES (UINT64_C(4000) * 1024 * 1024)
 
-typedef struct {
+struct IzUsbDumpReader {
     const IzExternalSource *src;
-    const char *folder, *name;
+    char folder[IZ_EXT_PATH], name[256];
     size_t base_length;
     unsigned width, first;
     uint64_t sizes[NUP_PART_LIMIT];
@@ -20,7 +20,8 @@ typedef struct {
     bool (*cancel)(void *);
     IzUsbImportProgress progress;
     void *user;
-} Dump;
+};
+typedef struct IzUsbDumpReader Dump;
 
 static int dump_kind(const char *name, size_t *base_length) {
     if (!iz_external_component(name) || name[0] == '.' || name[0] == ' ') return USB_DUMP_NONE;
@@ -46,6 +47,11 @@ bool iz_usb_dump_candidate(const char *name) {
     size_t base_length = 0;
     NupPartName part;
     return dump_kind(name, &base_length) && (!name[base_length] || nup_part_start(name, &part));
+}
+
+bool iz_usb_nup_candidate(const char *name) {
+    size_t base_length = 0;
+    return dump_kind(name, &base_length) == USB_DUMP_NUP && iz_usb_dump_candidate(name);
 }
 
 static bool stopped(const Dump *dump) {
@@ -95,16 +101,21 @@ static bool read_part(void *ctx, unsigned part, uint64_t offset, void *data, siz
     return dump->read_error == 0;
 }
 
-static int read_layout(Dump *dump, uint64_t selected_bytes, int kind) {
+static int read_layout(Dump *dump, uint64_t selected_bytes) {
     const int result = dump->src->list(dump->src->ctx, dump->folder, visit_dump_part, dump);
     if (dump->read_error) return dump->read_error;
     if (result) return result;
     if (stopped(dump)) return ECANCELED;
-    if (dump->sizes[0] != selected_bytes || strcmp(dump->name, dump->names[0])) return ESTALE;
+    if (!dump->sizes[0] || (selected_bytes && dump->sizes[0] != selected_bytes) ||
+        strcmp(dump->name, dump->names[0])) return ESTALE;
     for (unsigned i = 0; i < NUP_PART_LIMIT; ++i) {
         if (dump->sizes[i] && (i != dump->parts.count || !nup_parts_append(&dump->parts, dump->sizes[i])))
             return EBADMSG;
     }
+    return 0;
+}
+
+static int validate_dump(Dump *dump, int kind) {
     const uint64_t size = nup_parts_size(&dump->parts);
     bool valid;
     if (kind == USB_DUMP_NUP) {
@@ -225,25 +236,75 @@ static int copy_dump(Dump *dump, const char *games_dir, int kind, char destinati
     return error;
 }
 
+static Dump *new_dump(const IzExternalSource *src, const char *folder, const char *name,
+                      bool (*cancel)(void *), void *ctx, int *kind) {
+    if (!src || !src->read || !src->list || !folder || strlen(folder) >= IZ_EXT_PATH || !iz_usb_dump_candidate(name)) {
+        errno = EINVAL;
+        return NULL;
+    }
+    Dump *dump = calloc(1, sizeof *dump);
+    if (!dump) return NULL;
+    dump->src = src;
+    dump->cancel = cancel;
+    dump->user = ctx;
+    strcpy(dump->folder, folder);
+    strcpy(dump->name, name);
+    dump->parts = (NupParts){.read = read_part, .user = dump};
+    *kind = dump_kind(name, &dump->base_length);
+    if (name[dump->base_length]) {
+        NupPartName names;
+        if (!nup_part_start(name, &names)) {
+            free(dump);
+            errno = EINVAL;
+            return NULL;
+        }
+        dump->width = (unsigned)names.width;
+        dump->first = names.first;
+    }
+    return dump;
+}
+
+int iz_usb_nup_reader_open(const IzExternalSource *src, const char *path, bool (*cancel)(void *),
+                           void *user, IzUsbDumpReader **reader, NupSource *source) {
+    if (!reader || !source) return EINVAL;
+    *reader = NULL;
+    *source = (NupSource){0};
+    if (!path || path[0] != '/' || strlen(path) >= IZ_EXT_PATH) return EINVAL;
+    const char *leaf = strrchr(path, '/') + 1;
+    if (!iz_usb_nup_candidate(leaf)) return EINVAL;
+    char folder[IZ_EXT_PATH];
+    const size_t len = leaf - path - 1;
+    if (len) {
+        memcpy(folder, path, len);
+        folder[len] = 0;
+    } else strcpy(folder, "/");
+    int kind;
+    Dump *dump = new_dump(src, folder, leaf, cancel, user, &kind);
+    if (!dump) return errno;
+    int result = read_layout(dump, 0);
+    if (result) {
+        free(dump);
+        return result;
+    }
+    *reader = dump;
+    *source = (NupSource){.read = nup_parts_read, .user = &dump->parts, .size = nup_parts_size(&dump->parts)};
+    return 0;
+}
+
+void iz_usb_nup_reader_close(IzUsbDumpReader *reader) { free(reader); }
+
 int iz_usb_import_dump(const IzExternalSource *src, const char *folder, const char *name, uint64_t selected_bytes,
                        const char *games_dir, bool (*cancel)(void *), IzUsbImportProgress progress,
                        void *ctx, char destination[512]) {
     if (!destination) return EINVAL;
     destination[0] = 0;
-    if (!src || !src->read || !src->list || !folder || !games_dir || !selected_bytes || !iz_usb_dump_candidate(name))
-        return EINVAL;
-    Dump *dump = calloc(1, sizeof *dump);
-    if (!dump) return ENOMEM;
-    *dump = (Dump){.src = src, .folder = folder, .name = name, .cancel = cancel, .user = ctx,
-                   .progress = progress, .parts = {.read = read_part, .user = dump}};
-    const int kind = dump_kind(name, &dump->base_length);
-    if (name[dump->base_length]) {
-        NupPartName names;
-        if (!nup_part_start(name, &names)) { free(dump); return EINVAL; }
-        dump->width = (unsigned)names.width;
-        dump->first = names.first;
-    }
-    int error = read_layout(dump, selected_bytes, kind);
+    if (!games_dir || !selected_bytes) return EINVAL;
+    int kind;
+    Dump *dump = new_dump(src, folder, name, cancel, ctx, &kind);
+    if (!dump) return errno;
+    dump->progress = progress;
+    int error = read_layout(dump, selected_bytes);
+    if (!error) error = validate_dump(dump, kind);
     if (!error) error = copy_dump(dump, games_dir, kind, destination);
     free(dump);
     return error;

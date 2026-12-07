@@ -1,12 +1,12 @@
-static bool queue_direct(Browser *b, const char *self, const char *path, uint64_t title,
-                         const uint64_t profile[2]) {
+static bool queue_direct_with_account(Browser *b, const char *self, const char *path, uint64_t title,
+                                      const uint64_t profile[2], int startup_account) {
     if (b->host_platform == IZ_HOST_SWITCH1) {
         const char *leaf = strrchr(path, '/');
         show_switch2_host_required(b, leaf ? leaf + 1 : path);
         return false;
     }
     uint64_t selected[2];
-    if (!profile && iz_probe_startup_account(path) != 0) {
+    if (!profile && (startup_account == -2 ? iz_probe_startup_account(path) : startup_account) != 0) {
         if (!iz_cached_launch_profile(selected)) {
             PselUiSettings picker;
             AccountUid user = {0};
@@ -35,6 +35,11 @@ static bool queue_direct(Browser *b, const char *self, const char *path, uint64_
     b->profile_launch_return = b->dialog;
     b->dialog = DIALOG_LAUNCH_ERROR;
     return false;
+}
+
+static bool queue_direct(Browser *b, const char *self, const char *path, uint64_t title,
+                         const uint64_t profile[2]) {
+    return queue_direct_with_account(b, self, path, title, profile, -2);
 }
 
 static void layered_note(IzLayeredSession *l, const char *message) {
