@@ -21,6 +21,9 @@ test = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #include "layered/bridge.h"
+static bool cache_valid, host_valid;
+#define iz_external_cache_verify(...) (!cache_valid)
+#define iz_external_image_check(...) (!host_valid)
 
 ''' + gate + r'''
 
@@ -61,6 +64,19 @@ int main() {
     put("prepared/exefs/main", "changed");
     assert(!game_content_still_matches(&g, message, sizeof message));
     assert(std::strstr(message, "ExeFS"));
+    IzExternalGame remote{};
+    remote.title = g.title; remote.image_bytes = g.content_bytes;
+    g.external = &remote;
+    assert(!game_content_still_matches(&g, message, sizeof message));
+    cache_valid = true; host_valid = true;
+    assert(!game_content_still_matches(&g, message, sizeof message));
+    g.confirmed_paths = 1;
+    assert(game_content_still_matches(&g, message, sizeof message));
+    host_valid = false;
+    assert(!game_content_still_matches(&g, message, sizeof message));
+    host_valid = true;
+    remote.title++;
+    assert(!game_content_still_matches(&g, message, sizeof message));
     puts("launch recheck: changed RomFS size/title and same-size program change refused");
 }
 '''

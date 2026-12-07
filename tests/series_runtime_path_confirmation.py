@@ -100,6 +100,10 @@ static bool known_external_romfs_file(const char *p) {
 HANDOFF = r'''
 static unsigned rollbacks;
 static int rollback_result;
+static bool external_pair_valid = true;
+static int iz_external_image_check(IzPathHost *grant) {
+    return !(external_pair_valid && iz_path_observe(grant).confirmed_paths);
+}
 static int flow_put_back(bool rollback) {
     assert(rollback);
     ++rollbacks;
@@ -212,6 +216,16 @@ static void check(bool candidate) {
     rollback_result=-1;
     assert(!check_handoff(&game,false,false,message,sizeof message) && rollbacks == 3 && strstr(message,"finish recovery"));
     rollback_result=0; --pid;
+    IzExternalGame external = {0};
+    game.gpu_mib=0;
+    game.external=&external;
+    assert(check_handoff(&game,true,false,message,sizeof message));
+    external_pair_valid=false;
+    assert(!check_handoff(&game,true,false,message,sizeof message) && rollbacks==4 && strstr(message,"restored"));
+    rollback_result=-1;
+    assert(!check_handoff(&game,true,false,message,sizeof message) && rollbacks==5 && strstr(message,"finish recovery"));
+    external_pair_valid=true;
+    rollback_result=0;
     toggle_paths_setting(&b);
     save_paths_setting(&b);
     assert(!b.layered.paths_grant.pid);

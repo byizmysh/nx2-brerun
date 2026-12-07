@@ -24,6 +24,8 @@
 #include "../modsets.h"
 #include "../save_slot.h"
 #include "../romfs_paths.h"
+#include "../external_image.h"
+#include "../../external_cache.h"
 #include "../prepared_romfs.h"
 #include "../save_audit.h"
 #include "../../library_cache.h"
@@ -129,6 +131,7 @@ typedef struct {
     char home[256], slot[256], mods[256], patches[256];
     char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY], prepared_sha[65];
     bool prepared_previous;
+    u64 external_title; // Recovery validates this cache generation entirely on the SD card.
     u64 folder, donor, ini_fingerprint, save_audit_attempt;
     u64 report_game, report_attempt, report_nonce, report_donor, report_program;
     int kept, saves, sdsaves, stock_standin, romfs_dir, locale_sdk, content_restored, save_roster, romfs_replace;
@@ -161,7 +164,11 @@ static int state_write(const FlowState *s) {
             s->home, (unsigned long long)s->folder, s->kept, (unsigned long long)s->donor, s->saves, s->slot, s->mods, s->patches,
             s->romfs_dir);
     if (s->locale_sdk) fputs("locale_sdk\t1\n", f);
-    if (s->prepared_sha[0]) {
+    if (s->external_title) {
+        // Old readers reject this loan source before moving any files.
+        fprintf(f, "romfs_source\texternal-image-v1\nexternal_title\t%016llx\n",
+                (unsigned long long)s->external_title);
+    } else if (s->prepared_sha[0]) {
         // Older versions reject the special source and leave this journal untouched.
         fprintf(f,"romfs_source\tprepared-image-v1\nromfs_loan\t%u %s\n",(unsigned)s->prepared_previous,s->prepared_sha);
         if (s->romfs_source[0]) fprintf(f,"loan_origin\t%s\n",s->romfs_source);
@@ -201,14 +208,21 @@ static int state_read(FlowState *s) {
     char line[600];
     int got = 0;
     bool report_seen = false, started_seen = false;
-    bool valid = true, loan_guard = false, loan_origin = false;
+    bool valid = true, loan_guard = false, loan_origin = false, external_guard = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char *v = strchr(line, '\t');
         if (!v) continue;
         *v++ = 0;
-        if (!strcmp(line, "home")) snprintf(s->home, sizeof s->home, "%s", v), got |= 1;
-        else if (!strcmp(line, "folder")) s->folder = strtoull(v, NULL, 16), got |= 2;
+        if (!strcmp(line, "home")) {
+            valid = valid && !(got & 1) && *v && strlen(v) < sizeof s->home && !strchr(v, '\t');
+            if (valid) strcpy(s->home, v);
+            got |= 1;
+        } else if (!strcmp(line, "folder")) {
+            valid = valid && !(got & 2);
+            s->folder = strtoull(v, NULL, 16);
+            got |= 2;
+        }
         else if (!strcmp(line, "kept")) {
             valid = valid && (!strcmp(v, "0") || !strcmp(v, "1"));
             s->kept = atoi(v);
@@ -225,7 +239,7 @@ static int state_read(FlowState *s) {
         else if (!strcmp(line, "patches")) snprintf(s->patches, sizeof s->patches, "%s", v);
         else if (!strcmp(line, "romfs_dir")) s->romfs_dir = atoi(v);
         else if (!strcmp(line, "romfs_ini")) {
-            valid = valid && strlen(v) == 16 && strspn(v, "0123456789abcdef") == 16;
+            valid = valid && !s->ini_fingerprint && strlen(v) == 16 && strspn(v, "0123456789abcdef") == 16;
             s->ini_fingerprint = strtoull(v, NULL, 16);
             valid = valid && s->ini_fingerprint != 0;
         }
@@ -294,6 +308,13 @@ static int state_read(FlowState *s) {
             valid = valid && !s->prepared_sha[0] && strlen(v)==66 && (v[0]=='0' || v[0]=='1') &&
                 v[1]==' ' && strspn(v+2,"0123456789abcdef")==64;
             if (valid) { s->prepared_previous = v[0]=='1'; memcpy(s->prepared_sha,v+2,65); }
+        } else if (!strcmp(line, "romfs_source") && !strcmp(v, "external-image-v1")) {
+            valid = valid && !external_guard;
+            external_guard = true;
+        } else if (!strcmp(line, "external_title")) {
+            valid = valid && !s->external_title && strlen(v) == 16 && strspn(v, "0123456789abcdef") == 16;
+            if (valid) s->external_title = strtoull(v, NULL, 16);
+            valid = valid && s->external_title;
         } else if (!strcmp(line,"romfs_source") && !strcmp(v,"prepared-image-v1")) {
             valid = valid && !loan_guard;
             loan_guard = true;
@@ -312,6 +333,11 @@ static int state_read(FlowState *s) {
         (loan_guard == (s->prepared_sha[0] != 0)) &&
         (!loan_guard || (s->romfs_replace && !s->ini_fingerprint && (!s->romfs_source[0] || loan_origin))) &&
         (!loan_origin || loan_guard) &&
+        (external_guard == (s->external_title != 0)) &&
+        (external_guard ? (!loan_guard && !s->romfs_source[0] && !s->romfs_replace && !s->romfs_dir &&
+            s->ini_fingerprint && iz_external_cache_path(s->home, s->external_title)) :
+            (strncasecmp(s->home, IZ_EXTERNAL_CACHE_PREFIX "/", sizeof IZ_EXTERNAL_CACHE_PREFIX) &&
+             strncasecmp(s->home, IZ_EXTERNAL_CACHE_PREFIX "-test/", sizeof IZ_EXTERNAL_CACHE_PREFIX "-test"))) &&
         !(s->native_edit.mode && s->content_restored) && !(s->sdsaves && s->saves) &&
         (!s->stock_standin || s->sdsaves) &&
         (!s->save_audit_attempt || (s->sdsaves && s->donor && s->slot[0])) &&
@@ -495,6 +521,7 @@ static void flow_check_direct_saves(const FlowState *s) {
 }
 
 static bool flow_home_ready(const FlowState *s) {
+    if (s->external_title) return iz_external_cache_verify(s->home, s->external_title) == 0;
     char code[300], package[300], image[300];
     snprintf(code, sizeof code, "%s/exefs/main", s->home);
     snprintf(package, sizeof package, "%s/exefs.nsp", s->home);
@@ -1581,13 +1608,17 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
     const int code = exists(from) || exists(to);
     snprintf(from, sizeof from, "%s/romfs.bin", G->home), snprintf(to, sizeof to, "%s/romfs", G->home);
     const int image = exists(G->romfs_source ? G->romfs_source : from), loose = is_dir(to);
+    if (G->external && (!G->confirmed_paths || G->romfs_source || image || loose ||
+        !iz_external_cache_path(G->home, G->title)))
+        return stage_error("External streaming requires the verified game cache and a confirmed active host.");
     if (!code) return stage_error("Missing or unreadable game code (exefs/main or exefs.nsp) in %s.", G->home);
-    if (!image && !loose && !G->romfs_source)
+    if (!image && !loose && !G->romfs_source && !G->external)
         return stage_error("Missing or unreadable game data (romfs.bin or romfs/) in %s.", G->home);
     mkdir("sdmc:/kaihen", 0777);
     mkdir(CONTENTS, 0777);
     memset(s, 0, sizeof *s);
     s->report_game = G->title;
+    s->external_title = G->external ? G->title : 0;
     s->report_attempt = G->attempt;
     s->report_nonce = G->recovery_nonce;
     s->report_donor = donor;
@@ -1614,6 +1645,10 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
         iz_paths_init(&plan, G->attempt);
         const bool use_prepared = image && iz_prepared_romfs_plan(&plan,G->attempt,G->confirmed_paths,G->whole,
             G->skip_user_mods,G->home,G->romfs_source,G->data);
+        if (G->external) {
+            const int error = iz_external_image_plan(&plan, G->paths_grant, G->external, G->external_endpoint);
+            if (error) return stage_error("Cannot use the selected external RomFS: %s. Check the source and active host.", strerror(error));
+        }
         if (use_prepared) say("Using verified prepared RomFS image.\n");
         if (image && !use_prepared) {
             char local[320], layer[320];
@@ -1631,6 +1666,8 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             say("%s\n", why);
             return -1;
         }
+        if (plan.fallback && G->external)
+            return stage_error("Cannot apply this game's selected external RomFS and mods: %s.", plan.fallback);
         if (plan.fallback) say("Using staged RomFS: %s\n", plan.fallback);
         else {
             s->ini_fingerprint = iz_paths_fingerprint(plan.text, plan.size);
@@ -1697,7 +1734,8 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             flow_put_back(true);
             return -1;
         }
-        say("nx2.ini: using the original SD paths for RomFS and %u loose folders\n", plan.dirs);
+        say("nx2.ini: using %s for RomFS and %u loose folders\n",
+            G->external ? (G->external_endpoint ? "the selected PC" : "the selected USB drive") : "the SD card", plan.dirs);
     } else if (s->prepared_sha[0]) {
         if (!iz_prepared_stock_move(s->slot,s->prepared_previous,s->prepared_sha,at,false)) {
             stage_error("Could not stage the verified full image in %s.",at);
@@ -2079,6 +2117,18 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
 }
 
 static bool game_content_still_matches(const LfsGame *g, char *msg, size_t size) {
+    if (g->external) {
+        if (g->title != g->external->title || g->content_bytes != g->external->image_bytes ||
+            g->content_parts != g->external->parts || iz_external_cache_verify(g->home, g->title)) {
+            snprintf(msg, size, "The cached game files changed. Open the external library and select the game again.");
+            return false;
+        }
+        if (!g->confirmed_paths || iz_external_image_check(g->paths_grant)) {
+            snprintf(msg, size, "External streaming needs a supported HEN and RO pair. Check External RomFS paths for the active host.");
+            return false;
+        }
+        return true;
+    }
     IzLayeredMetadata current = {0};
     if (!iz_layered_switch_folder(g->home, g->romfs_source, &current) ||
         current.title != g->title || current.bytes != g->content_bytes ||
@@ -2391,6 +2441,13 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         const int recovered = flow_put_back(true);
         snprintf(msg, size, "%s", recovered < 0 ? "The host changed. Reopen BreRun to finish recovery." :
             "The host changed during preparation. Files were restored. Reopen BreRun and try again.");
+        goto end;
+    }
+    if (g->external && iz_external_image_check(g->paths_grant)) {
+        const int recovered = flow_put_back(true);
+        snprintf(msg, size, "%s", recovered < 0 ?
+            "The external host changed. Reopen BreRun to finish recovery." :
+            "The external host changed. Files were restored. Reopen the external library.");
         goto end;
     }
     if (s.ini_fingerprint && !iz_path_observe(g->paths_grant).confirmed_paths) {

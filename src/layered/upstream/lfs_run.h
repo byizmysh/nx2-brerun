@@ -8,6 +8,7 @@
 // folders given when it starts rather than built in.
 #pragma once
 
+#include "../../external_source.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -58,6 +59,8 @@ typedef struct {
     int standard_whole;     // active host reports a known standard whole-image protocol
     int confirmed_paths;    // enable external RomFS paths only for an explicitly confirmed host
     IzPathHost *paths_grant; // transient launcher consent, checked before publishing external paths
+    const IzExternalGame *external; // Selected read-only source owned by the session.
+    const char *external_endpoint;  // Pinned PC endpoint; NULL for USB.
     const char* romfs_source; // a whole RomFS in a verified Switch import, or NULL to use home
     const char* data;       // nx2-flow's folder of the game (sdmc:/nx2-flow/<id>): its log is written there
     const char* saves;      // the folder of its saves on the card, one folder per user in it

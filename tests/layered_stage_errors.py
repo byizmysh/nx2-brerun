@@ -67,6 +67,8 @@ static void say(const char *format, ...) { (void)format; }
 static bool card_saves_for(u64 donor) { (void)donor; return false; }
 static int flow_put_back(bool rollback) { if (!rollback) abort(); ++rollbacks; return 0; }
 
+#define iz_external_cache_path(...) (abort(), false)
+#define iz_external_image_plan(...) (abort(), EIO)
 #define flow_record_recovery(...) ((void)0)
 #define state_write(state) (!strcmp(scenario, "journal"))
 #define iz_modsets_visit(...) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)

@@ -380,6 +380,9 @@ static Result fsFileWrite(FsFile *file, s64 offset, const void *bytes, size_t co
 
 static void fsFileClose(FsFile *file) { *file = NULL; }
 
+#include "external_cache.h"
+#define iz_external_cache_path(...) (abort(), false)
+#define iz_external_cache_verify(...) (abort(), EIO)
 #define switch_romfs_source(...) false
 #define stand_in_out(...) true
 #define iz_layered_restore_game_sdk(...) (abort(),false)

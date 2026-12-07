@@ -15,6 +15,12 @@ def compile_stock_harness(tmp, cc):
 #include "layered/return_snapshot.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
+#include "external_cache.h"
+#include "layered/external_image.h"
+// Host capability is simulated; the INI writer, journal and file restoration are real.
+int iz_external_image_check(IzPathHost *host) {
+    return iz_path_observe(host).confirmed_paths ? 0 : EACCES;
+}
 #include "save_backup.h"
 #include "settings.h"
 #define OPENSSL_SUPPRESS_DEPRECATED
@@ -83,6 +89,8 @@ int __wrap_rename(const char *from, const char *to) {
         return -1;
     }
     const int result = __real_rename(from, to);
+    if (!result && cut_at("stream-code-staged") && !strcmp(to, CONTENTS "/0000000000001000/exefs")) _Exit(85);
+    if (!result && cut_at("stream-ini-staged") && !strcmp(to, CONTENTS "/0000000000001000/nx2.ini")) _Exit(86);
     if (!result && donor_return && cut_at("donor-returned")) _Exit(90);
     if (!result && cut_at("journal-replaced") &&
         !strcmp(from, FLOW_STATE ".tmp") && !strcmp(to, FLOW_STATE))
@@ -189,6 +197,14 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
     game.home=home; game.data=data; game.saves=slot; game.romfs_source=getenv("BORROW");
     game.title=UINT64_C(0x0100000000010000); game.attempt=17;
     game.recovery_nonce=getenv("NONCE") ? strtoull(getenv("NONCE"),NULL,16) : 0;
+    IzExternalGame external = {.title = game.title, .image_bytes = 900, .npdm_bytes = 192, .folder = "/My Game"};
+    if (getenv("EXTERNAL")) {
+        scenario = "stream";
+        game.external = &external;
+        game.external_endpoint = getenv("ENDPOINT");
+        game.paths_grant = &grant;
+        game.confirmed_paths = 1;
+    }
     game.standard_whole=!getenv("OLD"); game.whole=1;
     if (!strcmp(action,"report")) {
         bool unresolved = getenv("UNRESOLVED") != NULL;

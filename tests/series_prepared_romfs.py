@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 from stock_image_stage import compile_stock_harness, check_stock_launch
+from external_journal_cases import check_external_recovery
 from launch_recovery_receipt import check_launch_receipts
 from return_snapshot_offer import check_return_snapshot_offer
 from flow_folder_recovery_audit import audit_folder_recovery
@@ -63,7 +64,7 @@ def read_image(path):
 def test(tmp):
     cc = ['cc','-std=gnu11','-O2','-Isrc','-ffunction-sections','-fdata-sections']
     objects = []
-    for src in ('nup','nup_lz4b','virtual_romfs','settings','layered/romfs_paths','layered/launch_recovery','layered/launch_observation','diagnostic_log','save_backup','layered/file_return','library_cache'):
+    for src in ('external_cache','external_source','layered/external_image','pc_reader','nup','nup_lz4b','virtual_romfs','settings','layered/romfs_paths','layered/launch_recovery','layered/launch_observation','diagnostic_log','save_backup','layered/file_return','library_cache'):
         obj = tmp/(Path(src).name+'.o')
         subprocess.run(cc+['-c','src/'+src+'.c','-o',obj],cwd=ROOT,check=True)
         objects.append(obj)
@@ -77,6 +78,7 @@ def test(tmp):
                     '-lcrypto','-o',exe],cwd=ROOT,check=True)
 
     check_stock_launch(tmp,exe,synthetic,read_image)
+    check_external_recovery(tmp, exe)
     check_launch_receipts(tmp,exe,synthetic)
     check_return_snapshot_offer(tmp,exe,synthetic)
     audit_folder_recovery(tmp,exe,synthetic)
