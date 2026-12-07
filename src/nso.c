@@ -16,7 +16,7 @@ typedef struct {
 } Segment;
 
 void iz_nso_close(Nx2Image *image) {
-    if (image->image) free((unsigned char *)image->image - IZ_NSO_PAGE);
+    if (image->image) free((unsigned char *)image->image - image->prefix);
     free((void *)image->svcs);
     memset(image, 0, sizeof(*image));
 }
@@ -158,12 +158,31 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
         reason = "This title uses dynamic modules. This build supports whole modules only.";
         goto fail;
     }
+    free(source);
+    source = NULL;
     size_t count = 0;
     for (size_t at = 0; at < seg[0].bytes; at += 4)
         if ((iz_le32(bytes + at) & 0xffe0001fu) == 0xd4000001u) ++count;
     reason = "The module exceeds the current whole-image layout limit.";
-    if (count > 165) goto fail;
+    const uint64_t prefix = iz_nso_prefix_bytes((uint32_t)count);
+    if (!prefix) goto fail;
+    const uint64_t footprint = module->end + prefix + IZ_NSO_PAGE;
+    reason = IZ_EXEFS_BUDGET_ERROR;
+    if (footprint > budget) {
+        if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_MAPPING, footprint, budget};
+        goto fail;
+    }
+    reason = "Not enough memory for the module's system-call table.";
     if (count && !(svcs = malloc(count * 2 * sizeof(*svcs)))) goto fail;
+    if (prefix > IZ_NSO_PAGE) {
+        reason = "Not enough memory to extend the module's system-call table.";
+        unsigned char *larger = aligned_alloc(IZ_NSO_PAGE, (size_t)(prefix + iz_nso_round_pages(end)));
+        if (!larger) goto fail;
+        memcpy(larger + prefix, bytes, (size_t)end);
+        free(mapping);
+        mapping = larger;
+        bytes = larger + prefix;
+    }
     size_t i = 0;
     for (size_t at = 0; at < seg[0].bytes; at += 4) {
         const uint32_t instruction = iz_le32(bytes + at);
@@ -172,7 +191,7 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
         svcs[i++] = (instruction >> 5) & 0xffffu;
     }
     *image = (Nx2Image){.image = bytes, .image_size = end, .text_size = seg[0].bytes,
-        .ro_off = seg[1].offset, .ro_size = seg[1].bytes, .svcs = svcs, .nsvcs = (uint32_t)count};
+        .ro_off = seg[1].offset, .ro_size = seg[1].bytes, .svcs = svcs, .nsvcs = (uint32_t)count, .prefix = prefix};
     free(source);
     return true;
 

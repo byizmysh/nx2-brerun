@@ -44,16 +44,21 @@ replace("nx2.h", '#ifdef __SWITCH2__\n#define NX2_TOOL "nx2-relink"\n#else\n#def
         '#define NX2_TOOL "nx2-brerun"\n#define NX2_HOME iz_home\n#define NX2_DIR iz_dir\n'
         '#define NX2_NAME iz_game_name\n#define NX2_F(name) iz_path(name)')
 replace("nx2.h", "extern const Nx2Image nx2_images[];", "extern Nx2Image nx2_images[];")
+replace("nx2.h", "    u32 nsvcs;\n} Nx2Image;", "    u32 nsvcs;\n    u64 prefix;\n} Nx2Image;")
 replace("nx2.h", "extern const int nx2_whole;", "extern int nx2_whole;")
 replace("nx2.h", "extern const unsigned nx2_module_count;", "extern unsigned nx2_module_count;")
 replace("nx2.h", "  // 1: every line is on the card before nx2_log returns",
         "  // 1: wait briefly for the card after each line when log I/O is healthy")
 replace("whole.c", '#include "nx2.h"', '#include "nso.h"')
 replace("whole.c", "    const u64 page = 0x1000, shift = page;",
-        "    const u64 page = IZ_NSO_PAGE, shift = page;")
+        "    const u64 page = IZ_NSO_PAGE;")
+replace("whole.c", "        const u64 rw_end =",
+        "        const u64 shift = im->prefix;\n        const u64 rw_end =")
+replace("whole.c", "if (thunks_end > shift || (im->ro_off & (page - 1))",
+        "if (!shift || shift != iz_nso_prefix_bytes(im->nsvcs) || thunks_end > shift || (im->ro_off & (page - 1))")
 replace("whole.c", "(im->image_size + page - 1) & ~(page - 1)", "iz_nso_round_pages(im->image_size)")
 replace("whole.c", "        u8 *nro = aligned_alloc(page, nro_size), *bss = aligned_alloc(page, bss_size);",
-        "        u8 *nro = (u8 *)im->image - shift; /* The NSO decoder reserved the header page. */\n"
+        "        u8 *nro = (u8 *)im->image - shift; /* The NSO decoder reserved the header and thunk pages. */\n"
         "        u8 *bss = aligned_alloc(page, bss_size);")
 replace("whole.c", "        if (!nro || !bss) {", "        if (!bss) {")
 replace("whole.c", "        memcpy(nro + shift, im->image, im->image_size);\n", "")
