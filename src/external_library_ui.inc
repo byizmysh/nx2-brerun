@@ -101,6 +101,7 @@ static void external_open_list(Browser *b, IzExternalKind kind, const char *path
     usb_free_directory(&ext->files);
     ext->file_selected = 0;
     ext->prep_confirmation[0] = 0;
+    ext->delete_confirmation = false;
     free(ext->items);
     ext->items = NULL;
     ext->count = ext->selected = ext->invalid = 0;
@@ -133,6 +134,7 @@ static bool poll_external_library(Browser *b, const char *self) {
                 usb_free_directory(&ext->files);
                 ext->file_selected = 0;
                 ext->prep_confirmation[0] = 0;
+                ext->delete_confirmation = false;
                 if (ext->file_path[0]) strcpy(ext->file_path, "/");
                 strcpy(ext->message, "USB drive disconnected.");
                 return true;
@@ -148,6 +150,24 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (!ext->job) return false;
     if (!atomic_load_explicit(&ext->job->finished, memory_order_acquire)) return ext->job->copy_name[0];
     ExternalLibraryJob *job = external_join(ext);
+    if (job->file_action == USB_FILE_REMOVE_UNFINISHED) {
+        if (job->result == ECANCELED) strcpy(ext->message, "Removal cancelled. You can retry.");
+        else if (job->result) external_error(ext, "Remove unfinished folder", job->result);
+        else {
+            UsbDirectory *dir = &ext->files;
+            const size_t selected = ext->file_selected;
+            if (selected < dir->count && !strcmp(dir->rows[selected].name, job->copy_name)) {
+                free(dir->rows[selected].name);
+                memmove(dir->rows + selected, dir->rows + selected + 1, (dir->count - selected - 1) * sizeof *dir->rows);
+                --dir->count;
+                if (selected && selected == dir->count) --ext->file_selected;
+            }
+            strcpy(ext->message, "Unfinished folder removed. Select the archive to prepare it again.");
+            ext->prep_confirmation[0] = 0;
+        }
+        external_dispose_job(job);
+        return true;
+    }
     if (job->file_action == USB_FILE_PREPARE_SWITCH) {
         const IzLayeredProgress *prep = &job->prep_result;
         strcpy(ext->prep_confirmation, prep->recovery);
@@ -247,8 +267,22 @@ static void external_pc_address(ExternalLibrary *ext) {
 
 static void draw_external_library(const Browser *b) {
     const ExternalLibrary *ext = &b->external;
+    if (b->dialog == DIALOG_EXTERNAL_GAMES && ext->delete_confirmation && ext->files.count) {
+        const UsbFileRow *row = &ext->files.rows[ext->file_selected];
+        game_menu_page("Remove unfinished preparation?", row->name, MENU_ICON_FOLDER_OPEN);
+        wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y,
+                      "This will delete the selected temporary folder from the USB drive.",
+                      BODY_TEXT, GAME_MENU_WIDTH);
+        return;
+    }
     if (b->dialog == DIALOG_EXTERNAL_GAMES && ext->job && ext->job->copy_name[0]) {
         const ExternalLibraryJob *job = ext->job;
+        if (job->file_action == USB_FILE_REMOVE_UNFINISHED) {
+            game_menu_page("Removing unfinished folder", job->copy_name, MENU_ICON_FOLDER_OPEN);
+            const char *status = atomic_load(&job->cancelled) ? "Cancelling…" : "Removing files…";
+            text(GAME_MENU_X, GAME_MENU_BODY_Y, status, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+            return;
+        }
         const bool play = job->file_action == USB_FILE_PLAY_NUP;
         const bool prep = job->file_action == USB_FILE_PREPARE_SWITCH;
         game_menu_page(play ? "Play from USB" : prep ? "Prepare on USB" : "Copy to SD card",
@@ -388,6 +422,19 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         atomic_store(&ext->job->cancelled, true);
         return true;
     }
+    if (ext->delete_confirmation) {
+        if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
+        ext->delete_confirmation = false;
+        if (!(keys & HidNpadButton_B) && ext->file_selected < ext->files.count) {
+            const UsbFileRow *row = &ext->files.rows[ext->file_selected];
+            if (row->directory && iz_usb_unfinished_name(ext->file_path, row->name)) {
+                int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row,
+                                            USB_FILE_REMOVE_UNFINISHED, NULL);
+                if (result) external_error(ext, "Remove unfinished folder", result);
+            }
+        }
+        return true;
+    }
     if (ext->review) {
         if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
         ExternalLibraryJob *job = ext->review;
@@ -454,6 +501,8 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         } else if ((keys & grid_down) && ext->file_selected + 1 < count) {
             ext->file_selected++;
             ext->message[0] = ext->prep_confirmation[0] = 0;
+        } else if ((keys & HidNpadButton_Y) && row && row->directory && iz_usb_unfinished_name(ext->file_path, row->name)) {
+            ext->delete_confirmation = true;
         } else if ((keys & HidNpadButton_Y) && row && !row->directory && iz_usb_dump_candidate(row->name)) {
             int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, USB_FILE_COPY, NULL);
             if (result) external_error(ext, "Copy to SD", result);

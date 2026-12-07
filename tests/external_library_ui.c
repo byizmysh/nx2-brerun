@@ -221,6 +221,16 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
     assert(!strcmp(confirmed,"brusb:/Games/Switch1/.archive-abc"));
     return 0;
 }
+static unsigned removals;
+bool iz_usb_unfinished_name(const char *folder, const char *name) {
+    return !strcmp(folder,"/Games/Switch1") && !strcmp(name,".unpacking-archive-1234567890abcdef-1");
+}
+int iz_usb_remove_unfinished(const char *folder, const char *name, bool (*cancel)(void *), void *ctx) {
+    assert(!pthread_equal(pthread_self(), main_thread) && iz_usb_unfinished_name(folder,name));
+    if (cancel(ctx)) return ECANCELED;
+    ++removals;
+    return 0;
+}
 static unsigned options_open, options_reads;
 static int options_error;
 int iz_external_read_options(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
@@ -443,10 +453,33 @@ static void check_usb_files(void) {
     assert(created == closed);
     puts("USB file browser: folder navigation, ordinary images, focus, errors, hotplug and cancelled scan passed.");
 }
+static void check_usb_cleanup(void) {
+    Browser b = {.dialog = DIALOG_EXTERNAL_GAMES};
+    Scan scan = 0;
+    ExternalLibrary *ext = &b.external;
+    ext->kind = IZ_EXTERNAL_USB;
+    strcpy(ext->file_path,"/Games/Switch1");
+    ext->files.rows = calloc(2,sizeof *ext->files.rows);
+    assert(ext->files.rows);
+    ext->files.count = ext->files.capacity = 2;
+    ext->files.rows[0] = (UsbFileRow){strdup(".unpacking-archive-1234567890abcdef-1"),0,true};
+    ext->files.rows[1] = (UsbFileRow){strdup("Finished game"),0,true};
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_Y) && ext->delete_confirmation && !ext->job && !removals);
+    draw_external_library(&b);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_B) && !ext->delete_confirmation && !removals);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_Y) && ext->delete_confirmation);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_A) && ext->job);
+    finish(&b);
+    assert(removals == 1 && ext->files.count == 1 && !ext->delete_confirmation);
+    assert(!strcmp(ext->files.rows[0].name,"Finished game") && strstr(ext->message,"removed"));
+    assert(!update_external_library(&b,&scan,"self",HidNpadButton_Y));
+    external_close(ext);
+}
 int main(int argc, char **argv) {
     main_thread = pthread_self();
     if (argc == 2 && !strcmp(argv[1], "hotplug")) { check_hotplug(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "files")) { check_usb_files(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "cleanup")) { check_usb_cleanup(); return 0; }
     Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES, .host_platform=IZ_HOST_SWITCH1, .host_program_id=title+42};
     Scan scan = 0;
     ExternalLibrary *ext = &b.external;

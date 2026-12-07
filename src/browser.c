@@ -889,8 +889,14 @@ static void collect_footer(const Browser *b) {
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES) {
         const ExternalLibrary *ext = &b->external;
+        if (ext->delete_confirmation) {
+            int next = shortcut(64, "B", "Cancel");
+            shortcut(next, "A", "Delete folder");
+            return;
+        }
         if (ext->job && ext->job->copy_name[0]) {
-            shortcut(64, "B", ext->job->file_action == USB_FILE_PLAY_NUP ? "Cancel launch" :
+            shortcut(64, "B", ext->job->file_action == USB_FILE_REMOVE_UNFINISHED ? "Cancel removal" :
+                     ext->job->file_action == USB_FILE_PLAY_NUP ? "Cancel launch" :
                      ext->job->file_action == USB_FILE_PREPARE_SWITCH ? "Cancel preparation" : "Cancel copy");
             return;
         }
@@ -905,7 +911,9 @@ static void collect_footer(const Browser *b) {
                 next = shortcut(next, "A", folder ? "Open folder" : iz_usb_nup_candidate(row->name) ?
                                 "Play from USB" : iz_usb_prepare_candidate(row->name) ?
                                 (ext->prep_confirmation[0] ? "Keep and retry" : "Prepare on USB") : "File info");
-                if (!folder && iz_usb_dump_candidate(ext->files.rows[ext->file_selected].name))
+                if (folder && iz_usb_unfinished_name(ext->file_path, row->name))
+                    next = shortcut(next, "Y", "Remove unfinished");
+                else if (!folder && iz_usb_dump_candidate(row->name))
                     next = shortcut(next, "Y", "Copy to SD");
             }
             if (!ext->job) next = shortcut(next, "X", "Refresh");

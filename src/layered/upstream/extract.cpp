@@ -2258,6 +2258,13 @@ bool KeepArchiveWork(const std::string& into, const std::string& pending, const 
 
 bool CheckArchivePreparation(const std::string& into, const std::string& confirmed,
                              const IzArchiveWork::Receipt& receipt, std::string& recovery, std::string& error) {
+    if (IsUsbPath(into) && confirmed.empty()) {
+        // A stopped USB job may never have written its ownership record.
+        // Leave those hidden folders alone and use fresh scratch space when
+        // there is no existing destination to protect.
+        struct stat status{};
+        if (lstat(into.c_str(), &status) && errno == ENOENT) return true;
+    }
     std::string pending;
     if (!FindArchiveWork(into, pending, error)) return false;
     if (pending.empty()) {
@@ -2452,12 +2459,14 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         ok = false;
     }
     if (ok) ok = PublishExtract(work, into, error);
+    const bool removed = !ok && IsUsbPath(into) && !work.empty() && RemoveTree(work);
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
     g_progress.done = g_done;
     g_progress.cancelled = !ok && g_cancel_seen;
-    g_progress.error = ok ? std::string{} : (g_progress.cancelled ? std::string{"Preparation stopped. Temporary files were kept."} : error);
+    g_progress.error = ok ? std::string{} : (g_progress.cancelled ?
+        (removed ? "Preparation cancelled." : "Preparation stopped.") : error);
     g_progress.folder = ok ? into : std::string{};
     g_progress.recovery = recovery;
     g_progress.stage = ok ? "Done" : "Stopped";

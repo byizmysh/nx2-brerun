@@ -15,7 +15,7 @@ typedef struct {
     size_t count, capacity;
 } UsbDirectory;
 
-typedef enum { USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH } UsbFileAction;
+typedef enum { USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH, USB_FILE_REMOVE_UNFINISHED } UsbFileAction;
 
 typedef struct {
     Thread thread;
@@ -50,7 +50,7 @@ enum { LIBRARY_SOURCE_SD, LIBRARY_SOURCE_USB, LIBRARY_SOURCE_PC, LIBRARY_SOURCE_
 typedef struct {
     unsigned source_row, invalid;
     IzExternalKind kind;
-    bool rescan, watch_attempted, watching, sd_changed;
+    bool rescan, watch_attempted, watching, sd_changed, delete_confirmation;
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
     // A nonempty absolute path selects the USB file browser.

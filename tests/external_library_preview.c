@@ -17,6 +17,10 @@ typedef struct { ExternalLibrary external; IzLayeredSession layered; Dialog dial
 
 bool iz_usb_prepare_candidate(const char *name) { return !strcmp(name, "Mario.nsp"); }
 
+bool iz_usb_unfinished_name(const char *folder, const char *name) {
+    return !strcmp(folder,"/Games/Switch1") && !strcmp(name,".unpacking-archive-1234567890abcdef-1");
+}
+
 static void render(Preview *b, const char *name) {
     draw_external_library(b);
     footer_count = 0;
@@ -95,6 +99,13 @@ int main(void) {
     b.external.files=(UsbDirectory){0};
     strcpy(b.external.message,"This folder is empty.");
     render(&b,"usb-empty");
+    UsbFileRow unfinished[] = {{".unpacking-archive-1234567890abcdef-1",0,true}};
+    strcpy(b.external.file_path,"/Games/Switch1");
+    b.external.files=(UsbDirectory){unfinished,1,1};
+    b.external.file_selected=0;
+    render(&b,"usb-unfinished");
+    b.external.delete_confirmation=true;
+    render(&b,"usb-remove-confirm");
     free(pixels);
     return 0;
 }

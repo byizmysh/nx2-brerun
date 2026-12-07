@@ -13,3 +13,4 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([binary], check=True, timeout=15)
     subprocess.run([binary, "hotplug"], check=True, timeout=15)
     subprocess.run([binary, "files"], check=True, timeout=15)
+    subprocess.run([binary, "cleanup"], check=True, timeout=15)

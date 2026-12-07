@@ -6,6 +6,8 @@
 #include "layered/upstream/lfs_run.h"
 
 #include <errno.h>
+#include <dirent.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -81,6 +83,71 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
         if (error) strcpy(result->error, "Could not read the finished ExeFS and RomFS as a USB game.");
         else snprintf(result->stage, sizeof result->stage, "Ready in USB games");
     }
+    const int close_error = iz_usb_preparation_close(&usb);
+    return close_error ? close_error : error;
+}
+
+bool iz_usb_unfinished_name(const char *folder, const char *name) {
+    if (!folder || strcmp(folder, "/Games/Switch1") || !name) return false;
+    static const char scratch[] = ".unpacking-archive-";
+    static const char retained[] = ".brerun-archive-recovered-";
+    const char *stamp = NULL;
+    if (!strncmp(name, scratch, sizeof scratch - 1)) {
+        const char *hash = name + sizeof scratch - 1;
+        if (strspn(hash, "0123456789abcdef") != 16 || hash[16] != '-') return false;
+        stamp = hash + 17;
+    } else if (!strncmp(name, retained, sizeof retained - 1)) stamp = name + sizeof retained - 1;
+    if (!stamp) return false;
+    const size_t digits = strspn(stamp, "0123456789");
+    return digits > 0 && digits <= 20 && !stamp[digits];
+}
+
+static int remove_work(const char *path, unsigned depth, bool (*cancel)(void *), void *ctx) {
+    if (depth > 8) return ENAMETOOLONG;
+    struct stat status;
+    if (lstat(path, &status)) return errno;
+    if (!S_ISDIR(status.st_mode)) return unlink(path) ? errno : 0;
+    for (;;) {
+        if (cancel && cancel(ctx)) return ECANCELED;
+        DIR *dir = opendir(path);
+        if (!dir) return errno;
+        char child[512] = {0};
+        int error = 0;
+        for (;;) {
+            errno = 0;
+            const struct dirent *entry = readdir(dir);
+            if (!entry) {
+                error = errno;
+                break;
+            }
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+            const int length = snprintf(child, sizeof child, "%s/%s", path, entry->d_name);
+            if (length < 0 || (size_t)length >= sizeof child) error = ENAMETOOLONG;
+            break;
+        }
+        if (closedir(dir) && !error) error = errno;
+        if (error) return error;
+        if (!child[0]) return rmdir(path) ? errno : 0;
+        error = remove_work(child, depth + 1, cancel, ctx);
+        if (error) return error;
+    }
+}
+
+int iz_usb_remove_unfinished(const char *folder, const char *name, bool (*cancel)(void *), void *ctx) {
+    if (!iz_usb_unfinished_name(folder, name)) return EINVAL;
+    if (lfs_in_place()) return EBUSY;
+    if (cancel && cancel(ctx)) return ECANCELED;
+    char path[512];
+    const int length = snprintf(path, sizeof path, USB_SWITCH1 "/%s", name);
+    if (length < 0 || (size_t)length >= sizeof path) return ENAMETOOLONG;
+    IzExternalSource usb = {0};
+    int error = iz_usb_preparation_open(&usb);
+    if (error) return error;
+    struct stat status;
+    if (lstat(path, &status)) error = errno;
+    else if (!S_ISDIR(status.st_mode)) error = ENOTDIR;
+    else error = remove_work(path, 0, cancel, ctx);
+    if (!error && !iz_usb_preparation_commit()) error = EIO;
     const int close_error = iz_usb_preparation_close(&usb);
     return close_error ? close_error : error;
 }

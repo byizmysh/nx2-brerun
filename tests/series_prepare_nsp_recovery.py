@@ -3,6 +3,7 @@ The host AES shim copies bytes, so this fixture is not a real encrypted retail d
 """
 from pathlib import Path
 import ast
+import hashlib
 import os
 import struct
 import subprocess
@@ -103,6 +104,13 @@ runner = r'''
 #include <sys/stat.h>
 #include "layered/bridge.h"
 #include "layered/upstream/extract.h"
+extern "C" {
+#include "usb_prepare.h"
+#include "usb_source.h"
+int iz_usb_preparation_open(IzExternalSource*) { return 0; }
+int iz_usb_preparation_close(IzExternalSource*) { return 0; }
+bool iz_usb_preparation_commit(void) { return true; }
+}
 extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
 extern "C" int lfs_in_place(void) { return 0; }
 extern "C" int __real_fsync(int);
@@ -135,6 +143,9 @@ extern "C" int __wrap_renameat2(int a,const char* from,int b,const char* to,unsi
 int main(int argc, char** argv) {
     assert(argc == 6);
     uint64_t title = 0x0100000000010000ULL;
+    if (!strcmp(argv[4], "delete")) {
+        return iz_usb_remove_unfinished(argv[1], argv[2], nullptr, nullptr) ? 5 : 0;
+    }
     if (!strcmp(argv[4], "ready")) {
         IzLayeredMetadata metadata{};
         puts(iz_layered_folder(argv[2], &metadata) && metadata.title == title ? "ready" : "blocked");
@@ -172,9 +183,9 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     (root / 'runner.cpp').write_text(runner)
     exe = root / 'runner'
     objects = []
-    for source in ('src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c', 'src/nup_lz4b.c', 'src/layered/direct_metadata.c', 'src/external_source.c'):
+    for source in ('src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c', 'src/nup_lz4b.c', 'src/layered/direct_metadata.c', 'src/external_source.c', 'src/usb_prepare.c'):
         obj = root / (Path(source).stem + '.o')
-        subprocess.run(['cc', '-std=gnu11', '-O1', '-ffunction-sections', '-fdata-sections', '-Isrc', '-c', source, '-o', str(obj)], check=True, cwd=repo)
+        subprocess.run(['cc', '-std=gnu11', '-O1', '-ffunction-sections', '-fdata-sections', '-Isrc', '-Itests/usb_host', '-c', source, '-o', str(obj)], check=True, cwd=repo)
         objects.append(str(obj))
     subprocess.run(['g++', '-std=gnu++20', '-O1', '-Wno-deprecated-declarations', '-ffunction-sections', '-fdata-sections', '-I'+str(root), '-Isrc', '-I'+str(stb), str(root / 'runner.cpp'), 'src/layered/bridge.cpp', 'src/layered/prepared_exefs.cpp', 'src/layered/upstream/extract.cpp', 'src/layered/upstream/nup.cpp', *objects, '-Wl,--gc-sections', '-lzstd', '-lcrypto', '-pthread', '-Wl,--wrap=fsync', '-Wl,--wrap=renameat2', '-o', str(exe)], check=True, cwd=repo)
     card = root / 'card'
@@ -317,11 +328,23 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     fault = {**os.environ, 'BRERUN_TEST_CUT_ROMFS': '1'}
     first = run(source=usb_source, dest=usb_target, env=fault)
     assert first.returncode == 77 and not (card / usb_target).exists()
-    retry = run(source=usb_source, dest=usb_target)
-    assert retry.returncode == 3 and retry.stdout.startswith('recovery:brusb:/Games/Switch1/')
-    scratch = retry.stdout.split(':', 1)[1].strip()
-    done = run(source=usb_source, dest=usb_target, mode='recover', confirmed=scratch)
+    usb_games = usb / 'Games/Switch1'
+    scratch = list(usb_games.glob('.unpacking-archive-*'))
+    assert len(scratch) == 1 and (scratch[0] / 'romfs.bin').exists()
+    early_cut = usb_games / ('.unpacking-archive-' + hashlib.sha256(usb_target.encode()).hexdigest()[:16] + '-1')
+    early_cut.mkdir()
+    (early_cut / 'orphan').write_bytes(b'data from an interrupted USB write')
+    # A missing receipt and multiple stale work directories must not block fresh scratch space.
+    done = run(source=usb_source, dest=usb_target)
     assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
+    assert scratch[0].is_dir() and early_cut.is_dir()
+    # Explicit cleanup is confined to the selected staging folder.
+    for path in scratch + [early_cut]:
+        assert run(source='/Games/Switch1', dest=path.name, mode='delete').returncode == 0
+        assert not path.exists()
+    assert run(source='/Games/Switch1', dest='Prepared', mode='delete').returncode == 5
+    assert run(source='/', dest=early_cut.name, mode='delete').returncode == 5
+    assert run(source='/Games/Switch1', dest='../../Switch1.nsp', mode='delete').returncode == 5
     assert (card / usb_target / 'exefs/main.npdm').read_bytes()[:4] == b'META'
     assert (card / usb_target / 'romfs.bin').read_bytes()[:8] == struct.pack('<Q', 80)
     after_publish = 'brusb:/Games/Switch1/PublishCut'

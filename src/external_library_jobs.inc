@@ -134,7 +134,9 @@ static void usb_prepare_progress(void *ctx, const IzLayeredProgress *progress) {
 
 static void external_worker(void *ctx) {
     ExternalLibraryJob *job = ctx;
-    if (job->file_action == USB_FILE_PREPARE_SWITCH) {
+    if (job->file_action == USB_FILE_REMOVE_UNFINISHED) {
+        job->result = iz_usb_remove_unfinished(job->file_path, job->copy_name, external_cancelled, job);
+    } else if (job->file_action == USB_FILE_PREPARE_SWITCH) {
         job->result = iz_usb_prepare_switch(job->file_path, job->copy_name, job->prep_app, job->prep_confirmation,
                                            external_cancelled, usb_prepare_progress, job, &job->prep_result);
     } else if (job->file_action == USB_FILE_PLAY_NUP) {
