@@ -20,6 +20,10 @@ static u32 g_bound_data;    /* the IN data bytes bound at attach */
 static u32 g_tag = 1;
 static bool g_ready, g_writable;
 static u32 g_volume_blocks;
+// FatFs can submit one write per small cluster even for a contiguous file.
+// Combine those calls without reordering writes or exposing stale reads.
+static u8 *g_write_buffer;
+static u32 g_write_start, g_write_count;
 static FATFS g_fs;
 static bool (*g_cancel)(void*);
 static void* g_cancel_user;
@@ -176,10 +180,29 @@ DSTATUS disk_status(BYTE pdrv) {
 
 DSTATUS disk_initialize(BYTE pdrv) { return disk_status(pdrv); }
 
+static bool flush_writes(void) {
+    if (!g_write_count) return true;
+    const u32 blocks = g_write_count;
+    g_write_count = 0;
+    u8 cdb[10] = {0x2a, 0};
+    wr32be(cdb + 2, g_write_start);
+    cdb[7] = (u8)(blocks >> 8);
+    cdb[8] = (u8)blocks;
+    if (!command_data(cdb, sizeof cdb, blocks * g_info.block_size, 0, 0, NULL, g_write_buffer))
+        return true;
+    // Do not retry a write with unknown completion, or let FatFs continue
+    // publishing allocation metadata after a transport failure.
+    g_ready = false;
+    return false;
+}
+
 DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count) {
     if (pdrv || !g_ready) return RES_NOTRDY;
     if (!count || (u64)sector + count > g_volume_blocks) return RES_PARERR;
-    return read_blocks(sector + g_info.partition_lba, count, buff) ? RES_ERROR : RES_OK;
+    const u32 lba = g_info.partition_lba + sector;
+    if (g_write_count && lba < (u64)g_write_start + g_write_count &&
+        g_write_start < (u64)lba + count && !flush_writes()) return RES_ERROR;
+    return read_blocks(lba, count, buff) ? RES_ERROR : RES_OK;
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
@@ -187,23 +210,21 @@ DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
     if (!g_writable) return RES_WRPRT;
     if (!buff || !count || (u64)sector + count > g_volume_blocks) return RES_PARERR;
     const u32 block_size = g_info.block_size;
-    const u32 max_blocks = HS_PAGE / block_size;
+    const u32 max_blocks = HS_OUT_BYTES / block_size;
     u32 lba = g_info.partition_lba + sector;
     while (count) {
-        const u32 blocks = count < max_blocks ? count : max_blocks;
-        u8 cdb[10] = {0x2a, 0};
-        wr32be(cdb + 2, lba);
-        cdb[8] = (u8)blocks;
-        const u32 size = blocks * block_size;
-        if (command_data(cdb, sizeof cdb, size, 0, 0, NULL, buff)) {
-            // A failed command may have written some sectors. Do not retry
-            // it, or let FatFs continue updating allocation metadata.
-            g_ready = false;
+        if (g_write_count && lba != (u64)g_write_start + g_write_count && !flush_writes())
             return RES_ERROR;
-        }
+        if (!g_write_count) g_write_start = lba;
+        const u32 free_blocks = max_blocks - g_write_count;
+        const u32 blocks = count < free_blocks ? count : free_blocks;
+        const u32 size = blocks * block_size;
+        memcpy(g_write_buffer + g_write_count * block_size, buff, size);
+        g_write_count += blocks;
         lba += blocks;
         count -= blocks;
         buff += size;
+        if (g_write_count == max_blocks && !flush_writes()) return RES_ERROR;
     }
     return RES_OK;
 }
@@ -214,7 +235,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void* buff) {
     case CTRL_SYNC:
         if (g_writable) {
             const u8 sync[10] = {0x35, 0};
-            if (command(sync, sizeof sync, 0, NULL)) {
+            if (!flush_writes() || command(sync, sizeof sync, 0, NULL)) {
                 g_ready = false;
                 return RES_ERROR;
             }
@@ -387,6 +408,8 @@ int usbms_mount_mode(bool writable) {
             char text[64];
             snprintf(text, sizeof(text), "mount failed (FatFs %d)", fr);
             fail(text);
+        } else if (writable && !(g_write_buffer = malloc(HS_OUT_BYTES))) {
+            fail("could not allocate the USB write buffer");
         } else {
             g_info.fs_type = g_fs.fs_type;
             g_writable = writable;
@@ -404,6 +427,9 @@ void usbms_close(void) {
     mutexLock(&g_lock);
     f_unmount("");
     g_ready = g_writable = false;
+    free(g_write_buffer);
+    g_write_buffer = NULL;
+    g_write_count = 0;
     g_volume_blocks = 0;
     hs_close();
     g_cancel = NULL;

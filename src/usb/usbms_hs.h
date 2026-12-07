@@ -7,6 +7,7 @@
 
 #define HS_PAGE 0x1000u
 #define HS_MAX_URB 4u
+#define HS_OUT_BYTES 0x10000u
 #define HS_CBW_LEN 31u
 #define HS_CSW_LEN 13u
 
@@ -26,7 +27,7 @@ int hs_open(UsbmsOpenService open_service, u32 wait_ms);
 /* Takes the offered drive's interface (-2: none is offered); the IN buffer holds in_data bytes of
  * data then a page for the CSW. */
 int hs_attach(u32 in_data, HsDrive* drive, bool (*cancelled)(void));
-/* Sends size bytes (at most a page) on the OUT endpoint. */
+/* Sends size bytes (at most HS_OUT_BYTES) on the OUT endpoint. */
 int hs_send(const void* data, u32 size);
 /* Receives urbs URBs of urb_size bytes into the IN buffer from offset 0;
  * *got is the bytes moved. The data stays in hs_in_data(). */

@@ -268,8 +268,23 @@ static void check_writes(const char *path) {
     assert(device->mkdir_r(&reent,"brusb:/Games/Switch1/.foreign",0) == 0);
     assert(device->rename_r(&reent,"brusb:/Games/Switch1/Prepared","brusb:/Games/Switch1/.foreign") < 0);
     assert(reent._errno == EEXIST && iz_usb_preparation_commit() && writes && syncs);
+    // A chain of 4 KiB FatFs writes generates one 64 KiB bulk command.
+    const u32 tail = volume - HS_OUT_BYTES / SECTOR;
+    u8 window[HS_OUT_BYTES];
+    assert(disk_read(0, window, tail, HS_OUT_BYTES / SECTOR) == RES_OK);
+    unsigned before = writes;
+    for (unsigned j = 0; j < HS_OUT_BYTES / HS_PAGE; ++j)
+        assert(disk_write(0, window + j * HS_PAGE, tail + j * HS_PAGE / SECTOR, HS_PAGE / SECTOR) == RES_OK);
+    assert(writes == before + 1);
+    // An overlapping read flushes pending sectors. A disjoint read need not.
+    assert(disk_write(0, window, tail, 1) == RES_OK && writes == before + 1);
+    assert(disk_read(0, block, 0, 1) == RES_OK && writes == before + 1);
+    assert(disk_read(0, block, tail, 1) == RES_OK && writes == before + 2);
+    assert(!memcmp(block, window, sizeof block));
+    // A failed deferred write makes the commit and later writes fail.
+    assert(disk_write(0,window,tail,1) == RES_OK);
     faults = WRITE_DISCONNECT;
-    assert(disk_write(0,block,0,1) == RES_ERROR);
+    assert(disk_ioctl(0,CTRL_SYNC,NULL) == RES_ERROR);
     assert(disk_write(0,block,0,1) == RES_NOTRDY);
     faults = 0;
     assert(!iz_usb_preparation_close(&unused) && !device);

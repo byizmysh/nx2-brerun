@@ -358,7 +358,7 @@ int hs_attach(u32 in_data, HsDrive* drive, bool (*cancelled)(void)) {
     g_attached = true;
     /* The IN buffer is 64 KiB aligned so that no URB of up to 64 KiB at a
      * multiple of its size crosses a 64 KiB boundary. */
-    if (ep_setup(&g_out, drive->out_addr, HS_PAGE, HS_PAGE) ||
+    if (ep_setup(&g_out, drive->out_addr, HS_OUT_BYTES, HS_OUT_BYTES) ||
         ep_setup(&g_in, drive->in_addr, in_data + HS_PAGE, 0x10000)) {
         hs_logf("usb:hs endpoint setup failed");
         hs_detach();
@@ -368,7 +368,7 @@ int hs_attach(u32 in_data, HsDrive* drive, bool (*cancelled)(void)) {
 }
 
 int hs_send(const void* data, u32 size) {
-    if (!size || size > HS_PAGE || !g_out.data) return -1;
+    if (!size || !g_out.data || size > g_out.data_size) return -1;
     memcpy(g_out.data, data, size);
     u32 got = 0;
     return transfer(&g_out, 0, size, 1, &got) || got != size ? -1 : 0;
