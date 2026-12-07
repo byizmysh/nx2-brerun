@@ -29,7 +29,6 @@ header=part(draw,'static void draw_layered(const Browser *b) {','    if (l->scre
 header=header.replace('draw_layered(const Browser *b)','draw_mods(const ModFixture *b)')
 body=part(draw,'    if (l->screen == IZ_LFS_MODS_MENU)', '    if (l->screen == IZ_LFS_DUPLICATES)')
 body+='    if (l->screen == IZ_LFS_SETTINGS) {\n'+part(draw,'    text(x, 217, iz_layered_kind(l)', '\n}')+'\n}\n'
-chrome=part(browser[browser.index('static void draw(Browser *b) {'):], '    draw_background(b->dialog == DIALOG_NONE);', '    const Entry *current =')
 foot=part(browser,'        if (screen == IZ_LFS_MOD_DELETE)', '        if (screen == IZ_LFS_PREPARE_IMAGE)')
 foot+=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
 foot+='if (screen == IZ_LFS_SETTINGS) { next=shortcut(next,"A","Open / change"); shortcut(next,"X","Save settings"); }\n'
@@ -38,6 +37,7 @@ code='''#define main unused_preview_main
 #undef main
 #include "layered/session.h"
 #include <assert.h>
+#include "frame_copy.h"
 #include "save_history_draw.inc"
 #include "storage_draw.inc"
 typedef struct { IzLayeredSession layered; } ModFixture;
@@ -49,9 +49,6 @@ bool iz_modset_selected(int row) { return row != 1; }
 bool iz_modsets_dirty(void) { return dirty; }
 bool iz_modset_missing(int row) { return row == 5; }
 '''+helper+header+body+''' }
-static void mods_background(Browser *b) {
-'''+chrome+'''
-}
 static void collect_mods_footer(const ModFixture *b) {
     const IzLayeredScreen screen=b->layered.screen;
     footer_count=0;
@@ -74,6 +71,24 @@ int main(int argc,char **argv){
  {.name="Games/Switch1/Balatro.nsp",.title="Balatro",.title_id=0x0100000000020000ULL,.switch1=true,.archive=true,.bytes=536870912ULL,.parts=1},
  {.name="Games/Zelda.nup",.title="The Legend of Zelda",.title_id=0x0400000000030000ULL,.nup=true,.bytes=5368709120ULL,.parts=2}};
  size_t indices[]={0,1,2};Browser b={.items=rows,.count=3,.view=VIEW_LIBRARY,.host_platform=IZ_HOST_SWITCH2,.archive_indices=indices,.archive_count=3};
+ // Verify both scene rendering and the final compact scanout while changing dialogs.
+ b.dialog = DIALOG_TRANSFER;
+ assert(draw(&b) == NULL);
+ for (int y=42;y<113;++y) for (int x=64;x<1856;++x) assert(pixels[y*WIDTH+x] == pixels[y*WIDTH]);
+ uint32_t logo = 0xff55aa33;
+ b.brand = (Cover){.pixels=(unsigned char*)&logo,.width=1,.height=1};
+ const int compact_w=1280, compact_h=720;
+ uint16_t screen_x[1280];
+ for (int x=0;x<compact_w;++x) screen_x[x]=x*WIDTH/compact_w;
+ uint32_t *compact=calloc((size_t)compact_w*compact_h,sizeof *compact);assert(compact);
+ for (int k=0;k<3;++k) {
+    b.dialog=k==1 ? DIALOG_TRANSFER : DIALOG_NONE;
+    const Cover *brand=draw(&b);
+    copy_frame((unsigned char*)compact,compact_w*4,compact_w,compact_h,pixels,screen_x,brand);
+    const int x=(BRAND_X*compact_w+WIDTH-1)/WIDTH,y=(BRAND_Y*compact_h+HEIGHT-1)/HEIGHT;
+    assert((compact[y*compact_w+x]==logo) == (k!=1));
+ }
+ free(compact);b.brand=(Cover){0};
  for(int ru=0;ru<2;++ru){ui_set_console_language(ru?0x7572:0);
  b.dialog=DIALOG_NONE;b.transfer_status=IZ_TRANSFER_READY;draw(&b);save_image(argv[1],"library-actions",ru);
  b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=42;b.total=100;draw(&b);save_image(argv[1],"library-actions-transferring",ru);
@@ -112,20 +127,20 @@ int main(int argc,char **argv){
  ModFixture m={0};m.layered.nsz=true;m.layered.settings_only=true;strcpy(m.layered.name,rows[0].title);strcpy(m.layered.data,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000");
  m.layered.screen=IZ_LFS_SETTINGS;m.layered.id=rows[0].title_id;m.layered.support.usable=true;
  m.layered.settings.sdsaves=true;m.layered.settings.slot=1;m.layered.cursor=IZ_LAYERED_SAVED_DATA_ROW;
- strcpy(m.layered.folder,"sdmc:/prepared/game");mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"launch-settings",ru);
+ strcpy(m.layered.folder,"sdmc:/prepared/game");draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"launch-settings",ru);
  m.layered.screen=IZ_LFS_SAVED_DATA;m.layered.cursor=IZ_LAYERED_SLOT_ROW;
- mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data",ru);
+ draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data",ru);
  m.layered.settings.self=true;m.layered.cursor=IZ_LAYERED_SELF_SLOT_ROW;
- mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data-installed",ru);
+ draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data-installed",ru);
  m.layered.settings.self=false;m.layered.settings.sdsaves=false;m.layered.cursor=IZ_LAYERED_SD_ROW;
- mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data-donor",ru);
+ draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data-donor",ru);
  m.layered.settings.sdsaves=true;
  m.layered.mods_loaded=true;m.layered.atmosphere=(IzAtmosphereMods){.program=rows[0].title_id,.enabled=true,.romfs=true};
  for(int n=0;n<7;++n){m.layered.screen=n==6?IZ_LFS_MODS_MENU:IZ_LFS_MODSETS;packs=n==0?0:n==4?7:3;dirty=n==3;m.layered.cursor=n==2?3:n==4?6:n==6?IZ_MODS_PATCHES:0;m.layered.mods_loaded=n!=5;
- mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-atmosphere-only","mod-sets","mods-source","mods-unsaved","mods-page2","mods-unavailable","mods-more"}[n],ru);}
+ draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],(const char*[]){"mods-atmosphere-only","mod-sets","mods-source","mods-unsaved","mods-page2","mods-unavailable","mods-more"}[n],ru);}
 
  m.layered.screen=IZ_LFS_MOD_DELETE;strcpy(m.layered.mod_removal.name,"Russian translation");m.layered.mod_removal.files=12;m.layered.mod_removal.bytes=7543210;
- mods_background(&b);draw_mods(&m);mods_footer(&m);save_image(argv[1],"mod-delete-confirm",ru);
+ draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"mod-delete-confirm",ru);
  b.dialog=DIALOG_TRANSFER;b.transfer_mods=true;strcpy(b.transfer_game,"SUPER MARIO ODYSSEY");strcpy(b.transfer_directory,"SD:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/mods");
  strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"0042");
  for(int state=0;state<6;++state){

@@ -2257,8 +2257,22 @@ static void draw_background(bool panels) {
     }
 }
 
-static void draw(Browser *b) {
+// Return the logo for the compact framebuffer only when this scene shows it.
+static const Cover *draw(Browser *b) {
     draw_background(b->dialog == DIALOG_NONE);
+    const Entry *current = b->count ? &b->items[b->selected] : NULL;
+    if (b->options_game.name[0] &&
+        (b->dialog == DIALOG_OPTIONS || (b->dialog >= DIALOG_SETTINGS && b->dialog <= DIALOG_CONFIRM_SETTINGS) ||
+         b->dialog == DIALOG_SWITCH_CONTENT || b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG ||
+         b->dialog == DIALOG_DELETE_IMAGE || b->dialog == DIALOG_DELETE_ALL_SAVES ||
+         b->dialog == DIALOG_CONFIRM_COMPATIBILITY || b->dialog == DIALOG_SAVE_BACKUP))
+        current = &b->options_game;
+    if (b->dialog != DIALOG_NONE) {
+        draw_dialog(b, current);
+        draw_footer(b);
+        return NULL;
+    }
+
     if (!b->brand.pixels) package_icon(79, 59, TEAL, PANEL);
     else if (b->brand.width == BRAND_SIZE)
         cover_pixels(BRAND_X, BRAND_Y, BRAND_SIZE, BRAND_SIZE, &b->brand);
@@ -2271,19 +2285,6 @@ static void draw(Browser *b) {
     const int view_width = text_width(view_title, BODY_TEXT);
     text(1856 - view_width, 68, view_title, b->view == VIEW_LIBRARY && switch1_host ? GOLD : TEAL,
          BG, BODY_TEXT, view_width + 2);
-
-    const Entry *current = b->count ? &b->items[b->selected] : NULL;
-    if (b->options_game.name[0] &&
-        (b->dialog == DIALOG_OPTIONS || (b->dialog >= DIALOG_SETTINGS && b->dialog <= DIALOG_CONFIRM_SETTINGS) ||
-         b->dialog == DIALOG_SWITCH_CONTENT || b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG ||
-         b->dialog == DIALOG_DELETE_IMAGE || b->dialog == DIALOG_DELETE_ALL_SAVES ||
-         b->dialog == DIALOG_CONFIRM_COMPATIBILITY || b->dialog == DIALOG_SAVE_BACKUP))
-        current = &b->options_game;
-    if (b->dialog != DIALOG_NONE) {
-        draw_dialog(b, current);
-        draw_footer(b);
-        return;
-    }
 
     char count[58];
     const bool library = b->view == VIEW_LIBRARY;
@@ -2364,6 +2365,7 @@ static void draw(Browser *b) {
     }
     if (b->notice[0]) draw_notice(b);
     draw_footer(b);
+    return &b->brand;
 }
 
 #ifndef IZ_PREVIEW
@@ -4833,7 +4835,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     uint64_t pending_navigation = 0, last_grid_poll = 0;
     bool last_grid_moving = false;
 #endif
-    FramePresenter frame = {.fb=&fb, .width=width, .height=height, .scratch=scratch, .screen_x=screen_x, .brand=&b.brand};
+    FramePresenter frame = {.fb=&fb, .width=width, .height=height, .scratch=scratch, .screen_x=screen_x};
 #ifdef IZ_BRERUN_TEST_INSTALL
     frame.times = &timings;
 #endif
@@ -4947,7 +4949,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             pending_navigation = 0;
             if (frame.input) frame.drawing = armTicksToNs(armGetSystemTick());
 #endif
-            draw(&b);
+            frame.brand = draw(&b);
 #ifdef IZ_BRERUN_TEST_INSTALL
             if (frame.input) frame.drawn = armTicksToNs(armGetSystemTick());
 #endif

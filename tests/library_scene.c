@@ -15,6 +15,7 @@ enum { SCENE_GAMES = 36 };
 typedef struct {
     Browser browser;
     Entry entries[SCENE_GAMES];
+    const Cover *display_brand;
     uint32_t *output;
     unsigned char *screen;
     unsigned width, height, stride;
@@ -151,7 +152,12 @@ VIEW_API unsigned long long scene_frame(Fixture *f, unsigned frame) {
     // over a changing pattern as well as over previously rendered frames.
     if (!(frame % 23)) memset(pixels, (int)(0xa1 ^ frame), (size_t)WIDTH*HEIGHT*sizeof *pixels);
     const unsigned long long start = cpu_ns();
+#ifdef SCENE_BRAND_RESULT
+    f->display_brand = draw(&f->browser);
+#else
     draw(&f->browser);
+    f->display_brand = &f->browser.brand;
+#endif
     return cpu_ns()-start;
 }
 
@@ -173,7 +179,7 @@ VIEW_API void *scene_present(Fixture *f) {
     const struct { Cover brand; } b = {.brand = f->browser.brand};
     #include "scene_present.inc"
 #else
-    if (!direct) copy_frame(output,stride,width,height,pixels,screen_x,&f->browser.brand);
+    if (!direct) copy_frame(output,stride,width,height,pixels,screen_x,f->display_brand);
 #endif
     return direct ? (void*)pixels : (void*)f->screen;
 }

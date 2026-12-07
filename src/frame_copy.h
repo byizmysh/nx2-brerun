@@ -9,7 +9,7 @@ static void copy_frame(unsigned char *output, size_t stride, int width, int heig
         if (width == WIDTH) memcpy(line, input, WIDTH * sizeof(*line));
         else for (int x = 0; x < width; ++x) line[x] = input[screen_x[x]];
     }
-    if (width != WIDTH && brand->pixels) {
+    if (width != WIDTH && brand && brand->pixels) {
         const int x = (BRAND_X * width + WIDTH - 1) / WIDTH;
         const int y = (BRAND_Y * height + HEIGHT - 1) / HEIGHT;
         const size_t row_bytes = (size_t)brand->width * 4;

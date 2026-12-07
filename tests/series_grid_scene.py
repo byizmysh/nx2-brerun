@@ -1,4 +1,4 @@
-"""Compare complete frames against v0.9.0-56 and measure time spent in draw().
+"""Compare complete frames against v0.9.5 and measure time spent in draw().
 
 Pass --font-dir containing font.h and nx2-brerun-atlas.bin to reuse the release
 font. Otherwise font.py generates the production atlas using build.sh's fonts.
@@ -17,7 +17,7 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--font-dir',type=Path)
 reference=parser.add_mutually_exclusive_group()
 reference.add_argument('--reference',type=Path,help='directory containing the reference browser.c')
-reference.add_argument('--reference-tag',default='v0.9.0-56',help='local Git tag to compare (default: v0.9.0-56)')
+reference.add_argument('--reference-tag',default='v0.9.5',help='local Git tag to compare (default: v0.9.5)')
 args=parser.parse_args()
 frames=240
 width,height=1920,1080
@@ -41,6 +41,7 @@ def library(work,assets,original):
     so=work/('before.so' if original else 'after.so')
     cmd=['cc','-std=gnu11','-O2','-fPIC','-shared','-fvisibility=hidden','-ffunction-sections','-fdata-sections',
          '-DIZ_PREVIEW','-DIZ_NUP_TITLE="NX2 BreRun"','-DIZ_NUP_VERSION="0.9.0"']
+    if 'static const Cover *draw(Browser *b)' in content: cmd.append('-DSCENE_BRAND_RESULT')
     if original and 'TileCache' not in content: cmd.append('-DORIGINAL_RENDERER')
     if start >= 0: cmd.append('-DLEGACY_PRESENT')
     subprocess.run([*cmd,'-I'+str(generated),'-I'+str(include),'-I'+str(src),'-I'+str(assets),'tests/library_scene.c',
@@ -57,11 +58,16 @@ def library(work,assets,original):
     return lib
 
 def main(tmp):
-    def comparable(pointer, w, h, stride):
+    def comparable(pointer, w, h, stride, frame):
         # v127 added a library shortcut in the header. v136 moved that
         # shortcut into the footer and removed redundant control hints. The
         # grid, cards, and all other scene pixels still match the old renderer.
         image=bytearray(C.string_at(pointer,stride*h))
+        if frame == 132:  # The library header is hidden behind the active dialog.
+            for y in range(40*h//height,115*h//height):
+                start=y*stride+60*w//width*4
+                end=y*stride+1860*w//width*4
+                image[start:end]=bytes(end-start)
         for y in range(150*h//height,215*h//height):
             start=y*stride+810*w//width*4
             end=y*stride+1220*w//width*4
@@ -98,8 +104,8 @@ def main(tmp):
             reference=before.scene_pixels(instances[0][1])
             scanout=before.scene_present(instances[0][1])
             for lib,scene in instances[1:]:
-                assert comparable(reference,width,height,width*4)==comparable(lib.scene_pixels(scene),width,height,width*4),(iteration,frame)
-                assert comparable(scanout,w,h,stride)==comparable(lib.scene_present(scene),w,h,stride),(iteration,frame,w,h,stride)
+                assert comparable(reference,width,height,width*4,frame)==comparable(lib.scene_pixels(scene),width,height,width*4,frame),(iteration,frame)
+                assert comparable(scanout,w,h,stride,frame)==comparable(lib.scene_present(scene),w,h,stride,frame),(iteration,frame,w,h,stride)
         for group,values in zip(rounds,times): group.extend(values)
         for lib,scene in instances: lib.scene_free(scene)
     assert after.scene_allocations()==5  # also includes the one deliberately failed allocation
