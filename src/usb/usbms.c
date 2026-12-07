@@ -26,6 +26,11 @@ static bool g_cancel_seen;
 
 bool usbms_cancel_observed(void) { return g_cancel_seen; }
 
+static bool operation_cancelled(void) {
+    if (g_cancel && g_cancel(g_cancel_user)) g_cancel_seen = true;
+    return g_cancel_seen;
+}
+
 static void fail(const char* text) {
     snprintf(g_error, sizeof(g_error), "%s", text);
     hs_logf("usbms: %s", text);
@@ -44,10 +49,7 @@ static u64 rd64le(const u8* p) { return rd32le(p) | (u64)rd32le(p + 4) << 32; }
 static int command_part(const u8* cdb, u8 cdb_len, u32 len, u32 skip, u32 take, void* out) {
     // FatFs seeks and directory traversal may read many disk sectors inside
     // one call. Stop at a command boundary, with no transfer in flight.
-    if (g_cancel && g_cancel(g_cancel_user)) {
-        g_cancel_seen = true;
-        return -1;
-    }
+    if (operation_cancelled()) return -1;
     u8 cbw[HS_CBW_LEN] = {0};
     const u32 tag = g_tag++;
     cbw[0] = 0x55, cbw[1] = 0x53, cbw[2] = 0x42, cbw[3] = 0x43;
@@ -213,7 +215,7 @@ int usbms_attach_cancellable(u32 urb_size, u32 urbs, bool (*cancel)(void*), void
     g_cancel_seen = false;
     memset(&g_info, 0, sizeof(g_info));
     g_bound_data = urb_size * urbs;
-    const int hs = hs_attach(g_bound_data, &d);
+    const int hs = hs_attach(g_bound_data, &d, operation_cancelled);
     if (hs) {
         fail(hs == -2 ? "no USB drive" : "the USB drive could not be taken");
         if (hs == -2) result = USBMS_NO_DRIVE;

@@ -51,6 +51,42 @@ def check_report_wait(work):
     print("USB report waits: shared deadlines, partial cancellation, completed and outstanding buffers passed.")
 
 
+def check_offer_wait(work):
+    hs = (USB / "usbms_hs.c").read_text()
+    function = hs[hs.index("static int wait_for_offer("):hs.index("// Opening a new client")]
+    case = work / "offer.c"
+    case.write_text("""#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint64_t u64;
+#define OFFER_POLL_NS 50000000ull
+#define R_SUCCEEDED(rc) ((rc)==0)
+static u64 ticks, ready_at, cancel_at;
+static unsigned queries, g_profile[1];
+static int query_offered(void) { ++queries; *g_profile=ticks>=ready_at ? 7 : 0; return *g_profile ? 0 : 1; }
+static unsigned rd32(const unsigned *p) { return *p; }
+static u64 armGetSystemTick(void) { return ticks; }
+static u64 armTicksToNs(u64 n) { return n; }
+static void svcSleepThread(u64 n) { assert(n && n<=OFFER_POLL_NS); ticks+=n; }
+static bool cancelled(void) { return ticks>=cancel_at; }
+""" + function + """
+int main(void) {
+    assert(!wait_for_offer(2000000000,0) && queries==1 && !ticks);
+    ready_at=123000000; queries=0;
+    assert(!wait_for_offer(2000000000,0) && ticks==150000000 && queries==4);
+    ticks=queries=0; ready_at=UINT64_MAX;
+    assert(wait_for_offer(123000000,0)==-2 && ticks==123000000 && queries==4);
+    ticks=queries=0; cancel_at=50000000;
+    assert(wait_for_offer(2000000000,cancelled)==-1 && ticks==cancel_at && queries==1);
+    ticks=queries=0;
+    assert(wait_for_offer(0,0)==-2 && !ticks && queries==1);
+}
+""")
+    run("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", case, "-o", work / "offer")
+    run(work / "offer")
+    print("USB offer wait: immediate, delayed, cancelled, absent, and zero-timeout requests passed.")
+
+
 def check_events(work):
     hs = (USB / "usbms_hs.c").read_text()
     function = hs[hs.index("int hs_watch_drive(bool first)"):hs.index("int hs_attach(")]
@@ -111,6 +147,7 @@ int main(void) {
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
+        check_offer_wait(tmp)
         check_events(tmp)
         check_report_wait(tmp)
         cfg = (USB / "ffconf.h").read_text().replace("FF_FS_READONLY\t1", "FF_FS_READONLY\t0")

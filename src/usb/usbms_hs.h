@@ -21,11 +21,11 @@ typedef struct {
 void hs_set_log(UsbmsLog log);
 void hs_logf(const char* format, ...) __attribute__((format(printf, 1, 2)));
 
-/* The session and its client object; waits up to wait_ms for a drive. */
+/* The session and its client object; sets the worker deadline for an offered drive. */
 int hs_open(UsbmsOpenService open_service, u32 wait_ms);
 /* Takes the offered drive's interface (-2: none is offered); the IN buffer holds in_data bytes of
  * data then a page for the CSW. */
-int hs_attach(u32 in_data, HsDrive* drive);
+int hs_attach(u32 in_data, HsDrive* drive, bool (*cancelled)(void));
 /* Sends size bytes (at most a page) on the OUT endpoint. */
 int hs_send(const void* data, u32 size);
 /* Receives urbs URBs of urb_size bytes into the IN buffer from offset 0;

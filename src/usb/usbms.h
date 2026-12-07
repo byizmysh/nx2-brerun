@@ -40,7 +40,7 @@ typedef struct {
     u64 commands;
 } UsbmsInfo;
 
-/* Opens usb:hs and waits up to wait_ms for an offered drive. */
+/* Opens usb:hs and sets the maximum wait for an offered drive during attach. */
 int usbms_open(UsbmsOpenService open_service, UsbmsLog log, u32 wait_ms);
 
 /* Takes a bulk-only mass-storage interface and reads its capacity. */

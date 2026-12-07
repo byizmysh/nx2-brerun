@@ -102,7 +102,8 @@ int hs_watch_drive(bool first) {
     ++watch_reads;
     return first ? 0 : 1;
 }
-int hs_attach(u32 bytes, HsDrive *d) {
+int hs_attach(u32 bytes, HsDrive *d, bool (*cancelled)(void)) {
+    if (cancelled && cancelled()) return -1;
     ++attaches;
     memset(d, 0, sizeof *d); assert(bytes == sizeof input); return faults == NO_DRIVE ? USBMS_NO_DRIVE : 0;
 }

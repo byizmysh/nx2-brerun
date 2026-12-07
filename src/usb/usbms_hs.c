@@ -39,7 +39,7 @@
 
 #define PROFILE_SIZE 0x128
 #define REPORT_SLOT 0x18
-#define WAIT_STATE_NS 2000000000ull
+#define OFFER_POLL_NS 50000000ull
 #define WAIT_XFER_NS 10000000000ull
 #define WAIT_CANCEL_NS 2000000000ull
 
@@ -74,6 +74,7 @@ typedef struct {
 } Endpoint;
 
 static UsbmsLog g_log;
+static u64 g_offer_timeout_ns;
 static Service g_root, g_client, g_iface;
 static Handle g_state = INVALID_HANDLE;
 static bool g_open, g_open_tried, g_attached, g_broken;
@@ -136,12 +137,7 @@ int hs_open(UsbmsOpenService open_service, u32 wait_ms) {
     rc = serviceDispatch(&g_client, 0);
     if (R_SUCCEEDED(rc)) g_state = reply_handle();
     hs_logf("usb:hs state event rc=0x%x handle=0x%x", rc, g_state);
-    if (g_state != INVALID_HANDLE) {
-        u64 wait = (u64)wait_ms * 1000000ull;
-        if (wait_ms && wait < WAIT_STATE_NS) wait = WAIT_STATE_NS;
-        if (R_SUCCEEDED(svcWaitSynchronizationSingle(g_state, wait)))
-            svcResetSignal(g_state);
-    }
+    g_offer_timeout_ns = (u64)wait_ms * 1000000ull;
     g_open = true;
     return 0;
 }
@@ -298,6 +294,20 @@ static Result query_offered(void) {
         .buffers = {{g_profile, sizeof(g_profile)}});
 }
 
+// A client state event can precede the first usable interface profile. The
+// worker waits for the profile itself. The idle UI only uses hs_watch_drive.
+static int wait_for_offer(u64 timeout_ns, bool (*cancelled)(void)) {
+    const u64 start = armGetSystemTick();
+    for (;;) {
+        if (cancelled && cancelled()) return -1;
+        if (R_SUCCEEDED(query_offered()) && rd32(g_profile)) return 0;
+        const u64 elapsed = armTicksToNs(armGetSystemTick() - start);
+        if (elapsed >= timeout_ns) return -2;
+        const u64 remaining = timeout_ns - elapsed;
+        svcSleepThread(remaining < OFFER_POLL_NS ? remaining : OFFER_POLL_NS);
+    }
+}
+
 // Opening a new client or releasing an acquired interface can produce an
 // empty offer followed by the same drive under a different interface ID.
 int hs_watch_drive(bool first) {
@@ -323,12 +333,13 @@ int hs_watch_drive(bool first) {
     return offered ? 1 : 2;
 }
 
-int hs_attach(u32 in_data, HsDrive* drive) {
+int hs_attach(u32 in_data, HsDrive* drive, bool (*cancelled)(void)) {
     if (!g_open || g_attached || g_broken) return -1;
     if (!in_data || in_data % HS_PAGE) return -1;
-    if (R_FAILED(query_offered()) || !rd32(g_profile)) {
-        hs_logf("usb:hs no drive offered");
-        return -2;
+    const int offer = wait_for_offer(g_offer_timeout_ns, cancelled);
+    if (offer) {
+        if (offer == -2) hs_logf("usb:hs no drive offered before the deadline");
+        return offer;
     }
     Result rc;
     if (!parse_profile(drive)) {
