@@ -36,7 +36,7 @@ typedef struct {
     struct {char data[256],name[128];int screen;bool home_catalog;uint64_t id;struct {uint64_t program;} home_revision;} layered;
     char address[80],code[5],transfer_game[128],transfer_name[201],cancel_transfer_name[201];
     unsigned transfer_pending,transfer_completed,transfer_job,cancel_transfer_job;
-    IzTransferStatus transfer_status;uint64_t received,total;
+    IzTransferStatus transfer_status;uint64_t received,total;IzTransferTotals transfer_visit_start, transfer_visit;
     char transfer_install_message[256];char transfer_directory[512];uint64_t transfer_speed,transfer_eta,transfer_redraw_ms;
     IzTransferQueue transfer_queue;unsigned transfer_queue_revision,transfer_queue_page;
     bool transfer_mods;int dialog;
@@ -84,7 +84,12 @@ int main(void) {
     assert(iz_network_acquire());unsigned init_before=inits,exit_before=exits;
     assert(start_transfer(&owner,&b,"test",false)&&network_owners==2&&inits==init_before);
     assert(buttons(&owner,&b,HidNpadButton_B)&&owner.active&&b.dialog==DIALOG_NONE); // ROM hide
+    atomic_store(&owner.receiver.completed_bytes[0], 800);
+    atomic_store(&owner.receiver.completed, 2);
+    b.transfer_visit=(IzTransferTotals){1,300};
     assert(start_transfer(&owner,&b,"test",false)&&network_owners==2);
+    assert(b.transfer_visit_start.files==2 && b.transfer_visit_start.bytes==800);
+    assert(!b.transfer_visit.files && !b.transfer_visit.bytes);
     unsigned old_joins=joins;
     assert(start_transfer(&owner,&b,"test",true)&&joins==old_joins+1&&network_owners==2&&exits==exit_before);
     assert(b.transfer_mods&&!strcmp(owner.directory,"sdmc:/game1/downloads")&&!strcmp(b.code,"0042"));

@@ -29,6 +29,11 @@ typedef enum {
     IZ_TRANSFER_INSTALLED, IZ_TRANSFER_INSTALL_ERROR
 } IzTransferStatus;
 
+typedef struct {
+    unsigned files;
+    uint64_t bytes;
+} IzTransferTotals;
+
 typedef enum { IZ_TRANSFER_PAUSE = 1, IZ_TRANSFER_CANCEL, IZ_TRANSFER_NEXT } IzTransferCommand;
 
 typedef struct {
@@ -49,6 +54,7 @@ typedef struct {
     atomic_int status;
     _Atomic uint64_t received, total;
     atomic_uint pending, completed;
+    _Atomic uint64_t completed_bytes[2];
     atomic_uint job, command;
     atomic_uchar filename[IZ_TRANSFER_NAME_CAP];
     _Atomic uint64_t bytes_per_second, seconds_left, rate_updated_ms;
@@ -57,6 +63,17 @@ typedef struct {
     atomic_uint queue_revision;
     atomic_uchar queue_bytes[sizeof(IzTransferQueue)];
 } IzTransfer;
+
+// The single receiver publishes the byte sum in the next slot before advancing
+// the file count. A paused writer always leaves the previous pair readable.
+static inline IzTransferTotals iz_transfer_totals(const IzTransfer *transfer) {
+    IzTransferTotals totals;
+    do {
+        totals.files = atomic_load(&transfer->completed);
+        totals.bytes = atomic_load(&transfer->completed_bytes[totals.files & 1]);
+    } while (totals.files != atomic_load(&transfer->completed));
+    return totals;
+}
 
 bool iz_transfer_open(IzTransfer *, const char *directory, uint32_t address, uint16_t port,
                       unsigned split_mib, uint64_t random);

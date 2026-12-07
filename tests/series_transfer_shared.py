@@ -61,6 +61,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert upload('locked.zip',b'PK\3\4'+bytes(32))[0]==403
         assert request('POST','/discard',headers=fields())[0]==403
         port,code=start('mods1',7); assert resume()[0]==200
+        assert command('totals 0')=='0 0'
         def queue_state():return json.loads(command('queue 0'))
         def announce(files,pin=None):
             body=''.join(str(size)+'\t'+quote(name,safe='')+'\n' for name,size in files)
@@ -92,6 +93,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert announce([('big.zip',536870913),('zip64.zip',5368709120)])[0]==200
         assert announce(plan)[0]==200
         assert upload('queue-a.zip',payload)[0]==201
+        assert command('totals 0')==f'1 {len(payload)}'
         assert queue_state()['items'][0]['state']==2
         # Measure actual received bytes after a slow first chunk; a resumed offset is not throughput.
         sock=socket.create_connection(('127.0.0.1',port),timeout=5)
@@ -117,6 +119,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         sock.sendall(header.encode()+payload[:100000]);sock.shutdown(socket.SHUT_WR)
         while sock.recv(8192):pass
         sock.close();assert queue_state()['items'][2]['state']==3
+        assert command('totals 0')==f'2 {2*len(payload)}'
         assert command('cancel 0')=='cancel requested'
         deadline=time.monotonic()+5
         while queue_state()['items'][2]['state']!=5:
@@ -131,6 +134,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert upload('pack.zip',payload)[0]==409
         assert upload('PACK.ZIP',payload)[0]==409
         assert upload('bad.zip',b'PK\3\4'+bytes(32))[0]==422 and not (inbox/'bad.zip').exists()
+        assert command('totals 0')==f'3 {3*len(payload)}'  # Rejections count once per published file.
         # Disconnect mid-upload and switch the same server to another game's inbox.
         sock=socket.create_connection(('127.0.0.1',port),timeout=5)
         h=fields('resume.zip',offset=0)
@@ -146,6 +150,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         port,code=start('mods1',42)
         status,body=resume(name='resume.zip');assert json.loads(body)['offset']==saved
         assert upload('resume.zip',payload,offset=saved)[0]==201
+        assert command('totals 0')==f'1 {len(payload)}'  # Completed file size, including its earlier checkpoint.
         assert (inbox/'resume.zip').read_bytes()==payload and secret.read_bytes()==b'save'
         # Stop the actual receiver while the sender is still connected, then resume.
         sock=socket.create_connection(('127.0.0.1',port),timeout=5)
