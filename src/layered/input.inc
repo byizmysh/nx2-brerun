@@ -6,7 +6,7 @@ static bool queue_direct(Browser *b, const char *self, const char *path, uint64_
         return false;
     }
     uint64_t selected[2];
-    if (!profile) {
+    if (!profile && iz_probe_startup_account(path) != 0) {
         if (!iz_cached_launch_profile(selected)) {
             PselUiSettings picker;
             AccountUid user = {0};

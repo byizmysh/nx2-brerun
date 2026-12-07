@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "game_memory.h"
+#include "game_account.h"
 #include "memory_learning.h"
 #include "launch_error.h"
 #include "virtual_romfs.h"

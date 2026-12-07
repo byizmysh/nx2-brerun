@@ -108,7 +108,8 @@ replace("main.c", '    nx2_start(envGetMainThreadHandle());',
 replace("main.c", "    // The system gives a program one applet session",
         '    if (!nx2_ownapplet) {\n'
         '        capture_preselected_user();\n'
-        '        if (!nx2_preselected_has()) nx2_log("[applet] no verified cached launch profile\\n");\n'
+        '        if (iz_game_startup_account == 0) nx2_log("[applet] the game selects its own user\\n");\n'
+        '        else if (!nx2_preselected_has()) nx2_log("[applet] no verified cached launch profile\\n");\n'
         '    }\n'
         "    // The system gives a program one applet session")
 replace("main.c", "    nx2_log_start();",

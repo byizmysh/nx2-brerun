@@ -445,7 +445,30 @@ bool iz_check_game_image(const char *path, bool loose, const char **error) {
     return ok;
 }
 
+int iz_game_startup_account = -1;
+
+int iz_probe_startup_account(const char *path) {
+    struct stat st;
+    if (!lstat(path, &st) && S_ISDIR(st.st_mode)) {
+        char control[544];
+        if (snprintf(control, sizeof control, "%s/control.nacp", path) >= (int)sizeof control) return -1;
+        if (lstat(control, &st) || !S_ISREG(st.st_mode) || st.st_size < 0x3070 || st.st_size > 0x4000) return -1;
+        FILE *f = fopen(control, "rb");
+        if (!f) return -1;
+        unsigned char mode = 255;
+        const bool ok = !fseek(f, 0x3025, SEEK_SET) && fread(&mode, 1, 1, f) == 1 && !ferror(f);
+        fclose(f);
+        return ok && mode <= 2 ? mode : -1;
+    }
+    SdNup file;
+    if (!open_nup(&file, path)) return -1;
+    const int mode = iz_nup_peek_startup_account((NupSource){nup_parts_read, NULL, &file.parts, nup_parts_size(&file.parts)});
+    close_nup(&file);
+    return mode;
+}
+
 static void clear_game(void) {
+    iz_game_startup_account = -1;
     iz_rom_program_index = 0;
     memset(iz_game_display_version, 0, sizeof(iz_game_display_version));
     iz_game_update_label[0] = iz_game_code_mods[0] = 0;
@@ -510,6 +533,7 @@ static bool add_module(const Nup *nup, const NupFile *file, const char *name,
 }
 
 static bool prepare_loose(const char *self, const char *path, IzLaunchError *report) {
+    iz_game_startup_account = iz_probe_startup_account(path);
     unsigned char header[128];
     SdNup source;
     report->stage = "ExeFS metadata";
@@ -560,6 +584,7 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
 }
 
 static bool prepare_game(const char *self, IzLaunchError *report) {
+    iz_game_startup_account = -1;
     const char *path = report->path;
     report->stage = "Homebrew session";
     if (smGetServiceOverride(smEncodeName("ldr:ro")) == INVALID_HANDLE) {
@@ -589,6 +614,7 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     const ExefsLimits limits = exefs_limits(self, title, report);
     if (!limits.budget) goto fail;
     iz_memory = iz_game_memory(&container, layers, layers_count, code);
+    iz_game_startup_account = iz_nup_startup_account(&container, layers, layers_count);
     report->stage = "ExeFS";
     uint64_t footprint = 0;
     for (size_t i = 0; i < sizeof(module_names) / sizeof(*module_names); ++i) {

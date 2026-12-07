@@ -72,6 +72,8 @@ bool iz_cached_launch_profile(uint64_t profile[2]) {
     profile[1] = cached_profile ? 42 : 0;
     return cached_profile;
 }
+static int startup_account = -1;
+int iz_probe_startup_account(const char *path) { assert(path && *path); return startup_account; }
 static char scheduled[512];
 bool iz_queue_game(const char *self, const char *path, uint64_t title, const uint64_t profile[2], IzLaunchError *error) {
     assert(self && title && error);
@@ -366,6 +368,14 @@ int main(int argc, char **argv) {
     unsigned picks_before = picker_calls;
     assert(!browse(&b, &scan, self, HidNpadButton_A) && b.exit_requested);
     assert(picker_calls == picks_before);
+    // Games that select their own user must not open another profile picker.
+    startup_account = 0;
+    cached_profile = false;
+    picker_mode = 3;
+    const unsigned before_picker = picker_calls, before_profiles = chosen_profiles;
+    b.exit_requested = false;
+    assert(queue_direct(&b, self, "sdmc:/Games/self-select.nup", games[0].title_id, NULL));
+    assert(picker_calls == before_picker && chosen_profiles == before_profiles);
     puts("Direct RomFS/NUP exit immediately; absent profile selects before queue; cancel leaves Switch 1 donor opening independent.");
     return 0;
 }

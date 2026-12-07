@@ -1,5 +1,6 @@
 #include "nup.h"
 #include "nup_toc_layout.h"
+#include "game_account.h"
 #include "nup_lz4b.h"
 
 #include <stdlib.h>
@@ -98,6 +99,36 @@ static unsigned package_facts(const Nup *nup, const NupPackage *pack, Fact facts
     /* Older BreRun builds used one-based title-only facts. A short kind-3 fact is a zero-based version. */
     if (facts[3].size && facts[3].size <= NUP_DISPLAY_VERSION_SIZE) return 0;
     return facts[5].size != 0;
+}
+
+int iz_nup_startup_account(const Nup *nup, const NupPackage *const *layers, size_t count) {
+    for (size_t i = count; i; --i) {
+        Fact facts[FACT_COUNT + 1] = {0};
+        const unsigned first = package_facts(nup, layers[i - 1], facts);
+        const Fact nacp = facts[first + FACT_NACP];
+        unsigned char mode;
+        if (fact_is_nacp(nacp) && nup->source.read(nup->source.user, nacp.at + 0x3025, &mode, 1) && mode <= 2)
+            return mode;
+    }
+    return -1;
+}
+
+int iz_nup_peek_startup_account(NupSource source) {
+    unsigned char header[128], table[48 + 64 * NUP_PACKAGE_LIMIT];
+    if (!source.read || source.size < sizeof header ||
+        !source.read(source.user, 0, header, sizeof header) || memcmp(header, "NUP\1", 4)) return -1;
+    const uint64_t toc = iz_le64(header + 8), bytes = iz_le64(header + 16), data = iz_le64(header + 56);
+    const uint32_t packages = iz_le32(header + 72);
+    if (!packages || packages > NUP_PACKAGE_LIMIT || toc < sizeof header || bytes > NUP_TOC_LIMIT ||
+        48 + 64 * packages > bytes || !iz_span(toc, bytes, data) || data > source.size ||
+        iz_le64(header + 64) != source.size) return -1;
+    if (!source.read(source.user, toc, table, 48 + 64 * packages) ||
+        memcmp(table, "TOC\1", 4) || iz_le32(table + 4) != packages) return -1;
+    Nup nup = {.source = source, .data_at = data, .package_count = packages};
+    for (uint32_t i = 0; i < packages; ++i) nup.packages[i] = read_package(table + 48 + 64 * i);
+    const NupPackage *layers[NUP_PACKAGE_LIMIT];
+    const size_t count = nup_layers(&nup, layers);
+    return iz_nup_startup_account(&nup, layers, count);
 }
 
 static void copy_metadata_text(char *out, size_t capacity, const unsigned char *text, size_t size) {

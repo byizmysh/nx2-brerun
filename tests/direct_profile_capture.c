@@ -14,6 +14,23 @@ static const AccountUid *context;
 static uint64_t iz_requested_profile[2];
 static int deny_service, deny_init, deny_profile, empty_profile;
 static unsigned sm_calls, init_calls, profile_calls, open_sessions;
+static int iz_game_startup_account = -1;
+enum { AccountServiceType_Application };
+static unsigned account_open, account_reads, account_closes;
+static int account_failure, account_read_failure;
+static Result accountInitialize(unsigned type) {
+    assert(type == AccountServiceType_Application);
+    if (account_failure) return 1;
+    ++account_open;
+    return 0;
+}
+static Result accountGetPreselectedUser(AccountUid *uid) {
+    assert(account_open == 1);
+    ++account_reads;
+    *uid = (AccountUid){{7, 42}};
+    return account_read_failure;
+}
+static void accountExit(void) { assert(account_open == 1); --account_open; ++account_closes; }
 
 #define R_FAILED(rc) ((rc) != 0)
 #define R_SUCCEEDED(rc) ((rc) == 0)
@@ -100,5 +117,16 @@ int main(void) {
     assert(forwarded[0] == verified.uid[0] && forwarded[1] == verified.uid[1] && !open_sessions);
     deny_profile = 1;
     assert(!iz_cached_launch_profile(forwarded) && !forwarded[0] && !forwarded[1] && !open_sessions);
-    puts("Passed confirmed profile, absent cache, failed service/init/profile, and closed sessions");
+    iz_game_startup_account = 0;
+    iz_requested_profile[0] = 9;
+    nx2_preselected_set(3, 5);
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && !iz_requested_profile[0] && account_reads == 1 && account_closes == 1 && !account_open);
+    account_read_failure = 1;
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && account_reads == 2 && account_closes == 2 && !account_open);
+    account_failure = 1;
+    capture_preselected_user();
+    assert(!nx2_preselected_has() && account_reads == 2 && account_closes == 2 && !account_open);
+    puts("Passed verified/absent profiles, self-selecting game, failed account/service/profile calls and closed sessions");
 }
