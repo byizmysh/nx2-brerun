@@ -383,6 +383,9 @@ replace("log.c",
         '            before = saved ? "[nx2] the console could not classify the previous exit. See <folder>/crash.txt.\\n" :\n'
         '                "[nx2] the console could not classify the previous exit. Could not confirm a new crash report.\\n";')
 replace("log.c", "    if (before) nx2_log(\"%s\", before);",
+        '#ifdef IZ_NUP_VERSION\n'
+        '    nx2_log("[build] NX2 BreRun %s | runtime %s\\n", IZ_NUP_VERSION, NX2_VERSION);\n'
+        '#endif\n'
         '    if (!recovered) nx2_log("[nx2] could not finish rotating the crash reports.\\n");\n'
         '    if (!rotated) nx2_log("[log] previous runtime logs were kept; rotation deferred.\\n");\n'
         '    if (before) nx2_log("%s", before);')

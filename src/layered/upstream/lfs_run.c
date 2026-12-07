@@ -773,6 +773,9 @@ int lfs_put_back(char *msg, size_t size) {
     if (!lfs_in_place()) return iz_layered_language_restore(msg, size) ? 0 : -1;
     mkdir("sdmc:/nx2-flow", 0777);
     log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
+#ifdef IZ_NUP_VERSION
+    say("NX2 BreRun %s | LayeredFS recovery\n", IZ_NUP_VERSION);
+#endif
     if (check_recovery_journals(msg, size) < 0) {
         say("%s\n", msg);
         if (log_file) fclose(log_file), log_file = NULL;
@@ -2037,6 +2040,9 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
     if (g->data && g->data[0] && snprintf(path, sizeof path, "%s/layered-log.txt", g->data) < (int)sizeof path) {
         if (!mkdir(g->data, 0777) || errno == EEXIST) log_file = fopen(path, "a");
     }
+#ifdef IZ_NUP_VERSION
+    say("\nNX2 BreRun %s | LayeredFS preview\n", IZ_NUP_VERSION);
+#endif
     say("\nPreview %016llx | %s (%016llx) | direct SD saves: %s\n",
         (unsigned long long)g->attempt, g->name, (unsigned long long)g->title, g->sdsaves ? "requested" : "off");
     const int result = lfs_preview_impl(g, o);
@@ -2078,6 +2084,9 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     const LfsPreview unresolved = {0};
     const int path_size = snprintf(path, sizeof path, "%s/layered-log.txt", g->data);
     log_file = path_size >= 0 && (size_t)path_size < sizeof path ? fopen(path, "a") : NULL;
+#ifdef IZ_NUP_VERSION
+    say("\nNX2 BreRun %s | LayeredFS launch\n", IZ_NUP_VERSION);
+#endif
     say("\nLaunch %016llx | %s (%016llx), %s, by kaiHEN's LayeredFS (BreRun)\nits files: %s\n",
         (unsigned long long)g->attempt, g->name, (unsigned long long)g->title, kind_name(g->kind), g->home);
     int result = -1;
