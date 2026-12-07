@@ -30,6 +30,31 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
     def resume(**kw):return request('POST','/resume',headers=fields(**kw))
     def upload(name, data, pin=None, offset=0):
         return request('POST','/upload',body=data[offset:],headers=fields(name,pin,len(data),offset=offset))
+    def check_rejected_before_body(name, size, status, message, offset=0):
+        expected = (status, message)
+        assert resume(name=name, size=size) == expected
+        # A direct client can send just the headers and must get the final error,
+        # even when it asks for permission to send the body with 100-continue.
+        for expect in (False, True):
+            c = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            try:
+                c.putrequest('POST', '/upload')
+                headers = fields(name, size=size, offset=offset)
+                headers['Content-Length'] = str(size - offset)
+                if expect:
+                    headers['Expect'] = '100-continue'
+                for key, value in headers.items():
+                    c.putheader(key, value)
+                c.endheaders()
+                with c.sock.makefile('rb') as reply:
+                    first_status = int(reply.readline().split()[1])
+                    assert first_status == status, (name, first_status)
+                    length = int(http.client.parse_headers(reply)['Content-Length'])
+                    assert reply.read(length) == message
+            finally:
+                c.close()
+    exists = b'A file or folder with this name already exists.'
+    disk_error = b'Could not write the SD card.'
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,'w',compression=zipfile.ZIP_STORED) as z:
         z.writestr('romfs/text.bin',bytes(range(256))*4096)
@@ -129,10 +154,23 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         for name in ['../saves/slot-1/secret.zip','%2e%2e%2fsave-lfs-1%2fsecret.zip','%2Ftmp%2Fevil.zip','bad%00.zip','game.nsp','x'*96+'.zip','bad..zip']:
             assert resume(name=name)[0]==400,name
         status,body=resume(size=536870913);assert status==200 and json.loads(body)['offset']==0
+        assert json.loads(resume()[1])['offset']==0
         assert upload('pack.zip',payload)[0]==201
+        for name in ('pack.zip','PACK.ZIP'):
+            check_rejected_before_body(name,len(payload),409,exists)
         assert (inbox/'pack.zip').read_bytes()==payload
-        assert upload('pack.zip',payload)[0]==409
-        assert upload('PACK.ZIP',payload)[0]==409
+        # A missing destination and a non-directory are I/O errors, not collisions.
+        parked=root/'mods1/parked'
+        inbox.rename(parked)
+        try:
+            check_rejected_before_body('new.zip',len(payload),500,disk_error)
+            assert not inbox.exists()
+            inbox.write_bytes(b'other file')
+            check_rejected_before_body('new.zip',len(payload),500,disk_error)
+            assert inbox.read_bytes()==b'other file'
+            inbox.unlink()
+        finally:
+            parked.rename(inbox)
         assert upload('bad.zip',b'PK\3\4'+bytes(32))[0]==422 and not (inbox/'bad.zip').exists()
         assert command('totals 0')==f'3 {3*len(payload)}'  # Rejections count once per published file.
         # Disconnect mid-upload and switch the same server to another game's inbox.
@@ -144,6 +182,17 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         sock.close()
         status,body=resume(name='resume.zip');saved=json.loads(body)['offset'];assert status==200 and 0<saved<len(payload)
         assert not (inbox/'resume.zip').exists()
+        state_file, = inbox.glob('.brerun-resume-*/state')
+        saved_state=state_file.read_bytes()
+        state_file.write_bytes(b'broken')
+        check_rejected_before_body('resume.zip',len(payload),409,
+            b'Saved transfer could not be verified. Discard it to start over.',offset=saved)
+        state_file.write_bytes(saved_state)
+        # A new final file can appear while a partial upload is waiting.
+        (inbox/'resume.zip').write_bytes(b'existing')
+        check_rejected_before_body('resume.zip',len(payload),409,exists,offset=saved)
+        assert (inbox/'resume.zip').read_bytes()==b'existing'
+        (inbox/'resume.zip').unlink()
         port,code=start('mods2',99)
         assert upload('pack.zip',payload)[0]==201
         assert (root/'mods2/downloads/pack.zip').read_bytes()==payload
@@ -190,16 +239,20 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert json.loads(request('GET','/config')[1])=={'mods':False,'destination':'SD:/Games/','directory':str(root/'rom')}
         assert resume()[0]==400
         archive=b'PFS0'+struct.pack('<III',1,9,0)+struct.pack('<QQII',0,4,0,0)+b'main.nca\0NCA0'
+        status,body=resume(name='game.nsp',size=len(archive))
+        assert status==200 and json.loads(body)['offset']==0
         assert upload('game.nsp',archive)[0]==201
+        for name in ('game.nsp','GAME.NSP'):
+            check_rejected_before_body(name,len(archive),409,exists)
         assert (root/'rom/game.nsp').read_bytes()==archive
         assert not (root/'rom/pack.zip').exists()
         # A symlinked inbox must not expose saved data.
         (root/'unsafe').mkdir();(root/'unsafe/downloads').symlink_to(root/'mods1/saves/slot-1',target_is_directory=True)
         p.stdin.write('unsafe 1\n');p.stdin.flush();assert p.stdout.readline().strip()=='failed'
-        port,code=start('mods1',9);assert resume()[0]==200
+        port,code=start('mods1',9);assert resume(name='fresh.zip')[0]==200
         assert secret.read_bytes()==b'save'
     finally:
         if p.poll() is None:
             p.stdin.write('quit 0\n');p.stdin.flush();p.wait(timeout=10)
         assert p.returncode==0,p.returncode
-print('Shared HTTP Transfers: authenticated 64-file queue, malformed/duplicate queue rejection, console states, measured speed/ETA, console cancellation, four-digit PIN/leading zeroes/exact auth/8-attempt lockout/reset, web form, ZIP upload and validation, case collisions, protected saves, interrupted resume, stop during upload, HTTP/FTP coexistence and independent shutdown, game destination switching, ROM regression and same-process restart passed under ASan/UBSan.')
+print('Shared HTTP Transfers: authenticated 64-file queue, malformed/duplicate queue rejection, console states, measured speed/ETA, console cancellation, four-digit PIN/leading zeroes/exact auth/8-attempt lockout/reset, web form, ZIP upload and validation, body-free ZIP/ROM conflicts, unavailable destinations, protected saves, interrupted resume, stop during upload, HTTP/FTP coexistence and independent shutdown, game destination switching, ROM regression and same-process restart passed under ASan/UBSan.')

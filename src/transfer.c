@@ -301,29 +301,40 @@ static void respond(int client, const char *status, const char *type, const char
     respond_bytes(client, status, type, body, strlen(body));
 }
 
-static bool path_available(const char *path) {
+static IzTransferStatus path_status(const char *path) {
     struct stat st;
 #ifdef __SWITCH__
-    return stat(path, &st) != 0 && errno == ENOENT;
+    const int result = stat(path, &st);
 #else
-    return lstat(path, &st) != 0 && errno == ENOENT;
+    const int result = lstat(path, &st);
 #endif
+    if (!result) return IZ_TRANSFER_EXISTS;
+    return errno == ENOENT ? IZ_TRANSFER_READY : IZ_TRANSFER_DISK_ERROR;
 }
 
-static bool destination_available(const IzTransfer *transfer, const Output *out) {
-    if (!path_available(out->target)) return false;
-    if (!transfer->mods) return true;
+static bool path_available(const char *path) {
+    return path_status(path) == IZ_TRANSFER_READY;
+}
+
+static IzTransferStatus destination_status(const IzTransfer *transfer, const Output *out) {
+    IzTransferStatus status = path_status(out->target);
+    if (status != IZ_TRANSFER_READY) return status;
     DIR *dir = opendir(transfer->directory);
-    if (!dir) return false;
-    bool available = true;
+    if (!dir) return IZ_TRANSFER_DISK_ERROR;
+    const char *name = strrchr(out->target, '/') + 1;
     for (;;) {
         errno = 0;
         const struct dirent *entry = readdir(dir);
-        if (!entry) { if (errno) available = false; break; }
-        if (!strcasecmp(entry->d_name, out->saved.name)) { available = false; break; }
+        if (!entry) {
+            if (errno) status = IZ_TRANSFER_DISK_ERROR;
+            break;
+        }
+        if (!strcasecmp(entry->d_name, name)) {
+            status = IZ_TRANSFER_EXISTS;
+            break;
+        }
     }
-    if (closedir(dir)) available = false;
-    return available;
+    return closedir(dir) ? IZ_TRANSFER_DISK_ERROR : status;
 }
 
 static uint32_t fingerprint(const void *data, size_t size) {
@@ -684,16 +695,17 @@ static bool verify_checkpoint(const Output *out) {
     return tail_hash(out, out->offset, &hash) && hash == out->tail;
 }
 
-typedef enum { JOB_NEW, JOB_SAVED, JOB_UNREADABLE } JobState;
+typedef enum { JOB_NEW, JOB_SAVED, JOB_UNREADABLE, JOB_IO_ERROR } JobState;
 
 static JobState load_job(Output *out, const Upload *upload, const char *directory) {
     if (!stage_path(out, directory, upload->name, upload->size, upload->key)) return JOB_UNREADABLE;
     char state[PATH_CAP];
     snprintf(state, sizeof(state), "%s/state", out->staging);
     FILE *file = fopen(state, "rb");
-    if (!file) return errno == ENOENT ? JOB_NEW : JOB_UNREADABLE;
+    if (!file) return errno == ENOENT ? JOB_NEW : JOB_IO_ERROR;
     const bool valid = read_state(file, out);
-    fclose(file);
+    const bool read_failed = ferror(file);
+    if (fclose(file) || read_failed) return JOB_IO_ERROR;
     if (!valid || out->saved.size != upload->size || strcmp(out->saved.name, upload->name) ||
         strcmp(out->saved.key, upload->key) || !target_path(out, directory) || !verify_checkpoint(out))
         return JOB_UNREADABLE;
@@ -766,14 +778,19 @@ static IzTransferStatus cancel_job(IzTransfer *transfer, SelectedJob *selection,
     return IZ_TRANSFER_CANCELLED;
 }
 
-static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, Output *out) {
+static IzTransferStatus new_destination(const IzTransfer *transfer, const Upload *upload, Output *out) {
     out->saved = (SavedUpload){.magic = state_magic, .size = upload->size};
     strcpy(out->saved.name, upload->name);
     strcpy(out->saved.key, upload->key);
     if (!transfer->mods && transfer->part_size && upload->size > transfer->part_size)
         out->saved.part_size = transfer->part_size;
     if (!target_path(out, transfer->directory)) return IZ_TRANSFER_DISK_ERROR;
-    if (!destination_available(transfer, out)) return IZ_TRANSFER_EXISTS;
+    return destination_status(transfer, out);
+}
+
+static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, Output *out) {
+    const IzTransferStatus destination = new_destination(transfer, upload, out);
+    if (destination != IZ_TRANSFER_READY) return destination;
     struct statvfs space;
     if (!statvfs(transfer->directory, &space) && space.f_frsize &&
         (upload->size - 1) / space.f_frsize >= space.f_bavail) return IZ_TRANSFER_NO_SPACE;
@@ -787,8 +804,9 @@ static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, 
     if (fd < 0 && !transfer->mods && !out->saved.part_size && upload->size > IZ_TRANSFER_WHOLE_LIMIT) {
         out->saved.part_size = IZ_TRANSFER_AUTO_PART;
         if (!target_path(out, transfer->directory)) goto failed;
-        if (!path_available(out->target)) {
-            failure = IZ_TRANSFER_EXISTS;
+        const IzTransferStatus split = destination_status(transfer, out);
+        if (split != IZ_TRANSFER_READY) {
+            failure = split;
             goto failed;
         }
         fd = reserve(out, 0);
@@ -938,15 +956,20 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
         remove_job(out);
     } else if (interrupted(transfer, selection)) {
         goto done;
-    } else if (destination_available(transfer, out) && publish(out)) {
+    } else {
+        result = destination_status(transfer, out);
+        if (result != IZ_TRANSFER_READY) goto done;
+        if (!publish(out)) {
+            result = destination_status(transfer, out);
+            if (result == IZ_TRANSFER_READY) result = IZ_TRANSFER_DISK_ERROR;
+            goto done;
+        }
         result = out->saved.part_size ? IZ_TRANSFER_SPLIT : IZ_TRANSFER_DONE;
         remove_job(out);
         const IzTransferTotals previous = iz_transfer_totals(transfer);
         const unsigned next = previous.files + 1;
         atomic_store(&transfer->completed_bytes[next & 1], previous.bytes + upload->size);
         atomic_store(&transfer->completed, next);
-    } else {
-        result = destination_available(transfer, out) ? IZ_TRANSFER_DISK_ERROR : IZ_TRANSFER_EXISTS;
     }
     goto done;
 
@@ -1123,14 +1146,16 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         return;
     }
     const JobState job = load_job(&out, &upload, transfer->directory);
-    if (job == JOB_UNREADABLE) {
-        queue_result(transfer, &upload, IZ_TRANSFER_RESUME_ERROR);
-        upload_reply(client, IZ_TRANSFER_RESUME_ERROR, transfer->mods);
-        return;
+    IzTransferStatus destination;
+    switch (job) {
+        case JOB_NEW: destination = new_destination(transfer, &upload, &out); break;
+        case JOB_SAVED: destination = destination_status(transfer, &out); break;
+        case JOB_IO_ERROR: destination = IZ_TRANSFER_DISK_ERROR; break;
+        default: destination = IZ_TRANSFER_RESUME_ERROR; break;
     }
-    if (job == JOB_SAVED && !destination_available(transfer, &out)) {
-        queue_result(transfer, &upload, IZ_TRANSFER_EXISTS);
-        upload_reply(client, IZ_TRANSFER_EXISTS, transfer->mods);
+    if (destination != IZ_TRANSFER_READY) {
+        queue_result(transfer, &upload, destination);
+        upload_reply(client, destination, transfer->mods);
         return;
     }
     if (lookup) {
