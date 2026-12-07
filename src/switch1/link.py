@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import os
 import shutil
 import subprocess
@@ -204,8 +205,12 @@ replace("nvn2.c", "    if (!host_sync || !host_texture_write || !host_texture_en
         !host_sampler_table_create || !host_sampler_table_end) return NULL;""")
 ''')
 
-# The two NUP readers are implemented by NX2 BreRun. r129 still compiles
-# against the same interfaces and data structures.
+# Both frontends call the shared NUP reader. Compile r129 against the same
+# NupPreview definition whenever the shared metadata grows.
+nup_header = snapshot / "src/nup.h"
+if hashlib.sha256(nup_header.read_bytes()).hexdigest() != "7d85f43f07adbc8ccc9e43a2a42ec6d0d79e5f8999fab5c2b5c9f39710beac92":
+    raise SystemExit("Unexpected NX BreRun r129 source in src/nup.h")
+shutil.copyfile(common / "nup.h", nup_header)
 for unit in ("nup", "nup_parts", "virtual_romfs", "zbic", "cover"):
     for suffix in ((".h",) if unit in ("nup", "virtual_romfs") else (".c", ".h")):
         name = unit + suffix
