@@ -991,7 +991,14 @@ static void collect_footer(const Browser *b) {
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
                             screen == IZ_LFS_MODSETS && b->layered.mods_loaded && iz_modsets_dirty() ? "Save & back" : "Back");
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {
-            next = shortcut(next, "A", screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open");
+            const bool versions = screen == IZ_LFS_HOME_VERSIONS;
+            const int count = versions ? iz_home_versions_count() :
+                screen == IZ_LFS_HOME_PACKS ? iz_home_packs_count() : iz_home_titles_count();
+            if (count) {
+                const char *label = versions && !iz_home_version_current(b->layered.cursor) ? "Details" :
+                    screen == IZ_LFS_HOME_PACKS ? "Review pack" : "Open";
+                next = shortcut(next, "A", label);
+            }
             next = shortcut(next, "X", "Refresh");
             if (screen == IZ_LFS_HOME_PACKS) shortcut(next, "Minus", "Mod archives");
             return;
@@ -1064,7 +1071,8 @@ static void collect_footer(const Browser *b) {
             return;
         }
         if (screen == IZ_LFS_ATMOSPHERE) {
-            next = shortcut(next, "A", "Toggle");
+            if (b->layered.atmosphere.program)
+                next = shortcut(next, "A", b->layered.atmosphere.enabled ? "Disable" : "Enable");
             shortcut(next, "X", "Refresh");
             return;
         }
@@ -1181,9 +1189,11 @@ static void collect_footer(const Browser *b) {
     const bool library = b->view == VIEW_LIBRARY, saves = b->view == VIEW_SAVES;
     const bool switch1_file = b->view == VIEW_FILES && b->count && b->items[b->selected].switch1;
     int next = 64;
-    if (!saves || (b->count && b->items[b->selected].directory)) {
-        const bool blocked = !saves && b->count && host_blocks_game(b, &b->items[b->selected]);
-        next = shortcut(next, "A", blocked ? "Details" : library ? "Play" : "Open");
+    if (b->count && (!saves || b->items[b->selected].directory)) {
+        const Entry *entry = &b->items[b->selected];
+        const bool details = !saves && (host_blocks_game(b, entry) || entry->incomplete ||
+                                         (entry->needs_exefs && !entry->switch1));
+        next = shortcut(next, "A", details ? "Details" : library ? "Play" : "Open");
     }
     next = shortcut(next, "B", "Back");
     next = shortcut(next, "X", "Refresh");
