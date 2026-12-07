@@ -92,8 +92,19 @@ static void external_begin_scan(Browser *b) {
                 ext->kind == IZ_EXTERNAL_USB ? "Looking for USB games and archives…" : "Looking for prepared games…");
 }
 
+static bool external_protocol14(ExternalLibrary *ext) {
+    LfsSupport host;
+    lfs_support(&host);
+    if (host.answered && host.protocol == 14) return true;
+    snprintf(ext->message, sizeof ext->message, "%s", host.answered ?
+             "Experimental sources require kaiHEN protocol 14." :
+             "Could not read the active kaiHEN protocol. Experimental sources require protocol 14.");
+    return false;
+}
+
 static void external_open_list(Browser *b, IzExternalKind kind, const char *path, const char *focus) {
     ExternalLibrary *ext = &b->external;
+    if (!path && !external_protocol14(ext)) return;
     external_remember(ext);
     external_cancel(ext);
     snprintf(ext->file_focus, sizeof ext->file_focus, "%s", focus ? focus : "");
@@ -379,7 +390,8 @@ static void draw_external_library(const Browser *b) {
     }
     if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
         game_menu_page("Library sources", "Choose where to browse games", MENU_ICON_FOLDER_OPEN);
-        const char *labels[] = {"SD card library", "USB drive", "PC server", "Browse SD card files", "Browse USB files"};
+        const char *labels[] = {"SD card library", "USB drive (Experimental)", "PC server (Experimental)",
+                                "Browse SD card files", "Browse USB files"};
         const char *details[] = {"Games on this console", "Prepared games on a connected drive",
             ext->pc_address[0] ? ext->pc_address : "Find BreRun PC Server on the local network", "Open the SD card file browser",
             "Open folders and view files on the USB drive"};
@@ -533,7 +545,9 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         if (keys & HidNpadButton_B) b->dialog = DIALOG_NONE;
         else if ((keys & grid_up) && ext->source_row) ext->source_row--;
         else if ((keys & grid_down) && ext->source_row + 1 < LIBRARY_SOURCE_COUNT) ext->source_row++;
-        else if ((keys & HidNpadButton_Y) && ext->source_row == LIBRARY_SOURCE_PC) external_pc_address(ext);
+        else if ((keys & HidNpadButton_Y) && ext->source_row == LIBRARY_SOURCE_PC) {
+            if (external_protocol14(ext)) external_pc_address(ext);
+        }
         else if (keys & HidNpadButton_A) {
             if (ext->source_row == LIBRARY_SOURCE_SD) {
                 b->dialog = DIALOG_NONE;

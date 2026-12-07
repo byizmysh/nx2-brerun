@@ -113,6 +113,10 @@ static char server[22] = "192.0.2.1:38700", last_prepare[22], last_launch[22];
 static IzExternalGame chosen;
 static unsigned launches, begins, prepare_calls;
 static uint64_t host_pid = 81;
+static int host_protocol = 14;
+void lfs_support(LfsSupport *status) {
+    *status = (LfsSupport){.answered=host_protocol != 0, .protocol=host_protocol};
+}
 static int probe_error;
 static bool probe_fast7;
 int iz_external_image_probe(IzPathHost *host, bool *iz2s_fast7_on_sd) {
@@ -594,6 +598,24 @@ static void check_usb_archives(void) {
 
 int main(int argc, char **argv) {
     main_thread = pthread_self();
+    if (argc == 2 && !strcmp(argv[1], "protocol")) {
+        Browser b = {.dialog=DIALOG_EXTERNAL_SOURCES};
+        Scan scan = 0;
+        host_protocol = 13;
+        b.external.source_row = LIBRARY_SOURCE_USB;
+        assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+        assert(!b.external.job && b.dialog == DIALOG_EXTERNAL_SOURCES && strstr(b.external.message,"protocol 14"));
+        host_protocol = 0;
+        b.external.source_row = LIBRARY_SOURCE_PC;
+        assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+        assert(!b.external.job && !net_refs && strstr(b.external.message,"Could not read"));
+        b.external.source_row = LIBRARY_SOURCE_USB_FILES;
+        assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+        finish(&b);
+        assert(b.external.files.count && b.external.file_path[0]);
+        external_close(&b.external);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "hotplug")) { check_hotplug(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "files")) { check_usb_files(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "archives")) { check_usb_archives(); return 0; }
