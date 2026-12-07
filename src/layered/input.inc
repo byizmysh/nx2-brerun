@@ -166,7 +166,7 @@ static void layered_back(Browser *b) {
     if (back && l->screen == IZ_LFS_MODSETS && l->mods_loaded && l->cursor >= iz_modsets_count() + 2)
         l->cursor = 0;
     if (!back || l->screen == IZ_LFS_CLEAN_CONFIRM) layered_end_clean(l);
-    if (back && !(l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
+    if (back && !((l->nsz || l->external.title) && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
     if (l->home_catalog) {
         iz_home_catalog_close();
         l->home_catalog = false;
@@ -178,7 +178,7 @@ static void layered_back(Browser *b) {
 static void read_layered_donors(IzLayeredSession *l, const char *self) {
     const uint64_t excluded = l->donor_issue[0] && l->settings.mode == IZ_DONOR_TITLE ? l->settings.donor : 0;
     l->donor_count = lfs_titles(l->metadata.kind, l->metadata.aspace, l->id, l->settings.self,
-                                l->nsz && !l->settings_only, l->nsz && l->metadata.kind == 4, excluded,
+                                iz_layered_switch1_data(l) && !l->settings_only, iz_layered_switch1_data(l) && l->metadata.kind == 4, excluded,
                                 l->donors, l->donor_names, IZ_LAYERED_CHOICES);
     if (l->nsz) {
         char path[512];
@@ -573,8 +573,8 @@ static void layered_request_start(Browser *b, const char *self) {
         show_switch2_host_required(b, l->name);
         return;
     }
-    if (l->settings.method == IZ_LAYERED_DIRECT ||
-        (!l->support.usable && l->settings.method == IZ_LAYERED_AUTO)) {
+    if (!l->external.title && (l->settings.method == IZ_LAYERED_DIRECT ||
+        (!l->support.usable && l->settings.method == IZ_LAYERED_AUTO))) {
         if (l->direct) queue_direct(b, self, l->path, l->id, NULL);
         else layered_failure_note(l, l->support.usable ? "This game needs LayeredFS." : l->support.why);
         return;
@@ -624,7 +624,7 @@ static void layered_request_start(Browser *b, const char *self) {
         start_layered_work(b, self, LAYERED_PREVIEW);
     } else if (l->save_folder_unavailable) {
         layered_note(l, l->preview.why);
-    } else if (!l->preview.donor && (l->preview.choose_again || (l->nsz && !l->settings_only))) {
+    } else if (!l->preview.donor && (l->preview.choose_again || ((l->nsz || l->external.title) && !l->settings_only))) {
         l->host_candidate = 0;
         choose_another_donor(b, self, l->preview.why);
     } else if (!l->preview.donor) {
@@ -722,7 +722,7 @@ static void show_layered_donors(IzLayeredSession *l) {
         if (l->screen == IZ_LFS_CHOOSE_DONOR) iz_layered_back(l);
         layered_note(l, l->donor_count < 0 ? "BreRun could not read the console's installed titles." :
                      l->donor_issue[0] ? l->donor_issue : l->preview.why[0] ? l->preview.why :
-                     l->nsz && l->metadata.kind == 4 ? "This game needs a verified 32-bit Switch donor with the same address-space layout." :
+                     iz_layered_switch1_data(l) && l->metadata.kind == 4 ? "This game needs a verified 32-bit Switch donor with the same address-space layout." :
                      l->metadata.kind == 3 ? "Choose an installed Switch 2 Edition or a 64-bit Switch 1 game as the donor." :
                      l->metadata.kind == 1 ? "Choose an installed 64-bit Switch 1 game as the donor." :
                      "No compatible installed donor was found.");
@@ -747,7 +747,7 @@ static void layered_pick_donor(Browser *b, const char *self) {
         layered_note(l, l->nsz && !l->settings_only ?
             "LayeredFS is unavailable in this session. The game's Y menu offers Compatibility mode (experimental)." :
             l->support.why);
-    else if (l->settings.method == IZ_LAYERED_DIRECT)
+    else if (!l->external.title && l->settings.method == IZ_LAYERED_DIRECT)
         layered_note(l, "Set Launch method to Automatic or LayeredFS to choose a donor.");
     else if (!l->folder[0] && !l->nsz) {
         if (l->archive) layered_request_start(b, self);
@@ -758,7 +758,7 @@ static void layered_pick_donor(Browser *b, const char *self) {
 static void layered_settings_changed(IzLayeredSession *l) {
     l->fallback_donor = 0;
     l->bits_ok = l->services_ok = false;
-    if (l->nsz) {
+    if (l->nsz || l->external.title) {
         l->preview_ready = false;
         memset(&l->preview, 0, sizeof l->preview);
     } else iz_layered_preview(l);
@@ -795,7 +795,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     if (work->back_requested) {
         if (work->action == LAYERED_UPDATE_READ) { b->dialog = work->previous; return true; }
         if (layered_work_opens_mod_list(work->action)) return true;
-        if (work->action == LAYERED_OPEN || (l->nsz && !l->settings_only && l->screen == IZ_LFS_SETTINGS))
+        if (work->action == LAYERED_OPEN || ((l->nsz || l->external.title) && !l->settings_only && l->screen == IZ_LFS_SETTINGS))
             b->dialog = b->layered_parent;
         else if (work->action == LAYERED_DONORS && l->screen == IZ_LFS_CHOOSE_DONOR) layered_back(b);
         else if (work->action == LAYERED_ENLARGE) layered_back(b);
@@ -1198,7 +1198,7 @@ static bool layered_recovery_action(Browser *b, const char *self, u64 keys) {
 
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
-    const bool launch = l->nsz && !l->settings_only;
+    const bool launch = (l->nsz || l->external.title) && !l->settings_only;
     if (l->screen == IZ_LFS_MODZIP && (keys & HidNpadButton_Y)) { open_mod_upload(b); return true; }
     if (l->screen == IZ_LFS_EXTRACTING) {
         if (keys & HidNpadButton_B) l->cancel_unpack = true;

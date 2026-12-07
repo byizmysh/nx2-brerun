@@ -2,6 +2,7 @@
 #define IZ_LAYERED_SESSION_H
 
 #include "bridge.h"
+#include "../external_browser_backend.h"
 #include "modsets.h"
 #include "prepared_romfs.h"
 #include "modimport.h"
@@ -60,6 +61,8 @@ typedef struct {
     LfsPreview preview;
     IzLayeredSettings settings, defaults;
     IzLayeredMetadata metadata;
+    IzExternalGame external;
+    char external_endpoint[22];  // Empty for USB, bound during PC discovery.
     IzSwitchCopy previous_copy;
     IzLayeredProgress extraction;
     IzCopyEstimate copy_estimate;
@@ -100,6 +103,10 @@ typedef struct {
     char donor_names[IZ_LAYERED_CHOICES][80];
     IzLayeredArchiveEntry choices[IZ_LAYERED_ARCHIVE_TITLES];
 } IzLayeredSession;
+
+static inline bool iz_layered_switch1_data(const IzLayeredSession *l) {
+    return l->nsz || (l->external.title && (l->metadata.kind == 1 || l->metadata.kind == 4));
+}
 
 static inline unsigned iz_layered_effective_slot(const IzLayeredSession *l) {
     return l->profile_slot > 0 ? (unsigned)l->profile_slot : l->settings.slot;
@@ -146,6 +153,8 @@ static inline bool iz_layered_uses_host(const IzLayeredSession *l) {
         (l->settings.mode == IZ_DONOR_AUTO || l->settings.mode == IZ_DONOR_CURRENT);
 }
 
+int iz_layered_external_begin(IzLayeredSession *, const char *app, const IzExternalGame *,
+                              const char *local_folder, IzExternalKind, const char *endpoint);
 void iz_layered_open(IzLayeredSession *, const char *app, const char *path, const char *name,
                      uint64_t id, bool archive, bool direct, bool nsz);
 void iz_layered_preview(IzLayeredSession *);

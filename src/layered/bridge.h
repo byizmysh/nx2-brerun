@@ -3,6 +3,7 @@
 #define IZ_LAYERED_BRIDGE_H
 
 #include "../storage_verify.h"
+#include "../external_source.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -66,6 +67,7 @@ static inline bool iz_layered_donor_is_self(uint64_t donor, uint64_t title) {
 #ifdef __cplusplus
 extern "C" {
 #endif
+bool iz_layered_external_folder(const char *cache, const IzExternalGame *game, IzLayeredMetadata *metadata);
 bool iz_layered_split_image(const char *path, uint64_t *size);
 bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
 bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLayeredMetadata *metadata);

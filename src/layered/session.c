@@ -4,6 +4,7 @@
 #include "environment.h"
 #include "save_slot.h"
 #include "../boot.h"
+#include "../external_cache.h"
 #include "../save_backup.h"
 #include "../save_history.h"
 #include "../settings.h"
@@ -107,7 +108,7 @@ bool iz_layered_recover_home(const char *app, uint64_t program, uint64_t applica
 }
 
 static void data_path(IzLayeredSession *l, const char *app) {
-    if (!iz_layered_game_data(app, l->id, l->nsz, l->data, 199)) l->data[0] = 0;
+    if (!iz_layered_game_data(app, l->id, iz_layered_switch1_data(l), l->data, 199)) l->data[0] = 0;
     l->profile_slot = l->data[0] ? iz_modsets_binding(l->data) : 0;
 }
 
@@ -384,6 +385,8 @@ static LfsGame make_request(IzLayeredSession *l) {
     return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
         .content_bytes = l->metadata.bytes, .content_parts = l->metadata.romfs_parts,
         .confirmed_paths = live.confirmed_paths, .paths_grant = &l->paths_grant,
+        .external = l->external.title ? &l->external : NULL,
+        .external_endpoint = l->external_endpoint[0] ? l->external_endpoint : NULL,
         .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
         .data = l->data, .saves = l->slot, .fallback_donor = l->fallback_donor,
         .skip_user_mods = l->clean_once,
@@ -396,7 +399,7 @@ static LfsGame make_request(IzLayeredSession *l) {
         .native_host_pid = iz_path_host(&live).pid, .gpu_mib = l->settings.gpu_mib,
         .card_save = l->slot[0] ? iz_layered_slot_size(l->slot) : 0, .ngc = l->settings.ngc,
         .standin = iz_layered_standin_on(l), .sdsaves = iz_layered_card_saves(l),
-        .require_known_bits = l->nsz && l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
+        .require_known_bits = iz_layered_switch1_data(l) && l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
 }
 
 static const char save_folder_error[] =
@@ -462,8 +465,7 @@ bool iz_layered_import_stage(const char *imported, char target[256]) {
 #endif
 }
 
-void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
-                     uint64_t id, bool archive, bool direct, bool nsz) {
+static void reset_layered_session(IzLayeredSession *l, uint64_t id) {
     LfsSupport support = l->support;
     IzPathHost grant = l->paths_grant;
     memset(l, 0, sizeof(*l));
@@ -472,6 +474,58 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
     l->attempt = armGetSystemTick();
     l->id = id & ~UINT64_C(0xfff);
     l->metadata.aspace = -1;
+}
+
+static void load_layered_defaults(IzLayeredSession *l, const char *app) {
+    if (!iz_app_data_path(app, ".launch", l->settings_root, sizeof(l->settings_root))) l->settings_root[0] = 0;
+    iz_layered_settings_read(l->settings_root, &l->defaults);
+    l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
+    l->defaults.slot = iz_load_library_settings().save_slot;
+}
+
+int iz_layered_external_begin(IzLayeredSession *l, const char *app, const IzExternalGame *game,
+                              const char *local_folder, IzExternalKind kind, const char *endpoint) {
+    if (!l) return EINVAL;
+    reset_layered_session(l, 0);
+    if (!app || !game || !local_folder || !game->title || !game->folder[0] ||
+        strnlen(game->folder, sizeof game->folder) == sizeof game->folder ||
+        (kind != IZ_EXTERNAL_USB && kind != IZ_EXTERNAL_PC) ||
+        (kind == IZ_EXTERNAL_PC && (!endpoint || !*endpoint || strnlen(endpoint, sizeof l->external_endpoint) >= sizeof l->external_endpoint)) ||
+        (kind == IZ_EXTERNAL_USB && endpoint && *endpoint)) return EINVAL;
+    if (strnlen(local_folder, sizeof l->folder) >= sizeof l->folder) return ENAMETOOLONG;
+    if (!iz_external_cache_path(local_folder, game->title)) return EINVAL;
+    l->support = iz_path_observe(&l->paths_grant);
+    if (!l->support.confirmed_paths) return ENOTSUP;
+    IzLayeredMetadata metadata;
+    if (!iz_layered_external_folder(local_folder, game, &metadata)) return EBADMSG;
+    l->external = *game;
+    l->metadata = metadata;
+    l->id = metadata.title;
+    strcpy(l->folder, local_folder);
+    if (kind == IZ_EXTERNAL_PC) strcpy(l->external_endpoint, endpoint);
+    const char *base = strrchr(game->folder, '/');
+    const char *name = metadata.name[0] ? metadata.name : base && base[1] ? base + 1 : game->folder;
+    snprintf(l->name, sizeof l->name, "%.*s", (int)sizeof l->name - 1, name);
+    load_layered_defaults(l, app);
+    data_path(l, app);
+    if (!l->data[0] || l->profile_slot < 0) {
+        reset_layered_session(l, 0);
+        return EIO;
+    }
+    if (!iz_layered_settings_read(l->data, &l->settings)) {
+        l->settings = l->defaults;
+        if (iz_layered_switch1_data(l)) {
+            l->settings.self = false;
+            l->settings.mode = IZ_DONOR_AUTO;
+            l->settings.donor = 0;
+        }
+    }
+    return 0;
+}
+
+void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
+                     uint64_t id, bool archive, bool direct, bool nsz) {
+    reset_layered_session(l, id);
     l->archive = archive;
     l->direct = direct;
     l->nsz = nsz;
@@ -481,10 +535,7 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
     snprintf(l->name, sizeof(l->name), "%s", name);
     if (archive || nsz) iz_find_import_keys(app, l->keys, sizeof(l->keys));
     data_path(l, app);
-    if (!iz_app_data_path(app, ".launch", l->settings_root, sizeof(l->settings_root))) l->settings_root[0] = 0;
-    iz_layered_settings_read(l->settings_root, &l->defaults);
-    l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
-    l->defaults.slot = iz_load_library_settings().save_slot;
+    load_layered_defaults(l, app);
     if (l->support.usable) {
 #ifdef IZ_HAS_SWITCH1
         if (nsz) read_nsz(l, app);
@@ -738,7 +789,7 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
 
 int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver handoff, void *context) {
     l->preview.pinned_launch_nonce = 0;
-    const bool requested_paths = l->paths_grant.pid != 0;
+    const bool requested_paths = l->external.title || l->paths_grant.pid != 0;
     if (requested_paths && !iz_path_observe(&l->paths_grant).confirmed_paths) {
         l->support.confirmed_paths = false;
         snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
@@ -752,9 +803,9 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
         snprintf(l->message, sizeof(l->message), "Could not open the game's data or content folder.");
         return -1;
     }
-    if (l->nsz && lfs_put_back(l->message, sizeof l->message) < 0) return -1;
+    if ((l->nsz || l->external.title) && lfs_put_back(l->message, sizeof l->message) < 0) return -1;
     l->message[0] = 0;
-    if (!iz_layered_recover_home(app, l->id, l->id, l->nsz, l->message, sizeof l->message)) return -1;
+    if (!iz_layered_recover_home(app, l->id, l->id, iz_layered_switch1_data(l), l->message, sizeof l->message)) return -1;
     if (!ready_folder(l->data)) {
         snprintf(l->message, sizeof(l->message), "Could not open the game's data or content folder.");
         return -1;
@@ -779,7 +830,7 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
     game.handoff = handoff;
     game.handoff_context = context;
     game.recovery_nonce = randomGet64();
-    if (l->nsz)
+    if (iz_layered_switch1_data(l))
         game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));
     if (l->preview.donor) {
         game.mode = IZ_DONOR_TITLE;
@@ -804,7 +855,7 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
     char source[512], target[256];
     const bool found =
 #ifdef IZ_HAS_SWITCH1
-        l->nsz ? iz_switch1_save_source(app, l->id, source, sizeof source) :
+        iz_layered_switch1_data(l) ? iz_switch1_save_source(app, l->id, source, sizeof source) :
 #endif
         iz_game_save_path(app, l->id, source, sizeof source);
     if (!l->data[0] || !found) {
@@ -829,7 +880,7 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
     // The pending slot itself is occupied. Check earlier folders for the
     // same logical slot before confirming the copy in the current folder.
     const size_t first_root = pending ? 1 : 0;
-    if (!iz_save_history_roots(app, l->id, l->nsz, roots, &root_count) ||
+    if (!iz_save_history_roots(app, l->id, iz_layered_switch1_data(l), roots, &root_count) ||
         !root_count || strcmp(roots[0], l->data) ||
         (root_count > first_root && !iz_save_free_slots(roots + first_root, root_count - first_root, &free_slots))) {
         snprintf(l->message, sizeof(l->message), "Could not check the save slot across both installations.");

@@ -369,7 +369,47 @@ extern "C" bool iz_layered_split_image(const char* path, uint64_t* size) {
     return true;
 }
 
-extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_source, IzLayeredMetadata* result) {
+static bool external_kind_matches(const IzExternalGame& game, int kind) {
+    // An enhanced Switch 2 edition may retain the original Switch 1 Title ID.
+    return game.kind == kind || (game.kind == 1 && kind == 3);
+}
+
+static bool external_direct_header(const char* line, uint64_t* title, int* kind, char name[128]) {
+    const char* end = line + std::strcspn(line, "\r\n");
+    auto id = std::from_chars(line, end, *title, 16);
+    if (id.ec != std::errc() || id.ptr == end || *id.ptr != ' ') return false;
+    const char* next = id.ptr;
+    while (next < end && *next == ' ') ++next;
+    auto parsed = std::from_chars(next, end, *kind);
+    if (parsed.ec != std::errc() || (parsed.ptr != end && *parsed.ptr != ' ')) return false;
+    next = parsed.ptr;
+    while (next < end && *next == ' ') ++next;
+    const size_t size = std::min<size_t>(end - next, 127);
+    std::memcpy(name, next, size);
+    name[size] = 0;
+    return true;
+}
+
+static bool external_info_field(const char* key, const char* value, const IzExternalGame& game) {
+    const bool title = !std::strcmp(key, "title_id"), kind = !std::strcmp(key, "kind");
+    const bool borrowed = !std::strcmp(key, "borrow_romfs"), size = !std::strcmp(key, "romfs_size");
+    const bool aspace = !std::strcmp(key, "aspace");
+    if (!title && !kind && !borrowed && !size && !aspace && std::strcmp(key, "save") && std::strcmp(key, "journal"))
+        return true;
+    if (aspace && !std::strcmp(value, "-1")) return true;
+    uint64_t number = 0;
+    const char* end = value + std::strlen(value);
+    const auto parsed = std::from_chars(value, end, number, title ? 16 : 10);
+    if (parsed.ec != std::errc() || parsed.ptr != end) return false;
+    if (title) return number == game.title;
+    if (kind) return number <= 4 && external_kind_matches(game, static_cast<int>(number));
+    if (borrowed) return number == 0;
+    if (size) return number == game.image_bytes;
+    return aspace ? number <= 7 : number <= INT64_MAX;
+}
+
+static bool read_game_folder(const char* path, const char* romfs_source, const IzExternalGame* external,
+                             IzLayeredMetadata* result) {
     const std::string root(path);
     if (!published_preparation(root)) return false;
     const std::string local_image = root + "/romfs.bin";
@@ -377,7 +417,10 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
     if (!file_exists(root + "/exefs/main") && !file_exists(root + "/exefs.nsp")) return false;
     *result = {};
     result->aspace = -1;
-    if (!read_image(image, result) || (!result->bytes && !directory_exists(root + "/romfs"))) return false;
+    if (external) {
+        result->bytes = external->image_bytes;
+        result->romfs_parts = external->parts;
+    } else if (!read_image(image, result) || (!result->bytes && !directory_exists(root + "/romfs"))) return false;
     bool borrowed = false;
     bool has_expected_image = false, invalid_expected_image = false;
     uint64_t expected_image = 0;
@@ -388,6 +431,10 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
             char* value = std::strchr(line, '=');
             if (!value) continue;
             *value++ = 0;
+            if (external && !external_info_field(line, value, *external)) {
+                std::fclose(info);
+                return false;
+            }
             if (!std::strcmp(line, "title_id")) result->title = std::strtoull(value, nullptr, 16);
             else if (!std::strcmp(line, "kind")) result->kind = std::atoi(value);
             else if (!std::strcmp(line, "aspace")) result->aspace = std::atoi(value);
@@ -405,7 +452,9 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
                 else { has_expected_image = true; expected_image = parsed; }
             }
         }
+        const bool ok = !std::ferror(info);
         std::fclose(info);
+        if (external && !ok) return false;
     }
     if (invalid_expected_image || (has_expected_image && expected_image != result->bytes)) return false;
     if (borrowed != (romfs_source != nullptr)) return false;
@@ -414,27 +463,69 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
         if (!result->bytes || !lstat(local_image.c_str(), &st) || errno != ENOENT) return false;
     }
     int direct_flags = -1;
-    if (!result->title) {
+    if (!result->title || external) {
         if (FILE* info = std::fopen((root + "/direct.txt").c_str(), "r")) {
-            unsigned long long id = 0;
+            unsigned long long local_id = 0;
+            uint64_t id = 0;
             char line[512];
-            if (std::fgets(line, sizeof(line), info) &&
-                std::sscanf(line, "%llx %d %127[^\r\n]", &id, &result->kind, result->name) >= 2)
+            int kind = 0;
+            char name[128]{};
+            bool identified = false;
+            if (std::fgets(line, sizeof(line), info)) {
+                if (external) identified = external_direct_header(line, &id, &kind, name);
+                else {
+                    identified = std::sscanf(line, "%llx %d %127[^\r\n]", &local_id, &kind, name) >= 2;
+                    id = local_id;
+                }
+            }
+            if (external && (!identified || (id & ~UINT64_C(0xfff)) != external->title ||
+                !external_kind_matches(*external, kind) || (result->kind && kind != result->kind))) {
+                std::fclose(info);
+                return false;
+            }
+            if (external && !result->kind) result->kind = kind;
+            if (identified && !result->title) {
                 result->title = id;
+                result->kind = kind;
+                std::snprintf(result->name, sizeof result->name, "%s", name);
+            }
             IzDirectRequirements requirements;
             iz_read_direct_requirements(info, &requirements);
             if (!std::ferror(info)) {
-                result->save = requirements.save_bytes;
-                result->journal = requirements.journal_bytes;
+                if (!external || requirements.save_bytes) result->save = requirements.save_bytes;
+                if (!external || requirements.journal_bytes) result->journal = requirements.journal_bytes;
                 direct_flags = requirements.flags;
-                result->aspace = requirements.aspace;
+                if (!external || requirements.aspace >= 0) result->aspace = requirements.aspace;
             }
             std::fclose(info);
         }
     }
     if (FILE* npdm = std::fopen((root + "/exefs/main.npdm").c_str(), "rb")) {
         uint8_t meta[0x80], aci[0x18];
-        if (std::fread(meta, 1, sizeof(meta), npdm) == sizeof(meta) && !std::memcmp(meta, "META", 4)) {
+        bool valid_meta = std::fread(meta, 1, sizeof(meta), npdm) == sizeof(meta) && !std::memcmp(meta, "META", 4);
+        if (external) {
+            struct stat st{};
+            uint32_t offset = valid_meta ? read32(meta + 0x70) : 0;
+            uint32_t length = valid_meta ? read32(meta + 0x74) : 0;
+            bool valid = valid_meta && !fstat(fileno(npdm), &st) && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+                static_cast<uint64_t>(st.st_size) == external->npdm_bytes &&
+                offset >= sizeof meta && offset <= external->npdm_bytes &&
+                length >= sizeof aci && length <= external->npdm_bytes - offset &&
+                !std::fseek(npdm, offset, SEEK_SET) && std::fread(aci, 1, sizeof aci, npdm) == sizeof aci &&
+                !std::memcmp(aci, "ACI0", 4) && (read64(aci + 16) & ~UINT64_C(0xfff)) == external->title;
+            if (valid) {
+                const int kind = !(meta[0x0c] & 1) ? 4 : external->title >> 56 == 4 ? 2 : 1;
+                const int aspace = (meta[0x0c] >> 1) & 7;
+                valid = kind == external->kind && (kind != 4 || external->title >> 56 == 1) &&
+                    (!result->kind || external_kind_matches(*external, result->kind)) &&
+                    (kind != 4 || result->aspace < 0 || result->aspace == aspace) &&
+                    (direct_flags < 0 || (direct_flags & 1) == (meta[0x0c] & 1));
+                if (!result->kind) result->kind = kind;
+                if (kind == 4) result->aspace = aspace;
+                result->title = external->title;
+            }
+            if (!valid) { std::fclose(npdm); return false; }
+        } else if (valid_meta) {
             if (!(meta[0x0c] & 1)) {
                 result->kind = 4;
                 result->aspace = (meta[0x0c] >> 1) & 7;
@@ -444,12 +535,38 @@ extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_sou
                 result->title = read64(aci + 0x10);
         }
         std::fclose(npdm);
-    } else if (errno == ENOENT && direct_flags >= 0 && !(direct_flags & 1)) {
-        result->kind = 4;
-    }
+    } else if (external) return false;
+    else if (errno == ENOENT && direct_flags >= 0 && !(direct_flags & 1)) result->kind = 4;
     result->title &= ~0xfffull;
     if (result->kind < 1 || result->kind > 4)
         result->kind = (result->title >> 56) == 4 ? 2 : 1;
+    return true;
+}
+
+extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_source, IzLayeredMetadata* result) {
+    return read_game_folder(path, romfs_source, nullptr, result);
+}
+
+extern "C" bool iz_layered_external_folder(const char* cache, const IzExternalGame* game, IzLayeredMetadata* result) {
+    if (!cache || !game || !result || !game->image_bytes || !game->title || (game->title & 0xfff) ||
+        (game->title >> 56 != 1 && game->title >> 56 != 4)) return false;
+    const std::string root(cache);
+    struct stat st{};
+    // Only the small metadata is read here. The worker verifies the entire cached generation.
+    for (const char* leaf : {"/info.txt", "/direct.txt"}) {
+        if (lstat((root + leaf).c_str(), &st)) {
+            if (errno != ENOENT) return false;
+        } else if (!S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 64 * 1024) return false;
+    }
+    if (!read_game_folder(cache, nullptr, game, result)) return false;
+    if (FILE* control = std::fopen((root + "/control.nacp").c_str(), "rb")) {
+        uint8_t sizes[16];
+        const bool ok = !std::fseek(control, 0x3080, SEEK_SET) && std::fread(sizes, 1, sizeof sizes, control) == sizeof sizes;
+        std::fclose(control);
+        if (!ok || read64(sizes) > INT64_MAX || read64(sizes + 8) > INT64_MAX) return false;
+        result->save = read64(sizes);
+        result->journal = read64(sizes + 8);
+    } else if (errno != ENOENT) return false;
     return true;
 }
 

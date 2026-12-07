@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "layered/session.h"
+#include "layered/save_slot.h"
+#include "settings.h"
+#include "external_cache.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+static uint64_t host_pid = 81;
+static int kind = 1, binding = 3, folder_reads, archive_reads;
+static bool saved = true, broken = false;
+static uint64_t armGetSystemTick(void) { return 100; }
+void lfs_support(LfsSupport *out) {
+    *out = (LfsSupport){.answered=1,.protocol=14,.usable=1,.ready_host_pid=host_pid};
+}
+bool iz_external_cache_path(const char *folder,uint64_t title) { return title && !strcmp(folder,"sdmc:/cache"); }
+bool iz_layered_external_folder(const char *folder,const IzExternalGame *game,IzLayeredMetadata *out) {
+    assert(!strcmp(folder,"sdmc:/cache"));
+    *out=(IzLayeredMetadata){.kind=kind,.title=game->title,.bytes=game->image_bytes,.romfs_parts=game->parts};
+    return !broken;
+}
+bool iz_layered_game_data(const char *app,uint64_t title,bool switch1,char *out,size_t cap) {
+    assert(title && app);
+    return snprintf(out,cap,"%s",switch1 ? "switch1" : "native") < (int)cap;
+}
+int iz_modsets_binding(const char *folder) { assert(*folder); return binding; }
+bool iz_app_data_path(const char *app,const char *leaf,char *out,size_t cap) {
+    assert(app); return snprintf(out,cap,"%s",leaf) < (int)cap;
+}
+IzLibrarySettings iz_load_library_settings(void) { return (IzLibrarySettings){.save_slot=2}; }
+bool iz_layered_settings_read(const char *folder,IzLayeredSettings *out) {
+    *out=(IzLayeredSettings){.method=IZ_LAYERED_DIRECT,.mode=IZ_DONOR_TITLE,.donor=99,.self=true,.slot=4};
+    return !strcmp(folder,".launch") || saved;
+}
+bool iz_find_import_keys(const char *app,char *out,size_t cap) { (void)app;(void)out;(void)cap; ++archive_reads; return false; }
+bool iz_layered_switch_pinned(uint64_t id) { (void)id; return false; }
+static void read_folder(IzLayeredSession *l,const char *app,const char *path) {
+    (void)l; (void)app; (void)path; ++folder_reads;
+}
+static void read_extraction(IzLayeredSession *l,const char *app) { (void)l; (void)app; ++archive_reads; }
+static void find_launch_slots(IzLayeredSession *l) { strcpy(l->slot,"selected slot"); }
+uint64_t iz_layered_slot_size(const char *slot) { assert(*slot); return 0; }
+#include "external_session_functions.inc"
+
+int main(void) {
+    IzLayeredSession l={.paths_grant={81,14},.preview_ready=true,.nsz=true,.archive=true,.direct=true};
+    IzExternalGame game={.folder="/Games/Prepared",.title=UINT64_C(0x0100000000010000),.image_bytes=100,.parts=2,.kind=1};
+    char endpoint[]="192.0.2.1:1234";
+    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_PC,endpoint));
+    assert(!l.nsz && !l.archive && !l.direct && !l.preview_ready && !l.path[0] && l.support.confirmed_paths);
+    assert(!folder_reads && !archive_reads && l.settings.method==IZ_LAYERED_DIRECT);
+    assert(!strcmp(l.data,"switch1") && !strcmp(l.name,"Prepared") && l.profile_slot==3 && iz_layered_effective_slot(&l)==3);
+    memset(endpoint,0,sizeof endpoint);
+    LfsGame request=make_request(&l);
+    assert(request.external && request.external!=&game && request.external->title==game.title && request.content_parts==2);
+    assert(!strcmp(request.external_endpoint,"192.0.2.1:1234") && !request.romfs_source && request.confirmed_paths);
+    game.kind=kind=4;
+    saved=false;
+    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL));
+    request=make_request(&l);
+    assert(request.require_known_bits && !request.external_endpoint && l.settings.slot==2 && !l.settings.self &&
+           l.settings.mode==IZ_DONOR_AUTO && !l.settings.donor);
+    kind=3; game.kind=1;
+    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,""));
+    assert(!strcmp(l.data,"native") && !iz_layered_switch1_data(&l));
+    iz_layered_open(&l,"self","sdmc:/ordinary","SD game",game.title,false,true,false);
+    request=make_request(&l);
+    assert(!request.external && !request.external_endpoint && l.direct && folder_reads==1 && !archive_reads);
+    broken=true;
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL)==EBADMSG);
+    assert(!l.external.title && !l.folder[0] && !l.direct);
+    broken=false;
+    binding=-1;
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL)==EIO && !l.external.title);
+    binding=0;
+    assert(iz_layered_external_begin(&l,"self",&game,"outside",IZ_EXTERNAL_USB,NULL)==EINVAL);
+    char path[300]; memset(path,'x',sizeof path); path[sizeof path-1]=0;
+    assert(iz_layered_external_begin(&l,"self",&game,path,IZ_EXTERNAL_USB,NULL)==ENAMETOOLONG);
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_PC,NULL)==EINVAL);
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,"192.0.2.1")==EINVAL);
+    host_pid++;
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL)==ENOTSUP);
+    assert(!l.paths_grant.pid && !l.external.title);
+    puts("External session preserved SD settings, checked the live grant and cleared prior launch state.");
+}
