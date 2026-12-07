@@ -62,12 +62,20 @@ func (l *library) session(c net.Conn) {
 	var header [24]byte
 	var buffer []byte
 	for {
-		// A game can go a long time between reads. Bound partial requests separately.
-		c.SetReadDeadline(time.Now().Add(5 * time.Minute))
+		// A paused game can keep its file open for hours between reads.
+		var idleDeadline time.Time
+		if current == nil {
+			idleDeadline = time.Now().Add(5 * time.Minute)
+		}
+		if err := c.SetReadDeadline(idleDeadline); err != nil {
+			return
+		}
 		if _, err := io.ReadFull(c, header[:1]); err != nil {
 			return
 		}
-		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return
+		}
 		if _, err := io.ReadFull(c, header[1:]); err != nil {
 			return
 		}
