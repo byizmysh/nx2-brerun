@@ -12,6 +12,7 @@ zstd = zstandard.ZstdCompressor()
 npdm = bytearray(96 * 1024)
 npdm[:4] = b"META"
 struct.pack_into("<II", npdm, 16, 1536 << 20, 8192 << 10)
+struct.pack_into("<I", npdm, 0x1c, 2 << 20)
 files = [
     (b"keep.bin", b"keep the base file", 0),
     (b"shared.bin", b"replaced", 0),
@@ -20,13 +21,14 @@ files = [
     (b"addon.bin", b"old package", 0),
     (b"addon.bin", bytes((i * 7 + 31) % 251 for i in range(310_000)), 1),
     (b"empty.csv", b"", 0),
+    (b"main", b"NSO0", 0),
 ]
 dirs = [
     (b"", [1], []),
     (b"romfs", [], [0, 1, 6]),
     (b"", [3, 4], []),
     (b"romfs", [], [2]),
-    (b"exefs", [], [3]),
+    (b"exefs", [], [3, 7]),
     (b"", [6], []),
     (b"romfs", [], [4]),
     (b"", [8], []),

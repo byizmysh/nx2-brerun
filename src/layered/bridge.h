@@ -1,6 +1,9 @@
+#include "../install_layout.h"
 #ifndef IZ_LAYERED_BRIDGE_H
 #define IZ_LAYERED_BRIDGE_H
 
+#include "../storage_verify.h"
+#include "../external_source.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -9,11 +12,12 @@
 
 enum { IZ_DONOR_AUTO, IZ_DONOR_CURRENT, IZ_DONOR_RANDOM, IZ_DONOR_TITLE };
 enum { IZ_LAYERED_AUTO, IZ_LAYERED_DIRECT, IZ_LAYERED_ENABLED };
-#define IZ_SWITCH_STAGE_ROOT "sdmc:/nx2-brerun/native-switch"
+#define IZ_SWITCH_STAGE_ROOT IZ_SHARED_DATA "/native-switch"
 
 typedef struct {
     uint64_t title, save, journal, bytes;
     int kind, aspace;
+    unsigned romfs_parts;  // 0 for a whole file or a loose tree
     char name[128], version[32];
 } IzLayeredMetadata;
 
@@ -28,24 +32,58 @@ typedef struct {
 } IzSwitchCopy;
 
 typedef struct {
-    bool running, finished;
+    bool running, finished, cancelled;
     uint64_t done, total;
-    char stage[128], error[384];
+    char stage[128], error[384], recovery[512];
 } IzLayeredProgress;
+
+typedef struct {
+    bool present, verified;
+    unsigned count;
+    uint64_t bytes; /* apparent bytes of files; excludes filesystem allocation overhead */
+    char path[768];
+} IzNupOrphan;
+
+typedef enum { IZ_STANDIN_AUTO, IZ_STANDIN_ON, IZ_STANDIN_OFF } IzStandinPreference;
 
 typedef struct {
     uint64_t donor;
     unsigned mode, method, slot, self_slot;
-    bool whole, ask, self, ngc;
+    bool whole, ask, self, ngc, sdsaves;
+    IzStandinPreference standin;
+    unsigned gpu_mib;  // Zero selects automatic graphics memory.
 } IzLayeredSettings;
+
+static inline uint64_t iz_layered_configured_donor(const IzLayeredSettings *settings, bool switch1, uint64_t host) {
+    if (settings->mode == IZ_DONOR_TITLE) return settings->donor;
+    /* Current Title may resolve an Edition's live Program ID to its installed base application. */
+    return settings->mode == IZ_DONOR_CURRENT && !switch1 && (host >> 56) != 4 ? host : 0;
+}
+
+static inline bool iz_layered_donor_is_self(uint64_t donor, uint64_t title) {
+    return donor && title && ((donor ^ title) & ~UINT64_C(0xfff)) == 0;
+}
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+int iz_layered_external_options_metadata(const IzExternalSource *, const IzExternalGame *, IzExternalOptions *);
+bool iz_layered_external_folder(const char *cache, const IzExternalGame *game, IzLayeredMetadata *metadata);
+bool iz_layered_split_image(const char *path, uint64_t *size);
 bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
 bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLayeredMetadata *metadata);
+/* A rollback-compatible receipt for newly prepared ExeFS files. Legacy folders have no receipt. */
+bool iz_layered_inventory_publish(const char *path, char *error, size_t error_size);
+bool iz_layered_inventory_verify(const char *path, char *error, size_t error_size);
+bool iz_layered_incomplete_preparation(const char *path);
+/* Resolve the recorded input of a completed NUP preparation, while its source still exists. */
+bool iz_layered_source_nup(const char *folder, uint64_t title, char *out, size_t capacity);
+bool iz_layered_recoverable_nup(const char *source, const char *destination, uint64_t title);
+bool iz_layered_retire_published_nup(const char *source, const char *destination, uint64_t title,
+                                    char *retained_path, size_t retained_size,
+                                    char *error, size_t error_size);
 bool iz_layered_previous_switch(const char *keep, uint64_t keep_title, IzSwitchCopy *);
-bool iz_layered_replace_switch(const char *folder);
+bool iz_layered_replace_switch(const char *folder, IzStorageProgress progress, void *context);
 bool iz_layered_switch_pinned(uint64_t title);
 bool iz_layered_set_switch_pinned(uint64_t title, bool pinned);
 bool iz_layered_archive(const char *path);
@@ -53,10 +91,30 @@ int iz_layered_archive_games(const char *path, const char *keys, IzLayeredArchiv
                             char *error, size_t error_size);
 bool iz_layered_switch_size(const char *path, uint64_t romfs_size, uint64_t *bytes);
 bool iz_layered_free_space(uint64_t *bytes);
+bool iz_layered_nup_orphan(const char *destination, IzNupOrphan *result);
+/* Move one verified interrupted preparation to a retained folder outside the
+   active work prefix, preserving every file for inspection and retry. */
+bool iz_layered_retire_nup_orphan(const char *source, const char *destination, uint64_t title,
+                                 char *retained_path, size_t retained_size,
+                                 char *error, size_t error_size);
+/* Prepare an existing NUP as a new LayeredFS folder. Planning validates the
+   source, title, destination and required free space without changing files. */
+bool iz_layered_plan_nup(const char *source, const char *destination, uint64_t title,
+                         uint64_t *bytes, char *error, size_t error_size);
+bool iz_layered_unpack_nup(const char *source, const char *destination, uint64_t title,
+                           char *error, size_t error_size);
 bool iz_layered_unpack(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                        char *error, size_t error_size);
+bool iz_layered_usb_archive_ready(const char *source, const char *destination, uint64_t game_title);
+bool iz_layered_copy_usb_romfs(const char *source, const char *destination, const IzLayeredMetadata *,
+                               char *error, size_t error_size);
+bool iz_layered_recover_archive(const char *path, const char *destination, const char *keys, uint64_t selected_title,
+                                 const char *confirmed, char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
-                             const char *name, const char *replace, char *error, size_t error_size);
+                             const char *name, const char *replace, uint64_t reclaim, char *error, size_t error_size);
+bool iz_layered_recover_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
+                               const char *name, const char *replace, uint64_t reclaim, const char *confirmed,
+                               char *error, size_t error_size);
 void iz_layered_poll(IzLayeredProgress *progress);
 void iz_layered_cancel(void);
 void iz_layered_clear(void);

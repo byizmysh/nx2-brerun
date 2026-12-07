@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import os
 import shutil
 import subprocess
@@ -9,6 +10,9 @@ source, build, toolchain, shared_atlas = map(Path, sys.argv[1:])
 common = Path(__file__).resolve().parent.parent
 snapshot = build / "r129"
 shutil.copytree(source, snapshot, ignore=shutil.ignore_patterns("__pycache__", "dist", ".git"))
+# Both frontends link the same glyph table. Generate matching offsets and
+# coverage for the embedded Switch 1 frontend as well.
+shutil.copyfile(common.parent / "font.py", snapshot / "font.py")
 shutil.copyfile(common / "switch1/archive_preview.h", snapshot / "src/iz_switch_archive_preview.h")
 for header in ("switch_archive.h", "switch_archive_internal.h"):
     shutil.copyfile(common / header, snapshot / "src" / header)
@@ -24,7 +28,58 @@ def replace(path, old, new):
     file.write_text(text.replace(old, new))
 
 
+# Covers and catalog scans may open archives concurrently. Derive the
+# vendor's fixed inverse lookup at build time so both readers see immutable data.
+reader_source = "vendor/seedswap-dump/crypto.c"
+table = (snapshot / reader_source).read_text().split("static const uint8_t SBOX[256] = {", 1)[1].split("}", 1)[0]
+forward = [int(value.strip(), 16) for value in table.split(",") if value.strip()]
+if sorted(forward) != list(range(256)):
+    raise SystemExit("Unexpected archive reader lookup table")
+inverse = [forward.index(value) for value in range(256)]
+rows = [", ".join(f"0x{value:02x}" for value in inverse[start:start + 16]) for start in range(0, 256, 16)]
+replace(reader_source, "static uint8_t INV[256];\nstatic bool inv_ready;",
+        "static const uint8_t INV[256] = {\n    " + ",\n    ".join(rows) + "\n};")
+replace(reader_source,
+        "    if (!inv_ready) {\n        for (int i = 0; i < 256; i++) INV[SBOX[i]] = (uint8_t)i;\n"
+        "        inv_ready = true;\n    }\n", "")
+
+
+# Keep the original NACP so native LayeredFS can reject unsupported save types
+# before a donor is staged. Existing imports obtain it through archive preview.
+replace("vendor/seedswap-dump/pkg.h", "    size_t icon_size;",
+        "    size_t icon_size;\n    uint8_t control[0x4000];")
+replace("vendor/seedswap-dump/pkg.c", "    out->save_user = rd64(nacp + 0x3080);",
+        "    memcpy(out->control, nacp, sizeof out->control);\n"
+        "    out->save_user = rd64(nacp + 0x3080);")
+replace("src/nsz_import.c", '        const uint64_t allocation[] = {ctl.save_user, ctl.save_user_journal};',
+        '        write_file(folder, "control.nacp", ctl.control, sizeof ctl.control);\n'
+        '        const uint64_t allocation[] = {ctl.save_user, ctl.save_user_journal};')
+replace("src/nsz_import.c", "        preview->save_size = ctl.save_user;",
+        "        memcpy(preview->control, ctl.control, sizeof preview->control);\n"
+        "        preview->control_known = true;\n"
+        "        preview->save_size = ctl.save_user;")
+
+
+shutil.copyfile(common / "game_layout.h", snapshot / "src/game_layout.h")
+replace("src/settings.h", '#define IZ_SAVE_SUFFIX "/save"',
+        '#include "game_layout.h"\n#define IZ_SAVE_SUFFIX IZ_GAME_SAVE_SUFFIX')
+replace("src/boot.c", '    strcat(iz_dir, "/");',
+        '    if (!iz_game_layout_prepare(iz_dir)) return false;\n    strcat(iz_dir, "/");')
+replace("src/boot.c", '    snprintf(iz_save_dir, sizeof(iz_save_dir), "%s" IZ_SAVE_SUFFIX, iz_home);',
+        '    char save[FS_MAX_PATH];\n'
+        '    extern bool iz_switch1_save_source(const char *, uint64_t, char *, size_t);\n'
+        '    if (!iz_switch1_save_source(self, id, save, sizeof save)) {\n'
+        '        *error = "Could not open the direct save slot.";\n        return false;\n    }\n'
+        '    snprintf(iz_save_dir, sizeof iz_save_dir, "%s", save + 5);')
 settings = (snapshot / "src/settings.c").read_text()
+save_path = settings[settings.index("bool iz_game_save_path("):settings.index("static bool save_component(")]
+replace("src/settings.c", save_path,
+        """extern bool iz_switch1_save_source(const char *, uint64_t, char *, size_t);
+bool iz_game_save_path(const char *self, uint64_t title, char *out, size_t capacity) {
+    return iz_switch1_save_source(self, title, out, capacity);
+}
+
+""")
 data_path = settings[settings.index("bool iz_game_data_path("):settings.index("bool iz_game_save_path(")]
 replace("src/settings.c", data_path,
         """extern bool iz_switch1_data_path(const char *, uint64_t, char *, size_t);
@@ -150,9 +205,14 @@ replace("nvn2.c", "    if (!host_sync || !host_texture_write || !host_texture_en
         !host_sampler_table_create || !host_sampler_table_end) return NULL;""")
 ''')
 
-# These independent readers and image helpers are byte-for-byte identical.
+# Both frontends call the shared NUP reader. Compile r129 against the same
+# NupPreview definition whenever the shared metadata grows.
+nup_header = snapshot / "src/nup.h"
+if hashlib.sha256(nup_header.read_bytes()).hexdigest() != "7d85f43f07adbc8ccc9e43a2a42ec6d0d79e5f8999fab5c2b5c9f39710beac92":
+    raise SystemExit("Unexpected NX BreRun r129 source in src/nup.h")
+shutil.copyfile(common / "nup.h", nup_header)
 for unit in ("nup", "nup_parts", "virtual_romfs", "zbic", "cover"):
-    for suffix in (".c", ".h"):
+    for suffix in ((".h",) if unit in ("nup", "virtual_romfs") else (".c", ".h")):
         name = unit + suffix
         if (snapshot / "src" / name).read_bytes() != (common / name).read_bytes():
             raise SystemExit(f"The pinned runtime's shared source differs: {name}")

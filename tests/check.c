@@ -1,5 +1,5 @@
 #define _FILE_OFFSET_BITS 64
-#include "nup.h"
+#include "nup_check.h"
 #include "nup_parts.h"
 #include "nso.h"
 #include "settings.h"
@@ -145,11 +145,33 @@ static void fixture_checks(VirtualRomFs *rom, const unsigned char header[80]) {
     puts("Validated base/update overlay, raw reads, cross-block and backwards Zstandard reads.");
 }
 
+static void addon_preview_checks(void) {
+    unsigned char data[128 + 48 + 4 * 64] = {0};
+    unsigned char *table = data + 128, *p = table + 48;
+    memcpy(data, "NUP\1", 4);
+    iz_put64(data + 8, 128); iz_put64(data + 16, sizeof data - 128);
+    iz_put64(data + 56, sizeof data); iz_put64(data + 64, sizeof data); iz_put32(data + 72, 4);
+    memcpy(table, "TOC\1", 4); iz_put32(table + 4, 4);
+    const uint64_t base = UINT64_C(0x0400000000002000);
+    iz_put64(p, base);
+    iz_put64(p + 64, base + 0x800); p[64 + 24] = 1;
+    iz_put64(p + 128, base + 0x1000); p[128 + 24] = 2;
+    iz_put64(p + 192, base + 0x1001); p[192 + 24] = 2; iz_put32(p + 192 + 16, NUP_NONE);
+    FILE *file = tmpfile();
+    expect(file && fwrite(data, 1, sizeof data, file) == sizeof data && !fflush(file), "write NUP preview fixture");
+    NupSource source = {read_at, NULL, file, sizeof data};
+    NupPreview preview;
+    expect(nup_preview(source, &preview) && preview.title_id == base && preview.addons == NUP_ADDONS_NONE,
+           "base, update, zero-index DLC and packages without RomFS offer no add-on option");
+    fclose(file);
+}
+
 static void addon_checks(NupRomSet *roms, const Nup *nup, const NupPackage *const *layers, size_t count) {
     expect(roms->addons == 2 && roms->indices[0] == 1 && roms->indices[1] == 3,
            "enumerate unique sorted DLC indices and skip a zero index");
     const IzGameMemory memory = iz_game_memory(nup, layers, count, layers[count - 1]);
-    expect(memory.remote_mib == 1536 && memory.system_kib == 8192, "read a packed 96 KiB main.npdm");
+    expect(memory.remote_mib == 1536 && memory.system_kib == 8192 && memory.stack_bytes == (2u << 20),
+           "read graphics, system reserve and stack from a packed 96 KiB main.npdm");
 
     unsigned char header[80], data[64];
     expect(virtual_romfs_read(roms->images[0], 0, header, sizeof(header)), "read base header");
@@ -186,11 +208,12 @@ static void addon_checks(NupRomSet *roms, const Nup *nup, const NupPackage *cons
 static void memory_profile_checks(void) {
     const NupSource source = {0};
     unsigned char npdm[0x80] = "META";
+    iz_put32(npdm + 0x1c, 2u << 20);
     IzGameMemory profile = iz_image_game_memory(source, npdm, sizeof(npdm));
-    expect(profile.heap_mib == 8992 && profile.slack_mib == 64 && !profile.system_kib,
+    expect(profile.heap_mib == 8992 && profile.slack_mib == 64 && !profile.system_kib && profile.stack_bytes == (2u << 20),
            "use the higher heap profile for a verified zero system resource");
     profile = iz_image_game_memory(source, npdm, 24);
-    expect(profile.heap_mib == 8192 && profile.slack_mib == 400,
+    expect(profile.heap_mib == 8192 && profile.slack_mib == 400 && !profile.stack_bytes,
            "keep the default heap profile for an incomplete NPDM header");
     profile = iz_image_game_memory(source, NULL, 0);
     expect(profile.heap_mib == 8192 && profile.slack_mib == 400,
@@ -258,12 +281,13 @@ int main(int argc, char **argv) {
     NupSource source = {read_at, hash_matches, file, (uint64_t)size};
     NupParts parts = {.read = read_slice, .user = file};
     if (argc == 3) {
+        addon_preview_checks();
         part_name_checks();
         compressed_file_checks();
         NupPreview preview;
         NupSource incomplete = source;
         incomplete.size = 128;
-        expect(nup_preview(incomplete, &preview) && preview.incomplete, "preview a NUP with missing parts");
+        expect(nup_preview(incomplete, &preview) && preview.incomplete && preview.addons == NUP_ADDONS_UNKNOWN, "preview a NUP with missing parts");
         expect(!nup_open(&nup, incomplete, &error) && !strcmp(error, NUP_INCOMPLETE_MESSAGE),
                "report incomplete NUP before opening its table");
         const uint64_t part_sizes[] = {31, 100, 101, (uint64_t)size - 232};
@@ -271,7 +295,12 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < sizeof(part_sizes) / sizeof(*part_sizes); ++i)
             expect(nup_parts_append(&parts, part_sizes[i]), "append fixture part");
         source = (NupSource){nup_parts_read, hash_matches, &parts, nup_parts_size(&parts)};
-        expect(nup_preview(source, &preview) && !preview.incomplete, "read NUP header and table across parts");
+        expect(nup_preview(source, &preview) && !preview.incomplete && preview.addons == NUP_ADDONS_PRESENT, "read NUP header and table across parts");
+        expect(preview.title_id && nup_check_game(source, preview.title_id, &error), "check the selected source NUP across parts");
+        expect(!nup_check_game(source, preview.title_id + 1, &error) && strstr(error, "different title"),
+               "reject a different title even when its source path and index are valid");
+        expect(!nup_check_game(incomplete, preview.title_id, &error) && !strcmp(error, NUP_INCOMPLETE_MESSAGE),
+               "report a missing part when checking a recorded source");
     }
     const bool opened = nup_open(&nup, source, &error);
     expect(opened, error);

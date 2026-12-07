@@ -1,5 +1,7 @@
 #include <switch.h>
+#include <dirent.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,12 +11,17 @@
 #include <unistd.h>
 
 #include "boot.h"
+#include "layered/upstream/lfs_run.h"
 #include "library_cache.h"
 #include "nso.h"
 #include "nup_parts.h"
+#include "nup_check.h"
 #include "rom_io.h"
 #include "settings.h"
+#include "switch_archive.h"
 #include "virtual_romfs.h"
+#include "usb_import.h"
+#include "usb_source.h"
 
 static const char *const module_names[] = {
     "main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5",
@@ -26,6 +33,8 @@ Nx2Image nx2_images[IZ_WHOLE_CAPACITY];
 unsigned nx2_module_count;
 int nx2_whole;
 IzGameMemory iz_memory;
+unsigned iz_direct_reported_mib;
+uint64_t iz_requested_profile[2];
 uint64_t iz_game_language_override;
 uint64_t iz_game_title_id;
 uint8_t iz_rom_program_index;
@@ -41,9 +50,12 @@ char iz_dir[FS_MAX_PATH];
 char iz_save_dir[FS_MAX_PATH];
 char iz_content_home[512];
 
+#include "direct_crash_paths.h"
+
 static const char *const known_paths[] = {
-    ".unsupported-library-path", "astc", "bounce", "control", "crash.txt", "debug", "erpt",
-    "farthunks", "faulttest", "font.ttf", "hold", "ipcbytes", "ipclog", "log.prev.txt",
+    ".unsupported-library-path", IZ_CRASH_PENDING, IZ_CRASH_RETIRED, IZ_CRASH_WRITING,
+    "astc", "bounce", "control", IZ_CRASH_CURRENT, IZ_CRASH_PREVIOUS, "debug", "erpt",
+    "farthunks", "faulttest", "font.ttf", "hold", "ipcbytes", "ipclog", "log.prev.hold", "log.prev.hold.owner", "log.prev.txt",
     "log.txt", "native", "netwatch", "nfptry", "nogpu", "noplt",
     "nowatch", "nvnlock", "onecore", "ownapplet", "pactest", "pause", "peek", "pin",
     "refuse", "reports", "reports/list.bin", "rocount", "running",
@@ -58,6 +70,8 @@ typedef struct {
     FsFile files[NUP_PART_LIMIT];
 } SdNup;
 static SdNup input;
+static IzExternalSource usb_input;
+static IzUsbDumpReader *usb_reader;
 static NupRomSet rom;
 static unsigned rom_busy;
 
@@ -80,12 +94,22 @@ static bool game_paths(const char *self, uint64_t id, const char **error) {
     strcpy(iz_home, iz_dir + 5);
     strcpy(iz_game_name, strrchr(iz_dir, '/') + 1);
     struct stat status;
-    if (mkdir(iz_dir, 0777) && (errno != EEXIST || stat(iz_dir, &status) || !S_ISDIR(status.st_mode))) {
-        *error = "Could not create the game's data folder beside the " IZ_NUP_TITLE " NRO.";
+    if (!iz_app_data_prepare(self) ||
+        (mkdir(iz_dir, 0777) && (errno != EEXIST || stat(iz_dir, &status) || !S_ISDIR(status.st_mode)))) {
+        *error = "Could not create the game's data folder in the selected installation.";
+        return false;
+    }
+    if (!iz_game_layout_prepare(iz_dir)) {
+        *error = "Could not prepare the game data folders.";
         return false;
     }
     strcat(iz_dir, "/");
-    snprintf(iz_save_dir, sizeof(iz_save_dir), "%s" IZ_SAVE_SUFFIX, iz_home);
+    char save[FS_MAX_PATH];
+    if (!iz_game_save_path(self, id, save, sizeof save)) {
+        *error = "Could not open the direct save slot. Check numbered slots and the saved slot setting.";
+        return false;
+    }
+    snprintf(iz_save_dir, sizeof iz_save_dir, "%s", save + 5);
     iz_game_title_id = id & ~UINT64_C(0xfff);
     const int code_path = snprintf(iz_game_code_mods, sizeof(iz_game_code_mods), "%smods/Code", iz_dir);
     char hooks_off[FS_MAX_PATH];
@@ -98,6 +122,7 @@ static bool game_paths(const char *self, uint64_t id, const char **error) {
     iz_game_language_override = iz_game_language_code(language);
     iz_game_language_index = iz_game_application_language(language);
     iz_game_nvn_native = iz_game_native_nvn(self, id);
+    iz_direct_reported_mib = iz_learn_begin(self, id);
     return true;
 }
 
@@ -174,14 +199,21 @@ static bool open_nup(SdNup *source, const char *path) {
 
 static bool sha256_matches(const void *bytes, size_t size, const unsigned char *expected);
 
-bool iz_probe_nup(const char *path, NupPreview *preview) {
+bool iz_probe_nup_parts(const char *path, NupPreview *preview, unsigned *parts) {
     SdNup source;
     if (!open_nup(&source, path)) return false;
     const NupSource archive = {nup_parts_read, sha256_matches, &source.parts, nup_parts_size(&source.parts)};
     const bool valid = nup_preview(archive, preview);
-    if (valid) preview->split = source.parts.count > 1;
+    if (valid) {
+        if (parts) *parts = source.parts.count;
+        preview->split = source.parts.count > 1;
+    }
     close_nup(&source);
     return valid;
+}
+
+bool iz_probe_nup(const char *path, NupPreview *preview) {
+    return iz_probe_nup_parts(path, preview, NULL);
 }
 
 bool iz_read_nup_cover(const char *path, uint64_t offset, void *buffer, size_t bytes) {
@@ -236,27 +268,126 @@ static uint64_t read_npdm(const char *folder, unsigned char header[128]) {
     return valid ? iz_le64(aci + 16) & ~UINT64_C(0xfff) : 0;
 }
 
+uint64_t iz_probe_exefs_title(const char *folder) {
+    SdNup source;
+    unsigned char header[128], nso[4];
+    const uint64_t id = read_npdm(folder, header);
+    if (id && open_exefs(&source, folder, "main")) {
+        const bool valid = nup_parts_read(&source.parts, 0, nso, sizeof(nso)) && !memcmp(nso, "NSO0", 4);
+        close_nup(&source);
+        if (valid) return id;
+    }
+    return 0;
+}
+
 bool iz_probe_loose(const char *folder, uint64_t *size, uint64_t *title_id) {
     SdNup source;
     if (!open_romfs(&source, folder, NULL)) return false;
     *size = nup_parts_size(&source.parts);
     close_nup(&source);
-    *title_id = 0;
-    unsigned char header[128], nso[4];
-    const uint64_t id = read_npdm(folder, header);
-    if (id && open_exefs(&source, folder, "main")) {
-        if (nup_parts_read(&source.parts, 0, nso, sizeof(nso)) && !memcmp(nso, "NSO0", 4))
-            *title_id = id;
-        close_nup(&source);
-    }
+    *title_id = iz_probe_exefs_title(folder);
     return true;
+}
+
+static bool image_part_index(const char *first, const NupPartName *part, const char *name, unsigned *index) {
+    const char *suffix = first + part->offset + part->width;
+    const size_t length = strlen(name), tail = strlen(suffix);
+    if (length < part->offset + part->width + tail || strncasecmp(first, name, part->offset) ||
+        strcasecmp(suffix, name + length - tail)) return false;
+    const char *digits = name + part->offset;
+    const size_t width = length - part->offset - tail;
+    if (width > 4 || (part->alphabetic && width != part->width) ||
+        (!part->alphabetic && width > part->width && *digits == '0')) return false;
+    unsigned number = 0;
+    for (size_t i = 0; i < width; ++i) {
+        unsigned char c = (unsigned char)digits[i];
+        if (part->alphabetic) {
+            c |= 0x20;
+            if (c < 'a' || c > 'z') return false;
+            number = number * 26 + c - 'a';
+        } else {
+            if (c < '0' || c > '9') return false;
+            number = number * 10 + c - '0';
+        }
+    }
+    if (number < part->first || number >= part->limit) return false;
+    *index = number - part->first;
+    return true;
+}
+
+static bool delete_image_parts(const char *first, bool split, unsigned *removed) {
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!sd || strncmp(first, "sdmc:/", 6) || strlen(first) >= 512) return false;
+    if (!split) {
+        if (R_FAILED(fsFsDeleteFile(sd, first + 5))) return false;
+        ++*removed;
+        return true;
+    }
+
+    char folder[512], name[512];
+    const char *leaf = strrchr(first, '/') + 1;
+    const size_t prefix = (size_t)(leaf - first);
+    memcpy(folder, first, prefix);
+    folder[prefix] = 0;
+    NupPartName family, full;
+    if (!nup_part_start(leaf, &family) || !nup_part_start(first, &full)) return false;
+    const unsigned limit = family.limit - family.first;
+    bool *present = calloc(limit, sizeof *present);
+    if (!present) return false;
+    DIR *dir = opendir(folder);
+    bool ok = dir != NULL;
+    unsigned last = 0;
+    while (ok) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) {
+            ok = !errno;
+            break;
+        }
+        unsigned index;
+        if (!image_part_index(leaf, &family, entry->d_name, &index)) continue;
+        FsDirEntryType type;
+        if (!nup_part_path(first, &full, index, name, sizeof name) ||
+            R_FAILED(fsFsGetEntryType(sd, name + 5, &type)) || type != FsDirEntryType_File) {
+            ok = false;
+            break;
+        }
+        present[index] = true;
+        if (index > last) last = index;
+    }
+    if (dir && closedir(dir)) ok = false;
+    ok = ok && present[0];
+    /* Delete the identifying first part last, so a failed deletion can be retried. */
+    for (unsigned i = last + 1; ok && i-- > 0;) {
+        if (!present[i]) continue;
+        ok = nup_part_path(first, &full, i, name, sizeof name) &&
+            R_SUCCEEDED(fsFsDeleteFile(sd, name + 5));
+        if (ok) ++*removed;
+    }
+    free(present);
+    return ok;
+}
+
+bool iz_delete_switch_archive(const char *path, uint64_t size, bool incomplete, unsigned *removed) {
+    *removed = 0;
+    size_t length;
+    if (strncmp(path, "sdmc:/", 6) || !iz_archive_kind(path, &length) || !iz_archive_first(path)) return false;
+    const bool split = path[length] != 0;
+    if (!split || incomplete) {
+        struct stat st;
+        if (lstat(path, &st) || !S_ISREG(st.st_mode) || (uint64_t)st.st_size != size) return false;
+    } else {
+        IzSwitchArchive *archive = iz_archive_create(path);
+        const bool same = archive && iz_archive_size(archive) == size;
+        iz_archive_destroy(archive);
+        if (!same) return false;
+    }
+    return delete_image_parts(path, split, removed);
 }
 
 bool iz_delete_game_image(const char *path, bool loose, uint64_t size, uint64_t title, unsigned *removed) {
     *removed = 0;
-    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
-    if (!sd || strncmp(path, "sdmc:/", 6) || strlen(path) >= 512) return false;
-
+    if (strncmp(path, "sdmc:/", 6) || strlen(path) >= 512) return false;
     SdNup source;
     char first[512];
     if (loose) {
@@ -267,6 +398,9 @@ bool iz_delete_game_image(const char *path, bool loose, uint64_t size, uint64_t 
     }
     const unsigned count = source.parts.count;
     const uint64_t actual = nup_parts_size(&source.parts);
+    NupPartName family;
+    const bool named_part = nup_part_start(first, &family);
+    bool split = count > 1 || (loose && named_part);
     bool valid = actual == size;
     if (valid && loose && title) {
         unsigned char header[128];
@@ -275,26 +409,10 @@ bool iz_delete_game_image(const char *path, bool loose, uint64_t size, uint64_t 
         const NupSource archive = {nup_parts_read, sha256_matches, &source.parts, actual};
         NupPreview preview;
         valid = nup_preview(archive, &preview) && preview.title_id == title;
+        if (valid && named_part && preview.incomplete) split = true;
     }
     close_nup(&source);
-
-    NupPartName split;
-    if (!valid || (count > 1 && !nup_part_start(first, &split))) return false;
-    char name[512];
-    strcpy(name, first);
-    for (unsigned i = 0; i < count; ++i) {
-        if (i && !nup_part_path(first, &split, i, name, sizeof(name))) return false;
-        FsDirEntryType type;
-        if (R_FAILED(fsFsGetEntryType(sd, name + 5, &type)) || type != FsDirEntryType_File) return false;
-    }
-    /* Keep the identifying header in place until all later parts are removed. */
-    for (unsigned i = count; i-- > 0;) {
-        if (!i) strcpy(name, first);
-        else if (!nup_part_path(first, &split, i, name, sizeof(name))) return false;
-        if (R_FAILED(fsFsDeleteFile(sd, name + 5))) return false;
-        ++*removed;
-    }
-    return true;
+    return valid && delete_image_parts(first, split, removed);
 }
 
 static bool sha256_matches(const void *bytes, size_t size, const unsigned char *expected) {
@@ -303,11 +421,12 @@ static bool sha256_matches(const void *bytes, size_t size, const unsigned char *
     return !memcmp(digest, expected, sizeof(digest));
 }
 
-bool iz_check_game_image(const char *path, bool loose, const char **error) {
+bool iz_check_game_image(const char *path, bool loose, uint64_t expected_title, const char **error) {
     if (loose) {
         uint64_t size, title;
         if (!iz_probe_loose(path, &size, &title)) *error = "RomFS is incomplete or unreadable.";
         else if (!title) *error = "The original ExeFS main or main.npdm is missing, invalid or unreadable.";
+        else if (expected_title && title != expected_title) *error = "The game files belong to a different title.";
         else return true;
         return false;
     }
@@ -317,33 +436,57 @@ bool iz_check_game_image(const char *path, bool loose, const char **error) {
         *error = "Could not open the NUP or its split parts.";
         return false;
     }
-    Nup nup;
     const NupSource archive = {nup_parts_read, sha256_matches, &source.parts, nup_parts_size(&source.parts)};
-    bool ok = nup_open(&nup, archive, error) && nup_check_index(&nup, error);
-    if (ok) {
-        const NupPackage *layers[NUP_PACKAGE_LIMIT];
-        const size_t count = nup_layers(&nup, layers);
-        uint64_t title;
-        ok = nup_program(&nup, layers, count, &title) && title;
-        if (!ok) *error = "No executable entry with a Switch 2 title ID was found.";
-    }
-    nup_close(&nup);
+    const bool ok = nup_check_game(archive, expected_title, error);
     close_nup(&source);
     return ok;
 }
 
+int iz_game_startup_account = -1;
+
+int iz_probe_startup_account(const char *path) {
+    struct stat st;
+    if (!lstat(path, &st) && S_ISDIR(st.st_mode)) {
+        char control[544];
+        if (snprintf(control, sizeof control, "%s/control.nacp", path) >= (int)sizeof control) return -1;
+        if (lstat(control, &st) || !S_ISREG(st.st_mode) || st.st_size < 0x3070 || st.st_size > 0x4000) return -1;
+        FILE *f = fopen(control, "rb");
+        if (!f) return -1;
+        unsigned char mode = 255;
+        const bool ok = !fseek(f, 0x3025, SEEK_SET) && fread(&mode, 1, 1, f) == 1 && !ferror(f);
+        fclose(f);
+        return ok && mode <= 2 ? mode : -1;
+    }
+    SdNup file;
+    if (!open_nup(&file, path)) return -1;
+    const int mode = iz_nup_peek_startup_account((NupSource){nup_parts_read, NULL, &file.parts, nup_parts_size(&file.parts)});
+    close_nup(&file);
+    return mode;
+}
+
+static void close_usb_input(void) {
+    if (!usb_reader) return;
+    iz_usb_nup_reader_close(usb_reader);
+    usb_reader = NULL;
+    iz_usb_source_close(&usb_input);
+}
+
 static void clear_game(void) {
+    iz_game_startup_account = -1;
     iz_rom_program_index = 0;
     memset(iz_game_display_version, 0, sizeof(iz_game_display_version));
     iz_game_update_label[0] = iz_game_code_mods[0] = 0;
     iz_game_language_override = 0;
     iz_game_language_index = -1;
     iz_game_nvn_native = false;
+    iz_direct_reported_mib = 0;
+    iz_learn_stop();
     nup_rom_set_close(&rom);
     for (unsigned i = 0; i < nx2_module_count; ++i) iz_nso_close(&nx2_images[i]);
     nx2_module_count = nx2_whole = 0;
     nup_close(&container);
     close_nup(&input);
+    close_usb_input();
 }
 
 typedef struct {
@@ -395,6 +538,7 @@ static bool add_module(const Nup *nup, const NupFile *file, const char *name,
 }
 
 static bool prepare_loose(const char *self, const char *path, IzLaunchError *report) {
+    iz_game_startup_account = iz_probe_startup_account(path);
     unsigned char header[128];
     SdNup source;
     report->stage = "ExeFS metadata";
@@ -444,7 +588,35 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
     return true;
 }
 
+static int digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+
+static int open_usb_game(const char *path, uint64_t *expected_title, NupSource *source) {
+    // The title recorded by the browser protects the handoff if the user
+    // replaces the flash drive with another drive containing the same path.
+    if (strlen(path) < 19 || path[16] != '/') return EINVAL;
+    uint64_t title = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        const int value = digit(path[i]);
+        if (value < 0) return EINVAL;
+        title = (title << 4) | (unsigned)value;
+    }
+    if (!title) return EINVAL;
+    int error = iz_usb_source_open(&usb_input);
+    if (error) return error;
+    error = iz_usb_nup_reader_open(&usb_input, path + 16, NULL, NULL, &usb_reader, source);
+    if (error) {
+        iz_usb_source_close(&usb_input);
+        return error;
+    }
+    *expected_title = title;
+    return 0;
+}
+
 static bool prepare_game(const char *self, IzLaunchError *report) {
+    iz_game_startup_account = -1;
     const char *path = report->path;
     report->stage = "Homebrew session";
     if (smGetServiceOverride(smEncodeName("ldr:ro")) == INVALID_HANDLE) {
@@ -455,14 +627,23 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     if (!strncmp(path, "sdmc:/", 6) && !lstat(path, &info) && S_ISDIR(info.st_mode))
         return prepare_loose(self, path, report);
     report->stage = "Open NUP";
-    if (!open_nup(&input, path)) {
-        report->reason = "Could not open this NUP or its split parts.";
-        return false;
+    NupSource source;
+    uint64_t expected_title = 0;
+    if (!strncmp(path, "usb:/", 5)) {
+        if (open_usb_game(path + 5, &expected_title, &source)) {
+            report->reason = "Could not open the NUP on the USB drive. Check the drive and keep all split parts together.";
+            return false;
+        }
+    } else {
+        if (!open_nup(&input, path)) {
+            report->reason = "Could not open this NUP or its split parts.";
+            return false;
+        }
+        source = (NupSource){.read = nup_parts_read, .user = &input.parts, .size = nup_parts_size(&input.parts)};
     }
+    source.hash = sha256_matches;
     report->stage = "Read NUP index";
-    const uint64_t size = nup_parts_size(&input.parts);
-    if (!nup_open(&container, (NupSource){nup_parts_read, sha256_matches, &input.parts, size}, &report->reason))
-        goto fail;
+    if (!nup_open(&container, source, &report->reason)) goto fail;
     const NupPackage *layers[NUP_PACKAGE_LIMIT];
     const size_t layers_count = nup_layers(&container, layers);
     uint64_t title;
@@ -471,9 +652,14 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
         report->reason = "No Switch 2 program and title ID were found in this NUP.";
         goto fail;
     }
+    if (expected_title && expected_title != title) {
+        report->reason = "The NUP on the USB drive changed. Select the game again.";
+        goto fail;
+    }
     const ExefsLimits limits = exefs_limits(self, title, report);
     if (!limits.budget) goto fail;
     iz_memory = iz_game_memory(&container, layers, layers_count, code);
+    iz_game_startup_account = iz_nup_startup_account(&container, layers, layers_count);
     report->stage = "ExeFS";
     uint64_t footprint = 0;
     for (size_t i = 0; i < sizeof(module_names) / sizeof(*module_names); ++i) {
@@ -502,7 +688,7 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     nup_display_version(&container, layers, layers_count, iz_game_display_version);
     if (code->version >> 16)
         snprintf(iz_game_update_label, sizeof(iz_game_update_label), "update %u", code->version >> 16);
-    input.parts.read = read_game_part;
+    if (!usb_reader) input.parts.read = read_game_part;
     nx2_whole = (int)nx2_module_count;
     return true;
 
@@ -527,9 +713,6 @@ bool iz_rom_read(unsigned image, uint64_t offset, void *out, uint64_t bytes) {
     return ok;
 }
 
-static int digit(char c) {
-    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-}
 
 bool iz_decode_path(const char *arg, char *path, unsigned capacity) {
     const char prefix[] = "--nup=";
@@ -543,7 +726,23 @@ bool iz_decode_path(const char *arg, char *path, unsigned capacity) {
         path[i] = (char)(a * 16 + b);
     }
     path[length / 2] = 0;
-    return !strncmp(path, "sdmc:/", 6);
+    return !strncmp(path, "sdmc:/", 6) || !strncmp(path, "usb:/", 5);
+}
+
+static bool decode_launch_profile(const char *arg, uint64_t profile[2]) {
+    static const char prefix[] = "--profile=";
+    if (!arg || strncmp(arg, prefix, sizeof(prefix) - 1)) return false;
+    arg += sizeof(prefix) - 1;
+    if (strlen(arg) != 32) return false;
+    uint64_t decoded[2] = {0};
+    for (unsigned i = 0; i < 32; ++i) {
+        const int value = digit(arg[i]);
+        if (value < 0) return false;
+        decoded[i / 16] = (decoded[i / 16] << 4) | (unsigned)value;
+    }
+    if (!(decoded[0] | decoded[1])) return false;
+    memcpy(profile, decoded, sizeof decoded);
+    return true;
 }
 
 unsigned iz_loader_room_mib(void) {
@@ -553,11 +752,12 @@ unsigned iz_loader_room_mib(void) {
     return room;
 }
 
-bool iz_queue_game(const char *self, const char *path, uint64_t title, IzLaunchError *report) {
+bool iz_queue_game(const char *self, const char *path, uint64_t title, const uint64_t profile[2],
+                   IzLaunchError *report) {
     static const char alphabet[] = "0123456789abcdef";
     char args[1792];
     report->stage = "Launch request";
-    if (!envHasNextLoad() || !self || strncmp(self, "sdmc:/", 6) || strchr(self, '"')) {
+    if (!envHasNextLoad() || !self || strncmp(self, "sdmc:/", 6) || strlen(self) >= 512 || strchr(self, '"')) {
         report->reason = "This session cannot start the game. Reopen BreRun from IZ2S or Homebrew Menu.";
         return false;
     }
@@ -586,6 +786,15 @@ bool iz_queue_game(const char *self, const char *path, uint64_t title, IzLaunchE
     if (suffix < 0 || (size_t)suffix >= sizeof(args) - used) {
         report->reason = "The selected path is too long.";
         return false;
+    }
+    if (profile) {
+        const size_t end = used + (size_t)suffix;
+        const int added = snprintf(args + end, sizeof(args) - end,
+                                   " --profile=%016" PRIx64 "%016" PRIx64, profile[0], profile[1]);
+        if (added < 0 || (size_t)added >= sizeof(args) - end) {
+            report->reason = "The selected path is too long.";
+            return false;
+        }
     }
     const Result result = envSetNextLoad(self, args);
     if (R_FAILED(result)) {
@@ -620,16 +829,24 @@ int main(int argc, char **argv) {
         if (!iz_decode_path(argv[1], report.path, sizeof(report.path))) {
             report.path[0] = 0;
             report.reason = "The launch request contains an invalid path.";
+        } else if (iz_program_platform(lfs_host_title()) == IZ_HOST_SWITCH1) {
+            report.stage = "Switch 2 host required";
+            report.reason = IZ_SWITCH2_HOST_INSTRUCTIONS;
+        } else if (argc > 3 && (argc != 4 || !decode_launch_profile(argv[3], iz_requested_profile) ||
+                              !iz_confirm_launch_profile(iz_requested_profile))) {
+            report.reason = "Could not confirm the selected profile. Choose it again from Game options.";
         } else if (prepare_game(self, &report)) {
-            const int result = nx2_game_main(argc, argv);
+            const int result = argc == 4 ? nx2_game_main(0, NULL) : nx2_game_main(argc, argv);
             if (result) {
                 report.stage = "Game runtime";
                 report.reason = "The runtime returned an error. See the game's log for details.";
                 report.runtime_exit = result;
                 iz_log_launch_error(self, &report);
             }
+            close_usb_input();
             return result;
         }
+        memset(iz_requested_profile, 0, sizeof iz_requested_profile);
         iz_log_launch_error(self, &report);
     }
     const int result = iz_browser(self, argc > 1 ? &report : NULL);

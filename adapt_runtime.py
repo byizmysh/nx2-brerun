@@ -17,6 +17,28 @@ def replace(name, old, new):
     path.write_text(source.replace(old, new))
 
 
+# nx2-flow 0.7.1, 8d87d27ea0: noplt permits RELRO to become read-only.
+# Keep the resolved address in our own table without writing into the game.
+replace("loader.c", "plt[i].target != (void *)unresolved && !nx2_tracein_count",
+        "plt[i].target != (void *)unresolved && !nx2_noplt && !nx2_tracein_count")
+# nx2-flow 0.7.1, 6648fe5be0: SDK 20 adds a caller argument to manual lookup.
+replace("loader.c", "static void *manual_lookup;",
+        "static void *manual_lookup;\nstatic int manual_lookup_two_args;")
+replace("loader.c", "        if (!v && manual_lookup) v = (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);",
+        """        if (!v && manual_lookup) {
+            v = manual_lookup_two_args
+                ? (void *)((u64 (*)(const void *, const char *))manual_lookup)(NULL, plt[i].name)
+                : (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);
+        }""")
+replace("loader.c", "    if (p) *p = &manual_lookup;",
+        """    if (p) *p = &manual_lookup;
+    manual_lookup_two_args =
+        nx2_symbol("_ZN2nn2ro6detail18LookupGlobalManualEPKNS1_8RoModuleEPKc") != NULL ||
+        (nx2_module_count > 0 && *(const u32 *)nx2_host(&nx2_modules[0], 0) == 1 &&
+         nx2_symbol("_ZN2nn2ro6detail18LookupGlobalManualEPKc") == NULL);""")
+replace("svc.c", '#include "nx2.h"', '#include "nx2.h"\n#include "module_query.inc"')
+replace("svc.c", "    case 0x07:  // ExitProcess", "    case 0x06: return iz_query_game_memory(r);\n    case 0x07:  // ExitProcess")
+
 replace("nx2.h", "#include <stdint.h>", '#include <stdint.h>\n#include "boot.h"')
 replace("nx2.h", '#ifdef __SWITCH2__\n#define NX2_TOOL "nx2-relink"\n#else\n#define NX2_TOOL "nx-relink"\n#endif\n'
         '#define NX2_HOME "/" NX2_TOOL "/" NX2_NAME  // (as the file system service is given it)\n'
@@ -24,14 +46,21 @@ replace("nx2.h", '#ifdef __SWITCH2__\n#define NX2_TOOL "nx2-relink"\n#else\n#def
         '#define NX2_TOOL "nx2-brerun"\n#define NX2_HOME iz_home\n#define NX2_DIR iz_dir\n'
         '#define NX2_NAME iz_game_name\n#define NX2_F(name) iz_path(name)')
 replace("nx2.h", "extern const Nx2Image nx2_images[];", "extern Nx2Image nx2_images[];")
+replace("nx2.h", "    u32 nsvcs;\n} Nx2Image;", "    u32 nsvcs;\n    u64 prefix;\n} Nx2Image;")
 replace("nx2.h", "extern const int nx2_whole;", "extern int nx2_whole;")
 replace("nx2.h", "extern const unsigned nx2_module_count;", "extern unsigned nx2_module_count;")
+replace("nx2.h", "  // 1: every line is on the card before nx2_log returns",
+        "  // 1: wait briefly for the card after each line when log I/O is healthy")
 replace("whole.c", '#include "nx2.h"', '#include "nso.h"')
 replace("whole.c", "    const u64 page = 0x1000, shift = page;",
-        "    const u64 page = IZ_NSO_PAGE, shift = page;")
+        "    const u64 page = IZ_NSO_PAGE;")
+replace("whole.c", "        const u64 rw_end =",
+        "        const u64 shift = im->prefix;\n        const u64 rw_end =")
+replace("whole.c", "if (thunks_end > shift || (im->ro_off & (page - 1))",
+        "if (!shift || shift != iz_nso_prefix_bytes(im->nsvcs) || thunks_end > shift || (im->ro_off & (page - 1))")
 replace("whole.c", "(im->image_size + page - 1) & ~(page - 1)", "iz_nso_round_pages(im->image_size)")
 replace("whole.c", "        u8 *nro = aligned_alloc(page, nro_size), *bss = aligned_alloc(page, bss_size);",
-        "        u8 *nro = (u8 *)im->image - shift; /* The NSO decoder reserved the header page. */\n"
+        "        u8 *nro = (u8 *)im->image - shift; /* The NSO decoder reserved the header and thunk pages. */\n"
         "        u8 *bss = aligned_alloc(page, bss_size);")
 replace("whole.c", "        if (!nro || !bss) {", "        if (!bss) {")
 replace("whole.c", "        memcpy(nro + shift, im->image, im->image_size);\n", "")
@@ -49,7 +78,42 @@ replace("main.c", "const u64 keep = heap_given ? size : 512ull << 20, most = (u6
         "    const u64 most = (u64)NX2_GAME_MB << 20;")
 replace("main.c", "int main(int argc, char **argv) {",
         "void iz_restore_host_heap(void) { heap_back(); }\n\nint nx2_game_main(int argc, char **argv) {")
-replace("main.c", '#include "nx2.h"', '#include "nx2.h"\n#include "settings.h"')
+replace("main.c", '#include "nx2.h"',
+        '#include "nx2.h"\n#include "settings.h"\n#include "preselected.h"\n#include "preselected_host.inc"\n#include "game_stack.inc"')
+replace("main.c", '    if (nx2_load()) {',
+        '''    u64 current_sp;
+    __asm__ volatile("mov %0, sp" : "=r"(current_sp));
+    IzRuntimeStack game_stack;
+    if (!iz_runtime_stack_prepare(iz_memory.stack_bytes, current_sp, &game_stack)) {
+        nx2_log("[stack] %s (result %x)\\n", game_stack.error, (u64)game_stack.result);
+        nx2_crash(game_stack.error);
+        nx2_log_end();
+        heap_back();
+        return 1;
+    }
+    if (game_stack.address)
+        nx2_log("[stack] requested %u KiB; available below SP %u KiB; mapped %u KiB\\n",
+                (u64)iz_memory.stack_bytes >> 10, game_stack.host_available >> 10, game_stack.size >> 10);
+    if (nx2_load()) {
+        if (!iz_runtime_stack_release(&game_stack)) {
+            nx2_log("[stack] could not release the mapped stack after a load error\\n");
+            nx2_log_flush();
+            svcExitProcess();
+            return 1;
+        }''')
+replace("main.c", '    nx2_start(envGetMainThreadHandle());',
+        '    if (game_stack.address) {\n'
+        '        nx2_log_flush();\n'
+        '        iz_stack_enter(game_stack.address + game_stack.size, envGetMainThreadHandle());\n'
+        '    }\n'
+        '    nx2_start(envGetMainThreadHandle());')
+replace("main.c", "    // The system gives a program one applet session",
+        '    if (!nx2_ownapplet) {\n'
+        '        capture_preselected_user();\n'
+        '        if (iz_game_startup_account == 0) nx2_log("[applet] the game selects its own user\\n");\n'
+        '        else if (!nx2_preselected_has()) nx2_log("[applet] no verified cached launch profile\\n");\n'
+        '    }\n'
+        "    // The system gives a program one applet session")
 replace("main.c", "    nx2_log_start();",
         '    nx2_log_start();\n'
         '    nx2_log("[nx2] requested loader room: %u MiB\\n", (u64)iz_loader_room_mib());\n'
@@ -90,7 +154,271 @@ replace("main.c", "    // the game's heap: half of what's free, 1 GB at most, in
         '        nx2_log("[nx2] The homebrew host has only %u MiB. A Switch 1 host can leave too little memory for a Switch 2 game.\\n",\n'
         '                total >> 20);\n\n'
         "    // the game's heap: half of what's free, 1 GB at most, in 2 MB steps as the kernel gives it")
+replace("main.c", "            nx2_heap_live(heap_at, heap_host, most);",
+        """            nx2_heap_live(heap_at, heap_host, most);
+            if (iz_direct_reported_mib)
+                nx2_log("[memory] Direct launch: reporting %u MiB of available heap at startup; actual heap ceiling %u MiB\\n",
+                        (u64)iz_direct_reported_mib, most >> 20);""")
+replace("main.c", '            nx2_log("[nx2] the game is told of %u MB', '            if (!iz_direct_reported_mib) nx2_log("[nx2] the game is told of %u MB')
+replace("log.c", "#include <stdarg.h>", "#include <fcntl.h>\n#include <stdarg.h>")
+replace("log.c", """#define RING (1u << 18)
+static char ring[RING];
+static u64 ring_in;  // bytes ever put (atomic)
+static u64 ring_out;""", '#include "log_queue.inc"')
+replace("log.c", "static volatile int quit, written;",
+        """static int quit, written;
+static int writer_started;
+static bool writer_created;
+
+static bool log_has_writer(void) {
+    return __atomic_load_n(&writer_started, __ATOMIC_ACQUIRE);
+}""")
+replace("log.c", "static volatile int waiting;", "static int waiting;")
+replace("log.c", "static volatile u64 flushed;   // bytes on the card (the writer's)",
+        """static u64 flushed;  // last synced publication ordinal
+static int log_io_unavailable;
+
+static bool log_waits_for(u64 ordinal) {
+    return log_has_writer() && !__atomic_load_n(&quit, __ATOMIC_ACQUIRE) &&
+           !(__atomic_load_n(&log_producers, __ATOMIC_ACQUIRE) & log_closed_bit) &&
+           !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&flushed, __ATOMIC_ACQUIRE) < ordinal;
+}""")
+replace("log.c", "void nx2_log(const char *fmt, ...) {\n    char line[512];\n    int n = 0;\n    va_list ap;\n    va_start(ap, fmt);",
+        "static void nx2_log_v(bool allow_wait, const char *fmt, va_list ap) {\n    char line[512];\n    int n = 0;")
+replace("log.c", "    va_end(ap);\n    const u64 at =", "    const u64 at =")
+replace("log.c", """    const u64 at = __atomic_fetch_add(&ring_in, (u64)n, __ATOMIC_SEQ_CST);
+    for (int k = 0; k < n; k++) ring[(at + (u64)k) & (RING - 1)] = line[k];""",
+        "    const u64 ordinal = log_publish(line, (size_t)n);")
+replace("log.c", """    // ring, and the writer thread has it on the card in its own time.""",
+        "    // queue when space is available. The writer thread handles it separately.")
+replace("log.c", "    if (waiting)\n        for (int k = 0;",
+        "    if (allow_wait && __atomic_load_n(&waiting, __ATOMIC_RELAXED))\n        for (int k = 0;")
+replace("log.c", "void nx2_log_wait(int on) { waiting = on; }",
+        """void nx2_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    nx2_log_v(true, fmt, ap);
+    va_end(ap);
+}
+
+#ifdef __SWITCH2__
+static void log_from_writer(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    nx2_log_v(false, fmt, ap);
+    va_end(ap);
+}
+#endif
+
+void nx2_log_wait(int on) { __atomic_store_n(&waiting, on, __ATOMIC_RELAXED); }""")
+replace("log.c",
+        """    // With the game running, the line is on the card before its caller goes on: a fault ends the program at once on a Switch 2, and
+    // the lines of the 50 ms before it were lost with it. (Only system calls here: the writer thread does the writing.)""",
+        """    // Give the writer a chance to sync the line before a sudden game exit.
+    // Only the writer uses the C library or talks to the file system.""")
+replace("log.c", "flushed < at + (u64)n", "log_waits_for(ordinal)")
+replace("log.c", "const u64 upto = __atomic_load_n(&ring_in, __ATOMIC_SEQ_CST);", "const u64 upto = log_latest();")
+replace("log.c", "flushed < upto", "log_waits_for(upto)")
+replace("log.c", "svcSleepThread(waiting ? 500000 : 50000000);",
+        """const bool urgent = __atomic_load_n(&waiting, __ATOMIC_RELAXED) &&
+                            !__atomic_load_n(&log_io_unavailable, __ATOMIC_ACQUIRE);
+        svcSleepThread(urgent ? 500000 : 50000000);""")
+replace("log.c", "const int q = quit;", "const bool q = __atomic_load_n(&quit, __ATOMIC_ACQUIRE);")
+replace("log.c", '    nx2_log("[nx2] the console is %s;', '    log_from_writer("[nx2] the console is %s;')
+replace("log.c", """static Mutex flush_lock;
+static void flush(void) {
+    mutexLock(&flush_lock);
+    const u64 in = __atomic_load_n(&ring_in, __ATOMIC_SEQ_CST);
+    if (in - ring_out > RING) ring_out = in - RING;
+    FILE *f = in == ring_out ? NULL : fopen(NX2_F("log.txt"), "a");
+    if (!f) {
+        mutexUnlock(&flush_lock);
+        return;
+    }
+    while (ring_out < in) {
+        const u32 at = (u32)(ring_out & (RING - 1));
+        const u64 len = in - ring_out < RING - at ? in - ring_out : RING - at;
+        fwrite(ring + at, 1, len, f);
+        ring_out += len;
+    }
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    flushed = ring_out;
+    mutexUnlock(&flush_lock);
+}""", '#include "log_writer.inc"')
+replace("log.c", """        flush();
+        if (crash_now)""", """        if (q) log_drain();
+        else flush();
+        if (crash_now)""")
+replace("log.c",
+        "    if (R_SUCCEEDED(threadCreate(&writer, writer_main, NULL, NULL, 0x10000, 0x2C, -2))) threadStart(&writer);",
+        "    log_start_writer();")
+replace("log.c", """// The program goes back to where it was started from (main's return): its run ended well.
+void nx2_log_end(void) {
+    flush();
+    remove(NX2_F("running"));
+}
+
+// (callable from a thread of the game's: only system calls here)
+void nx2_exit(void) {
+    quit = 1;
+    for (int k = 0; k < 100 && !written; k++) svcSleepThread(20000000);
+    svcExitProcess();
+    for (;;) {
+    }
+}""", """static _Noreturn void log_exit_process(void) {
+    svcExitProcess();
+    for (;;) {}
+}
+
+// Host return can release the runtime only after its worker has exited.
+void nx2_log_end(void) {
+    __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
+    if (log_has_writer()) {
+        if (R_FAILED(waitSingleHandle(writer.handle, 2000000000ull)))
+            log_exit_process();
+        __atomic_store_n(&writer_started, 0, __ATOMIC_RELEASE);
+    } else {
+        bool crash_attempted = false;
+        log_drain();
+        log_finish_run(&crash_attempted);
+    }
+    if (writer_created) {
+        if (R_FAILED(threadClose(&writer))) log_exit_process();
+        writer_created = false;
+    }
+}
+
+// A game SDK thread can poll the completion flag or exit, using system calls only.
+void nx2_exit(void) {
+    __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
+    if (log_has_writer()) {
+        for (int k = 0; k < 100 && !__atomic_load_n(&written, __ATOMIC_ACQUIRE); k++)
+            svcSleepThread(20000000);
+    }
+    log_exit_process();
+}""")
 replace("log.c", '    mkdir("sdmc:/" NX2_TOOL, 0777);\n    mkdir("sdmc:" NX2_HOME, 0777);\n', "")
+replace("log.c", "void nx2_log_start(void) {", """static void log_start_writer(void) {
+    if (R_SUCCEEDED(threadCreate(&writer, writer_main, NULL, NULL, 0x10000, 0x2C, -2))) {
+        writer_created = true;
+        if (R_SUCCEEDED(threadStart(&writer))) {
+            __atomic_store_n(&writer_started, 1, __ATOMIC_RELEASE);
+            return;
+        }
+        if (R_SUCCEEDED(threadClose(&writer))) writer_created = false;
+    }
+    __atomic_store_n(&log_io_unavailable, 1, __ATOMIC_RELEASE);
+}
+
+#include "log_rotation.inc"
+
+void nx2_log_start(void) {""")
+replace("log.c", '    remove(NX2_F("log.prev.txt"));\n    rename(NX2_F("log.txt"), NX2_F("log.prev.txt"));',
+        '    const bool rotated = iz_log_rotate();')
+replace("log.c", """static void crash_file(const char *why, const char *detail, const char *log_path) {
+    FILE *out = fopen(NX2_F("crash.txt"), "w");
+    if (!out) return;""",
+        """#include "crash_report.inc"
+
+static bool crash_file(const char *why, const char *detail, const char *log_path, CrashRun run) {
+    FILE *out = crash_open_report();
+    if (!out) return false;""")
+replace("log.c", '    fprintf(out, "port:     %s\\n", NX2_NAME);',
+        '    fprintf(out, "run:      %lld %llu\\n", run.began, run.token);\n'
+        '    fprintf(out, "BreRun:   %s\\n", IZ_NUP_VERSION);\n'
+        '    fprintf(out, "port:     %s\\n", NX2_NAME);')
+replace("log.c", "To report this, send this file as it is. It has no personal data: the port's own log follows.",
+        "The runtime log follows.")
+replace("log.c", """    FILE *in = fopen(log_path, "rb");
+    if (in) {
+        static char block[0x4000];
+        size_t n;
+        while ((n = fread(block, 1, sizeof block, in)) > 0) fwrite(block, 1, n, out);
+        fclose(in);
+    }
+    fclose(out);""",
+        """    FILE *in = fopen(log_path, "rb");
+    bool ok = true;
+    if (in) {
+        static char block[0x4000];
+        size_t n;
+        while (ok && (n = fread(block, 1, sizeof block, in)) > 0)
+            ok = fwrite(block, 1, n, out) == n;
+        ok = ok && !ferror(in);
+        if (fclose(in)) ok = false;
+    } else if (errno == ENOENT) {
+        ok = fputs("The game did not leave a runtime log.\\n", out) >= 0;
+    } else ok = false;
+    return crash_finish_report(out, ok && fputs(crash_footer, out) >= 0);""")
+replace("log.c", "static void writer_main(void *arg) {", """static void log_finish_run(bool *crash_attempted) {
+    const char *why = crash_why;
+    if (why && !*crash_attempted) {
+        *crash_attempted = true;
+        crash_file(why, NULL, NX2_F("log.txt"), active_crash_run);
+    }
+    remove(NX2_F("running"));
+}
+
+static void writer_main(void *arg) {""")
+replace("log.c", "    int closed_said = 0;", "    int closed_said = 0;\n    bool crash_attempted = false;")
+replace("log.c", """        if (crash_now) {
+            crash_file(crash_why, NULL, NX2_F("log.txt"));
+            remove(NX2_F("running"));""",
+        """        if (crash_now) {
+            log_finish_run(&crash_attempted);""")
+replace("log.c", """            if (crash_why) crash_file(crash_why, NULL, NX2_F("log.txt"));
+            remove(NX2_F("running"));
+            written = 1;
+            for (;;) svcSleepThread(1000000000);""",
+        """            log_finish_run(&crash_attempted);
+            __atomic_store_n(&written, 1, __ATOMIC_RELEASE);
+            return;""")
+replace("log.c", '    FILE *left = fopen(NX2_F("running"), "rb");',
+        '    const bool recovered = crash_recover_reports();\n    FILE *left = fopen(NX2_F("running"), "rb");')
+replace("log.c", """        long long began = 0;
+        if (fscanf(left, "%lld", &began) != 1) began = 0;
+        fclose(left);""",
+        """        CrashRun run = {0};
+        if (fscanf(left, "%lld %llu", &run.began, &run.token) < 1) run.began = 0;
+        fclose(left);
+        const long long began = run.began;""")
+replace("log.c", '        const int fault = began ? nx2_erpt_last(record, sizeof record, began, ended) : -1;\n        if (fault > 0) {',
+        '        const bool saved_before = crash_reported(run);\n'
+        '        const int fault = saved_before ? 0 : began ? nx2_erpt_last(record, sizeof record, began, ended) : -1;\n'
+        '        if (saved_before) {\n'
+        '            before = "[nx2] the previous run already has a saved crash report.\\n";\n'
+        '        } else if (fault > 0) {')
+replace("log.c", """    FILE *mark = fopen(NX2_F("running"), "wb");
+    if (mark) {
+        fprintf(mark, "%lld" "\\n", (long long)time(NULL));""",
+        """    active_crash_run = (CrashRun){(long long)time(NULL), (unsigned long long)armGetSystemTick()};
+    FILE *mark = fopen(NX2_F("running"), "wb");
+    if (mark) {
+        fprintf(mark, "%lld %llu\\n", active_crash_run.began, active_crash_run.token);""")
+replace("log.c",
+        '            crash_file("the console closed the program for a fault", record, NX2_F("log.txt"));\n'
+        '            before = "[nx2] the run before this one ended in a fault, by the console\'s own record: <folder>/crash.txt has its log" "\\n";',
+        '            const bool saved = crash_file("the console closed the program for a fault", record, NX2_F("log.txt"), run);\n'
+        '            before = saved ? "[nx2] the previous run ended in a fault. See <folder>/crash.txt.\\n" :\n'
+        '                "[nx2] the previous run ended in a fault. Could not confirm a new crash report.\\n";')
+replace("log.c",
+        '            crash_file("the run ended with no word to the program, and the console\'s records couldn\'t be asked: it was closed from the HOME menu, "\n'
+        '                       "or the console was turned off, or it ended in a fault", NULL, NX2_F("log.txt"));\n'
+        '            before = "[nx2] the run before this one ended with no word; the console\'s records couldn\'t be asked: <folder>/crash.txt has its log" "\\n";',
+        '            const bool saved = crash_file("the run ended with no word to the program, and the console\'s records couldn\'t be asked: it was closed from the HOME menu, "\n'
+        '                       "or the console was turned off, or it ended in a fault", NULL, NX2_F("log.txt"), run);\n'
+        '            before = saved ? "[nx2] the console could not classify the previous exit. See <folder>/crash.txt.\\n" :\n'
+        '                "[nx2] the console could not classify the previous exit. Could not confirm a new crash report.\\n";')
+replace("log.c", "    if (before) nx2_log(\"%s\", before);",
+        '#ifdef IZ_NUP_VERSION\n'
+        '    nx2_log("[build] NX2 BreRun %s | runtime %s\\n", IZ_NUP_VERSION, NX2_VERSION);\n'
+        '#endif\n'
+        '    if (!recovered) nx2_log("[nx2] could not finish rotating the crash reports.\\n");\n'
+        '    if (!rotated) nx2_log("[log] previous runtime logs were kept; rotation deferred.\\n");\n'
+        '    if (before) nx2_log("%s", before);')
 replace("gl2.c", "static const char mine[] = NX2_NAME;", "const char *mine = NX2_NAME;")
 replace("menu2.c", '"Juego: " NX2_NAME "   (en pausa)"', "NX2_NAME")
 
@@ -186,7 +514,14 @@ replace("rom.c", "    if (object < ROM_OBJECT || object >= ROM_OBJECT + image_co
     if (!storage) {
         if (kind != 1 || !has_cmd) return 0;""")
 replace("rom.c", 'if (image_count < 2 || (type != 4 && type != 6)) return 0;',
-        'if ((image_count < 2 && !iz_rom_addons_disabled()) || (type != 4 && type != 6)) return 0;')
+        'if ((!images[0].ok && image_count < 2 && !iz_rom_addons_disabled()) || (type != 4 && type != 6)) return 0;')
+# nx2-flow 0.7.1, 6e22969ea8: a mounted game with no DLC must report zero,
+# not the donor's DLC. Keep BreRun's explicit add-on switch authoritative.
+replace("rom.c", "count = image_count - 1;",
+        "count = !iz_rom_addons_disabled() && image_count > 1 ? image_count - 1 : 0;")
+replace("rom.c", "// was started over; the game is told of the ones on the card instead. Asked only when there are some: without any, the service's\n"
+        "// own answers stand.",
+        "// was started over; the game is told only of its own card content, including zero when absent or disabled.")
 replace("rom.c", "        const u32 from = rd32(q + 16), want = rd32(q + 20);",
         "        if (q + 24 > m + 0x100) return 0;\n"
         "        const u32 from = rd32(q + 16), want = rd32(q + 20);")
@@ -387,13 +722,14 @@ replace("gl2.c", "        if (watch) return watch;",
         "            return iz_create_cache_storage;")
 
 replace("svc.c", "static u32 applet_sdk, applet_host, applet_proxy;",
-        'static u32 applet_sdk, applet_host, applet_proxy;\n#include "language_ipc.inc"')
+        'static u32 applet_sdk, applet_host, applet_proxy;\n#include "language_ipc.inc"\n#include "preselected.h"')
 replace("svc.c", "static void session_forget(u32 h) {",
         "static void language_ns_forget(u32 handle, u32 object);\n"
         "static void session_forget(u32 h) {\n"
         "    if (iz_game_language_override) language_ns_forget(h, 0);")
 replace("svc.c", "    applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;",
         """    applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;
+    nx2_preselected_reset(0);
     if (iz_game_language_override || iz_game_display_version[0]) {
         Service *functions = appletGetServiceSession_Functions();
         language_host_functions = serviceIsActive(functions) && functions->session == applet_host ?
@@ -410,7 +746,18 @@ replace("svc.c", "    const u32 rc = forced ? 0 : svcSendSyncRequest(h);",
         return;
     }
     const u32 rc = forced ? 0 : svcSendSyncRequest(h);
-    language_reply(m, language, (u32)r[0], rc);""")
+    language_reply(m, language, (u32)r[0], rc);
+    if (!rc && presel_inflight && nx2_preselected_after(m, presel_inflight))
+        nx2_log("[applet] restored the verified launch profile after result 0x480\\n");""")
+replace("svc.c", "    static u32 applet_said;",
+        """    if (applet_sdk && h == applet_sdk && nx2_preselected_has() &&
+        nx2_preselected_before(m, applet_proxy, &presel_inflight)) {
+        r[0] = 0;
+        return;
+    }
+    static u32 applet_said;""")
+replace("svc.c", "    char save_paths[2][0x301];",
+        "    int presel_inflight = NX2_PRESEL_INFLIGHT_NONE;\n    char save_paths[2][0x301];")
 replace("svc.c", '    const u8 *q = payload(m, "SFCI");\n    const u32 type = rd32(m) & 0xFFFF;',
         '    const u32 type = rd32(m) & 0xFFFF;\n'
         '    const u8 *q = type >= 16 ? NULL : payload(m, "SFCI");')
@@ -468,8 +815,15 @@ replace("gl2.c", "void *nx2_override(const char *name) {",
     void *override = nx2_vam_override(name);
     if (!override) override = nx2_peek_override(name);
     if (override) return override;""")
+replace("svc.c", "static u64 heap_max, heap_now;",
+        """static u64 heap_max, heap_now;
+/* Based on Kupie's nx2-flow change for memory queries after initial heap sizing. */
+static u32 heap_size_called;""")
 replace("svc.c", "void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }",
-        """void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }
+        """void nx2_heap_live(u64 base, u64 host, u64 most) {
+    live_base = base, live_host = host, heap_max = most;
+    __atomic_store_n(&heap_size_called, 0, __ATOMIC_RELEASE);
+}
 
 void nx2_heap_pool(u64 mib) {
     if (!mib) mib = 1024;
@@ -494,8 +848,28 @@ replace("svc.c",
                 bytes = (bytes + 0xfffff) & ~0xfffffull;
                 if (bytes < program) program = bytes;
             }
-            r[0] = 0, r[1] = program + (total ? heap_max : nx2_vam ? heap_now : 0);
+            const u64 visible_heap = iz_visible_game_heap(live_base ? iz_direct_reported_mib : 0, heap_max);
+            const u64 charged_heap = nx2_vam ? heap_now : 0;
+            u64 reported = program + (total || charged_heap > visible_heap ? visible_heap : charged_heap);
+            /* Keep the original startup answer, and leave the VAM and loose-game paths alone. */
+            if (!total && live_base && !nx2_vam && (iz_rom_size(0) || iz_direct_reported_mib) &&
+                __atomic_load_n(&heap_size_called, __ATOMIC_ACQUIRE)) {
+                u64 kernel_total = 0, kernel_used = 0;
+                if (R_SUCCEEDED(svcGetInfo(&kernel_total, type == 7 ? 6 : 21, (Handle)r[2], 0)) &&
+                    R_SUCCEEDED(svcGetInfo(&kernel_used, type, (Handle)r[2], 0))) {
+                    const u64 available = kernel_total > kernel_used ? kernel_total - kernel_used : 0;
+                    reported = program + visible_heap - (available < visible_heap ? available : visible_heap);
+                }
+            }
+            r[0] = 0, r[1] = reported;
             return 1;""")
+replace("svc.c", """            if (!rc) heap_now = size;
+            r[0] = rc;
+            r[1] = live_base + live_host;""",
+        """            if (!rc) heap_now = size;
+            __atomic_store_n(&heap_size_called, 1, __ATOMIC_RELEASE);
+            r[0] = rc;
+            r[1] = live_base + live_host;""")
 
 # Allocate the large control-data buffer only when that diagnostic runs.
 replace("control.c", "#include <stdio.h>", "#include <stdio.h>\n#include <stdlib.h>")
@@ -538,3 +912,33 @@ replace("gl2.c", """        return nx2_audio_override(name);
     } table[]""")
 replace("gl2.c", "    return nvn ? nvn : nx2_audio_override(name);",
         "    return nvn ? nvn : nx2_audio_override(name);\n#else\n    return NULL;\n#endif")
+
+# Feed the Direct loader's optional memory learner with events already observed by this process.
+# The guest's queries, graphics calls, allocation results and thread sampling remain unchanged.
+replace("main.c", 'if (fscanf(t, "%llu", &mb) == 1 && mb >= 512) most = mb << 20;',
+        '''if (fscanf(t, "%llu", &mb) == 1 && mb >= 512) {
+                        most = mb << 20;
+                        if (iz_learn_stop()) iz_direct_reported_mib = 0;
+                    }''')
+replace("svc.c", "            const u64 visible_heap = iz_visible_game_heap(live_base ? iz_direct_reported_mib : 0, heap_max);",
+        """            const u64 visible_heap = iz_visible_game_heap(live_base ? iz_direct_reported_mib : 0, heap_max);
+            if (total && live_base) iz_learn_report_seen(visible_heap);""")
+replace("svc.c", "        const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void *)r[0], r[1]) : svcUnmapPhysicalMemory((void *)r[0], r[1]);",
+        """        const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void *)r[0], r[1]) : svcUnmapPhysicalMemory((void *)r[0], r[1]);
+        if (n == 0x2C && rc == KERNELRESULT(OutOfMemory)) iz_learn_physical_refusal();""")
+replace("svc.c", "            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);",
+        """            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);
+            if (rc == KERNELRESULT(OutOfMemory)) iz_learn_physical_refusal();""")
+replace("nvnwatch.c", "    return (void *)entries[k];\n}", """    if (watched[k].shows && !nogpu && !iz_game_nvn_native) iz_learn_present_observable();
+    return (void *)entries[k];
+}""")
+replace("nvnwatch.c", "    mark(k, n, 1, a, b, r);",
+        """    if (watched[k].shows && !nogpu) iz_learn_presented();
+    mark(k, n, 1, a, b, r);""")
+replace("loader.c", "        ThreadContext c;\n        if (R_FAILED(svcSetThreadActivity(watched, ThreadActivity_Paused))) continue;",
+        """        iz_learn_poll();
+        ThreadContext c;
+        if (R_FAILED(svcSetThreadActivity(watched, ThreadActivity_Paused))) continue;""")
+replace("loader.c", "        nx2_where(c.pc.x, &m1, &o1), nx2_where(c.lr, &m2, &o2);",
+        """        nx2_where(c.pc.x, &m1, &o1), nx2_where(c.lr, &m2, &o2);
+        if (RUNNING_ONLY) iz_learn_sample(n, !strcmp(m1, "main"), o1);""")

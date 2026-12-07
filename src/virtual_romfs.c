@@ -1,11 +1,15 @@
 #include "virtual_romfs.h"
+#include "romfs_header.h"
+#include "romfs_layout.h"
+#include "nup_lz4b.h"
 
 #include <stdlib.h>
 #include <string.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
-enum { DATA_START = 512, MAX_DEPTH = 64, IO_BLOCK = 256 * 1024, MAX_WINDOW = 16 * 1024 * 1024 };
+enum { DATA_START = 512, MAX_DEPTH = 64, IO_BLOCK = 256 * 1024, MAX_WINDOW = 16 * 1024 * 1024,
+       LZ4B_CACHE_BLOCKS = 16 };
 
 typedef struct {
     const char *name;
@@ -25,6 +29,20 @@ typedef struct {
     NupFile file;
 } Span;
 
+typedef struct {
+    const Span *span;
+    uint32_t index;
+    size_t size;
+    unsigned char data[NUP_LZ4B_MAX_BLOCK];
+} Lz4bBlock;
+
+typedef struct {
+    const Span *span;
+    NupLz4b extent;
+    unsigned next;
+    Lz4bBlock slots[LZ4B_CACHE_BLOCKS];
+} Lz4bCache;
+
 struct VirtualRomReader {
     unsigned char *input, *block, *raw;
     void *workspace;
@@ -34,6 +52,7 @@ struct VirtualRomReader {
     uint64_t compressed_at, decoded, cached_at;
     const VirtualRomFs *image;
     const Span *current;
+    Lz4bCache *lz4b;
 };
 
 struct VirtualRomFs {
@@ -109,7 +128,7 @@ static uint32_t table_at(const Tree *tree, uint32_t node) {
     return node == NUP_NONE ? NUP_NONE : tree->nodes[node].table;
 }
 
-static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
+static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty, IzResourceNode *resources) {
     uint32_t dir_bytes = 0, file_bytes = 0, dirs = 0, files = 0;
     for (uint32_t i = 0; i < tree->count; ++i) {
         Node *n = &tree->nodes[i];
@@ -124,8 +143,8 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
     const size_t table_size = (size_t)(dir_buckets + file_buckets) * 4 + dir_bytes + file_bytes;
     if (table_size > NUP_TOC_LIMIT) return false;
     rom->tables = calloc(1, table_size);
-    if (files) rom->spans = calloc(files, sizeof(*rom->spans));
-    if (!rom->tables || (files && !rom->spans)) return false;
+    if (files && !resources) rom->spans = calloc(files, sizeof(*rom->spans));
+    if (!rom->tables || (files && !resources && !rom->spans)) return false;
     unsigned char *dir_hash = rom->tables;
     unsigned char *dir_table = dir_hash + dir_buckets * 4;
     unsigned char *file_hash = dir_table + dir_bytes;
@@ -147,8 +166,10 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
             iz_put32(entry + 20, n->length);
             memcpy(entry + 24, n->name, n->length);
         } else {
-            NupFile file;
-            if (!nup_file(tree->nup, n->blob, &file) || file.size > INT64_MAX) return false;
+            NupFile file = {0};
+            if (resources) file.size = resources[i].size;
+            else if (!nup_file(tree->nup, n->blob, &file)) return false;
+            if (file.size > INT64_MAX) return false;
             data_size = (data_size + 15) & ~UINT64_C(15);
             if (!iz_span(data_size, file.size, INT64_MAX - DATA_START - table_size - 32)) return false;
             entry = file_table + n->table;
@@ -158,7 +179,8 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
             iz_put32(entry + 24, iz_le32(bucket));
             iz_put32(entry + 28, n->length);
             memcpy(entry + 32, n->name, n->length);
-            if (file.size) rom->spans[rom->count++] = (Span){DATA_START + data_size, file};
+            if (resources) resources[i].offset = DATA_START + data_size;
+            else if (file.size) rom->spans[rom->count++] = (Span){DATA_START + data_size, file};
             data_size += file.size;
         }
         iz_put32(entry, parent);
@@ -173,6 +195,38 @@ static bool build_tables(VirtualRomFs *rom, Tree *tree, bool allow_empty) {
         rom->tables_at + (uint64_t)(file_table - rom->tables), file_bytes, DATA_START};
     for (size_t i = 0; i < sizeof(header) / sizeof(*header); ++i) iz_put64(rom->header + i * 8, header[i]);
     return true;
+}
+
+bool iz_romfs_layout(IzResourceNode *entries, size_t count, IzRomfsLayout *layout) {
+    if (!entries || !layout || !count || count > NUP_NODE_LIMIT) return false;
+    Tree tree = {.count = count};
+    tree.nodes = calloc(count, sizeof(*tree.nodes));
+    if (!tree.nodes) return false;
+    bool ok = true;
+    VirtualRomFs rom = {0};
+    for (size_t i = 0; i < count; ++i) {
+        const IzResourceNode *r = entries + i;
+        size_t n = r->name ? strlen(r->name) : SIZE_MAX;
+        if (n > NUP_NAME_LIMIT || (i && (!n || r->parent >= i || !entries[r->parent].directory)) ||
+            (!i && (n || r->parent || !r->directory))) { ok = false; break; }
+        Node *node = tree.nodes + i;
+        *node = (Node){.name = r->name, .length = n, .parent = r->parent, .directory = r->directory,
+            .child = NUP_NONE, .file = NUP_NONE, .sibling = NUP_NONE};
+        if (i) {
+            uint32_t *head = r->directory ? &tree.nodes[r->parent].child : &tree.nodes[r->parent].file;
+            node->sibling = *head;
+            *head = i;
+        }
+    }
+    if (ok) ok = build_tables(&rom, &tree, true, entries);
+    if (ok) {
+        memcpy(layout->header, rom.header, sizeof rom.header);
+        layout->tables = rom.tables;
+        layout->tables_at = rom.tables_at;
+        layout->size = rom.size;
+    } else free(rom.tables);
+    free(tree.nodes);
+    return ok;
 }
 
 static VirtualRomReader *virtual_rom_reader_open(void) {
@@ -190,6 +244,7 @@ static void virtual_rom_reader_close(VirtualRomReader *reader) {
     free(reader->block);
     free(reader->raw);
     free(reader->workspace);
+    free(reader->lz4b);
     free(reader);
 }
 
@@ -235,7 +290,7 @@ static VirtualRomFs *virtual_romfs_open(const Nup *nup, const NupPackage *const 
     reason = "Invalid or unsupported RomFS tree in the NUP.";
     for (size_t i = 0; i < count; ++i)
         if (layers[i]->romfs != NUP_NONE && !import_dir(&tree, layers[i]->romfs, 0, 0)) goto fail;
-    if (!build_tables(rom, &tree, allow_empty)) goto fail;
+    if (!build_tables(rom, &tree, allow_empty, NULL)) goto fail;
     free(tree.nodes);
     free(tree.map);
     tree.nodes = NULL;
@@ -243,9 +298,9 @@ static VirtualRomFs *virtual_romfs_open(const Nup *nup, const NupPackage *const 
 
     reason = "Not enough memory for the RomFS read buffers.";
     for (size_t k = 0; k < rom->count; ++k) {
-        if (!rom->spans[k].file.codec) continue;
-        if (!reader_prepare_zstd(reader)) goto fail;
-        break;
+        const unsigned codec = rom->spans[k].file.codec;
+        if (codec == NUP_ZSTD && !reader_prepare_zstd(reader)) goto fail;
+        if (codec == NUP_LZ4B && !reader->lz4b && !(reader->lz4b = calloc(1, sizeof(*reader->lz4b)))) goto fail;
     }
     return rom;
 
@@ -257,13 +312,9 @@ fail:
     return NULL;
 }
 
-static unsigned addon_index(const NupPackage *package) {
-    return (unsigned)(package->id & 0xfff);
-}
-
 static int addon_order(const void *a, const void *b) {
     const NupPackage *x = *(const NupPackage *const *)a, *y = *(const NupPackage *const *)b;
-    if (addon_index(x) != addon_index(y)) return (int)addon_index(x) - (int)addon_index(y);
+    if (nup_addon_index(x) != nup_addon_index(y)) return (int)nup_addon_index(x) - (int)nup_addon_index(y);
     if (x->version != y->version) return x->version < y->version ? -1 : 1;
     // Keep the container order when two layers report the same version.
     return (x > y) - (x < y);
@@ -291,13 +342,13 @@ bool nup_rom_set_open(NupRomSet *set, const Nup *nup, const NupPackage *const *l
     size_t used = 0;
     for (unsigned i = 0; i < nup->package_count; ++i) {
         const NupPackage *p = &nup->packages[i];
-        if (p->kind == 2 && p->romfs != NUP_NONE && addon_index(p)) addons[used++] = p;
+        if (nup_addon_index(p)) addons[used++] = p;
     }
     qsort(addons, used, sizeof(addons[0]), addon_order);
     for (size_t first = 0; first < used && set->addons < NUP_ADDON_LIMIT;) {
-        const unsigned index = addon_index(addons[first]);
+        const unsigned index = nup_addon_index(addons[first]);
         size_t end = first + 1;
-        while (end < used && addon_index(addons[end]) == index) ++end;
+        while (end < used && nup_addon_index(addons[end]) == index) ++end;
         VirtualRomFs *image = virtual_romfs_open(nup, addons + first, end - first, set->reader, true, NULL);
         if (!image) {
             if (error) *error = "Could not prepare DLC. Disable Add-on content in this game's Options to retry.";
@@ -321,9 +372,20 @@ uint64_t virtual_romfs_size(const VirtualRomFs *rom) {
 bool romfs_image_fits(const unsigned char header[80], uint64_t size) {
     const uint64_t data = iz_le64(header + 72);
     if (iz_le64(header) != 80 || data < 80 || data > size) return false;
-    for (unsigned i = 8; i < 72; i += 16) {
-        const uint64_t offset = iz_le64(header + i);
-        if (offset < data || !iz_span(offset, iz_le64(header + i + 8), size)) return false;
+    // Both hash tables need a bucket and the directory table needs a root.
+    // An empty filesystem has no file records. Tables may precede the file data.
+    const uint64_t min_bytes[] = {4, 24, 4, 0};
+    uint64_t start[4], length[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        start[i] = iz_le64(header + 8 + 16 * i);
+        length[i] = iz_le64(header + 16 + 16 * i);
+        if (start[i] < 80 || !iz_span(start[i], length[i], size) ||
+            length[i] < min_bytes[i] || length[i] % 4 ||
+            (i == 3 && length[i] && length[i] < 32)) return false;
+        for (unsigned j = 0; j < i; ++j) {
+            if (length[i] && length[j] && start[i] < start[j] + length[j] &&
+                start[j] < start[i] + length[i]) return false;
+        }
     }
     return true;
 }
@@ -364,11 +426,51 @@ static bool decode_block(VirtualRomFs *rom, const Span *span, uint64_t offset) {
     return true;
 }
 
+/* The console serializes RomFS reads across the base game and its add-ons. */
+static bool lz4b_payload(VirtualRomFs *rom, const Span *span, uint64_t offset, unsigned char *out, size_t bytes) {
+    VirtualRomReader *reader = rom->reader;
+    Lz4bCache *cache = reader->lz4b;
+    if (cache->span != span) {
+        const NupFile *file = &span->file;
+        const NupSource *source = &rom->nup->source;
+        if (!nup_lz4b_open(&cache->extent, source->read, source->user, file->offset, file->stored, file->size))
+            return false;
+        cache->span = span;
+    }
+    const size_t block_size = (size_t)1 << cache->extent.shift;
+    while (bytes) {
+        const uint32_t index = (uint32_t)(offset >> cache->extent.shift);
+        Lz4bBlock *block = NULL;
+        for (size_t i = 0; i < LZ4B_CACHE_BLOCKS; ++i) {
+            if (cache->slots[i].span == span && cache->slots[i].index == index) {
+                block = &cache->slots[i];
+                break;
+            }
+        }
+        if (!block) {
+            block = &cache->slots[cache->next++ % LZ4B_CACHE_BLOCKS];
+            block->span = NULL;
+            if (!nup_lz4b_block(&cache->extent, index, block->data, reader->raw, &block->size)) return false;
+            block->span = span;
+            block->index = index;
+        }
+        const size_t within = (size_t)(offset & (block_size - 1));
+        if (within >= block->size) return false;
+        const size_t take = min_size(block->size - within, bytes);
+        memcpy(out, block->data + within, take);
+        out += take;
+        offset += take;
+        bytes -= take;
+    }
+    return true;
+}
+
 static bool payload(VirtualRomFs *rom, const Span *span, uint64_t offset,
                     unsigned char *out, size_t bytes) {
     VirtualRomReader *reader = rom->reader;
     const NupFile *file = &span->file;
-    if (!file->codec) {
+    if (file->codec == NUP_LZ4B) return lz4b_payload(rom, span, offset, out, bytes);
+    if (file->codec == NUP_RAW) {
         while (bytes) {
             const size_t take = min_size(bytes, IO_BLOCK);
             if (!rom->nup->source.read(rom->nup->source.user, file->offset + offset, reader->raw, take))

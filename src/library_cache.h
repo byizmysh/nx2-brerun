@@ -9,20 +9,34 @@ typedef struct {
     char name[512];
     char title[128], display_version[NUP_DISPLAY_VERSION_SIZE];
     uint64_t bytes, title_id, cover_offset, source_key, art_key;
-    uint32_t cover_size, package_version;
+    uint32_t cover_size, package_version, parts;
     bool directory, loose, needs_exefs, nup, split, incomplete, archive, layered_only, switch1, layered_prepared;
     bool switch2_edition;
+    NupAddonStatus nup_addons;
 } IzLibraryEntry;
+
+typedef struct {
+    char path[512];
+    uint32_t offset;   /* Vertical position of the selected card within the grid. */
+} IzLibraryFocus;
 
 extern const char *const iz_library_roots[];
 
+bool iz_library_game_path(const char *relative_path);
 uint64_t iz_library_archive_tag(const char *name);
 bool iz_library_update_file(const char *path);
 bool iz_library_switch1_import_dir(const char *relative_path);
 size_t iz_library_filter_switch1(IzLibraryEntry *, size_t count);
 bool iz_library_cache_open(const char *self, char path[512]);
+bool iz_library_focus_read(const char *dir, IzLibraryFocus *out);
+/* A nonzero revision identifies a change made by this launch attempt. */
+uint64_t iz_library_focus_write(const char *dir, const IzLibraryFocus *focus);
+void iz_library_focus_cancel(const char *dir, uint64_t revision, const IzLibraryFocus *expected);
 bool iz_library_cache_read(const char *, IzLibraryEntry **, size_t *, uint64_t *);
 bool iz_library_cache_write(const char *, const IzLibraryEntry *, size_t, uint64_t *);
+/* The callback runs after the temporary index is closed and before publication. */
+bool iz_library_cache_write_checked(const char *, const IzLibraryEntry *, size_t count, uint64_t *generation,
+                                    bool (*current)(void *), void *context);
 bool iz_library_cover_read(const char *, uint64_t key, Cover *);
 bool iz_library_cover_write(const char *, uint64_t key, const Cover *);
 bool iz_library_cover_exists(const char *, uint64_t key);

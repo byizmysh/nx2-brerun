@@ -13,36 +13,45 @@
 // caller deletes the container then, if it is to be). On a thread of its own: Look() says how far it is.
 #pragma once
 
+#include "../../storage_verify.h"
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "nup.h"
+#include "../bridge.h"
 
 namespace Extract {
 
 struct Progress {
     bool running{};
+    bool cancelled{};
     bool finished{}; // The last one ended (well or not): `error` is empty when it went well.
     std::uint64_t done{}, total{}; // Bytes written, of all there are to write.
     std::string stage;   // What it is doing, in words.
     std::string error;   // Why it stopped, when it did.
     std::string folder;  // The folder made (card path as the C library takes it), once it is whole.
+    std::string recovery; // An identified unfinished archive folder that can be retained before retry.
 };
 
 /// A NUP container's game unpacked into `into` (as the C library takes it; it mustn't be there yet). False, with `error`,
 /// when it can't even begin.
-bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std::string& error);
+bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, const std::string& into,
+              std::uint64_t title, std::string& error);
 
 /// Stage an existing Switch NSZ import for a native LayeredFS launch.
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
-                 const char* name, const char* replace, std::string& error);
+                 const char* name, const char* replace, std::uint64_t reclaim, std::string& error,
+                 const std::string& confirmed = {});
+bool StartUsbRomfs(const std::string& source, const std::string& into, const IzLayeredMetadata&, std::string& error);
+/// Whether the main module of a verified 64-bit Switch import has a Switch 2 code header.
+bool SwitchEditionProgram(const std::string& imported);
 struct SwitchCopy {
     std::string folder, name;
     std::uint64_t title{};
 };
 bool PreviousSwitchCopy(const std::string& root, const char* keep, std::uint64_t keep_title, SwitchCopy& copy);
-bool RemoveSwitchCopy(const std::string& root, const std::string& folder);
+bool RemoveSwitchCopy(const std::string& root, const std::string& folder, IzStorageProgress progress, void* context);
 bool SwitchPinned(const std::string& root, std::uint64_t title);
 bool SetSwitchPinned(const std::string& root, std::uint64_t title, bool pinned);
 
@@ -50,7 +59,7 @@ bool SetSwitchPinned(const std::string& root, std::uint64_t title, bool pinned);
 /// file), with its update's NSP over it when `update` isn't empty (an update on the same game card is taken by itself). `want`:
 /// which game, of a dump that has more than one (0: its largest).
 bool StartNsp(const std::string& nsp, const std::string& update, const std::string& keys, const std::string& into, std::uint64_t want,
-              std::string& error);
+              std::string& error, const std::string& confirmed = {});
 
 /// The games in an NSP or a game card's dump (a collection's card has several): read with the keys, at once.
 struct Title {

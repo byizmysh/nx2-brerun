@@ -1,9 +1,9 @@
 # NX2 BreRun — Usage FAQ
 
-Mods, patches, game updates, save slots, transfers and installation in NX2 BreRun 0.9.5.
+Mods, patches, game updates, save slots, transfers and installation in NX2 BreRun.
 
 - [1. What is the difference between mods, patches and game updates?](#1-what-is-the-difference-between-mods-patches-and-game-updates)
-- [2. How do I upload a mod through the browser?](#2-how-do-i-upload-a-mod-through-the-browser)
+- [2. How do I add a mod from USB or through the browser?](#2-how-do-i-add-a-mod-from-usb-or-through-the-browser)
 - [3. Which mod archives and folder layouts are supported?](#3-which-mod-archives-and-folder-layouts-are-supported)
 - [4. Can I upload folders over FTP, and what happens to the archives?](#4-can-i-upload-folders-over-ftp-and-what-happens-to-the-archives)
 - [5. How do I enable, order, inspect and remove mods?](#5-how-do-i-enable-order-inspect-and-remove-mods)
@@ -17,6 +17,7 @@ Mods, patches, game updates, save slots, transfers and installation in NX2 BreRu
 - [13. How do I transfer games and manage SD card space?](#13-how-do-i-transfer-games-and-manage-sd-card-space)
 - [14. What should I do if a game, mod or save does not work?](#14-what-should-i-do-if-a-game-mod-or-save-does-not-work)
 - [15. How do I install NX2 BreRun in kaiHEN or IZ2S?](#15-how-do-i-install-nx2-brerun-in-kaihen-or-iz2s)
+- [16. How do I use USB and PC game sources?](#16-how-do-i-use-usb-and-pc-game-sources)
 
 ## 1. What is the difference between mods, patches and game updates?
 
@@ -28,10 +29,14 @@ Mods, patches, game updates, save slots, transfers and installation in NX2 BreRu
 
 A mod can require a particular game update or an additional code patch. A resource pack being installed successfully does not prove that the author supports the selected game version. A matching patch Build ID identifies the module; it does not prove that the patch will behave correctly.
 
-## 2. How do I upload a mod through the browser?
+## 2. How do I add a mod from USB or through the browser?
+
+For USB, put the original ZIP or 7z on a FAT32 or exFAT drive. Open **Mods → Add mods → USB drive** from the selected game, browse to the archive, and choose **A · Install mod**. BreRun keeps the archive in the game's **Mod archives** and keeps the browser in the same folder so you can select another file. Back at the root returns you to Mods or Mod archives. In Mods, press **A** to enable the pack for a LayeredFS launch, then press **B** to save the selection.
+
+For a browser upload, follow these steps.
 
 1. Highlight the game in the library and open **Y → Mods**, or use the **Game content** shortcut.
-2. Select **Add mods**. The transfer screen shows the game, destination and current four-digit code.
+2. Select **Add mods → Network transfer**. The transfer screen shows the game, destination and current four-digit code.
 3. On a computer or phone on the same local network, open the exact **HTTP address shown by BreRun**, normally using port **38617**. Enter all four digits, including any leading zero.
 4. Select the original `.zip` or `.7z` archive. Select several archives to create a queue; one batch can contain up to 64 files.
 5. Keep BreRun open. Watch **Receiving**, **Installing** and **Installed** on the console or web page. A completed upload is checked and installed before the browser reports success. A rejected archive is marked as failed, and later queued files can still be processed.
@@ -279,7 +284,7 @@ For a reviewed one-game migration, the structural mappings are:
 
 Resolve the correct base TitleID before moving data. If several old folders or a populated destination exist for that title, review them separately; do not merge or overwrite saves to make the names match. Recovery records may bind exact paths, games, sessions and slots, so a recursive search-and-replace is not an adequate migration.
 
-Older data aliases and flat Direct saves are not supported as runtime compatibility paths in 0.9.5.
+Older data aliases and flat Direct saves are not supported as runtime compatibility paths.
 
 ## 13. How do I transfer games and manage SD card space?
 
@@ -309,7 +314,7 @@ A successful install, matching file hash, Build ID match or completed recovery i
 
 ## 15. How do I install NX2 BreRun in kaiHEN or IZ2S?
 
-The release includes **`nx2-brerun-v0.9.5.nro`** and **`nx2-brerun-v0.9.5.zip`**. The NRO contains the save module, fonts and icons. A separate `standin.nso` is not required; existing external module files are left untouched.
+The release includes **`nx2-brerun-v0.99.nro`** and **`nx2-brerun-v0.99.zip`**. The NRO contains the save module, fonts and icons. A separate `standin.nso` is not required; existing external module files are left untouched.
 
 The ZIP supplies this one standard kaiHEN layout:
 
@@ -340,3 +345,22 @@ Install the NRO at the entry point you use:
 Create the application folder if needed. If an older IZ2S menu uses `nx2-brerun.nro` in that module folder, update that alias with the same bytes. If you keep multiple launcher entries, update the entries you use. For a manual IZ2S installation, copy the ZIP's `licenses/` folder beside that NRO as well.
 
 Before replacing the executable, close the game and reopen the current BreRun to complete donor recovery. Keep the previous NRO as a rollback copy, check the new file against `SHA256SUMS`, and verify the copy on the SD card. Replacing an NRO does not migrate old save layouts or merge playthroughs; see section 12.
+
+## 16. How do I use USB and PC game sources?
+
+### Browse USB or install a Switch 1 RomFS game
+
+Choose **− → Sources → Browse USB files**. **A** opens a folder, **B** goes up one level, **X** refreshes, **Y** toggles the game filter, and **L/R** changes pages when needed.
+
+- On an original Switch 1 NSP or XCI, **A · Prepare on SD** installs ExeFS and RomFS on microSD. Select the first part of a numbered archive. This route uses the console's game keys.
+- In a prepared Switch 1 folder with ExeFS and RomFS, **ZR · Install on SD** copies the prepared game. The original USB files stay in place.
+- After either installation, open the main SD library and press **A** on the **RomFS** card. To change the donor, open the game's launch options with **Y**.
+- **ZR · Copy to SD** copies a supported game archive to the SD library. A supported Switch 2 NUP can also open directly from the USB browser.
+
+### Open an experimental game library
+
+**USB drive (Experimental)** and **PC server (Experimental)** require an active kaiHEN host reporting protocol 14. Prepared LayeredFS streaming also requires compatible HEN and RO files with external-path support. On stock IZ2S fast7, install the Switch 1 RomFS game on microSD and launch it from the SD library.
+
+For PC streaming, run [BreRun PC Server](../tools/brerun-server/README.md) on the same local network and choose a dedicated folder of prepared games. A prepared game has its complete `exefs/` and an image at `romfs.bin` or consecutive parts in `romfs.bin/`. If discovery fails, highlight **PC server (Experimental)** and press **Y · Server address**. Enter the private IPv4 address and port printed by the server.
+
+Keep the selected source available during play. A disconnected source can interrupt the game. If it freezes, close it from HOME and reopen BreRun to finish donor recovery.

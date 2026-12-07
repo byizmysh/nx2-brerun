@@ -1,4 +1,5 @@
 #include "nso.h"
+#include "nup_lz4b.h"
 #include "settings.h"
 #include "zbic.h"
 
@@ -14,44 +15,8 @@ typedef struct {
     uint32_t source, offset, bytes, stored;
 } Segment;
 
-static bool lz4_length(const unsigned char **it, const unsigned char *end, size_t *length) {
-    if (*length != 15) return true;
-    unsigned char extra;
-    do {
-        if (*it == end) return false;
-        extra = *(*it)++;
-        *length += extra;
-    } while (extra == 255);
-    return true;
-}
-
-bool iz_nso_lz4_decode(const void *encoded, size_t encoded_size, void *decoded, size_t size) {
-    const unsigned char *it = encoded, *end = it + encoded_size;
-    unsigned char *out = decoded;
-    size_t at = 0;
-    while (it < end) {
-        const unsigned char token = *it++;
-        size_t literal = token >> 4;
-        if (!lz4_length(&it, end, &literal) || literal > (size_t)(end - it) || literal > size - at)
-            return false;
-        memcpy(out + at, it, literal);
-        at += literal;
-        it += literal;
-        if (it == end) return at == size;
-        if (end - it < 2) return false;
-        const size_t distance = (unsigned)it[0] | (unsigned)it[1] << 8;
-        it += 2;
-        size_t match = token & 15;
-        if (!distance || distance > at || !lz4_length(&it, end, &match) || match + 4 > size - at)
-            return false;
-        match += 4;
-        for (size_t i = 0; i < match; ++i, ++at) out[at] = out[at - distance];
-    }
-    return at == size;
-}
-
 void iz_nso_close(Nx2Image *image) {
-    if (image->image) free((unsigned char *)image->image - IZ_NSO_PAGE);
+    if (image->image) free((unsigned char *)image->image - image->prefix);
     free((void *)image->svcs);
     memset(image, 0, sizeof(*image));
 }
@@ -178,7 +143,7 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
                 reason = "A ZBIC segment of an ExeFS module could not be decoded.";
                 goto fail;
             }
-        } else if (!iz_nso_lz4_decode(source + s.source, s.stored, bytes + s.offset, s.bytes)) goto fail;
+        } else if (!iz_lz4_decode(source + s.source, s.stored, bytes + s.offset, s.bytes)) goto fail;
         if ((flags & (8u << k)) && nup->source.hash &&
             !nup->source.hash(bytes + s.offset, s.bytes, source + 160 + k * 32)) goto fail;
     }
@@ -193,12 +158,31 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
         reason = "This title uses dynamic modules. This build supports whole modules only.";
         goto fail;
     }
+    free(source);
+    source = NULL;
     size_t count = 0;
     for (size_t at = 0; at < seg[0].bytes; at += 4)
         if ((iz_le32(bytes + at) & 0xffe0001fu) == 0xd4000001u) ++count;
     reason = "The module exceeds the current whole-image layout limit.";
-    if (count > 165) goto fail;
+    const uint64_t prefix = iz_nso_prefix_bytes((uint32_t)count);
+    if (!prefix) goto fail;
+    const uint64_t footprint = module->end + prefix + IZ_NSO_PAGE;
+    reason = IZ_EXEFS_BUDGET_ERROR;
+    if (footprint > budget) {
+        if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_MAPPING, footprint, budget};
+        goto fail;
+    }
+    reason = "Not enough memory for the module's system-call table.";
     if (count && !(svcs = malloc(count * 2 * sizeof(*svcs)))) goto fail;
+    if (prefix > IZ_NSO_PAGE) {
+        reason = "Not enough memory to extend the module's system-call table.";
+        unsigned char *larger = aligned_alloc(IZ_NSO_PAGE, (size_t)(prefix + iz_nso_round_pages(end)));
+        if (!larger) goto fail;
+        memcpy(larger + prefix, bytes, (size_t)end);
+        free(mapping);
+        mapping = larger;
+        bytes = larger + prefix;
+    }
     size_t i = 0;
     for (size_t at = 0; at < seg[0].bytes; at += 4) {
         const uint32_t instruction = iz_le32(bytes + at);
@@ -207,7 +191,7 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
         svcs[i++] = (instruction >> 5) & 0xffffu;
     }
     *image = (Nx2Image){.image = bytes, .image_size = end, .text_size = seg[0].bytes,
-        .ro_off = seg[1].offset, .ro_size = seg[1].bytes, .svcs = svcs, .nsvcs = (uint32_t)count};
+        .ro_off = seg[1].offset, .ro_size = seg[1].bytes, .svcs = svcs, .nsvcs = (uint32_t)count, .prefix = prefix};
     free(source);
     return true;
 

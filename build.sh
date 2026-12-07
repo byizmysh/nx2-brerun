@@ -5,10 +5,16 @@ project=$(cd -- "$(dirname -- "$0")" && pwd)
 workspace=$(cd -- "$project/../.." && pwd)
 name=nx2-brerun
 title='NX2 BreRun'
-version=0.8.15
+test_install=false
+if [[ ${1:-} == --test-nro ]]; then
+    test_install=true
+    title='NX2 BreRun Test'
+    shift
+fi
+version=0.99
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
+if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
-platform=${IZ2S_PLATFORM_SOURCE:-"$workspace/iz2s-panel/RUN33"}
 release=false
 default_output="$workspace/outputs/$name"
 if [[ ${1:-} == --release ]]; then
@@ -35,6 +41,12 @@ output=$(cd "$output" && pwd)
 build=$(mktemp -d "$output/.build.XXXXXXXX")
 trap 'rm -r -- "$build"' EXIT
 
+standin="$project/standin/standin.nso"
+"$python" "$project/standin/verify_blob.py" "$standin"
+asset_args=()
+if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then asset_args=(--switch1-source "$IZ_SWITCH1_SOURCE"); fi
+"$python" "$project/tools/embed_assets.py" "$build" "${asset_args[@]}"
+
 "$python" "$project/adapt_runtime.py" "$upstream" "$build/runtime"
 atlas="$build/$name-atlas.bin"
 brand="$build/$name-icon.jpg"
@@ -43,6 +55,7 @@ compact_brand="$build/$name-icon-47.png"
 nro="$build/$name.nro"
 "$python" "$project/font.py" "$font" "$font_cjk" "$font_regular" "$build/font.h" "$atlas"
 "$python" "$project/icon.py" "$project/assets/icon.png" "$brand" "$header_brand" "$compact_brand"
+"$python" "$project/tools/build_mod_archive.py" "$sdk" "$build/libarchive"
 common=(-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE)
 compile=(-O2 -g -Wall -ffunction-sections -fdata-sections -D__SWITCH__ -D__SWITCH2__ -DNX2_GAME_MB=8192
   '-DNX2_VERSION="0.1.12-iz2s"' "${app_flags[@]}"
@@ -64,14 +77,19 @@ if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
 fi
 
 objects=()
-for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/layered/*.c "$project/src/layered/upstream/lfs_run.c"; do
+for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/layered/*.c "$project/src/layered/upstream/lfs_run.c" "$project"/src/usb/*.c "$project"/src/usb/fatfs/*.c; do
     object="$build/$(basename "$source").o"
-    "$compiler" "${common[@]}" "${compile[@]}" -Wa,-I"$build" -c "$source" -o "$object"
+    extra_headers=()
+    if [[ $source == */src/usb/* ]]; then extra_headers=(-I"$project/src/usb"); fi
+    if [[ $source == */transfer.c ]]; then extra_headers=(-idirafter "$sdk/portlibs/switch/include"); fi
+    "$compiler" "${common[@]}" "${compile[@]}" "${extra_headers[@]}" -Wa,-I"$build" -c "$source" -o "$object"
     objects+=("$object")
 done
-for source in "$project"/src/layered/*.cpp "$project"/src/layered/upstream/*.cpp; do
+for source in "$project"/src/layered/*.cpp "$project"/src/layered/upstream/*.cpp "$project"/src/layered/kaihen_config/config.cpp; do
     object="$build/$(basename "$source").cpp.o"
-    "$cxx" "${common[@]}" "${compile[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -c "$source" -o "$object"
+    archive_headers=()
+    if [[ $source == */modimport.cpp ]]; then archive_headers=(-I"$build/libarchive/libarchive-3.8.9/libarchive" -idirafter "$sdk/portlibs/switch/include"); fi
+    "$cxx" "${common[@]}" "${compile[@]}" "${archive_headers[@]}" -std=gnu++20 -fno-exceptions -fno-rtti -c "$source" -o "$object"
     objects+=("$object")
 done
 if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
@@ -87,23 +105,24 @@ if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
 fi
 "$cxx" "${common[@]}" -g -o "$build/library.elf" "${objects[@]}" \
     -specs="$sdk/libounce/switch.specs" -L"$sdk/libounce/lib" -L"$sdk/portlibs/switch2/lib" \
-    "${switch1_libs[@]}" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
+    "${switch1_libs[@]}" "$sdk/portlibs/switch/lib/libminizip.a" "$build/libarchive/build/libarchive/libarchive.a" \
+    "$sdk/portlibs/switch/lib/liblzma.a" "$sdk/portlibs/switch/lib/libbz2.a" "$sdk/portlibs/switch/lib/libz.a" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
     -Wl,--gc-sections,--wrap=__libnx_exception_entry,--wrap=svcBreak,--wrap=svcExitProcess,--wrap=svcReturnFromException,--wrap=abort,--wrap=svcExitThread
 
 "$tools/nacptool" --create "$title" IZ2S "$version" "$build/library.nacp"
 "$tools/elf2nro" "$build/library.elf" "$nro" \
     "--icon=$brand" "--nacp=$build/library.nacp"
-"$python" - "$nro" "$atlas" "$brand" "$header_brand" "$compact_brand" <<'PY'
+"$python" - "$nro" "$atlas" "$brand" "$header_brand" "$compact_brand" "$build/brerun-standin.bin" <<'PY'
 from pathlib import Path
 import struct
 import sys
 
-program, atlas, brand, *header_icons = (Path(path).read_bytes() for path in sys.argv[1:])
+program, atlas, brand, *resources = (Path(path).read_bytes() for path in sys.argv[1:])
 ro_offset, ro_size = struct.unpack_from("<II", program, 0x28)
 if program.find(atlas, ro_offset, ro_offset + ro_size) < 0:
     sys.exit("The generated font atlas is missing from the NRO read-only segment.")
-if any(program.find(icon, ro_offset, ro_offset + ro_size) < 0 for icon in header_icons):
-    sys.exit("A generated header icon is missing from the NRO read-only segment.")
+if any(program.find(icon, ro_offset, ro_offset + ro_size) < 0 for icon in resources):
+    sys.exit("An embedded icon or save module is missing from the NRO read-only segment.")
 image_end = struct.unpack_from("<I", program, 0x18)[0]
 if program[image_end:image_end + 4] != b"ASET":
     sys.exit("The NRO has no asset section.")
@@ -111,48 +130,12 @@ offset, size = struct.unpack_from("<QQ", program, image_end + 8)
 if program[image_end + offset:image_end + offset + size] != brand:
     sys.exit("The NRO launcher icon differs from the generated icon.")
 PY
-if "$release"; then
-    release_name="$name-v$version"
-    zip="$build/$release_name.zip"
-    "$python" - "$zip" "$nro" "$project" "$name" "${IZ_SWITCH1_SOURCE:-}" <<'PY'
-from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
-import sys
-
-output, program, project, name, switch1_source = sys.argv[1:]
-folder = f"iz2s/modules/{name}"
-with ZipFile(output, "w", compression=ZIP_DEFLATED) as bundle:
-    bundle.write(program, f"{folder}/{name}.nro")
-    for notice in ("LICENSE", "THIRD_PARTY_NOTICES.txt"):
-        bundle.write(Path(project) / notice, f"{folder}/{notice}")
-    if switch1_source:
-        source = Path(switch1_source)
-        bundle.write(source / "LICENSE", f"{folder}/LICENSE-NX-BreRun")
-        bundle.write(source / "vendor/seedswap-dump/LICENSE", f"{folder}/LICENSE-SeedSwap")
-PY
-    install -m 0644 "$nro" "$output/$release_name.nro"
-    install -m 0644 "$zip" "$output"
+if "$test_install"; then
+    install -m 0644 "$nro" "$output/nx2-brerun-test-v$version.nro"
     exit 0
 fi
-iza="$build/$name.iza"
-node "$project/package.cjs" "$platform" "$nro" "$iza" "$build/verify" "$version"
-
-cc -O2 -Wall -Wextra -DIZ_PREVIEW "${app_flags[@]}" -I"$build" -isystem "$stb" "$project/src/browser.c" \
-    "$project/src/cover.c" "$project/src/settings.c" "$project/src/launch_error.c" \
-    "$project/src/switch_archive.c" "$project/src/nup_parts.c" "$project/src/nup.c" \
-    "$project/src/font_atlas.s" -Wa,-I"$build" -lm -o "$build/preview"
-preview_args=()
-if [[ -n ${IZ2S_PREVIEW_COVERS:-} ]]; then
-    preview_args=("$IZ2S_PREVIEW_COVERS/1.jpg" "$IZ2S_PREVIEW_COVERS/2.jpg" "$IZ2S_PREVIEW_COVERS/3.jpg")
+# The executable is self-contained; the optional release ZIP supplies only the kaiHEN path and licences.
+install -m 0644 "$nro" "$output/$name-v$version.nro"
+if "$release"; then
+    "$python" "$project/tools/package_kaihen.py" "$nro" "$build/licenses" "$output/$name-v$version.zip"
 fi
-"$build/preview" "${preview_args[@]}" > "$build/preview.ppm"
-"$python" - "$build/preview.ppm" "$build/preview.png" <<'PY'
-from PIL import Image
-import sys
-with Image.open(sys.argv[1]) as preview:
-    assert preview.size == (1920, 1080)
-    preview.save(sys.argv[2])
-PY
-
-install -m 0644 "$nro" "$iza" "$build/preview.png" "$output"
-install -m 0644 "$brand" "$output/icon.jpg"

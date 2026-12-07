@@ -341,7 +341,8 @@ static unsigned image_heap_apart(NupSource source) {
 }
 
 static IzGameMemory memory_config(unsigned apart, const unsigned char *npdm, size_t size) {
-    IzGameMemory memory = {apart ? CONSOLE_MIB : 8192, apart, apart ? 64 : 400, 0, 0};
+    IzGameMemory memory = {apart ? CONSOLE_MIB : 8192, apart, apart ? 64 : 400, 0, 0,
+                           iz_npdm_stack_bytes(npdm, size)};
     if (size >= 24 && !memcmp(npdm, "META", 4)) {
         memory.remote_mib = iz_le32(npdm + 16) >> 20;
         const uint32_t system = iz_le32(npdm + 20);

@@ -7,7 +7,7 @@
 // A game's kind, given at its build (tools/layered.py), and the rule of the donors it takes:
 //   1 a game for the earlier console, run in the compatibility mode: only a title of the same kind (a 01 id with no 04 beside it);
 //   2 a native game (a 04 id): only a native title;
-//   3 an enhanced edition (a 01 id that runs as 04): an enhanced edition only;
+//   3 an enhanced edition or Switch game with Switch 2 code: an enhanced edition first, then a 64-bit Switch title;
 //   4 a 32-bit game for the earlier console (its main.npdm's 64-bit flag clear): only a 32-bit title of the same kind, with the
 //     same address space. The process is made from the title's main.npdm, which can't be replaced: a 64-bit title makes a 64-bit
 //     process, where a 32-bit game's code can't run. A 64-bit game (kind 1) is never run in place of a 32-bit title, either.
@@ -75,9 +75,15 @@ static int cfg_write(const char *game, const DonorCfg *c) {
 
 // the console's titles (with any game card's it knows)
 static u64 lfs_ids[512];
+static signed char lfs_switch1_compat[512];
+static u64 live_program_id;
 static int lfs_n;
+static unsigned donor_generation;
 static int titles_read(void) {
+    ++donor_generation;
     lfs_n = 0;
+    live_program_id = lfs_host_title();
+    memset(lfs_switch1_compat, 0, sizeof lfs_switch1_compat);
     NsApplicationRecord rec[64];
     for (s32 offset = 0; lfs_n < 512;) {
         s32 got = 0;
@@ -169,21 +175,52 @@ static void card_check(u64 id, const char *path) {
 
 static u64 base01(u64 id) { return (id & 0x00FFFFFFFFFFFFFFull) | 0x0100000000000000ull; }
 static u64 base04(u64 id) { return (id & 0x00FFFFFFFFFFFFFFull) | 0x0400000000000000ull; }
-static int has(u64 id) {
+static int title_index(u64 id) {
     for (int k = 0; k < lfs_n; k++)
-        if (folder_of(lfs_ids[k]) == folder_of(id)) return 1;
-    return 0;
+        if (folder_of(lfs_ids[k]) == folder_of(id)) return k;
+    return -1;
 }
+static int has(u64 id) { return title_index(id) >= 0; }
 // The program id a title runs with, which names its kaiHEN folder: an enhanced edition (a 01 id with its 04 beside it) runs as 04.
 static u64 run_id(u64 id) { return (id >> 56) == 0x01 && has(base04(id)) ? base04(id) : id; }
-static int is_compat(u64 d) { return (d >> 56) == 0x01 && !has(base04(d)); }
+// An installed Edition can advertise only its 01 application record while HOME starts the 04 program.
+static bool installed_edition(u64 id) {
+    const u64 edition = folder_of(base04(id));
+    if (folder_of(live_program_id) == edition || has(edition)) return true;
+    NsApplicationContentMetaStatus entries[16];
+    for (s32 offset = 0;;) {
+        s32 count = 0;
+        if (R_FAILED(nsListApplicationContentMetaStatus(id, offset, entries, 16, &count)) || count <= 0 || count > 16) break;
+        for (s32 i = 0; i < count; ++i) {
+            if ((entries[i].meta_type == NcmContentMetaType_Application || entries[i].meta_type == NcmContentMetaType_Patch) &&
+                folder_of(entries[i].application_id) == edition) return true;
+        }
+        if (count < 16) break;
+        offset += count;
+    }
+    // Some catalogues expose only the Edition's display name for this record.
+    char name[sizeof(((NacpLanguageEntry *)0)->name) + 1];
+    name_of(id, name, sizeof name);
+    return strstr(name, "Nintendo Switch 2 Edition") != NULL;
+}
+static int is_compat(u64 id) {
+    if ((id >> 56) != 0x01) return 0;
+    const int index = title_index(id);
+    if (index < 0) return 0;
+    if (!lfs_switch1_compat[index]) lfs_switch1_compat[index] = installed_edition(id) ? -1 : 1;
+    return lfs_switch1_compat[index] > 0;
+}
 static int is_edition(u64 d) { return ((d >> 56) == 0x01 && has(base04(d))) || ((d >> 56) == 0x04 && has(base01(d))); }
 // An installed title's main program's main.npdm flags (its byte 0x0C: bit 0 64-bit, bits 1-3 the address space), -1 if they
 // can't be read. ns doesn't say whether a title is 32-bit: its program's ExeFS is opened (ncm: where its program content is;
 // fs: that content's code, type 0), as a homebrew may under kaiHEN (full access to fs). Read once per title.
+#include "donor_snapshot.h"
 static u64 npdm_ids[128];
+static DonorRevision npdm_revision[128], npdm_revision_now;
+static unsigned npdm_generation[128];
+static int npdm_live[128];
 static int npdm_val[128], npdm_n;
-static u32 npdm_srs[128];
+static u32 npdm_srs[128], npdm_stack[128];
 // (and the system resource size of the last one read, main.npdm's word at 0x14: the memory the kernel keeps for the process's
 // objects. A game runs with its donor's, so one that needs more may close as it starts: logged, to compare. 0 when not read)
 static u32 npdm_srs_last;
@@ -223,46 +260,109 @@ static void npdm_services(const u8 *d, u64 size) {
         at += 1 + n;
     }
 }
-// The flags byte of main.npdm in a code file system, or -1.
+static DonorRevision donor_revision(u64 id) {
+    const DonorRevision unknown = {UINT32_MAX, UINT32_MAX};
+    DonorRevision revision = unknown;
+    NsApplicationContentMetaStatus list[16];
+    s32 got;
+    for (s32 index = 0;; index += got) {
+        if (R_FAILED(nsListApplicationContentMetaStatus(id, index, list, 16, &got)) || got < 0 || got > 16)
+            return unknown;
+        for (s32 i = 0; i < got; ++i) {
+            uint32_t *field;
+            if (list[i].meta_type == NcmContentMetaType_Application) field = &revision.base;
+            else if (list[i].meta_type == NcmContentMetaType_Patch) field = &revision.patch;
+            else continue;
+            if (*field == UINT32_MAX || list[i].version > *field) *field = list[i].version;
+        }
+        if (got < 16) break;
+    }
+    if (revision.base != UINT32_MAX && revision.patch == UINT32_MAX) revision.patch = 0;
+    return revision;
+}
+
+static u8 donor_image[0x10000];
+static size_t live_donor_bytes;
+static int donor_header(const u8 *h) {
+    memcpy(&npdm_srs_last, h + 0x14, 4);
+    memcpy(&npdm_stack_last, h + 0x1C, 4);
+    npdm_prio_last = h[0x0E];
+    npdm_core_last = h[0x0F];
+    return h[0x0C];
+}
+static void donor_snapshot_path(char path[96], u64 id) {
+    snprintf(path, 96, ROOT "/.npdm/%016llx.npdm", (unsigned long long)id);
+}
+
 static int npdm_in(FsFileSystem *fs) {
     int out = -1;
+    live_donor_bytes = 0;
+    npdm_sac_last[0] = 0;
     FsFile f;
-    if (R_SUCCEEDED(fsFsOpenFile(fs, "/main.npdm", FsOpenMode_Read, &f))) {
-        u8 h[0x20] = {0};
-        u64 got = 0;
-        if (R_SUCCEEDED(fsFileRead(&f, 0, h, sizeof h, FsReadOption_None, &got)) && got == sizeof h && !memcmp(h, "META", 4)) {
-            out = h[0x0C];
-            memcpy(&npdm_srs_last, h + 0x14, 4);
-            memcpy(&npdm_stack_last, h + 0x1C, 4);
-            npdm_prio_last = h[0x0E], npdm_core_last = h[0x0F];
-            s64 size = 0;
-            static u8 whole[0x10000];
-            if (R_SUCCEEDED(fsFileGetSize(&f, &size)) && size > 0 && size <= (s64)sizeof whole &&
-                R_SUCCEEDED(fsFileRead(&f, 0, whole, (u64)size, FsReadOption_None, &got)) && got == (u64)size)
-                npdm_services(whole, (u64)size);
-            if (npdm_id_now && size > 0 && size <= (s64)sizeof whole && got == (u64)size) {
-                char p[96];
-                mkdir("sdmc:/nx2/.npdm", 0777);
-                snprintf(p, sizeof p, "sdmc:/nx2/.npdm/%016llx.npdm", (unsigned long long)npdm_id_now);
-                FILE *copy = fopen(p, "wb");
-                if (copy) fwrite(whole, 1, (size_t)size, copy), fclose(copy);
-            }
-        }
-        fsFileClose(&f);
+    Result rc = fsFsOpenFile(fs, "/main.npdm", FsOpenMode_Read, &f);
+    if (R_FAILED(rc)) {
+        say("  %016llx: main.npdm open failed (result %x)\n", (unsigned long long)npdm_id_now, rc);
+        return out;
     }
+    s64 size = 0;
+    u64 got = 0;
+    rc = fsFileGetSize(&f, &size);
+    if (R_FAILED(rc) || size < 0x80 || size > (s64)sizeof donor_image) {
+        say("  %016llx: main.npdm size unavailable or invalid (result %x, bytes %lld)\n",
+            (unsigned long long)npdm_id_now, rc, (long long)size);
+    } else if (R_FAILED((rc = fsFileRead(&f, 0, donor_image, (size_t)size, FsReadOption_None, &got))) || got != (u64)size) {
+        say("  %016llx: main.npdm complete read failed (result %x, got %llu of %lld bytes)\n",
+            (unsigned long long)npdm_id_now, rc, (unsigned long long)got, (long long)size);
+    } else if (!donor_snapshot_valid(donor_image, (size_t)size, npdm_id_now)) {
+        say("  %016llx: main.npdm identity or section validation failed; metadata was not used\n", (unsigned long long)npdm_id_now);
+    } else {
+        out = donor_header(donor_image);
+        live_donor_bytes = (size_t)size;
+        npdm_services(donor_image, (size_t)size);
+        char path[96];
+        donor_snapshot_path(path, npdm_id_now);
+        mkdir(ROOT, 0777);
+        mkdir(ROOT "/.npdm", 0777);
+        donor_save_snapshot(path, donor_image, (size_t)size, npdm_id_now, npdm_revision_now);
+    }
+    fsFileClose(&f);
     return out;
 }
+
+// Some menu chains keep the RO override but omit fsp-ldr. Ask the existing
+// HEN homebrew API for its initialized Loader clone in that case. The RO
+// override is borrowed; the two returned sessions are owned by this caller.
+// NEVER send SetCurrentProcess on this clone: its identity is shared with
+// the system Loader (official kaiHEN HenHomebrewCommand_GetLoaderRoot, 23).
+static Result donor_loader_root(Service *loader) {
+    memset(loader, 0, sizeof *loader);
+    const Handle override = smGetServiceOverride(smEncodeName("ldr:ro"));
+    if (override == INVALID_HANDLE) return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    Service ro;
+    serviceCreate(&ro, override);
+    ro.own_handle = 0;
+    const u64 pid = 0;
+    Handle hen_handle = INVALID_HANDLE;
+    Result rc = serviceDispatchIn(&ro, 65004, pid, .in_send_pid = true,
+        .out_handle_attrs = {SfOutHandleAttr_HipcCopy}, .out_handles = &hen_handle);
+    if (R_FAILED(rc)) return rc;
+    if (hen_handle == INVALID_HANDLE) return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    Service hen;
+    serviceCreate(&hen, hen_handle);
+    Handle loader_handle = INVALID_HANDLE;
+    rc = serviceDispatch(&hen, 23, .out_handle_attrs = {SfOutHandleAttr_HipcCopy}, .out_handles = &loader_handle);
+    serviceClose(&hen);
+    if (R_FAILED(rc)) return rc;
+    if (loader_handle == INVALID_HANDLE) return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    serviceCreate(loader, loader_handle);
+    return 0;
+}
+
 // Through Loader's file system service, as kaiHEN's HEN reads a game's policy (readSignedPolicy, common/policy_package.cpp): kaiHEN
 // gives each Switch 2 homebrew program a clone of the fsp-ldr root (hen/README.md), and its OpenCodeFileSystem (command 0) takes
 // the content attributes, the storage and the program id, and gives the program's code (its ExeFS) read-only. The request is built
 // here, so it doesn't hang on the libounce version's own fsldr call. The storages a game may be on, in the order HEN tries them.
-static int npdm_by_loader(u64 id) {
-    const Result init = fsldrInitialize();
-    if (R_FAILED(init)) {
-        say("  %016llx: fsp-ldr not given (result %x)\n", (unsigned long long)id, init);
-        return -1;
-    }
-    Service *ldr = fsldrGetServiceSession();
+static int npdm_from_loader(Service *ldr, u64 id, const char *source) {
     // (each storage with the content attributes HEN gives (1), then with none (0): a game card answered fs 2002-2998 with 1 and
     // opened with 0 (2026-11-29). Built-in and SD answer "not found" (lr 2008-0002) for a title that isn't there)
     static const u8 storages[6] = {NcmStorageId_BuiltInUser, NcmStorageId_BuiltInUser, NcmStorageId_SdCard, NcmStorageId_SdCard,
@@ -287,16 +387,46 @@ static int npdm_by_loader(u64 id) {
         }
         last = rc;
     }
-    if (out < 0) say("  %016llx: its code couldn't be opened through fsp-ldr (the last result %x)\n", (unsigned long long)id, last);
-    fsldrExit();
+    if (out < 0) say("  %016llx: its complete main.npdm couldn't be read through %s (last result %x)\n", (unsigned long long)id, source, last);
+    return out;
+}
+
+static int npdm_by_loader(u64 id) {
+    const Result init = fsldrInitialize();
+    int out = -1;
+    if (R_SUCCEEDED(init)) {
+        out = npdm_from_loader(fsldrGetServiceSession(), id, "fsp-ldr");
+        fsldrExit();
+        if (out >= 0) return out;
+    } else say("  %016llx: fsp-ldr override unavailable (result %x); asking active HEN for its Loader clone\n",
+               (unsigned long long)id, init);
+    Service loader;
+    const Result rc = donor_loader_root(&loader);
+    if (R_FAILED(rc)) {
+        say("  %016llx: HEN Loader clone unavailable (result %x)\n", (unsigned long long)id, rc);
+        return -1;
+    }
+    out = npdm_from_loader(&loader, id, "HEN Loader clone");
+    serviceClose(&loader);
+    if (out >= 0) say("  %016llx: complete donor metadata read through active HEN Loader clone\n", (unsigned long long)id);
     return out;
 }
 static int npdm_flags(u64 id) {
-    for (int k = 0; k < npdm_n; k++)
-        if (npdm_ids[k] == id) return npdm_val[k];
-    npdm_id_now = id, npdm_sac_last[0] = 0;
+    int row = 0;
+    while (row < npdm_n && npdm_ids[row] != id) ++row;
+    if (row < npdm_n && npdm_generation[row] == donor_generation) return npdm_val[row];
+    npdm_revision_now = donor_revision(id);
+    // Within a new list/preview, retry offline and failed reads. A live result
+    // remains usable across listings while its known catalogue version matches.
+    if (row < npdm_n && npdm_live[row] && npdm_revision_now.base != UINT32_MAX &&
+        npdm_revision[row].base == npdm_revision_now.base && npdm_revision[row].patch == npdm_revision_now.patch) {
+        npdm_generation[row] = donor_generation;
+        return npdm_val[row];
+    }
+    npdm_id_now = id;
+    npdm_sac_last[0] = 0;
+    npdm_srs_last = npdm_stack_last = npdm_prio_last = npdm_core_last = 0;
     int out = npdm_by_loader(id);
-    npdm_id_now = 0;
     static const NcmStorageId storages[3] = {NcmStorageId_SdCard, NcmStorageId_BuiltInUser, NcmStorageId_GameCard};
     if (out < 0 && R_SUCCEEDED(ncmInitialize())) {  // (the earlier way, kept as a fallback: fs refuses it under kaiHEN)
         for (int k = 0; k < 3 && out < 0; k++) {
@@ -312,14 +442,7 @@ static int npdm_flags(u64 id) {
                     FsFileSystem fs;
                     if (R_SUCCEEDED(ncmContentStorageGetPath(&cs, path, sizeof path, &cid)) &&
                         R_SUCCEEDED(fsOpenFileSystemWithId(&fs, id, (FsFileSystemType)0, path, FsContentAttributes_All))) {  // (0: Code)
-                        FsFile f;
-                        if (R_SUCCEEDED(fsFsOpenFile(&fs, "/main.npdm", FsOpenMode_Read, &f))) {
-                            u8 h[0x10] = {0};
-                            u64 got = 0;
-                            if (R_SUCCEEDED(fsFileRead(&f, 0, h, sizeof h, FsReadOption_None, &got)) && got == sizeof h && !memcmp(h, "META", 4))
-                                out = h[0x0C];
-                            fsFileClose(&f);
-                        }
+                        out = npdm_in(&fs);
                         fsFsClose(&fs);
                     }
                     ncmContentStorageClose(&cs);
@@ -329,12 +452,31 @@ static int npdm_flags(u64 id) {
         }
         ncmExit();
     }
-    if (npdm_n < 128) {
-        snprintf(npdm_sac[npdm_n], sizeof npdm_sac[0], "%s", out < 0 ? "" : npdm_sac_last);
-        npdm_ids[npdm_n] = id, npdm_srs[npdm_n] = out < 0 ? 0 : npdm_srs_last, npdm_val[npdm_n++] = out;
+    npdm_id_now = 0;
+    const int live = out >= 0;
+    if (!live) {
+        char path[96];
+        donor_snapshot_path(path, id);
+        size_t bytes = donor_read_snapshot(path, donor_image, sizeof donor_image, id, npdm_revision_now);
+        if (bytes) {
+            out = donor_header(donor_image);
+            npdm_services(donor_image, bytes);
+        }
+    }
+    if (row < 128) {
+        if (row == npdm_n) ++npdm_n;
+        snprintf(npdm_sac[row], sizeof npdm_sac[row], "%s", npdm_sac_last);
+        npdm_ids[row] = id;
+        npdm_srs[row] = npdm_srs_last;
+        npdm_stack[row] = npdm_stack_last;
+        npdm_val[row] = out;
+        npdm_revision[row] = npdm_revision_now;
+        npdm_generation[row] = donor_generation;
+        npdm_live[row] = live;
     }
     npdm_sac_last[0] = 0;
-    say("  %016llx: main.npdm %s", (unsigned long long)id, out < 0 ? "can't be read" : (out & 1) ? "64-bit" : "32-bit");
+    say("  %016llx: main.npdm %s%s", (unsigned long long)id, out < 0 ? "can't be read" : (out & 1) ? "64-bit" : "32-bit",
+        !live && out >= 0 ? " (last known on the SD card)" : "");
     if (out >= 0)
         say(", system resource size %u KB; main thread: stack %u KB, priority %u, core %u", (unsigned)(npdm_srs_last >> 10),
             (unsigned)(npdm_stack_last >> 10), npdm_prio_last, npdm_core_last);
@@ -390,7 +532,7 @@ static int srs_fits(u64 d) {
     const long long s = title_srs(d);
     return s < 0 || s >= lfs_srs;
 }
-static int is_32bit(u64 d) {  // (known to be: a title whose main.npdm can't be read is taken as 64-bit, as most are)
+static int is_32bit(u64 d) {  // Unknown metadata does not establish a 32-bit incompatibility or verify 64-bit support.
     const int f = npdm_flags(d);
     return f >= 0 && !(f & 1);
 }
@@ -404,10 +546,8 @@ static int lfs_by_hand;
 static int bits_unknown(u64 d) { return npdm_flags(d) < 0; }
 
 static int is_native(u64 d) { return (d >> 56) == 0x04 && !has(base01(d)); }  // (a native game: not an enhanced edition's 04)
-// The kind of title a donor of a game of this kind is. An enhanced edition's game takes an enhanced edition only. Not a native
-// title: one went black at once, before any logo (its graphics go through nvdrv, which a native title's process is refused).
-// Not a compatibility-mode title either: in place of one (64-bit), its update for the newer console closed with an error as it
-// started (2026-11-29). (`prefer` is kept for the two passes the callers make for this kind.)
+// On the second donor pass, an enhanced edition can use an ordinary 64-bit Switch title. A native Switch 2 title
+// has a different service environment and cannot serve as this donor.
 static int of_kind(int kind, u64 d, int prefer) {
     if (!srs_fits(d)) return 0;  // (a title known to keep less system memory for the process than the game needs: above)
     if (kind == 1) return is_compat(d) && !is_32bit(d);
@@ -415,7 +555,7 @@ static int of_kind(int kind, u64 d, int prefer) {
         return is_compat(d) && ((lfs_self && ((lfs_self ^ d) & ~0xFFFull) == 0) || (is_32bit(d) && (lfs_aspace < 0 || ((npdm_flags(d) >> 1) & 7) == lfs_aspace)) ||
                                 (lfs_by_hand && bits_unknown(d)));
     if (kind == 2) return is_native(d);
-    if (kind == 3) return (void)prefer, is_edition(d);
+    if (kind == 3) return is_edition(d) || (!prefer && is_compat(d) && !is_32bit(d));
     return 0;
 }
 // a title's own kind, as the options show it
@@ -434,19 +574,12 @@ static const char *kind_rule(int kind) {
     return kind == 1   ? "Runs in place of a 64-bit compatibility-mode title only."
            : kind == 2 ? "Runs in place of a native title only."
            : kind == 4 ? "Runs in place of a 32-bit compatibility-mode title only (the same address space)."
-                       : "Runs in place of an enhanced edition only.";
+                       : "Runs in place of an enhanced edition or a 64-bit Switch title.";
 }
-// Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): kept out at the user's request. Its 01
-// and 04 ids alike.
-static const u64 never_donors[] = {0x0100c3601518c000ull};
-static int never_donor(u64 d) {
-    for (size_t k = 0; k < sizeof never_donors / sizeof *never_donors; k++)
-        if ((never_donors[k] & 0x00FFFFFFFFFFF000ull) == (d & 0x00FFFFFFFFFFF000ull)) return 1;
-    return 0;
+// Represent an installed enhanced edition once, using its 01 record when both are present.
+static int listed(u64 d) {
+    return (d >> 56) != 0x04 || !has(base01(d));
 }
-// One title per game in the list: an enhanced edition is listed by its 01 record, not by its 04 beside it as well. Never one of
-// never_donors.
-static int listed(u64 d) { return !((d >> 56) == 0x04 && has(base01(d))) && !never_donor(d); }
 
 // The size of a user's save, and of its journal, that a title's control data asks for (the system makes the save so): 0 if it
 // can't be read. A game run in a title's place saves into that title's save, and can't make it larger.
@@ -460,14 +593,16 @@ static int nacp_save_sizes(u64 id, u64 *size, u64 *journal) {
 // with no save yet, as its control data asks (the system makes a new one so).
 static int save_sizes(u64 id, u64 *size, u64 *journal) {
     static FsSaveDataInfo users[16];
+    *size = *journal = 0;
     const int n = donor_saves(id, users, 16);
+    if (n < 0) return 0;
     u64 s = ~0ull, j = ~0ull;
     int got = 0;
     for (int k = 0; k < n; k++) {
         FsSaveDataExtraData x;
         memset(&x, 0, sizeof x);
         if (R_FAILED(fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(&x, sizeof x, FsSaveDataSpaceId_User, users[k].save_data_id)) || !x.data_size)
-            continue;
+            return 0;
         if ((u64)x.data_size < s) s = (u64)x.data_size;
         if ((u64)x.journal_size < j) j = (u64)x.journal_size;
         got = 1;

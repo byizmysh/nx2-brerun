@@ -1,23 +1,63 @@
 /* Included by the runtime's rom.c, before the SD save filesystem is opened. */
+#include "direct_slot_config.h"
 enum { SdSaveFilesystem = 1, SdCacheFilesystem = 2, SdForeignFilesystem = SdCacheFilesystem + UINT16_MAX + 1,
        SdDirectoryObject = 1u << 30, SdReadOnlyObject = 1u << 31 };
 static FsFileSystem *save_card;
 static char cache_root[FS_MAX_PATH];
 static size_t cache_root_length;
 
-static bool foreign_save_path(u64 title, char path[FS_MAX_PATH]) {
-    static const char hex[] = "0123456789abcdef";
+static bool foreign_data_path(u64 title, char path[FS_MAX_PATH]) {
     const char *slash = strrchr(SAVE_UP, '/');
     if (!title || !slash) return false;
     const size_t parent_length = (size_t)(slash - SAVE_UP) + 1;
-    if (parent_length + sizeof("nup-0000000000000000/save") > FS_MAX_PATH) return false;
+    if (parent_length < 9 || memcmp(SAVE_UP + parent_length - 9, "contents/", 9) ||
+        parent_length + sizeof("0000000000000000/saves/direct/slot-9") > FS_MAX_PATH) return false;
+    const char *hex = "0123456789ABCDEF";
 
     memset(path, 0, FS_MAX_PATH);
     memcpy(path, SAVE_UP, parent_length);
     char *leaf = path + parent_length;
-    memcpy(leaf, "nup-", 4);
-    for (unsigned i = 0; i < 16; ++i) leaf[4 + i] = hex[(title >> (60 - 4 * i)) & 15];
-    memcpy(leaf + 20, "/save", sizeof("/save"));
+    for (unsigned i = 0; i < 16; ++i) leaf[i] = hex[(title >> (60 - 4 * i)) & 15];
+    return true;
+}
+
+/* No stdio or host TLS while handling the game's IPC. Read the selector with
+ * filesystem service calls and restore the complete in-flight message. */
+static unsigned foreign_direct_slot(const char *data) {
+    if (!save_card) return 0;
+    u8 *tls = armGetTls(), saved[0x100];
+    memcpy(saved, tls, sizeof saved);
+    char config[FS_MAX_PATH]; FsFile file;
+    snprintf(config, sizeof config, "%s/loader.cfg", data);
+    Result rc = fsFsOpenFile(save_card, config, FsOpenMode_Read, &file);
+    if (rc == 0x202) {
+        snprintf(config, sizeof config, "%s/loader.cfg.previous", data);
+        rc = fsFsOpenFile(save_card, config, FsOpenMode_Read, &file);
+    }
+    unsigned slot = rc == 0x202 ? 1 : 0;
+    if (R_SUCCEEDED(rc)) {
+        IzDirectSlotConfig parser = {.slot = 1};
+        char chunk[512]; u64 offset = 0, size;
+        do {
+            size = 0;
+            rc = fsFileRead(&file, offset, chunk, sizeof chunk, FsReadOption_None, &size);
+            if (R_FAILED(rc)) break;
+            iz_direct_slot_config_feed(&parser, chunk, size);
+            offset += size;
+        } while (size);
+        slot = R_SUCCEEDED(rc) ? iz_direct_slot_config_finish(&parser) : 0;
+        fsFileClose(&file);
+    }
+    memcpy(tls, saved, sizeof saved);
+    return slot;
+}
+
+static bool foreign_save_path(u64 title, char path[FS_MAX_PATH]) {
+    if (!foreign_data_path(title, path)) return false;
+    unsigned slot = foreign_direct_slot(path);
+    if (!slot) return false;
+    size_t at = strlen(path);
+    snprintf(path + at, FS_MAX_PATH - at, "/saves/direct/slot-%u", slot);
     return true;
 }
 

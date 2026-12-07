@@ -1,0 +1,68 @@
+"""Check the console's primary-action hints for empty, informational and actionable rows."""
+from pathlib import Path
+import tempfile
+import subprocess
+
+root = Path(__file__).resolve().parents[1]
+s = (root / "src/browser.c").read_text()
+
+
+def section(first, end):
+    a = s.index(first, s.index("static void collect_footer("))
+    return s[a:s.index(end, a)]
+
+
+c = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+enum { IZ_LFS_HOME_TITLES, IZ_LFS_HOME_VERSIONS, IZ_LFS_HOME_PACKS, IZ_LFS_ATMOSPHERE };
+typedef struct { bool incomplete, needs_exefs, switch1, directory; } Entry;
+typedef struct { int count, selected; Entry items[1];
+    struct { int cursor; struct { bool program,enabled; } atmosphere; } layered; } Browser;
+static int count;
+static bool current,blocked;
+static const char *action;
+static int shortcut(int at,const char *button,const char *label) {
+    if (!strcmp(button,"A")) { assert(!action); action=label; }
+    return at+1;
+}
+static bool host_blocks_game(const Browser *b,const Entry *e) { (void)b;(void)e;return blocked; }
+static int iz_home_titles_count(void){return count;}
+static int iz_home_versions_count(void){return count;}
+static int iz_home_packs_count(void){return count;}
+static bool iz_home_version_current(int n){assert(n==0);return current;}
+static void tools(const Browser *b,int screen){int next=0;action=NULL;
+"""
+c += section("        if (screen == IZ_LFS_HOME_TITLES", "        if (screen == IZ_LFS_PATCHES)")
+c += section("        if (screen == IZ_LFS_ATMOSPHERE)", "        if (screen != IZ_LFS_EXTRACTING")
+c += "}\nstatic void shelf(const Browser *b,bool library,bool saves){int next=0;action=NULL;\n"
+c += section("    if (b->count && (!saves ||", '    next = shortcut(next, "B", "Back");')
+c += r"""
+}
+int main(void) {
+    Browser b={0};
+    for(int view=0;view<3;++view){shelf(&b,view==0,view==2);assert(!action);}
+    for(int screen=0;screen<=IZ_LFS_ATMOSPHERE;++screen){tools(&b,screen);assert(!action);}
+    count=1;
+    tools(&b,IZ_LFS_HOME_TITLES);assert(!strcmp(action,"Open"));
+    tools(&b,IZ_LFS_HOME_VERSIONS);assert(!strcmp(action,"Details"));current=true;
+    tools(&b,IZ_LFS_HOME_VERSIONS);assert(!strcmp(action,"Open"));
+    tools(&b,IZ_LFS_HOME_PACKS);assert(!strcmp(action,"Review pack"));
+    b.layered.atmosphere.program=true;tools(&b,IZ_LFS_ATMOSPHERE);assert(!strcmp(action,"Enable"));
+    b.layered.atmosphere.enabled=true;tools(&b,IZ_LFS_ATMOSPHERE);assert(!strcmp(action,"Disable"));
+    b.count=1;shelf(&b,true,false);assert(!strcmp(action,"Play"));
+    b.items[0].incomplete=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));
+    b.items[0].incomplete=false;b.items[0].needs_exefs=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));
+    b.items[0].switch1=true;shelf(&b,true,false);assert(!strcmp(action,"Play"));
+    blocked=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));
+    blocked=false;shelf(&b,false,true);assert(!action);
+    b.items[0].directory=true;shelf(&b,false,true);assert(!strcmp(action,"Open"));
+}
+"""
+with tempfile.TemporaryDirectory() as work:
+    src, exe = Path(work)/"test.c", Path(work)/"test"
+    src.write_text(c)
+    subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", src, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
+print("Footer actions match empty lists, installed revisions, Atmosphere state and incomplete game entries.")

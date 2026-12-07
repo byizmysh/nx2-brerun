@@ -1,6 +1,12 @@
+#include "../install_layout.h"
 #include "session.h"
+#include "host_donor.h"
+#include "environment.h"
+#include "save_slot.h"
 #include "../boot.h"
+#include "../external_cache.h"
 #include "../save_backup.h"
+#include "../save_history.h"
 #include "../settings.h"
 #include "../switch_archive.h"
 #include <switch.h>
@@ -14,47 +20,96 @@ extern void r129_iz_nsz_import(void *);
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
-#define GAME_ROOT "sdmc:/nx2-brerun/games"
+#define GAME_ROOT IZ_SHARED_DATA "/games"
 
 #ifdef IZ_HAS_SWITCH1
 static IzNszImport nsz_job;
 static Thread nsz_worker;
 #endif
 
-void iz_layered_log_support(const char *app, const LfsSupport *support) {
+bool iz_layered_environment(const char *app, const LfsSupport *support, uint64_t program_id) {
     char path[512];
-    if (!iz_sibling_path(app, IZ_LAYERED_STATUS_LOG, path, sizeof(path))) return;
+    if (!iz_app_data_prepare(app) || !iz_app_data_path(app, IZ_LAYERED_STATUS_LOG, path, sizeof(path))) return false;
     FILE *file = fopen(path, "w");
-    if (!file) return;
+    if (!file) return false;
     fprintf(file, "kaiHEN answered: %s\nProtocol: %d\nLayeredFS phase: %d\nLayeredFS usable: %s\n%s\n",
             support->answered ? "yes" : "no", support->protocol, support->phase,
             support->usable ? "yes" : "no", support->why);
-    fclose(file);
+    char root[704];
+    if (iz_app_data_path(app, "", root, sizeof root)) fprintf(file, "App data directory: %s\n", root);
+    fprintf(file, "Executing NRO: %s\n", app ? app : "unknown");
+    fputs("Donor recovery: close the game, then reopen BreRun. This launch route provides no per-request exit event.\n", file);
+    if (support->ready_host_pid)
+        fprintf(file, "Active HEN process ID: %llu\n", (unsigned long long)support->ready_host_pid);
+    fprintf(file, "External RomFS paths: %s\n", support->confirmed_paths ?
+            "confirmed by the player for this session" : "unconfirmed; standard staging applies");
+    iz_environment_config(file, "sdmc:/kaihen/config/kaihen.ini", program_id);
+    const bool ok = !ferror(file) && !fflush(file);
+    return fclose(file) == 0 && ok;
+}
+
+void iz_layered_log_support(const char *app, const LfsSupport *support) {
+    iz_layered_environment(app, support, 0);
 }
 
 static bool ready_folder(const char *directory) {
-    struct stat status;
-    return !mkdir(directory, 0777) || (errno == EEXIST && !stat(directory, &status) && S_ISDIR(status.st_mode));
+    return iz_game_layout_prepare(directory);
+}
+
+static void log_step(const char *path, const IzLayeredSession *l, const char *step, const char *result) {
+    FILE *file = fopen(path, "a");
+    if (!file) return;
+    fprintf(file, "%016llx | %016llx | %s | %s | %s\n", (unsigned long long)l->attempt,
+            (unsigned long long)l->id, l->path, step, result && *result ? result : "No additional details");
+    fclose(file);
+}
+
+void iz_layered_log_step(const IzLayeredSession *l, const char *app, const char *step, const char *result) {
+    char path[512];
+    if (iz_app_data_prepare(app) && iz_app_data_path(app, IZ_LAYERED_PREPARE_LOG, path, sizeof path)) log_step(path, l, step, result);
+    if (l->data[0] && ready_folder(l->data)) {
+        snprintf(path, sizeof path, "%s/layered-log.txt", l->data);
+        log_step(path, l, step, result);
+    }
+}
+
+bool iz_layered_game_data(const char *app, uint64_t title, bool switch1, char *out, size_t capacity) {
+#ifdef IZ_HAS_SWITCH1
+    if (switch1) {
+        return iz_title_data_path(app, title, "nsz-", "-layeredfs", true, out, capacity);
+    }
+#else
+    (void)switch1;
+#endif
+    return iz_game_data_path(app, title, out, capacity);
+}
+
+bool iz_layered_data_candidates(const char *app, uint64_t program, bool switch1, IzTitleDataCandidates *out) {
+#ifndef IZ_HAS_SWITCH1
+    switch1 = false;
+#endif
+    return iz_title_data_candidates(app, program, switch1 ? "nsz-" : "nup-", switch1 ? "-layeredfs" : "",
+                                    switch1, out);
+}
+
+bool iz_layered_recover_home(const char *app, uint64_t program, uint64_t application, bool switch1,
+                             char *error, size_t room) {
+    IzTitleDataCandidates candidates;
+    if (!iz_layered_data_candidates(app, program, switch1, &candidates)) {
+        snprintf(error, room, "Could not open this game's data folder.");
+        return false;
+    }
+    // The active save folder may have changed since the HOME operation began.
+    for (size_t i = 0; i < candidates.count; ++i)
+        if (!iz_home_recover_game(candidates.paths[i], application, error, room)) return false;
+    return true;
 }
 
 static void data_path(IzLayeredSession *l, const char *app) {
-    l->data[0] = 0;
-#ifdef IZ_HAS_SWITCH1
-    if (l->nsz) {
-        char shared[199];
-        if (!iz_switch1_layered_location(app, l->id, l->data, 199)) return;
-        struct stat st;
-        /* Keep slots from earlier builds. A new LayeredFS game gets its own
-           folder so there is no need to migrate its direct-loader data here. */
-        if (lstat(l->data, &st) && errno == ENOENT &&
-            iz_switch1_data_location(app, l->id, shared, sizeof shared) &&
-            !lstat(shared, &st) && S_ISDIR(st.st_mode))
-            strcpy(l->data, shared);
-        return;
-    }
-#endif
-    if (l->id && !iz_game_data_path(app, l->id, l->data, 199)) l->data[0] = 0;
+    if (!iz_layered_game_data(app, l->id, iz_layered_switch1_data(l), l->data, 199)) l->data[0] = 0;
+    l->profile_slot = l->data[0] ? iz_modsets_binding(l->data) : 0;
 }
 
 static void read_folder(IzLayeredSession *l, const char *app, const char *path) {
@@ -85,6 +140,10 @@ static void read_extraction(IzLayeredSession *l, const char *app) {
     char target[256];
     extraction_path(l->id, target);
     read_folder(l, app, target);
+    // Older NSP/XCI extractions could label a Switch 1 program as an Edition
+    // from its first opcode. The archive's 01 program identity is authoritative.
+    if (l->archive && iz_layered_archive(l->path) && l->metadata.title >> 56 == 1 && l->metadata.kind != 4)
+        l->metadata.kind = 1;
 }
 
 #ifdef IZ_HAS_SWITCH1
@@ -101,10 +160,7 @@ static bool nsz_identity(Sha256Context *hash, const char *root, const char *file
     return ok;
 }
 
-static bool switch_import_paths(const char *imported, uint64_t title, char target[256], char image[544],
-                                uint64_t *bytes) {
-    uint64_t probed;
-    if (!iz_probe_loose(imported, bytes, &probed) || probed != title || !*bytes) return false;
+static bool switch_stage_identity(const char *imported, uint64_t title, char target[256]) {
     Sha256Context hash;
     unsigned char digest[SHA256_HASH_SIZE];
     sha256ContextCreate(&hash);
@@ -113,15 +169,55 @@ static bool switch_import_paths(const char *imported, uint64_t title, char targe
     sha256ContextGetHash(&hash, digest);
     snprintf(target, 256, IZ_SWITCH_STAGE_ROOT "/%016llx-%016llx",
              (unsigned long long)title, (unsigned long long)iz_le64(digest));
-    snprintf(image, 544, "%s/romfs.bin", imported);
     return true;
+}
+
+static bool switch_import_paths(const char *imported, uint64_t title, char target[256], char image[544],
+                                uint64_t *bytes) {
+    const int length = snprintf(image, 544, "%s/romfs.bin", imported);
+    if (length < 0 || length >= 544) return false;
+    struct stat st;
+    if (!lstat(image, &st) && S_ISDIR(st.st_mode)) {
+        if (!iz_layered_split_image(image, bytes) || iz_probe_exefs_title(imported) != title) return false;
+    } else {
+        uint64_t probed;
+        if (!iz_probe_loose(imported, bytes, &probed) || probed != title || !*bytes) return false;
+    }
+    return switch_stage_identity(imported, title, target);
 }
 
 static bool switch_copy_ready(const char *target, const char *image, uint64_t title, uint64_t bytes,
                               IzLayeredMetadata *metadata, bool *borrow) {
     *borrow = iz_layered_switch_folder(target, image, metadata);
     return (*borrow || iz_layered_folder(target, metadata)) &&
-        metadata->title == title && metadata->kind == 1 && metadata->bytes == bytes;
+        metadata->title == title && (metadata->kind == 1 || metadata->kind == 3 || metadata->kind == 4) && metadata->bytes == bytes;
+}
+
+static bool read_native_control(const char *folder, unsigned char control[0x4000]) {
+    char path[544];
+    if (snprintf(path, sizeof path, "%s/control.nacp", folder) >= (int)sizeof path) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    const bool ok = fread(control, 1, 0x4000, f) == 0x4000 && !ferror(f);
+    fclose(f);
+    return ok;
+}
+
+static bool cache_native_control(const char *folder, const unsigned char control[0x4000]) {
+    char path[544], pending[560];
+    if (snprintf(path, sizeof path, "%s/control.nacp", folder) >= (int)sizeof path ||
+        snprintf(pending, sizeof pending, "%s.tmp", path) >= (int)sizeof pending) return false;
+    struct stat st;
+    // Do not replace existing metadata or follow a surprising destination.
+    if (!lstat(path, &st)) return S_ISREG(st.st_mode) && st.st_size >= 0x4000;
+    if (errno != ENOENT) return false;
+    FILE *f = fopen(pending, "wb");
+    if (!f) return false;
+    bool ok = fwrite(control, 1, 0x4000, f) == 0x4000 && !fflush(f) && !fsync(fileno(f));
+    if (fclose(f)) ok = false;
+    if (ok) ok = !rename(pending, path);
+    if (!ok) unlink(pending);
+    return ok;
 }
 
 static void read_nsz(IzLayeredSession *l, const char *app) {
@@ -129,7 +225,8 @@ static void read_nsz(IzLayeredSession *l, const char *app) {
     l->reuse_romfs = false;
     l->unpack_bytes = 0;
     uint64_t title, bytes;
-    if (!iz_switch1_import(l->path, l->nsz_cache, &title)) {
+    unsigned char flags;
+    if (!iz_switch1_import_flags(l->path, l->nsz_cache, &title, &flags)) {
         l->nsz_cache[0] = 0;
         if (!l->id) {
             IzSwitchArchivePreview archive;
@@ -142,17 +239,34 @@ static void read_nsz(IzLayeredSession *l, const char *app) {
     }
     l->id = title;
     l->keep_prepared = iz_layered_switch_pinned(title);
-    l->metadata.kind = 1;
+    // This cache belongs to the Switch 1 importer. Preserve actual AArch32,
+    // but do not infer Switch 2 Edition from a program instruction.
+    const int kind = (flags & 1) ? 1 : 4;
+    l->metadata.aspace = (flags >> 1) & 7;
+    l->metadata.kind = kind;
     data_path(l, app);
+    unsigned char control[0x4000];
+    bool control_known = read_native_control(l->nsz_cache, control);
+    if (!control_known) {
+        IzSwitchArchivePreview archive;
+        if (iz_switch1_archive_preview(l->path, l->keys, false, &archive) &&
+            archive.title == title && archive.control_known) {
+            memcpy(control, archive.control, sizeof control);
+            control_known = cache_native_control(l->nsz_cache, control);
+        }
+    }
     char image[544];
     if (!switch_import_paths(l->nsz_cache, title, l->nsz_target, image, &bytes)) return;
     l->unpack_bytes = bytes;
     struct stat st;
-    l->reuse_romfs = !lstat(image, &st) && S_ISREG(st.st_mode) && (uint64_t)st.st_size == bytes;
+    l->reuse_romfs = !lstat(image, &st) && (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && (uint64_t)st.st_size == bytes));
     IzLayeredMetadata metadata;
     bool borrow;
     if (switch_copy_ready(l->nsz_target, image, title, bytes, &metadata, &borrow)) {
+        if ((metadata.kind == 4) != (kind == 4) || (kind == 4 && metadata.aspace != l->metadata.aspace)) return;
         l->metadata = metadata;
+        l->metadata.kind = kind;
+        if (control_known) cache_native_control(l->nsz_target, control);
         if (!metadata.save && !metadata.journal &&
             !iz_switch_save_allocation_read(l->nsz_cache, &l->metadata.save, &l->metadata.journal)) {
             IzSwitchArchivePreview archive;
@@ -173,12 +287,18 @@ static void run_switch_import(void *argument) {
         atomic_store_explicit(&nsz_job.finished, true, memory_order_release);
         return;
     }
-    if (!nsz_job.measure && (lfs_in_place() ||
-        (l->replace_previous && !iz_layered_replace_switch(l->previous_copy.folder)))) {
-        snprintf(nsz_job.error, sizeof nsz_job.error,
-                 "Could not replace the selected copy. Restore the previous donor or check the copy's protection.");
-        atomic_store_explicit(&nsz_job.finished, true, memory_order_release);
-        return;
+    uint64_t space;
+    if (!nsz_job.measure) {
+        if (lfs_in_place())
+            snprintf(nsz_job.error, sizeof nsz_job.error, "Restore the previous game before importing.");
+        else if (iz_layered_free_space(&space) && space < l->import_bytes)
+            snprintf(nsz_job.error, sizeof nsz_job.error,
+                     "The import needs %llu more bytes. Free space in SD card storage.",
+                     (unsigned long long)(l->import_bytes - space));
+        if (nsz_job.error[0]) {
+            atomic_store_explicit(&nsz_job.finished, true, memory_order_release);
+            return;
+        }
     }
     r129_iz_nsz_import(&nsz_job);
 }
@@ -188,7 +308,7 @@ static bool start_nsz_import(IzLayeredSession *l, bool measure) {
         snprintf(l->message, sizeof l->message, "Put a readable prod.keys beside nx2-brerun.nro or in SD:/switch/.");
         return false;
     }
-    nsz_job = (IzNszImport){.keys_path = l->keys, .measure = measure};
+    nsz_job = (IzNszImport){.keys_path = l->keys, .measure = measure, .native_layered = true};
     snprintf(nsz_job.source, sizeof nsz_job.source, "%s", l->path);
     atomic_init(&nsz_job.cancelled, false);
     atomic_init(&nsz_job.finished, false);
@@ -217,6 +337,16 @@ static void finish_nsz_worker(IzLayeredSession *l) {
 }
 #endif
 
+bool iz_layered_switch_kit_location(const char *imported, uint64_t title, char target[256]) {
+    target[0] = 0;
+#ifdef IZ_HAS_SWITCH1
+    return imported && *imported && title && switch_stage_identity(imported, title, target);
+#else
+    (void)imported; (void)title;
+    return false;
+#endif
+}
+
 bool iz_layered_switch_ready(const char *imported, uint64_t title) {
 #ifdef IZ_HAS_SWITCH1
     char target[256], image[544];
@@ -240,49 +370,199 @@ bool iz_layered_duplicate(uint64_t id, const char *version) {
     return iz_layered_folder(path, &m) && m.title == (id & ~UINT64_C(0xfff)) && !strcmp(m.version, version);
 }
 
+static void find_launch_slots(IzLayeredSession *l) {
+    if (!iz_layered_slot_path(l->data, iz_layered_effective_slot(l), l->slot, sizeof l->slot))
+        l->slot[0] = 0;
+    if (!iz_layered_slot_path(l->data, l->settings.self_slot, l->self_slot, sizeof l->self_slot))
+        l->self_slot[0] = 0;
+}
+
 static LfsGame make_request(IzLayeredSession *l) {
-    snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, l->settings.slot);
-    snprintf(l->self_slot, sizeof(l->self_slot), "%.*s/save-lfs-%u", 198, l->data, l->settings.self_slot);
-    snprintf(l->mods, sizeof(l->mods), "%.*s/mods", 198, l->data);
-    struct stat st;
-    return (LfsGame){.home = l->folder, .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
-        .data = l->data, .saves = l->slot,
-        .mods = !stat(l->mods, &st) && S_ISDIR(st.st_mode) ? l->mods : NULL,
-        .name = l->name, .title = l->id, .kind = l->metadata.kind, .aspace = l->metadata.aspace,
+    IzPathHost *grant = l->external.title ? &l->external_grant : &l->paths_grant;
+    const LfsSupport live = iz_path_observe(grant);
+    l->support.confirmed_paths = live.confirmed_paths;
+    find_launch_slots(l);
+    l->mods[0] = 0;
+    return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
+        .content_bytes = l->metadata.bytes, .content_parts = l->metadata.romfs_parts,
+        .confirmed_paths = live.confirmed_paths, .paths_grant = grant,
+        .external = l->external.title ? &l->external : NULL,
+        .external_endpoint = l->external_endpoint[0] ? l->external_endpoint : NULL,
+        .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
+        .data = l->data, .saves = l->slot, .fallback_donor = l->fallback_donor,
+        .skip_user_mods = l->clean_once,
+        .mods = NULL,
+        .name = l->name, .title = l->id, .attempt = l->attempt, .kind = l->metadata.kind, .aspace = l->metadata.aspace,
         .save = l->metadata.save, .journal = l->metadata.journal, .mode = (int)l->settings.mode,
         .chosen = l->settings.donor, .self = l->settings.self, .whole = l->settings.whole,
         .self_saves = l->settings.self_slot ? l->self_slot : NULL,
-        .card_save = iz_layered_slot_size(l->slot), .ngc = l->settings.ngc,
-        .warned = l->save_ok, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
+        .native_resources = live.usable && live.protocol == 14,
+        .native_host_pid = iz_path_host(&live).pid, .gpu_mib = l->settings.gpu_mib,
+        .card_save = l->slot[0] ? iz_layered_slot_size(l->slot) : 0, .ngc = l->settings.ngc,
+        .standin = iz_layered_standin_on(l), .sdsaves = iz_layered_card_saves(l),
+        .require_known_bits = iz_layered_switch1_data(l) && l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
+}
+
+static const char save_folder_error[] =
+    "The selected LayeredFS save folder is unavailable. Check the slot on microSD, then try again.";
+
+static bool launch_slot_readable(const IzLayeredSession *l) {
+    const bool own_slot_ok = !l->settings.self_slot || l->self_slot[0];
+    if (l->preview.donor && l->preview.self) return own_slot_ok;
+    return l->slot[0] && (l->preview.donor || !l->settings.self || own_slot_ok);
+}
+
+bool iz_layered_check_save_folder(IzLayeredSession *l) {
+    find_launch_slots(l);
+    if (launch_slot_readable(l)) return true;
+    strcpy(l->message, save_folder_error);
+    return false;
 }
 
 void iz_layered_preview(IzLayeredSession *l) {
     memset(&l->preview, 0, sizeof(l->preview));
     l->preview_ready = true;
-    if (!l->support.usable || !l->folder[0] || !l->data[0]) return;
-    const LfsGame game = make_request(l);
+    l->save_folder_unavailable = false;
+    if (!l->support.usable || !l->folder[0]) return;
+    if (!l->data[0]) {
+        l->save_folder_unavailable = true;
+        strcpy(l->preview.why, save_folder_error);
+        return;
+    }
+    LfsGame game = make_request(l);
+    const bool try_host = iz_layered_uses_host(l);
+    if (try_host) {
+        game.mode = IZ_DONOR_TITLE;
+        game.chosen = l->host_candidate;
+    }
     lfs_preview(&game, &l->preview);
+    if (try_host && !iz_host_donor_fits(l->host_candidate, game.kind, game.aspace, &l->preview)) {
+        if (l->settings.mode == IZ_DONOR_AUTO) {
+            game.mode = IZ_DONOR_AUTO;
+            game.chosen = 0;
+            lfs_preview(&game, &l->preview);
+            if (l->preview.donor && l->preview.donor != l->host_candidate)
+                l->host_candidate = 0;
+        }
+        if (l->host_candidate) {
+            if (!l->preview.why[0])
+                snprintf(l->preview.why, sizeof l->preview.why, "The current Switch 1 host could not be verified as compatible. Choose a donor.");
+            l->preview.donor = 0;
+            l->preview.choose_again = 1;
+        }
+    }
+    l->save_folder_unavailable = !launch_slot_readable(l);
+    if (l->save_folder_unavailable) strcpy(l->preview.why, save_folder_error);
+}
+
+bool iz_layered_import_stage(const char *imported, char target[256]) {
+#ifdef IZ_HAS_SWITCH1
+    uint64_t title = iz_probe_exefs_title(imported);
+    return title && switch_stage_identity(imported, title, target);
+#else
+    (void)imported;
+    (void)target;
+    return false;
+#endif
+}
+
+static void reset_layered_session(IzLayeredSession *l, uint64_t id) {
+    LfsSupport support = l->support;
+    if (l->external.title) support.confirmed_paths = l->paths_grant.pid != 0;
+    IzPathHost grant = l->paths_grant;
+    memset(l, 0, sizeof(*l));
+    l->support = support;
+    l->paths_grant = grant;
+    l->attempt = armGetSystemTick();
+    l->id = id & ~UINT64_C(0xfff);
+    l->metadata.aspace = -1;
+}
+
+static void load_layered_defaults(IzLayeredSession *l, const char *app) {
+    if (!iz_app_data_path(app, ".launch", l->settings_root, sizeof(l->settings_root))) l->settings_root[0] = 0;
+    iz_layered_settings_read(l->settings_root, &l->defaults);
+    l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
+    l->defaults.slot = iz_load_library_settings().save_slot;
+}
+
+static int load_external_game_settings(IzLayeredSession *l, const char *app, const IzExternalGame *game,
+                                       const IzLayeredMetadata *metadata) {
+    l->external = *game;
+    l->metadata = *metadata;
+    l->id = metadata->title;
+    const char *base = strrchr(game->folder, '/');
+    const char *name = l->metadata.name[0] ? l->metadata.name : base && base[1] ? base + 1 : game->folder;
+    snprintf(l->name, sizeof l->name, "%.*s", (int)sizeof l->name - 1, name);
+    load_layered_defaults(l, app);
+    data_path(l, app);
+    if (!l->data[0] || l->profile_slot < 0) {
+        reset_layered_session(l, 0);
+        return EIO;
+    }
+    if (!iz_layered_settings_read(l->data, &l->settings)) {
+        l->settings = l->defaults;
+        if (iz_layered_switch1_data(l)) {
+            l->settings.self = false;
+            l->settings.mode = IZ_DONOR_AUTO;
+            l->settings.donor = 0;
+        }
+    }
+    return 0;
+}
+
+int iz_layered_external_options_begin(IzLayeredSession *l, const char *app, const IzExternalGame *game,
+                                      const IzExternalOptions *options) {
+    if (!l) return EINVAL;
+    reset_layered_session(l, 0);
+    if (!app || !game || !options || !game->title || !game->folder[0] ||
+        !memchr(game->folder, 0, sizeof game->folder) || !memchr(options->name, 0, sizeof options->name) ||
+        (game->kind != 1 && game->kind != 2 && game->kind != 4) ||
+        (game->kind != options->kind && !(game->kind == 1 && options->kind == 3)) ||
+        (options->kind == 4 && (options->aspace < 0 || options->aspace > 7))) return EINVAL;
+    IzLayeredMetadata metadata = {.title=game->title, .kind=options->kind, .aspace=options->aspace,
+        .bytes=game->image_bytes, .romfs_parts=game->parts};
+    strcpy(metadata.name, options->name);
+    l->support = iz_path_observe(&l->paths_grant);
+    l->settings_only = true;
+    l->cursor = IZ_LAYERED_DONOR_ROW;
+    return load_external_game_settings(l, app, game, &metadata);
+}
+
+int iz_layered_external_begin(IzLayeredSession *l, const char *app, const IzExternalGame *game,
+                              const char *local_folder, IzExternalKind kind, const char *endpoint, IzPathHost grant) {
+    if (!l) return EINVAL;
+    reset_layered_session(l, 0);
+    if (!app || !game || !local_folder || !game->title || !game->folder[0] ||
+        strnlen(game->folder, sizeof game->folder) == sizeof game->folder ||
+        (kind != IZ_EXTERNAL_USB && kind != IZ_EXTERNAL_PC) ||
+        (kind == IZ_EXTERNAL_PC && (!endpoint || !*endpoint || strnlen(endpoint, sizeof l->external_endpoint) >= sizeof l->external_endpoint)) ||
+        (kind == IZ_EXTERNAL_USB && endpoint && *endpoint)) return EINVAL;
+    if (strnlen(local_folder, sizeof l->folder) >= sizeof l->folder) return ENAMETOOLONG;
+    if (!iz_external_cache_path(local_folder, game->title)) return EINVAL;
+    l->support = iz_path_observe(&l->paths_grant);
+    if (!iz_path_same_host(iz_path_host(&l->support), grant) || grant.protocol != 14) return EACCES;
+    IzLayeredMetadata metadata;
+    if (!iz_layered_external_folder(local_folder, game, &metadata)) return EBADMSG;
+    l->external_grant = grant;
+    l->support.confirmed_paths = true;
+    strcpy(l->folder, local_folder);
+    if (kind == IZ_EXTERNAL_PC) strcpy(l->external_endpoint, endpoint);
+    return load_external_game_settings(l, app, game, &metadata);
 }
 
 void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
                      uint64_t id, bool archive, bool direct, bool nsz) {
-    LfsSupport support = l->support;
-    memset(l, 0, sizeof(*l));
-    l->support = support;
-    l->id = id & ~UINT64_C(0xfff);
-    l->metadata.aspace = -1;
+    reset_layered_session(l, id);
     l->archive = archive;
     l->direct = direct;
     l->nsz = nsz;
     if (nsz) l->metadata.kind = 1;
-    l->cursor = IZ_LAYERED_ROWS - 1;
+    l->cursor = nsz ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_START_ROW;
     snprintf(l->path, sizeof(l->path), "%s", path);
     snprintf(l->name, sizeof(l->name), "%s", name);
     if (archive || nsz) iz_find_import_keys(app, l->keys, sizeof(l->keys));
     data_path(l, app);
-    if (!iz_sibling_path(app, ".launch", l->settings_root, sizeof(l->settings_root))) l->settings_root[0] = 0;
-    iz_layered_settings_read(l->settings_root, &l->defaults);
-    l->defaults.slot = iz_load_library_settings().save_slot;
+    load_layered_defaults(l, app);
     if (l->support.usable) {
 #ifdef IZ_HAS_SWITCH1
         if (nsz) read_nsz(l, app);
@@ -302,7 +582,6 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
         }
         l->keep_prepared = iz_layered_switch_pinned(l->id);
     }
-    if (!nsz) iz_layered_preview(l);
 }
 
 bool iz_layered_save_game_settings(IzLayeredSession *l) {
@@ -310,30 +589,52 @@ bool iz_layered_save_game_settings(IzLayeredSession *l) {
         (!l->nsz || iz_layered_set_switch_pinned(l->id, l->keep_prepared));
 }
 
-void iz_layered_choose_archive(IzLayeredSession *l, const char *app) {
-    l->id = l->archive_title = l->choices[l->cursor].title;
-    l->unpack_bytes = l->copy_bytes = l->choices[l->cursor].bytes;
+void iz_layered_show(IzLayeredSession *l, IzLayeredScreen screen) {
+    if (l->screen == screen) return;
+    if (l->history_count < sizeof l->history / sizeof *l->history)
+        l->history[l->history_count++] = (IzLayeredPage){l->screen, l->cursor};
+    l->screen = screen;
+}
+
+bool iz_layered_back(IzLayeredSession *l) {
+    if (!l->history_count) return false;
+    const IzLayeredPage page = l->history[--l->history_count];
+    l->screen = page.screen;
+    l->cursor = page.cursor;
+    return true;
+}
+
+void iz_layered_choose_archive(IzLayeredSession *l, const char *app, int index) {
+    l->folder[0] = 0;
+    l->metadata = (IzLayeredMetadata){.aspace = -1};
+    l->bits_ok = l->services_ok = false;
+    l->fallback_donor = 0;
+    l->id = l->archive_title = l->choices[index].title;
+    l->unpack_bytes = l->copy_bytes = l->choices[index].bytes;
     l->free_known = iz_layered_free_space(&l->free_bytes);
-    if (l->choices[l->cursor].name[0])
-        snprintf(l->name, sizeof(l->name), "%s", l->choices[l->cursor].name);
+    if (l->choices[index].name[0])
+        snprintf(l->name, sizeof(l->name), "%s", l->choices[index].name);
     data_path(l, app);
     read_extraction(l, app);
     if (!iz_layered_settings_read(l->data, &l->settings)) l->settings = l->defaults;
     iz_layered_preview(l);
-    l->screen = l->folder[0] ? IZ_LFS_SETTINGS : IZ_LFS_EXTRACT;
-    l->cursor = IZ_LAYERED_ROWS - 1;
 }
 
-void iz_layered_measure_import(IzLayeredSession *l) {
+void iz_layered_measure_import(IzLayeredSession *l, const char *app) {
+    l->cancel_unpack = false;
 #ifdef IZ_HAS_SWITCH1
     l->copy_estimate = (IzCopyEstimate){0};
-    l->screen = start_nsz_import(l, true) ? IZ_LFS_EXTRACTING : IZ_LFS_MESSAGE;
+    const bool started = start_nsz_import(l, true);
+    iz_layered_log_step(l, app, "Measure import", started ? "Started" : l->message);
+    iz_layered_show(l, started ? IZ_LFS_EXTRACTING : IZ_LFS_MESSAGE);
 #else
-    l->screen = IZ_LFS_MESSAGE;
+    (void)app;
+    iz_layered_show(l, IZ_LFS_MESSAGE);
 #endif
 }
 
-void iz_layered_begin_unpack(IzLayeredSession *l) {
+void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
+    l->cancel_unpack = false;
     l->copy_estimate = (IzCopyEstimate){0};
     l->extraction = (IzLayeredProgress){0};
 #ifdef IZ_HAS_SWITCH1
@@ -343,47 +644,52 @@ void iz_layered_begin_unpack(IzLayeredSession *l) {
             started = start_nsz_import(l, false);
         } else if (!l->nsz_target[0]) {
             snprintf(l->message, sizeof l->message, "The matching Switch import has incomplete ExeFS or RomFS files.");
-        } else if (!ready_folder("sdmc:/nx2-brerun") || !ready_folder(IZ_SWITCH_STAGE_ROOT)) {
+        } else if (!ready_folder(IZ_SHARED_DATA) || !ready_folder(IZ_SWITCH_STAGE_ROOT)) {
             snprintf(l->message, sizeof l->message, "Could not create the LayeredFS copy directory.");
         } else {
-            struct stat st;
-            if (!lstat(l->nsz_target, &st) || errno != ENOENT)
-                snprintf(l->message, sizeof l->message, "An incomplete LayeredFS copy is already present. Restore any previous donor session before retrying.");
+            if (l->screen == IZ_LFS_ARCHIVE_RECOVERY)
+                started = iz_layered_recover_switch(l->nsz_cache, l->nsz_target, l->id, l->unpack_bytes,
+                                                   l->name, l->replace_previous ? l->previous_copy.folder : "",
+                                                   l->previous_copy.bytes, l->archive_unfinished,
+                                                   l->message, sizeof l->message);
             else started = iz_layered_stage_switch(l->nsz_cache, l->nsz_target, l->id, l->unpack_bytes,
                                                   l->name, l->replace_previous ? l->previous_copy.folder : "",
+                                                  l->previous_copy.bytes,
                                                   l->message, sizeof l->message);
         }
         if (started && !l->nsz_importing) l->extraction = (IzLayeredProgress){.stage = "Preparing the LayeredFS copy"};
-        l->screen = started ? IZ_LFS_EXTRACTING : IZ_LFS_MESSAGE;
+        iz_layered_log_step(l, app, l->nsz_importing ? "Import Switch archive" : "Prepare LayeredFS copy",
+                            started ? "Started" : l->message);
+        iz_layered_show(l, started ? IZ_LFS_EXTRACTING : IZ_LFS_MESSAGE);
         return;
     }
 #endif
-    if (!l->id || !l->data[0] || !ready_folder("sdmc:/nx2-brerun") || !ready_folder(GAME_ROOT)) {
+    if (!l->id || !l->data[0] || !ready_folder(IZ_SHARED_DATA) || !ready_folder(GAME_ROOT)) {
         snprintf(l->message, sizeof(l->message), "Could not create the extraction folder on the SD card.");
     } else {
         char destination[256];
         snprintf(destination, sizeof(destination), GAME_ROOT "/%016llx", (unsigned long long)l->id);
-        if (iz_layered_unpack(l->path, destination, l->keys, l->archive_title, l->message, sizeof(l->message))) {
-            l->screen = IZ_LFS_EXTRACTING;
+        const bool started = l->screen == IZ_LFS_ARCHIVE_RECOVERY ?
+            iz_layered_recover_archive(l->path, destination, l->keys, l->archive_title,
+                                       l->archive_unfinished, l->message, sizeof(l->message)) :
+            iz_layered_unpack(l->path, destination, l->keys, l->archive_title, l->message, sizeof(l->message));
+        if (started) {
+            iz_layered_log_step(l, app, "Unpack archive", "Started");
+            iz_layered_show(l, IZ_LFS_EXTRACTING);
             return;
         }
     }
-    l->screen = IZ_LFS_MESSAGE;
+    iz_layered_log_step(l, app, "Unpack archive", l->message);
+    iz_layered_show(l, IZ_LFS_MESSAGE);
 }
 
 static void finish_unpack(IzLayeredSession *l, const char *app) {
-    if (l->nsz) {
-        char path[512];
-        if (iz_sibling_path(app, "layered-prepare.log", path, sizeof path)) {
-            FILE *log = fopen(path, "w");
-            if (log) {
-                fprintf(log, "Game %016llx\nImport: %s\nOutput: %s\nStage: %s\nCopied: %llu/%llu\nResult: %s\n",
-                        (unsigned long long)l->id, l->nsz_cache, l->nsz_target, l->extraction.stage,
-                        (unsigned long long)l->extraction.done, (unsigned long long)l->extraction.total,
-                        l->extraction.error[0] ? l->extraction.error : "copy complete");
-                fclose(log);
-            }
-        }
+    const char *step = l->nsz ? "Prepare LayeredFS copy" : "Unpack archive";
+    if (l->extraction.recovery[0]) {
+        snprintf(l->archive_unfinished, sizeof l->archive_unfinished, "%s", l->extraction.recovery);
+        iz_layered_log_step(l, app, step, l->extraction.error);
+        l->screen = IZ_LFS_ARCHIVE_RECOVERY;
+        return;
     }
     if (l->extraction.error[0]) {
         snprintf(l->message, sizeof(l->message), "%s", l->extraction.error);
@@ -394,12 +700,15 @@ static void finish_unpack(IzLayeredSession *l, const char *app) {
 #endif
         read_extraction(l, app);
         if (l->folder[0]) {
+            iz_layered_log_step(l, app, step, l->extraction.stage);
+            l->replace_confirmed = l->replace_previous = false;
             if (!l->nsz) iz_layered_preview(l);
             l->screen = IZ_LFS_SETTINGS;
             return;
         }
         snprintf(l->message, sizeof(l->message), "The extracted folder has no readable game metadata.");
     }
+    iz_layered_log_step(l, app, step, l->message);
     l->screen = IZ_LFS_MESSAGE;
 }
 
@@ -440,10 +749,16 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
             return update_copy_estimate(l) || changed;
         }
         finish_nsz_worker(l);
-        l->replace_previous = false;
-        if (nsz_job.succeeded && !atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed)) {
+        const char *step = nsz_job.measure ? "Measure import" : "Import Switch archive";
+        if (nsz_job.succeeded) {
             if (nsz_job.measure) {
                 l->import_bytes = nsz_job.required_bytes;
+                l->import_exefs_bytes = nsz_job.exefs_bytes;
+                l->metadata.kind = (nsz_job.program_flags & 1) ? 1 : 4;
+                l->metadata.aspace = (nsz_job.program_flags >> 1) & 7;
+                char result[96];
+                snprintf(result, sizeof result, "Requires %llu bytes", (unsigned long long)l->import_bytes);
+                iz_layered_log_step(l, app, step, result);
                 l->screen = IZ_LFS_SETTINGS;
                 return true;
             }
@@ -451,7 +766,7 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
             read_nsz(l, app);
             IzLayeredSettings saved;
             if (prior_id != l->id && iz_layered_settings_read(l->data, &saved)) {
-                if (!l->settings_only) {
+                if (!l->settings_only && l->settings.mode == IZ_DONOR_TITLE && l->settings.donor) {
                     saved.mode = l->settings.mode;
                     saved.donor = l->settings.donor;
                 }
@@ -459,15 +774,18 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
                 l->settings.method = IZ_LAYERED_ENABLED;
             }
             if (l->nsz_target[0]) {
+                iz_layered_log_step(l, app, step, "Import verified");
                 l->screen = IZ_LFS_SETTINGS;
                 return true;
             }
-            snprintf(l->message, sizeof l->message, "A verified 64-bit Switch import could not be opened.");
+            snprintf(l->message, sizeof l->message, "The verified Switch import could not be opened.");
         } else {
+            l->extraction.cancelled = !nsz_job.error[0] && atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed);
             snprintf(l->message, sizeof l->message, "%s",
-                     atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed) ? "Import cancelled." :
+                     l->extraction.cancelled ? "Import cancelled." :
                      nsz_job.error[0] ? nsz_job.error : "The Switch game import did not complete.");
         }
+        iz_layered_log_step(l, app, step, l->message);
         l->screen = IZ_LFS_MESSAGE;
         return true;
     }
@@ -496,26 +814,59 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
     iz_layered_stop();
 }
 
-int iz_layered_start(IzLayeredSession *l, const char *app) {
-    if (!l->data[0] || !l->folder[0] || !ready_folder(l->data)) {
+int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver handoff, void *context) {
+    l->preview.pinned_launch_nonce = 0;
+    IzPathHost *grant = l->external.title ? &l->external_grant : &l->paths_grant;
+    const bool requested_paths = l->external.title || grant->pid != 0;
+    if (requested_paths && !iz_path_observe(grant).confirmed_paths) {
+        l->support.confirmed_paths = false;
+        snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
+        return -1;
+    }
+    if (l->profile_slot < 0) {
+        snprintf(l->message, sizeof l->message, "Could not read the mod selection and its save slot.");
+        return -1;
+    }
+    if (!l->data[0] || !l->folder[0]) {
         snprintf(l->message, sizeof(l->message), "Could not open the game's data or content folder.");
         return -1;
     }
-    if (l->nsz) {
-        if (!l->settings_only && !iz_layered_settings_write(l->data, &l->settings)) {
-            snprintf(l->message, sizeof l->message, "Could not save the selected donor.");
-            return -1;
-        }
-        if (lfs_put_back(l->message, sizeof l->message) < 0) return -1;
+    if ((l->nsz || l->external.title) && lfs_put_back(l->message, sizeof l->message) < 0) return -1;
+    l->message[0] = 0;
+    if (!iz_layered_recover_home(app, l->id, l->id, iz_layered_switch1_data(l), l->message, sizeof l->message)) return -1;
+    if (!ready_folder(l->data)) {
+        snprintf(l->message, sizeof(l->message), "Could not open the game's data or content folder.");
+        return -1;
+    }
+    if (l->nsz && !l->settings_only && !iz_layered_uses_host(l) && !iz_layered_settings_write(l->data, &l->settings)) {
+        snprintf(l->message, sizeof l->message, "Could not save the selected donor.");
+        return -1;
     }
     LfsGame game = make_request(l);
-    if (l->nsz)
+    if (requested_paths && !game.confirmed_paths) {
+        snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
+        return -1;
+    }
+    if (!launch_slot_readable(l)) {
+        strcpy(l->message, save_folder_error);
+        return -1;
+    }
+    // A retry can reuse the open menu session, but needs its own immutable save audit.
+    const uint64_t now = armGetSystemTick();
+    l->attempt = now > l->attempt ? now : l->attempt + 1;
+    game.attempt = l->attempt;
+    game.handoff = handoff;
+    game.handoff_context = context;
+    game.recovery_nonce = randomGet64();
+    if (iz_layered_switch1_data(l))
         game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));
     if (l->preview.donor) {
         game.mode = IZ_DONOR_TITLE;
         game.chosen = l->preview.donor;
     }
-    return lfs_launch(&game, l->message, sizeof(l->message));
+    int result = lfs_launch(&game, &l->preview, l->message, sizeof(l->message));
+    l->support.confirmed_paths = grant->pid != 0;
+    return result;
 }
 
 const char *iz_layered_kind(const IzLayeredSession *l) {
@@ -529,20 +880,41 @@ const char *iz_layered_kind(const IzLayeredSession *l) {
 }
 
 void iz_layered_import(IzLayeredSession *l, const char *app) {
-    char source[512];
+    char source[512], target[256];
     const bool found =
 #ifdef IZ_HAS_SWITCH1
-        l->nsz ? iz_switch1_save_source(app, l->id, source, sizeof source) :
+        iz_layered_switch1_data(l) ? iz_switch1_save_source(app, l->id, source, sizeof source) :
 #endif
         iz_game_save_path(app, l->id, source, sizeof source);
     if (!l->data[0] || !found) {
         snprintf(l->message, sizeof(l->message), "The game must have a known title ID to copy its save.");
         return;
     }
-    const unsigned slot = l->preview.self && l->settings.self_slot ? l->settings.self_slot : l->settings.slot;
-    snprintf(l->slot, sizeof(l->slot), "%.*s/save-lfs-%u", 198, l->data, slot);
-    struct stat st;
-    if (!lstat(l->slot, &st)) {
+    const unsigned slot = !l->preview.sdsaves && l->preview.self && l->settings.self_slot ?
+        l->settings.self_slot : iz_layered_effective_slot(l);
+    const IzLayeredSlotPath resolved = iz_layered_slot_path(l->data, slot, target, sizeof target);
+    if (resolved == IZ_SLOT_UNAVAILABLE) {
+        strcpy(l->message, save_folder_error);
+        return;
+    }
+    const bool pending = resolved == IZ_SLOT_PRESENT && iz_import_save_pending(source, target);
+    if (resolved == IZ_SLOT_PRESENT && !pending) {
+        snprintf(l->message, sizeof(l->message), "Choose an unused slot. Slot %u already exists.", slot);
+        return;
+    }
+    char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
+    size_t root_count = 0;
+    unsigned free_slots = 0;
+    // The pending slot itself is occupied. Check earlier folders for the
+    // same logical slot before confirming the copy in the current folder.
+    const size_t first_root = pending ? 1 : 0;
+    if (!iz_save_history_roots(app, l->id, iz_layered_switch1_data(l), roots, &root_count) ||
+        !root_count || strcmp(roots[0], l->data) ||
+        (root_count > first_root && !iz_save_free_slots(roots + first_root, root_count - first_root, &free_slots))) {
+        snprintf(l->message, sizeof(l->message), "Could not check the save slot across both installations.");
+        return;
+    }
+    if (root_count > first_root && !(free_slots & (1u << slot))) {
         snprintf(l->message, sizeof(l->message), "Choose an unused slot. Slot %u already exists.", slot);
         return;
     }
@@ -561,10 +933,15 @@ void iz_layered_import(IzLayeredSession *l, const char *app) {
     for (s32 i = 0; i < count; ++i)
         snprintf(names[i], sizeof(names[i]), "%016llx%016llx",
                  (unsigned long long)users[i].uid[1], (unsigned long long)users[i].uid[0]);
-    const IzSaveBackupResult copied = iz_import_save_slot(source, l->slot, names, count);
-    const char *message = copied == IZ_SAVE_BACKUP_DONE ? "Direct-loader save copied to the selected LayeredFS slot." :
+    const IzSaveBackupResult copied = pending ? iz_confirm_import_save(source, target, names, count) :
+                                                iz_import_save_slot(source, target, names, count);
+    const char *message = copied == IZ_SAVE_BACKUP_DONE ?
+        (pending ? "Card write confirmed for the imported save." : "Direct-loader save copied to the selected LayeredFS slot.") :
+        copied == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED ?
+        "The save slot was published, but the SD card could not confirm its final write. Check the slot before use." :
+        pending ? "Could not verify the imported save in this slot." :
         copied == IZ_SAVE_BACKUP_EMPTY ? "There is no direct-loader save to copy." :
         "The save could not be copied. Check that the card is writable and the slot is unused.";
     snprintf(l->message, sizeof(l->message), "%s", message);
-    if (copied == IZ_SAVE_BACKUP_DONE) iz_layered_preview(l);
+    if (copied == IZ_SAVE_BACKUP_DONE || copied == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) iz_layered_preview(l);
 }

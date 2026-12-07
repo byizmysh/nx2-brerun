@@ -47,6 +47,12 @@ typedef struct {
     NupPackage packages[NUP_PACKAGE_LIMIT];
 } Nup;
 
+static inline unsigned nup_addon_index(const NupPackage *package) {
+    return package->kind == 2 && package->romfs != NUP_NONE ? (unsigned)(package->id & 0xfff) : 0;
+}
+
+typedef enum { NUP_ADDONS_UNKNOWN, NUP_ADDONS_NONE, NUP_ADDONS_PRESENT } NupAddonStatus;
+
 typedef struct {
     const char *name;
     uint32_t name_size, first, count;
@@ -56,6 +62,7 @@ typedef struct {
     uint64_t size, title_id, cover_offset;
     uint32_t cover_size, package_version;
     char title[128], display_version[NUP_DISPLAY_VERSION_SIZE];
+    NupAddonStatus addons;
     bool split, incomplete;
 } NupPreview;
 

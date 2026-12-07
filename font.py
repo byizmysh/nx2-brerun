@@ -30,7 +30,7 @@ latin_cyrillic = (
     | set(range(0x0300, 0x0530))
     | set(range(0x1E00, 0x1F00))
     | set(range(0x2000, 0x2070))
-    | {0x20AC, 0x2212, 0x25A1, 0xFFFD}
+    | {0x20AC, 0x2191, 0x2193, 0x2212, 0x25A1, 0xFFFD}
 )
 cjk = (
     set(range(0x3000, 0x3130))
@@ -43,7 +43,8 @@ tables, image = [], bytearray()
 for size, points, face, characters in (
     (25, latin_cyrillic | cjk, main_path, main_chars),
     (46, latin_cyrillic, main_path, main_chars),
-    (25, set(range(32, 127)) | {0x2026, 0x2212}, regular_path, regular_chars),
+    (25, latin_cyrillic, regular_path, regular_chars),
+    (22, latin_cyrillic, regular_path, regular_chars),
 ):
     fonts = [ImageFont.truetype(str(font), size, layout_engine=ImageFont.Layout.BASIC) for font in (face, asian_path)]
     table = []
@@ -63,6 +64,8 @@ for size, points, face, characters in (
         image.extend(low | high << 4 for low, high in zip(opacity[::2], opacity[1::2]))
     tables.append(table)
 assert set(map(ord, "Покемон — Café 新しい冒険.")) <= {entry[0] for entry in tables[0]}
+assert set(map(ord, "Выбрать Ёжик · Café — …")) <= {entry[0] for entry in tables[2]}
+assert set(map(ord, "Slot 1 · Checking progress…")) <= {entry[0] for entry in tables[3]}
 record = struct.Struct("<IIbbBBB3x")
 data_at = sum(len(table) * record.size for table in tables)
 with atlas.open("wb") as output:
@@ -72,9 +75,10 @@ with atlas.open("wb") as output:
     output.write(image)
 header.write_text(
     f"enum {{ FONT_SMALL_COUNT = {len(tables[0])}, FONT_BIG_COUNT = {len(tables[1])}, "
-    f"FONT_FOOTER_COUNT = {len(tables[2])}, FONT_RECORD = {record.size}, "
+    f"FONT_FOOTER_COUNT = {len(tables[2])}, FONT_DETAIL_COUNT = {len(tables[3])}, FONT_RECORD = {record.size}, "
     f"FONT_BIG_OFFSET = {len(tables[0]) * record.size}, "
-    f"FONT_FOOTER_OFFSET = {(len(tables[0]) + len(tables[1])) * record.size} }};\n"
+    f"FONT_FOOTER_OFFSET = {(len(tables[0]) + len(tables[1])) * record.size}, "
+    f"FONT_DETAIL_OFFSET = {sum(len(table) for table in tables[:3]) * record.size} }};\n"
     "extern const unsigned char iz_font[];\n",
     encoding="ascii",
 )

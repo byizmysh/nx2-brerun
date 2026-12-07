@@ -1,4 +1,7 @@
-#include "nup.h"
+#include "nup_check.h"
+#include "nup_toc_layout.h"
+#include "game_account.h"
+#include "nup_lz4b.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +99,36 @@ static unsigned package_facts(const Nup *nup, const NupPackage *pack, Fact facts
     /* Older BreRun builds used one-based title-only facts. A short kind-3 fact is a zero-based version. */
     if (facts[3].size && facts[3].size <= NUP_DISPLAY_VERSION_SIZE) return 0;
     return facts[5].size != 0;
+}
+
+int iz_nup_startup_account(const Nup *nup, const NupPackage *const *layers, size_t count) {
+    for (size_t i = count; i; --i) {
+        Fact facts[FACT_COUNT + 1] = {0};
+        const unsigned first = package_facts(nup, layers[i - 1], facts);
+        const Fact nacp = facts[first + FACT_NACP];
+        unsigned char mode;
+        if (fact_is_nacp(nacp) && nup->source.read(nup->source.user, nacp.at + 0x3025, &mode, 1) && mode <= 2)
+            return mode;
+    }
+    return -1;
+}
+
+int iz_nup_peek_startup_account(NupSource source) {
+    unsigned char header[128], table[48 + 64 * NUP_PACKAGE_LIMIT];
+    if (!source.read || source.size < sizeof header ||
+        !source.read(source.user, 0, header, sizeof header) || memcmp(header, "NUP\1", 4)) return -1;
+    const uint64_t toc = iz_le64(header + 8), bytes = iz_le64(header + 16), data = iz_le64(header + 56);
+    const uint32_t packages = iz_le32(header + 72);
+    if (!packages || packages > NUP_PACKAGE_LIMIT || toc < sizeof header || bytes > NUP_TOC_LIMIT ||
+        48 + 64 * packages > bytes || !iz_span(toc, bytes, data) || data > source.size ||
+        iz_le64(header + 64) != source.size) return -1;
+    if (!source.read(source.user, toc, table, 48 + 64 * packages) ||
+        memcmp(table, "TOC\1", 4) || iz_le32(table + 4) != packages) return -1;
+    Nup nup = {.source = source, .data_at = data, .package_count = packages};
+    for (uint32_t i = 0; i < packages; ++i) nup.packages[i] = read_package(table + 48 + 64 * i);
+    const NupPackage *layers[NUP_PACKAGE_LIMIT];
+    const size_t count = nup_layers(&nup, layers);
+    return iz_nup_startup_account(&nup, layers, count);
 }
 
 static void copy_metadata_text(char *out, size_t capacity, const unsigned char *text, size_t size) {
@@ -203,7 +236,11 @@ bool nup_preview(NupSource source, NupPreview *preview) {
         memcmp(table, "TOC\1", 4) || iz_le32(table + 4) != packages) return false;
 
     Nup nup = {.source = source, .data_at = data, .package_count = packages};
-    for (uint32_t i = 0; i < packages; ++i) nup.packages[i] = read_package(table + 48 + 64 * i);
+    preview->addons = NUP_ADDONS_NONE;
+    for (uint32_t i = 0; i < packages; ++i) {
+        nup.packages[i] = read_package(table + 48 + 64 * i);
+        if (nup_addon_index(&nup.packages[i])) preview->addons = NUP_ADDONS_PRESENT;
+    }
     const NupPackage *layers[NUP_PACKAGE_LIMIT];
     size_t count = nup_layers(&nup, layers);
     if (!count) return true;
@@ -250,20 +287,16 @@ bool nup_open(Nup *nup, NupSource source, const char **error) {
 
     const uint64_t dir_count = iz_le64(nup->table + 8), file_count = iz_le64(nup->table + 16);
     const uint64_t names_at = iz_le64(nup->table + 24), names_size = iz_le64(nup->table + 32);
-    const uint64_t files_at = 48 + 64 * packages + 24 * dir_count;
-    const uint64_t children_at = files_at + 80 * file_count;
+    IzNupTocLayout layout;
     reason = "NUP directory or file index exceeds supported bounds.";
-    if (!dir_count || dir_count > NUP_NODE_LIMIT || file_count > NUP_NODE_LIMIT ||
-        children_at > names_at || (names_at - children_at) % 4 ||
-        (names_at - children_at) / 4 > 2 * NUP_NODE_LIMIT ||
-        !iz_span(names_at, names_size, toc_size)) goto fail;
+    if (!iz_nup_toc_layout(toc_size, packages, dir_count, file_count, names_at, names_size, &layout)) goto fail;
 
     nup->package_count = packages;
     nup->dir_count = (uint32_t)dir_count;
     nup->file_count = (uint32_t)file_count;
-    nup->files_at = (size_t)files_at;
-    nup->children_at = (size_t)children_at;
-    nup->children_count = (size_t)((names_at - children_at) / 4);
+    nup->files_at = (size_t)layout.files_at;
+    nup->children_at = (size_t)layout.children_at;
+    nup->children_count = (size_t)layout.children_count;
     nup->names = (const char *)nup->table + names_at;
     nup->names_size = (size_t)names_size;
     reason = "A package in the NUP refers to an invalid directory.";
@@ -298,8 +331,9 @@ bool nup_file(const Nup *nup, uint32_t index, NupFile *out) {
     const unsigned char *p = nup->table + nup->files_at + 80 * index;
     *out = (NupFile){.name_size = iz_le32(p + 4), .size = iz_le64(p + 8),
         .offset = iz_le64(p + 16), .stored = iz_le64(p + 24), .hash = p + 32, .codec = p[64]};
-    const bool valid_payload = out->codec == 0 ? out->stored == out->size :
-        (out->codec == 1 && out->stored && out->size);
+    const bool valid_payload = out->codec == NUP_RAW ? out->stored == out->size :
+        out->size && ((out->codec == NUP_ZSTD && out->stored) ||
+                      (out->codec == NUP_LZ4B && out->stored >= NUP_LZ4B_MIN_EXTENT));
     /* A raw empty file can have no data offset. */
     const bool valid_offset = out->offset >= nup->data_at || (!out->offset && !out->size && !out->stored);
     return valid_payload && valid_offset && out->name_size &&
@@ -372,13 +406,34 @@ static bool nup_read_zstd(const NupSource *source, const NupFile *file, void *ou
     return ok && status == 0 && out.pos == out.size;
 }
 
+static bool nup_read_lz4b(const NupSource *source, const NupFile *file, unsigned char *output) {
+    NupLz4b extent;
+    if (!nup_lz4b_open(&extent, source->read, source->user, file->offset, file->stored, file->size)) return false;
+    void *scratch = malloc((size_t)1 << extent.shift);
+    if (!scratch) return false;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < extent.blocks; ++i) {
+        size_t written;
+        ok = nup_lz4b_block(&extent, i, output + ((size_t)i << extent.shift), scratch, &written);
+    }
+    free(scratch);
+    return ok;
+}
+
 bool nup_read_file(const Nup *nup, const NupFile *file, void *output, size_t bytes) {
     if (file->size != bytes || file->stored > SIZE_MAX ||
         !iz_span(file->offset, file->stored, nup->source.size)) return false;
-    if (!file->codec) {
-        if (!nup->source.read(nup->source.user, file->offset, output, bytes)) return false;
-    } else {
-        if (!nup_read_zstd(&nup->source, file, output, bytes)) return false;
+    switch (file->codec) {
+        case NUP_RAW:
+            if (file->stored != file->size || !nup->source.read(nup->source.user, file->offset, output, bytes)) return false;
+            break;
+        case NUP_ZSTD:
+            if (!nup_read_zstd(&nup->source, file, output, bytes)) return false;
+            break;
+        case NUP_LZ4B:
+            if (!nup_read_lz4b(&nup->source, file, output)) return false;
+            break;
+        default: return false;
     }
     return !file->hash || !nup->source.hash || nup->source.hash(output, bytes, file->hash);
 }
@@ -484,4 +539,23 @@ fail:
     free(incoming);
     if (error) *error = reason;
     return false;
+}
+
+bool nup_check_game(NupSource archive, uint64_t expected_title, const char **error) {
+    Nup nup;
+    bool ok = nup_open(&nup, archive, error) && nup_check_index(&nup, error);
+    if (ok) {
+        const NupPackage *layers[NUP_PACKAGE_LIMIT];
+        const size_t count = nup_layers(&nup, layers);
+        uint64_t title;
+        const char *why = NULL;
+        if (!nup_program(&nup, layers, count, &title) || !title)
+            why = "No executable entry with a Switch 2 title ID was found.";
+        else if (expected_title && title != expected_title)
+            why = "The NUP belongs to a different title.";
+        if (why && error) *error = why;
+        ok = why == NULL;
+    }
+    nup_close(&nup);
+    return ok;
 }

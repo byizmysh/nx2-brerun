@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,11 +16,19 @@ typedef enum { IZ_ARCHIVE_NONE, IZ_ARCHIVE_NSZ, IZ_ARCHIVE_NSP, IZ_ARCHIVE_XCI }
 
 typedef struct IzSwitchArchive IzSwitchArchive;
 
+/* Classify a staged NSO or the main module already read during import. Returns -1 if unreadable. */
+int64_t iz_switch_main_word(FILE *file, uint64_t size);
 IzArchiveKind iz_archive_kind(const char *path, size_t *name_length);
 bool iz_archive_first(const char *path);
 /* Resolve the name of a whole archive or its first part. 1 found, 0 absent, -1 unreadable or missing the first part. */
 int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]);
 int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]);
+/* Unfiltered discovery for the UI; import and launch use the selection above. */
+int iz_archive_find_update_source(const char *source, char path[IZ_ARCHIVE_PATH_CAP]);
+bool iz_archive_updates_enabled(const char *source, bool *enabled);
+bool iz_archive_set_updates_enabled(const char *source, bool enabled);
+bool iz_archive_check_xci(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size);
+bool iz_archive_check_pfs0(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size);
 bool iz_switch_save_allocation_read(const char *folder, uint64_t *size, uint64_t *journal);
 void iz_switch_save_allocation_cache(const char *folder, uint64_t size, uint64_t journal);
 bool iz_archive_open(IzSwitchArchive *archive, const char *path);
@@ -28,6 +37,9 @@ IzSwitchArchive *iz_archive_create(const char *path);
 void iz_archive_destroy(IzSwitchArchive *archive);
 bool iz_archive_read(IzSwitchArchive *archive, uint64_t offset, void *data, size_t bytes);
 uint64_t iz_archive_size(const IzSwitchArchive *archive);
+uint64_t iz_archive_layout_stamp(const IzSwitchArchive *archive);
+unsigned iz_archive_part_count(const IzSwitchArchive *archive);
+uint64_t iz_archive_part_end(const IzSwitchArchive *archive, unsigned part);
 
 #ifdef __cplusplus
 }
