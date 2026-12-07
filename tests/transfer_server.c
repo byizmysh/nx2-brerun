@@ -48,6 +48,11 @@ int main(int argc, char **argv) {
             assert(active); printf("progress %" PRIu64 "\n", atomic_load(&transfer.received));
             fflush(stdout); continue;
         }
+        if (!strcmp(command, "totals")) {
+            assert(active);
+            const IzTransferTotals totals = iz_transfer_totals(&transfer);
+            printf("%u %" PRIu64 "\n", totals.files, totals.bytes); fflush(stdout); continue;
+        }
         if (!strcmp(command, "queue")) {
             IzTransferQueue queue; unsigned revision;
             assert(active);

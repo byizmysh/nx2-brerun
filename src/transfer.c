@@ -941,7 +941,10 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     } else if (destination_available(transfer, out) && publish(out)) {
         result = out->saved.part_size ? IZ_TRANSFER_SPLIT : IZ_TRANSFER_DONE;
         remove_job(out);
-        atomic_fetch_add(&transfer->completed, 1);
+        const IzTransferTotals previous = iz_transfer_totals(transfer);
+        const unsigned next = previous.files + 1;
+        atomic_store(&transfer->completed_bytes[next & 1], previous.bytes + upload->size);
+        atomic_store(&transfer->completed, next);
     } else {
         result = destination_available(transfer, out) ? IZ_TRANSFER_DISK_ERROR : IZ_TRANSFER_EXISTS;
     }
@@ -1231,6 +1234,8 @@ bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t addr
     atomic_init(&transfer->total, 0);
     atomic_init(&transfer->pending, 0);
     atomic_init(&transfer->completed, 0);
+    atomic_init(&transfer->completed_bytes[0], 0);
+    atomic_init(&transfer->completed_bytes[1], 0);
     atomic_init(&transfer->job, 0);
     atomic_init(&transfer->command, 0);
     atomic_init(&transfer->bytes_per_second, 0);

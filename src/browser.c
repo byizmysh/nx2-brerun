@@ -328,6 +328,7 @@ typedef struct {
     IzTransferQueue transfer_queue;
     unsigned transfer_queue_revision, transfer_queue_page;
     unsigned transfer_pending, transfer_completed, transfer_job, cancel_transfer_job;
+    IzTransferTotals transfer_visit_start, transfer_visit;
     bool transfer_refresh;
     unsigned game_setting, requested_room;
     IzGameSettings settings, original_settings;
@@ -1356,9 +1357,14 @@ static void draw_transfer(const Browser *b) {
         for (unsigned i = 0; i < queue->count; ++i) saved += queue->items[i].state == (b->transfer_mods ? IZ_QUEUE_INSTALLED : IZ_QUEUE_SAVED);
         snprintf(count, sizeof count, "%s: %u / %u  ·  %s %u–%u", ui_label(b->transfer_mods ? "Installed" : "Saved"), saved, queue->count,
             ui_label("Queue"), first + 1, queue->count < first + 3 ? queue->count : first + 3);
-        text(x, 814, count, MUTED, PANEL, FOOTER_TEXT, width);
+        text(x, 800, count, MUTED, PANEL, FOOTER_TEXT, width);
     }
-    text(x, 870, ui_label(b->transfer_mods ? "Archives install automatically. Choose which mods to enable." :
+    char visit[120], bytes[40];
+    bytes_label(bytes, sizeof bytes, b->transfer_visit.bytes);
+    snprintf(visit, sizeof visit, "Received this visit  ·  %u %s  ·  %s", b->transfer_visit.files,
+             b->transfer_visit.files == 1 ? "file" : "files", bytes);
+    text(x, 837, visit, MUTED, PANEL, FOOTER_TEXT, width);
+    text(x, 880, ui_label(b->transfer_mods ? "Archives install automatically. Choose which mods to enable." :
          "Hide this screen to keep receiving in the background."), TEAL, PANEL, FOOTER_TEXT, width);
 }
 
@@ -3368,6 +3374,10 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
         snprintf(destination, sizeof destination, "sdmc:/Games");
     if (n <= 0 || (size_t)n >= sizeof destination || (mods && !b->layered.data[0])) return false;
     if (network->active && network->receiver.mods == mods && !strcmp(network->directory, destination)) {
+        if (b->dialog != DIALOG_TRANSFER) {
+            b->transfer_visit_start = iz_transfer_totals(&network->receiver);
+            b->transfer_visit = (IzTransferTotals){0};
+        }
         b->dialog = DIALOG_TRANSFER;
         return true;
     }
@@ -3417,6 +3427,7 @@ static bool start_transfer(NetworkTransfer *network, Browser *b, const char *sel
     b->transfer_name[0] = 0;
     b->transfer_install_message[0] = 0;
     b->transfer_pending = b->transfer_completed = b->transfer_job = 0;
+    b->transfer_visit = b->transfer_visit_start = (IzTransferTotals){0};
     if (mods) snprintf(b->transfer_directory, sizeof b->transfer_directory, "SD:%s/mods", b->layered.data + 5);
     else snprintf(b->transfer_directory, sizeof b->transfer_directory, "SD:%s", network->directory + 5);
     b->transfer_speed = b->transfer_redraw_ms = 0;
@@ -3444,7 +3455,10 @@ static bool poll_transfer(const NetworkTransfer *network, Browser *b) {
     const IzTransferStatus status = atomic_load(&receiver->status);
     const uint64_t total = atomic_load(&receiver->total), current = atomic_load(&receiver->received);
     const uint64_t received = current > total ? total : current;
-    const unsigned pending = atomic_load(&receiver->pending), completed = atomic_load(&receiver->completed);
+    const unsigned pending = atomic_load(&receiver->pending);
+    const IzTransferTotals completed = iz_transfer_totals(receiver);
+    b->transfer_visit.files = completed.files - b->transfer_visit_start.files;
+    b->transfer_visit.bytes = completed.bytes - b->transfer_visit_start.bytes;
     const unsigned job = atomic_load(&receiver->job);
     char name[IZ_TRANSFER_NAME_CAP];
     iz_transfer_filename(receiver, name);
@@ -3469,9 +3483,10 @@ static bool poll_transfer(const NetworkTransfer *network, Browser *b) {
     b->transfer_pending = pending;
     b->transfer_job = job;
     strcpy(b->transfer_name, name);
-    if (completed != b->transfer_completed) {
-        b->transfer_completed = completed;
+    if (completed.files != b->transfer_completed) {
+        b->transfer_completed = completed.files;
         if (!b->transfer_mods) b->transfer_refresh = true;
+        return true;
     }
     return changed || (status == IZ_TRANSFER_RECEIVING && progress);
 }
