@@ -19,6 +19,8 @@ static void same(const char *p,const char*s){char b[128];FILE*f=fopen(p,"rb");as
 static void parser(const char *data,unsigned expected){
  for(size_t chunk=1;chunk<=strlen(data)+1;++chunk){IzDirectSlotConfig c={.slot=1};size_t n=strlen(data);for(size_t i=0;i<n;i+=chunk)iz_direct_slot_config_feed(&c,data+i,n-i<chunk?n-i:chunk);assert(iz_direct_slot_config_finish(&c)==expected);}
 }
+void check_direct_backup_faults(const char *self, uint64_t id, const char *data,
+                                const char *source, const char *backups);
 int main(void){
  dirs("sdmc:");assert(iz_app_data_prepare(APP));
  char path[704],data[704];
@@ -44,6 +46,7 @@ int main(void){
  assert(iz_backup_saves(APP,ID,(char[IZ_SAVE_BACKUP_LABEL_SIZE]){0})==IZ_SAVE_BACKUP_EMPTY);
  put(DATA "/saves/direct/slot-9/progress.sav","ninth playthrough");
  char label[IZ_SAVE_BACKUP_LABEL_SIZE];assert(iz_backup_saves(APP,ID,label)==IZ_SAVE_BACKUP_DONE);
+ check_direct_backup_faults(APP,ID,DATA,DATA "/saves/direct/slot-9",DATA "/backups/direct/slot-9");
  assert(strstr(label,"direct/slot-9/"));snprintf(path,sizeof path,DATA "/backups/%s/progress.sav",label);same(path,"ninth playthrough");
  assert(iz_select_direct_slot(APP,ID,1));same(DATA "/saves/direct/slot-1/slot_00/progress.sav","first playthrough");
  same(DATA "/saves/slot-1/0123456789abcdef0123456789abcdef/progress","layered");

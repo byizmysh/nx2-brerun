@@ -159,7 +159,7 @@ static void trim_duplicate(const char *folder, const char *latest, const char *n
         !disposable(old) || !publish_new_directory(old, hidden)) return;
     /* On interruption the verified survivor remains visible. Hide the retired
      * tree before unlinking, so a partially deleted generation cannot be restored. */
-    if (walk(hidden, NULL, NULL, MAX_DEPTH + 1, NULL) && !rmdir(hidden) &&
+    if (remove_save_contents(hidden, MAX_DEPTH + 1) && !rmdir(hidden) &&
         retention_path(marker, old, ".managed") && retention_text(marker, auto_signature)) unlink(marker);
 }
 

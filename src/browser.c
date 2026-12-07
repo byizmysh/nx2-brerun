@@ -1972,12 +1972,15 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         text(524, 404, display_name(current), MUTED, PANEL, BODY_TEXT, 872);
         if (b->backup_queued) {
             text(524, 488, "Copying saved data to the SD card…", TEAL, PANEL, BODY_TEXT, 872);
-        } else if (b->backup_result == IZ_SAVE_BACKUP_DONE) {
+        } else if (b->backup_result == IZ_SAVE_BACKUP_DONE || b->backup_result == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
             char path[96];
             snprintf(path, sizeof(path), "backups/%s/", b->backup_label);
-            text(524, 488, "Backup complete", TEAL, PANEL, BODY_TEXT, 872);
+            const bool confirmed = b->backup_result == IZ_SAVE_BACKUP_DONE;
+            text(524, 488, confirmed ? "Backup complete" : "Backup written. SD commit failed.",
+                 confirmed ? TEAL : GOLD, PANEL, BODY_TEXT, 872);
             text(524, 544, path, TEXT, PANEL, FOOTER_TEXT, 872);
-            text(524, 584, "This folder is next to the game's save folder.", MUTED, PANEL, FOOTER_TEXT, 872);
+            text(524, 584, confirmed ? "This folder is next to the game's save folder." :
+                 "Reconnect the SD card and retry the backup.", MUTED, PANEL, FOOTER_TEXT, 872);
         } else {
             const char *message = b->backup_result == IZ_SAVE_BACKUP_EMPTY ? "This game has no saved files." :
                 "Could not finish writing the backup to the SD card.";

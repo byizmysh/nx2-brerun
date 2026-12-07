@@ -65,26 +65,8 @@ static bool create_staging_directory(char out[PATH_SIZE], const char *parent, co
     return false;
 }
 
-static bool copy_file(const char *source, const char *target, unsigned char *buffer) {
-    FILE *in = fopen(source, "rb");
-    if (!in) return false;
-    FILE *out = fopen(target, "wb");
-    bool ok = out != NULL;
-    while (ok) {
-        const size_t count = fread(buffer, 1, BUFFER_SIZE, in);
-        ok = !ferror(in) && fwrite(buffer, 1, count, out) == count;
-        if (count < BUFFER_SIZE) break;
-    }
-    if (out) {
-        if (ok) ok = !fflush(out) && !fsync(fileno(out));
-        if (fclose(out)) ok = false;
-    }
-    fclose(in);
-    return ok;
-}
-
-/* A missing target means cleaning up this attempt's temporary directory. */
-static bool walk(const char *source, const char *target, unsigned char *buffer, unsigned depth, bool *has_files) {
+/* Only caller-owned staging directories or retired duplicate backups reach here. */
+static bool remove_save_contents(const char *source, unsigned depth) {
     if (!depth) return false;
     DIR *dir = opendir(source);
     if (!dir) return false;
@@ -97,76 +79,12 @@ static bool walk(const char *source, const char *target, unsigned char *buffer, 
             break;
         }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-        char from[PATH_SIZE], to[PATH_SIZE];
-        struct stat status;
-        if (!join(from, source, entry->d_name) || lstat(from, &status) ||
-            (target && !join(to, target, entry->d_name))) {
-            ok = false;
-            break;
-        }
-        if (S_ISDIR(status.st_mode)) {
-            ok = target ? depth > 1 && !mkdir(to, 0777) && walk(from, to, buffer, depth - 1, has_files) :
-                walk(from, NULL, NULL, depth - 1, NULL) && !rmdir(from);
-        } else if (target) {
-            ok = S_ISREG(status.st_mode) && copy_file(from, to, buffer);
-            if (ok) *has_files = true;
-        } else ok = !unlink(from);
+        char from[PATH_SIZE];
+        struct stat st;
+        ok = join(from, source, entry->d_name) && !lstat(from, &st);
+        if (ok) ok = S_ISDIR(st.st_mode) ? remove_save_contents(from, depth - 1) && !rmdir(from) : !unlink(from);
     }
-    if (closedir(dir)) ok = false;
-    return ok;
-}
-
-IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]) {
-    char source[PATH_SIZE], folder[PATH_SIZE], target[PATH_SIZE], stage[PATH_SIZE];
-    struct stat st;
-    label[0] = '\0';
-    if (!iz_game_save_path(self, title, source, sizeof(source))) return IZ_SAVE_BACKUP_ERROR;
-    if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
-    if (!S_ISDIR(st.st_mode) ||
-        !iz_game_data_path(self, title, folder, sizeof(folder) - sizeof("/backups/direct/slot-9") + 1)) return IZ_SAVE_BACKUP_ERROR;
-    if (!iz_game_layout_prepare(folder)) return IZ_SAVE_BACKUP_ERROR;
-    strcat(folder, "/backups/direct");
-    if (mkdir(folder, 0777) && (errno != EEXIST || lstat(folder, &st) || !S_ISDIR(st.st_mode)))
-        return IZ_SAVE_BACKUP_ERROR;
-    const char *slot = strrchr(source, '/');
-    if (!slot || !iz_game_slot_number(slot + 1)) return IZ_SAVE_BACKUP_ERROR;
-    strcat(folder, slot);
-    if (mkdir(folder, 0777) && (errno != EEXIST || lstat(folder, &st) || !S_ISDIR(st.st_mode)))
-        return IZ_SAVE_BACKUP_ERROR;
-
-    const time_t now = time(NULL);
-    struct tm utc;
-    char date[24];
-    if (!gmtime_r(&now, &utc) || !strftime(date, sizeof(date), "%Y%m%d-%H%M%S", &utc)) return IZ_SAVE_BACKUP_ERROR;
-    for (unsigned i = 0; i < 1000; ++i) {
-        char name[32], pending[48];
-        snprintf(name, sizeof(name), "%s-%03u", date, i);
-        snprintf(pending, sizeof(pending), ".pending-%s", name);
-        if (!join(target, folder, name) || !join(stage, folder, pending)) return IZ_SAVE_BACKUP_ERROR;
-        if (mkdir(stage, 0777)) {
-            if (errno == EEXIST) continue;
-            return IZ_SAVE_BACKUP_ERROR;
-        }
-        if (!lstat(target, &st)) {
-            rmdir(stage);
-            continue;
-        }
-        if (errno != ENOENT) {
-            rmdir(stage);
-            return IZ_SAVE_BACKUP_ERROR;
-        }
-        unsigned char *buffer = malloc(BUFFER_SIZE);
-        bool has_files = false;
-        const bool copied = buffer && walk(source, stage, buffer, MAX_DEPTH, &has_files);
-        free(buffer);
-        if (copied && has_files && !rename(stage, target)) {
-            snprintf(label, IZ_SAVE_BACKUP_LABEL_SIZE, "direct%s/%s", slot, name);
-            return IZ_SAVE_BACKUP_DONE;
-        }
-        if (walk(stage, NULL, NULL, MAX_DEPTH, NULL)) rmdir(stage);
-        return copied && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
-    }
-    return IZ_SAVE_BACKUP_ERROR;
+    return !closedir(dir) && ok;
 }
 
 /* Direct-SD saves are mutable during the game. Keep an immutable, verified
@@ -220,11 +138,16 @@ static FILE *snapshot_open_read(const char *path) {
 static bool snapshot_same_file(const char *source, const char *target,
                                unsigned char *left, unsigned char *right) {
     FILE *a = snapshot_open_read(source), *b = snapshot_open_read(target);
-    bool ok = a && b;
+    struct stat expected, actual;
+    bool ok = a && b && !fstat(fileno(a), &expected) && !fstat(fileno(b), &actual) &&
+              expected.st_size >= 0 && expected.st_size == actual.st_size;
+    uint64_t remaining = ok ? (uint64_t)expected.st_size : 0;
     while (ok) {
         const size_t an = fread(left, 1, BUFFER_SIZE, a), bn = fread(right, 1, BUFFER_SIZE, b);
-        ok = !ferror(a) && !ferror(b) && an == bn && !memcmp(left, right, an);
-        if (!ok || an < BUFFER_SIZE) break;
+        ok = !ferror(a) && !ferror(b) && an == bn && an <= remaining && !memcmp(left, right, an);
+        if (!ok) break;
+        remaining -= an;
+        if (an < BUFFER_SIZE) { ok = remaining == 0; break; }
     }
     if (a && fclose(a)) ok = false;
     if (b && fclose(b)) ok = false;
@@ -423,7 +346,7 @@ static IzSaveBackupResult copy_and_verify_accounts(const char *source, const cha
 static bool clear_save_stage(const char *stage) {
     struct stat st;
     if (lstat(stage, &st)) return errno == ENOENT;
-    return S_ISDIR(st.st_mode) && walk(stage, NULL, NULL, MAX_DEPTH + 1, NULL) && !rmdir(stage);
+    return S_ISDIR(st.st_mode) && remove_save_contents(stage, MAX_DEPTH + 1) && !rmdir(stage);
 }
 
 static bool new_save_destination(const char *source, const char *root, const char *leaf, char target[PATH_SIZE], bool layered) {
@@ -990,8 +913,55 @@ IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *r
     return copied == IZ_SAVE_BACKUP_EMPTY ? copied : IZ_SAVE_BACKUP_ERROR;
 }
 
-static bool ensure_export_folder(const char *path) {
+static bool ensure_save_folder(const char *path) {
     return !mkdir(path, 0777) || (errno == EEXIST && return_directory(path));
+}
+
+IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]) {
+    char source[PATH_SIZE], data[PATH_SIZE], backups[PATH_SIZE], direct[PATH_SIZE], folder[PATH_SIZE];
+    struct stat st;
+    label[0] = 0;
+    if (!iz_game_save_path(self, title, source, sizeof source)) return IZ_SAVE_BACKUP_ERROR;
+    if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+    const char *slot = strrchr(source, '/');
+    if (!slot || !iz_game_slot_number(slot + 1)) return IZ_SAVE_BACKUP_ERROR;
+    ++slot;
+    if (!S_ISDIR(st.st_mode) ||
+        !iz_game_data_path(self, title, data, sizeof data) || !iz_game_layout_prepare(data) ||
+        !join(backups, data, "backups") || !join(direct, backups, "direct") || !join(folder, direct, slot) ||
+        !ensure_save_folder(direct) || !ensure_save_folder(folder)) return IZ_SAVE_BACKUP_ERROR;
+#ifndef __SWITCH__
+    // On Switch the pre-publication commit below covers the whole card.
+    if (!sync_save_directory(direct) || !sync_save_directory(backups) || !sync_save_directory(data))
+        return IZ_SAVE_BACKUP_ERROR;
+#endif
+    const time_t now = time(NULL);
+    struct tm utc;
+    char date[24], target[PATH_SIZE], stage[PATH_SIZE];
+    if (!gmtime_r(&now, &utc) || !strftime(date, sizeof date, "%Y%m%d-%H%M%S", &utc)) return IZ_SAVE_BACKUP_ERROR;
+    for (unsigned i = 0; i < 1000; ++i) {
+        char name[32];
+        snprintf(name, sizeof name, "%s-%03u", date, i);
+        if (!export_paths(folder, name, stage, target)) return IZ_SAVE_BACKUP_ERROR;
+        if (!lstat(target, &st)) continue;
+        if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
+        if (mkdir(stage, 0777)) {
+            if (errno == EEXIST) continue;
+            return IZ_SAVE_BACKUP_ERROR;
+        }
+        unsigned char *buffers = malloc(2 * BUFFER_SIZE);
+        bool has_files = false, verified_files = false;
+        const bool verified = buffers && snapshot_tree(source, stage, buffers, buffers + BUFFER_SIZE, MAX_DEPTH, true, &has_files) &&
+            snapshot_tree(source, stage, buffers, buffers + BUFFER_SIZE, MAX_DEPTH, false, &verified_files) &&
+            has_files == verified_files;
+        free(buffers);
+        if (verified && has_files && sync_prepared_save(stage, folder) && publish_new_directory(stage, target)) {
+            snprintf(label, IZ_SAVE_BACKUP_LABEL_SIZE, "direct/%s/%s", slot, name);
+            return sync_save_directory(folder) ? IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+        }
+        return clear_save_stage(stage) && verified && !has_files ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
+    }
+    return IZ_SAVE_BACKUP_ERROR;
 }
 
 IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]) {
@@ -1004,8 +974,8 @@ IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, un
     struct tm utc;
     if (!gmtime_r(&now, &utc) || !strftime(date, sizeof date, "%Y%m%d-%H%M%SZ", &utc)) return IZ_SAVE_BACKUP_ERROR;
     snprintf(root, sizeof root, "sdmc:/BreRun/exports/%016llx", (unsigned long long)title);
-    if (!ensure_export_folder("sdmc:/BreRun") || !ensure_export_folder("sdmc:/BreRun/exports") ||
-        !ensure_export_folder(root)) return IZ_SAVE_BACKUP_ERROR;
+    if (!ensure_save_folder("sdmc:/BreRun") || !ensure_save_folder("sdmc:/BreRun/exports") ||
+        !ensure_save_folder(root)) return IZ_SAVE_BACKUP_ERROR;
 #ifndef __SWITCH__
     // On the console the pre-publication commit covers the entire card.
     // Host filesystems must also persist each newly linked ancestor.
