@@ -216,9 +216,19 @@ static void draw_external_library(const Browser *b) {
         for (unsigned i = 0; i < LIBRARY_SOURCE_COUNT; i++)
             game_menu_icon_row(GAME_MENU_BODY_Y + i * GAME_MENU_ROW_STEP, labels[i], details[i],
                                ext->source_row == i, false, icons[i]);
-        wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y + 5 * GAME_MENU_ROW_STEP,
-                      "During play, keep the USB drive connected or leave the PC companion running and sharing the game.",
-                      BODY_TEXT, GAME_MENU_WIDTH);
+        if (ext->source_row == LIBRARY_SOURCE_USB || ext->source_row == LIBRARY_SOURCE_PC) {
+            const int y = GAME_MENU_BODY_Y + 5 * GAME_MENU_ROW_STEP;
+            wrapped_title(GAME_MENU_X, y, ext->source_row == LIBRARY_SOURCE_USB
+                ? "Keep the USB drive connected until the game closes."
+                : "Keep the PC online and the game server running during play.",
+                BODY_TEXT, GAME_MENU_WIDTH);
+            wrapped_title(GAME_MENU_X, y + GAME_MENU_ROW_STEP,
+                "If the connection drops, the game may freeze or close. Unsaved progress can be lost.",
+                BODY_TEXT, GAME_MENU_WIDTH);
+            wrapped_title(GAME_MENU_X, y + 2 * GAME_MENU_ROW_STEP,
+                "If it freezes, close the game from HOME. Reopen BreRun to restore the donor.",
+                BODY_TEXT, GAME_MENU_WIDTH);
+        }
     } else {
         const bool pc = ext->kind == IZ_EXTERNAL_PC;
         char subtitle[80];

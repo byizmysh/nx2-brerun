@@ -78,7 +78,13 @@ static void ignore_arguments(int unused, ...) { (void)unused; }
 #define swkbdClose(...) ignore_arguments(0,__VA_ARGS__)
 #define game_menu_page(...) ignore_arguments(0,__VA_ARGS__)
 #define game_menu_icon_row(...) ignore_arguments(0,__VA_ARGS__)
-#define wrapped_title(...) ignore_arguments(0,__VA_ARGS__)
+static const char *drawn_notes[8];
+static size_t drawn_note_count;
+static void wrapped_title(int x, int y, const char *note, int scale, int width) {
+    (void)x; (void)y; (void)scale; (void)width;
+    if (drawn_note_count < sizeof drawn_notes / sizeof drawn_notes[0])
+        drawn_notes[drawn_note_count++] = note;
+}
 #define text(...) ignore_arguments(0,__VA_ARGS__)
 #define show_switch2_host_required(...) ignore_arguments(0,__VA_ARGS__)
 #define switch_view(...) ignore_arguments(0,__VA_ARGS__)
@@ -250,6 +256,17 @@ int main(int argc, char **argv) {
     b.layered.paths_grant = (IzPathHost){host_pid,14};
     assert(ext->source_row==LIBRARY_SOURCE_SD);
     draw_external_library(&b);
+    assert(!drawn_note_count);
+    for (unsigned row = LIBRARY_SOURCE_USB; row <= LIBRARY_SOURCE_PC; ++row) {
+        ext->source_row = row;
+        drawn_note_count = 0;
+        draw_external_library(&b);
+        assert(drawn_note_count == 3);
+        assert(strstr(drawn_notes[0], row == LIBRARY_SOURCE_USB ? "USB drive" : "game server"));
+        assert(strstr(drawn_notes[1], "freeze") && strstr(drawn_notes[1], "Unsaved"));
+        assert(strstr(drawn_notes[2], "HOME") && strstr(drawn_notes[2], "restore the donor"));
+    }
+    ext->source_row = LIBRARY_SOURCE_SD;
     update_external_library(&b,&scan,"self",HidNpadButton_A);
     assert(b.dialog==DIALOG_NONE && !created && !acquired);
 
