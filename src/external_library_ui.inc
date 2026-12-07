@@ -218,9 +218,13 @@ static bool poll_external_library(Browser *b, const char *self) {
             (host_changed || (job->observed.pid && !iz_path_same_host(job->observed, b->layered.paths_grant))))
             b->layered.paths_grant = (IzPathHost){0};
         if (job->result) {
-            if (job->preparing && !job->checked_host && job->result == ENOTSUP)
-                strcpy(ext->message, "This source requires a supported kaiHEN HEN/RO pair on SD and an active protocol 14 host.");
-            else if (host_changed)
+            if (job->preparing && !job->checked_host && job->result == ENOTSUP) {
+                if (job->iz2s_fast7_on_sd)
+                    strcpy(ext->message, ext->kind == IZ_EXTERNAL_USB ?
+                        "IZ2S fast7 loads LayeredFS games from microSD. Select the original archive and press Y to copy it to SD." :
+                        "IZ2S fast7 loads LayeredFS games from microSD. Transfer the game to the SD card library first.");
+                else strcpy(ext->message, "This source requires a supported kaiHEN HEN/RO pair on SD and an active protocol 14 host.");
+            } else if (host_changed)
                 strcpy(ext->message, "The active host changed. Select the game again.");
             else if (job->checked_host && job->result == ESTALE)
                 strcpy(ext->message, "The game files changed during preparation. Refresh the list and select the game again.");

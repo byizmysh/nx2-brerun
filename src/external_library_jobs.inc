@@ -183,7 +183,7 @@ static void external_worker(void *ctx) {
     } else if (job->options_only) {
         job->result = iz_external_read_options(job->kind, job->endpoint, &job->chosen, external_cancelled, job, &job->options);
     } else if (job->preparing) {
-        job->result = iz_external_image_probe(&job->observed);
+        job->result = iz_external_image_probe(&job->observed, &job->iz2s_fast7_on_sd);
         if (!job->result && !iz_path_same_host(job->grant, job->observed)) {
             if (job->grant_confirmed) job->result = ESTALE;
             else job->needs_grant = true;

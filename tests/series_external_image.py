@@ -37,19 +37,33 @@ def main():
         ro.write_bytes(bytes(44373))
         hen.write_bytes(bytes(276772))
         check("unknown")
+        runtime = os.environ.get("BRERUN_IZ2S_FAST7_PACKAGE")
+        if runtime:
+            core = tmp / "sdmc:/iz2s/core/bin/core/main"
+            iz2s_ro = tmp / "sdmc:/iz2s/core/bin/ro/main"
+            core.parent.mkdir(parents=True)
+            iz2s_ro.parent.mkdir(parents=True)
+            core.write_bytes((Path(runtime) / "core/main").read_bytes())
+            expected_ro = (Path(runtime) / "ro/main").read_bytes()
+            iz2s_ro.write_bytes(expected_ro)
+            check("fast7")
+            iz2s_ro.write_bytes(bytes([expected_ro[0] ^ 255]) + expected_ro[1:])
+            check("unknown")
+            iz2s_ro.write_bytes(expected_ro)
         for arg in sys.argv[1:]:
             path = Path(arg)
             assert sha256(path.read_bytes()).hexdigest() in REFERENCES
             with ZipFile(path) as archive:
                 hen.write_bytes(archive.read("sdcard/kaihen/bin/hen/main"))
                 ro.write_bytes(archive.read("sdcard/kaihen/bin/ro/main"))
+            # Stock IZ2S files may coexist with a separately bootable kaiHEN.
             check("known")
             with ro.open("r+b") as output:
                 output.seek(100)
                 old = output.read(1)[0]
                 output.seek(100)
                 output.write(bytes([old ^ 255]))
-            check("unknown")
+            check("fast7" if runtime else "unknown")
         print(f"PASS: external image paths, split handling, overlays, endpoints, unknown host, {len(sys.argv)-1} reference pairs")
 
 

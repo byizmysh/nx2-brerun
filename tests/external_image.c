@@ -103,15 +103,19 @@ int main(int argc, char **argv) {
     IzPathHost grant = {99,14};
     live = (LfsSupport){.answered=1,.protocol=14,.phase=10,.usable=1,.ready_host_pid=99};
     IzPathHost observed = {123,14};
-    if (!strcmp(argv[1],"unknown")) {
-        assert(iz_external_image_probe(&observed) == ENOTSUP && !observed.pid);
+    bool fast7 = true;
+    if (!strcmp(argv[1],"unknown") || !strcmp(argv[1],"fast7")) {
+        assert(iz_external_image_probe(&observed, &fast7) == ENOTSUP && !observed.pid);
+        assert(fast7 == !strcmp(argv[1],"fast7"));
         assert(iz_external_image_check(&grant) == ENOTSUP);
+        expire = queries + 2;
+        assert(iz_external_image_probe(&observed, &fast7) == ESTALE && !observed.pid && !fast7);
         return 0;
     }
     assert(!strcmp(argv[1],"known"));
-    assert(!iz_external_image_probe(&observed) && iz_path_same_host(observed,grant));
+    assert(!iz_external_image_probe(&observed, &fast7) && iz_path_same_host(observed,grant) && !fast7);
     expire = queries + 2;
-    assert(iz_external_image_probe(&observed) == ESTALE && !observed.pid);
+    assert(iz_external_image_probe(&observed, &fast7) == ESTALE && !observed.pid && !fast7);
     expire = 0;
     assert(!iz_external_image_check(&grant));
     live.protocol = 15; grant.protocol = 15;

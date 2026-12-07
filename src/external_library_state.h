@@ -28,6 +28,7 @@ typedef struct {
     atomic_bool cancelled, finished;
     IzExternalKind kind;
     bool preparing, options_only, needs_grant, grant_confirmed, checked_host, restore_sleep;
+    bool iz2s_fast7_on_sd;
     UsbFileAction file_action;
     char prep_app[512], prep_confirmation[512];
     IzLayeredProgress prep_result;

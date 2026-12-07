@@ -114,9 +114,11 @@ static IzExternalGame chosen;
 static unsigned launches, begins, prepare_calls;
 static uint64_t host_pid = 81;
 static int probe_error;
-int iz_external_image_probe(IzPathHost *host) {
+static bool probe_fast7;
+int iz_external_image_probe(IzPathHost *host, bool *iz2s_fast7_on_sd) {
     assert(!pthread_equal(pthread_self(), main_thread));
     *host = (IzPathHost){host_pid,14};
+    *iz2s_fast7_on_sd = probe_fast7;
     return probe_error;
 }
 static int browse_error, prepare_error, begin_error;
@@ -436,6 +438,12 @@ static void check_usb_files(void) {
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);
     assert(strstr(ext->message, "active protocol 14 host") && prep_attempts == 2 && !ext->review);
+    probe_fast7 = true;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(strstr(ext->message, "IZ2S fast7") && strstr(ext->message, "press Y to copy"));
+    assert(prep_attempts == 2 && !ext->review && !prepare_calls && !ext->sd_changed);
+    probe_fast7 = false;
     probe_error = 0;
     prep_existing = false;
     assert(!ext->job && !launches && ext->files.rows[2].bytes == 1048576);
