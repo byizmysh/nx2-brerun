@@ -12,6 +12,7 @@ zstd = zstandard.ZstdCompressor()
 npdm = bytearray(96 * 1024)
 npdm[:4] = b"META"
 struct.pack_into("<II", npdm, 16, 1536 << 20, 8192 << 10)
+struct.pack_into("<I", npdm, 0x1c, 2 << 20)
 files = [
     (b"keep.bin", b"keep the base file", 0),
     (b"shared.bin", b"replaced", 0),

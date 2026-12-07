@@ -149,7 +149,8 @@ static void addon_checks(NupRomSet *roms, const Nup *nup, const NupPackage *cons
     expect(roms->addons == 2 && roms->indices[0] == 1 && roms->indices[1] == 3,
            "enumerate unique sorted DLC indices and skip a zero index");
     const IzGameMemory memory = iz_game_memory(nup, layers, count, layers[count - 1]);
-    expect(memory.remote_mib == 1536 && memory.system_kib == 8192, "read a packed 96 KiB main.npdm");
+    expect(memory.remote_mib == 1536 && memory.system_kib == 8192 && memory.stack_bytes == (2u << 20),
+           "read graphics, system reserve and stack from a packed 96 KiB main.npdm");
 
     unsigned char header[80], data[64];
     expect(virtual_romfs_read(roms->images[0], 0, header, sizeof(header)), "read base header");
@@ -186,11 +187,12 @@ static void addon_checks(NupRomSet *roms, const Nup *nup, const NupPackage *cons
 static void memory_profile_checks(void) {
     const NupSource source = {0};
     unsigned char npdm[0x80] = "META";
+    iz_put32(npdm + 0x1c, 2u << 20);
     IzGameMemory profile = iz_image_game_memory(source, npdm, sizeof(npdm));
-    expect(profile.heap_mib == 8992 && profile.slack_mib == 64 && !profile.system_kib,
+    expect(profile.heap_mib == 8992 && profile.slack_mib == 64 && !profile.system_kib && profile.stack_bytes == (2u << 20),
            "use the higher heap profile for a verified zero system resource");
     profile = iz_image_game_memory(source, npdm, 24);
-    expect(profile.heap_mib == 8192 && profile.slack_mib == 400,
+    expect(profile.heap_mib == 8192 && profile.slack_mib == 400 && !profile.stack_bytes,
            "keep the default heap profile for an incomplete NPDM header");
     profile = iz_image_game_memory(source, NULL, 0);
     expect(profile.heap_mib == 8192 && profile.slack_mib == 400,

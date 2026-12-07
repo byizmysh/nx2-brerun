@@ -77,7 +77,34 @@ replace("main.c", "const u64 keep = heap_given ? size : 512ull << 20, most = (u6
 replace("main.c", "int main(int argc, char **argv) {",
         "void iz_restore_host_heap(void) { heap_back(); }\n\nint nx2_game_main(int argc, char **argv) {")
 replace("main.c", '#include "nx2.h"',
-        '#include "nx2.h"\n#include "settings.h"\n#include "preselected.h"\n#include "preselected_host.inc"')
+        '#include "nx2.h"\n#include "settings.h"\n#include "preselected.h"\n#include "preselected_host.inc"\n#include "game_stack.inc"')
+replace("main.c", '    if (nx2_load()) {',
+        '''    u64 current_sp;
+    __asm__ volatile("mov %0, sp" : "=r"(current_sp));
+    IzRuntimeStack game_stack;
+    if (!iz_runtime_stack_prepare(iz_memory.stack_bytes, current_sp, &game_stack)) {
+        nx2_log("[stack] %s (result %x)\\n", game_stack.error, (u64)game_stack.result);
+        nx2_crash(game_stack.error);
+        nx2_log_end();
+        heap_back();
+        return 1;
+    }
+    if (game_stack.address)
+        nx2_log("[stack] requested %u KiB; host %u KiB; mapped %u KiB\\n",
+                (u64)iz_memory.stack_bytes >> 10, game_stack.host_size >> 10, game_stack.size >> 10);
+    if (nx2_load()) {
+        if (!iz_runtime_stack_release(&game_stack)) {
+            nx2_log("[stack] could not release the mapped stack after a load error\\n");
+            nx2_log_flush();
+            svcExitProcess();
+            return 1;
+        }''')
+replace("main.c", '    nx2_start(envGetMainThreadHandle());',
+        '    if (game_stack.address) {\n'
+        '        nx2_log_flush();\n'
+        '        iz_stack_enter(game_stack.address + game_stack.size, envGetMainThreadHandle());\n'
+        '    }\n'
+        '    nx2_start(envGetMainThreadHandle());')
 replace("main.c", "    // The system gives a program one applet session",
         '    if (!nx2_ownapplet) {\n'
         '        capture_preselected_user();\n'
