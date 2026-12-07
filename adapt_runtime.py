@@ -17,6 +17,11 @@ def replace(name, old, new):
     path.write_text(source.replace(old, new))
 
 
+# nx2-flow 0.7.1, 8d87d27ea0: noplt permits RELRO to become read-only.
+# Keep the resolved address in our own table without writing into the game.
+replace("loader.c", "plt[i].target != (void *)unresolved && !nx2_tracein_count",
+        "plt[i].target != (void *)unresolved && !nx2_noplt && !nx2_tracein_count")
+
 replace("nx2.h", "#include <stdint.h>", '#include <stdint.h>\n#include "boot.h"')
 replace("nx2.h", '#ifdef __SWITCH2__\n#define NX2_TOOL "nx2-relink"\n#else\n#define NX2_TOOL "nx-relink"\n#endif\n'
         '#define NX2_HOME "/" NX2_TOOL "/" NX2_NAME  // (as the file system service is given it)\n'
