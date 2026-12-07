@@ -857,7 +857,8 @@ static void manual_snapshot_late_commit_failure(void) {
     assert(old_found);
     confirm_selected_manual_snapshot(&b, app);
     assert(!strcmp(b.history_message, "Snapshot write confirmed."));
-    assert(b.history.count == 3 && b.history_cursor == selected && b.history_active == 1 && b.history_slot == 1);
+    // Confirmation rewrites markers and can reorder snapshots with the same timestamp.
+    assert(b.history.count == 3 && b.history_active == 1 && b.history_slot == 1);
     assert(iz_save_history_path(&b.history, b.history_cursor, source) && !strcmp(source, published));
     assert(!b.history.items[b.history_cursor].unconfirmed);
     assert(history_actions(&b.history, b.history_cursor, actions) > 1 && actions[0] == HISTORY_RESTORE);

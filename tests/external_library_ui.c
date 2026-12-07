@@ -185,6 +185,10 @@ int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel
         assert(visit("Zelda", true, 0, ctx));
         assert(visit("mods", true, 0, ctx));
         assert(visit("notes.txt", false, 10, ctx));
+    } else if (!strcmp(path, "/mods")) {
+        assert(visit("Costume.ZIP", false, 256, ctx));
+        assert(visit("Texture.7z", false, 512, ctx));
+        assert(visit("notes.txt", false, 10, ctx));
     } else {
         assert(!strcmp(path, "/Zelda"));
         if (prepared_folder) {
@@ -251,6 +255,29 @@ int iz_usb_import_dump(const IzExternalSource *src, const char *path, const char
     if (cancel(ctx)) return ECANCELED;
     strcpy(destination,"sdmc:/Games/Switch2/Wonder");
     return copy_error;
+}
+#include "mod_archive.h"
+bool iz_usb_mod_candidate(const char *name) { return iz_mod_archive_suffix(name) != 0; }
+static unsigned mod_copies, mod_installs;
+static int mod_result = 1;
+int iz_usb_copy_mod_archive(const IzExternalSource *src, const char *path, const char *name, uint64_t bytes,
+                            const char *data, bool (*cancel)(void *), IzUsbImportProgress progress, void *ctx) {
+    (void)src;
+    assert(!pthread_equal(pthread_self(), main_thread));
+    assert(!strcmp(data, "sdmc:/data/game") && !strcmp(path, "/mods") && iz_usb_mod_candidate(name));
+    ++mod_copies;
+    progress(ctx, bytes, bytes);
+    maybe_wait(cancel, ctx);
+    return cancel(ctx) ? ECANCELED : 0;
+}
+int iz_modarchive_auto(const char *data, const char *name, uint64_t program, bool uploaded, bool (*cancel)(void *),
+                       void (*progress)(void *, const char *), void *ctx, char *message, size_t room) {
+    (void)progress;
+    assert(!pthread_equal(pthread_self(), main_thread) && !strcmp(data, "sdmc:/data/game"));
+    assert(program == title && uploaded && !cancel(ctx) && iz_usb_mod_candidate(name));
+    ++mod_installs;
+    if (mod_result < 0) snprintf(message, room, "The archive contains resources for a different title.");
+    return mod_result;
 }
 #include "usb_prepare.h"
 static bool prep_existing;
@@ -426,6 +453,50 @@ static void check_hotplug(void) {
     assert(!poll_external_library(&b,"self") && watching);
     external_close(&b.external);
     assert(!watching);
+}
+static void check_usb_mods(void) {
+    Browser b = {.dialog = DIALOG_LAYERED};
+    Scan scan = 0;
+    ExternalLibrary *ext = &b.external;
+    host_protocol = 0;
+    ext->mod_picker = true;
+    ext->mod_program = title;
+    strcpy(ext->mod_data, "sdmc:/data/game");
+    strcpy(ext->mod_game, "Example game");
+    external_open_list(&b, IZ_EXTERNAL_USB, "/", NULL);
+    finish(&b);
+    assert(ext->files.count == 2 && !strcmp(ext->files.rows[0].name, "mods"));
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+    finish(&b);
+    assert(ext->files.count == 2 && !strcmp(ext->files.rows[0].name, "Costume.ZIP"));
+    assert(!update_external_library(&b,&scan,"self",HidNpadButton_ZR));
+    assert(!update_external_library(&b,&scan,"self",HidNpadButton_Y));
+    draw_external_library(&b);
+    hold();
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+    wait_active();
+    assert(ext->job->file_action == USB_FILE_IMPORT_MOD && sleep_disabled);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_B));
+    finish(&b);
+    assert(!sleep_disabled && !ext->mod_changed && !mod_installs && strstr(ext->message,"Import cancelled"));
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+    finish(&b);
+    assert(mod_copies == 2 && mod_installs == 1 && ext->mod_changed && strstr(ext->message,"Mod installed"));
+    assert(!strcmp(ext->file_path, "/mods") && ext->files.count == 2);
+    mod_result = 0;
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+    finish(&b);
+    assert(mod_installs == 2 && strstr(ext->message,"already installed"));
+    mod_result = -1;
+    assert(update_external_library(&b,&scan,"self",grid_down));
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
+    finish(&b);
+    assert(mod_installs == 3 && strstr(ext->message,"different title"));
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_B));
+    finish(&b);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_B));
+    assert(b.dialog == DIALOG_LAYERED && ext->mod_return && !ext->mod_picker);
+    external_close(ext);
 }
 static void check_usb_files(void) {
     Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES};
@@ -646,6 +717,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "hotplug")) { check_hotplug(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "mods")) { check_usb_mods(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "files")) { check_usb_files(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "archives")) { check_usb_archives(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "cleanup")) { check_usb_cleanup(); return 0; }

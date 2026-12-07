@@ -17,3 +17,7 @@ bool iz_usb_dump_candidate(const char *name);
 int iz_usb_import_dump(const IzExternalSource *, const char *folder, const char *name, uint64_t selected_bytes,
                        const char *games_dir, bool (*cancel)(void *), IzUsbImportProgress,
                        void *ctx, char destination[512]);
+
+bool iz_usb_mod_candidate(const char *name);
+int iz_usb_copy_mod_archive(const IzExternalSource *, const char *folder, const char *name, uint64_t selected_bytes,
+                            const char *data, bool (*cancel)(void *), IzUsbImportProgress, void *ctx);

@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as work:
                                   '        if ((!in_grid || library_idle) && poll_transfer'),
         'worker_shutdown': section(browser, '    if (b.layered_work.active) {',
                                     '    if (b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_EXTRACTING)'),
-        'mod_cards': case(ui, 'IZ_LFS_MODSETS'),
+        'mod_cards': case(ui, 'IZ_LFS_MODSETS') + case(ui, 'IZ_LFS_MOD_UPLOAD'),
         'mod_zip_upload': section(ui, '    if (l->screen == IZ_LFS_MODZIP && (keys & HidNpadButton_Y))', '    if (l->screen == IZ_LFS_EXTRACTING)'),
         'mod_tools': section(ui, '    if (l->screen == IZ_LFS_MODSETS && !l->external.title && (keys & HidNpadButton_Y))', '    if ((keys & HidNpadButton_Y) && b->layered_entry.name[0])'),
         'mod_delete_buttons': section(ui, '    if (l->screen == IZ_LFS_MOD_DELETE) {', '    if ((l->screen == IZ_LFS_MODSETS ||'),

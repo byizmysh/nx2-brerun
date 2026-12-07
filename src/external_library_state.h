@@ -17,7 +17,8 @@ typedef struct {
 } UsbDirectory;
 
 typedef enum {
-    USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH, USB_FILE_INSTALL_ROMFS, USB_FILE_REMOVE_UNFINISHED
+    USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH, USB_FILE_INSTALL_ROMFS,
+    USB_FILE_REMOVE_UNFINISHED, USB_FILE_IMPORT_MOD
 } UsbFileAction;
 
 static inline bool usb_install_to_sd(UsbFileAction action) {
@@ -32,11 +33,13 @@ typedef enum {
 
 typedef struct {
     Thread thread;
-    atomic_bool cancelled, finished;
+    atomic_bool cancelled, finished, mod_installing;
     IzExternalKind kind;
     bool preparing, options_only, needs_grant, grant_confirmed, checked_host, restore_sleep;
     bool iz2s_fast7_on_sd;
-    bool show_all_files, has_usb_exefs, has_usb_romfs;
+    bool show_all_files, has_usb_exefs, has_usb_romfs, mod_picker, mod_saved;
+    uint64_t mod_program;
+    char mod_data[512], mod_message[256];
     UsbFileAction file_action;
     char prep_app[512], prep_confirmation[512];
     IzLayeredProgress prep_result;
@@ -69,6 +72,9 @@ typedef struct {
     IzExternalKind kind;
     bool rescan, watch_attempted, watching, sd_changed, delete_confirmation;
     bool show_all_files, has_usb_game;
+    bool mod_picker, mod_changed, mod_return;
+    uint64_t mod_program;
+    char mod_data[512], mod_game[256], mod_focus[96];
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
     char installed_game[512];

@@ -1,3 +1,4 @@
+#include "mod_archive.h"
 #include "layered/file_return.h"
 #include "layered/return_snapshot.h"
 #include "layered/session.h"
@@ -47,7 +48,7 @@ typedef struct {
     char switch_update_display_version[17];
     bool switch_update_imported, switch_update_embedded, switch_update_toggle, switch_update_enabled, transfer_refresh;
     Dialog content_return;
-    bool settings_error, layered_exit, backup_queued, mod_transfer_requested;
+    bool settings_error, layered_exit, backup_queued, mod_transfer_requested, mod_usb_requested;
     HistoryAction history_job;
     unsigned history_target, history_slot;
     char history_message[180], history_source[512];
@@ -382,6 +383,11 @@ static bool update_content(Browser *b, const char *self, u64 keys) {
 static void *network;
 static bool start_transfer(void *owner, Browser *b, const char *self, bool mods) {
     (void)owner; (void)self; assert(mods); b->dialog = DIALOG_TRANSFER; return true;
+}
+static void open_usb_mod_picker(Browser *b, void *owner) {
+    (void)owner;
+    assert(b->layered.screen == IZ_LFS_MOD_UPLOAD);
+    b->dialog = DIALOG_EXTERNAL_GAMES;
 }
 static bool poll_import_dialog(Browser *b, const char *self, u64 keys) {
 #include "dialog_dispatch.inc"
@@ -821,14 +827,19 @@ int main(void) {
     assert(l->screen == IZ_LFS_MODSETS && l->atmosphere.enabled);
     l->cursor = 0;
 
-    // Add mods saves the selection and requests the common browser Transfers receiver.
+    // Both entry points preserve their previous screen and pick USB or network.
     l->cursor = iz_modsets_count()+1;
+    assert(update_layered(&b,self,HidNpadButton_A) && l->screen==IZ_LFS_MOD_UPLOAD && l->cursor==0);
+    assert(update_layered(&b,self,grid_down) && l->cursor==1);
     assert(update_layered(&b,self,HidNpadButton_A) && b.mod_transfer_requested && l->screen==IZ_LFS_MODSETS);
     b.mod_transfer_requested=false;
     open_mod_inbox(&b,self);wait_for_completion(&b);assert(l->screen==IZ_LFS_MODZIP);
-    assert(update_layered(&b,self,HidNpadButton_Y) && b.mod_transfer_requested && l->screen==IZ_LFS_MODZIP);
-    b.mod_transfer_requested=false;
-    assert(update_layered(&b,self,HidNpadButton_B));assert(l->screen==IZ_LFS_MODSETS);l->cursor=0;
+    assert(update_layered(&b,self,HidNpadButton_Y) && l->screen==IZ_LFS_MOD_UPLOAD);
+    assert(poll_import_dialog(&b,self,HidNpadButton_A) && b.dialog==DIALOG_EXTERNAL_GAMES && !b.mod_usb_requested);
+    b.dialog=DIALOG_LAYERED;
+    assert(update_layered(&b,self,HidNpadButton_B) && l->screen==IZ_LFS_MODZIP);
+    assert(update_layered(&b,self,HidNpadButton_B) && l->screen==IZ_LFS_MODSETS);
+    l->cursor=0;
 
     // Atmosphere discovery runs off the input thread. Back cancels opening the page.
     blocked_stat = "/atmosphere.cfg";

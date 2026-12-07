@@ -23,6 +23,7 @@
 #include "switch1/archive_preview.h"
 #include "transfer.h"
 #include "mod_ftp.h"
+#include "mod_archive.h"
 #include "usb_prepare.h"
 
 #include <ctype.h>
@@ -123,7 +124,7 @@ typedef struct {
 typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, LAYERED_SPACE, LAYERED_ENLARGE, LAYERED_LAUNCH,
                LAYERED_SAVE_SWITCH_SETTINGS, LAYERED_RETURN_CHOICES, LAYERED_RETURN_FILES,
                LAYERED_MOD_SETS, LAYERED_MOD_PROFILES, LAYERED_MOD_INBOX, LAYERED_MOD_INSPECT, LAYERED_MOD_INSTALL,
-               LAYERED_MOD_DELETE_REVIEW, LAYERED_MOD_DELETE,
+               LAYERED_MOD_DELETE_REVIEW, LAYERED_MOD_DELETE, LAYERED_MOD_REFRESH,
                LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE,
                LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE,
                LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE, LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS,
@@ -196,7 +197,7 @@ typedef struct {
 
 static bool layered_work_opens_mod_list(LayeredAction action) {
     return action == LAYERED_MOD_SETS || action == LAYERED_MOD_PROFILES || action == LAYERED_MOD_INBOX ||
-           action == LAYERED_ATMOSPHERE_READ || action == LAYERED_MOD_PREPARE;
+           action == LAYERED_ATMOSPHERE_READ || action == LAYERED_MOD_PREPARE || action == LAYERED_MOD_REFRESH;
 }
 
 static bool layered_work_can_go_back(LayeredAction action) {
@@ -322,7 +323,7 @@ typedef struct {
     IzTransferStatus transfer_status;
     uint64_t received, total;
     char transfer_name[IZ_TRANSFER_NAME_CAP], cancel_transfer_name[IZ_TRANSFER_NAME_CAP];
-    bool mod_transfer_requested, transfer_mods;
+    bool mod_transfer_requested, mod_usb_requested, transfer_mods;
     char transfer_game[128];
     char transfer_install_message[256];
     char transfer_directory[512];
@@ -897,7 +898,8 @@ static void collect_footer(const Browser *b) {
         if (ext->job && ext->job->copy_name[0]) {
             shortcut(64, "B", ext->job->file_action == USB_FILE_REMOVE_UNFINISHED ? "Cancel removal" :
                      ext->job->file_action == USB_FILE_PLAY_NUP ? "Cancel launch" :
-                     usb_install_to_sd(ext->job->file_action) ? "Cancel preparation" : "Cancel copy");
+                     usb_install_to_sd(ext->job->file_action) ? "Cancel preparation" :
+                     ext->job->file_action == USB_FILE_IMPORT_MOD ? "Cancel import" : "Cancel copy");
             return;
         }
         int next = shortcut(64, "B", "Back");
@@ -907,21 +909,21 @@ static void collect_footer(const Browser *b) {
         } else if (ext->review) {
             shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else if (ext->file_path[0]) {
-            const char *context = ext->has_usb_game ? "Install on SD" : NULL;
+            const char *context = !ext->mod_picker && ext->has_usb_game ? "Install on SD" : NULL;
             if (ext->files.count) {
                 const UsbFileRow *row = &ext->files.rows[ext->file_selected];
                 const bool folder = row->directory;
-                next = shortcut(next, "A", folder ? "Open folder" : iz_usb_nup_candidate(row->name) ?
+                next = shortcut(next, "A", folder ? "Open folder" : ext->mod_picker ? "Install mod" : iz_usb_nup_candidate(row->name) ?
                                 "Play from USB" : iz_usb_prepare_candidate(row->name) ?
                                 (ext->prep_confirmation[0] ? "Keep and retry" : "Prepare on SD") : "File info");
-                if (!context && folder && iz_usb_unfinished_name(ext->file_path, row->name))
+                if (!ext->mod_picker && !context && folder && iz_usb_unfinished_name(ext->file_path, row->name))
                     context = "Remove unfinished";
-                else if (!context && !folder && iz_usb_dump_candidate(row->name))
+                else if (!ext->mod_picker && !context && !folder && iz_usb_dump_candidate(row->name))
                     context = "Copy to SD";
             }
             if (!ext->job) {
                 next = shortcut(next, "X", "Refresh");
-                next = shortcut(next, "Y", "Filter");
+                if (!ext->mod_picker) next = shortcut(next, "Y", "Filter");
                 if (context) next = shortcut(next, "ZR", context);
                 if (ext->files.count > FILE_PAGE) shortcut(next, "L/R", "Page");
             }
@@ -1075,12 +1077,13 @@ static void collect_footer(const Browser *b) {
         }
         if (screen == IZ_LFS_PATCH_CONFIRM) { shortcut(next,"A","Confirm selection"); return; }
         if (screen == IZ_LFS_HOME_CONFIRM) { shortcut(next, "A", "Confirm HOME change"); return; }
+        if (screen == IZ_LFS_MOD_UPLOAD) { shortcut(next, "A", "Open"); return; }
         if (screen == IZ_LFS_MODZIP || screen == IZ_LFS_MODZIP_CONFIRM) {
             if (screen == IZ_LFS_MODZIP_CONFIRM || iz_modarchives_count())
                 next = shortcut(next, "A", screen == IZ_LFS_MODZIP ? "Inspect archive" : "Install resources");
             if (screen == IZ_LFS_MODZIP) {
                 if (iz_modarchives_count()) next = shortcut(next, "X", "Delete archive");
-                shortcut(next, "Y", "Upload mods");
+                shortcut(next, "Y", "Add mods");
             }
             return;
         }
@@ -1120,7 +1123,7 @@ static void collect_footer(const Browser *b) {
                 if (b->layered.atmosphere.program)
                     next = shortcut(next, "A", b->layered.atmosphere.enabled ? "Disable" : "Enable");
                 next = shortcut(next, "X", "Details");
-            } else next = shortcut(next, "A", "Upload mods");
+            } else next = shortcut(next, "A", "Add mods");
             if (!b->layered.external.title) next = shortcut(next, "Y", "More");
             if (row < count && count > 1) shortcut(next, "L/R", "Priority");
             return;
@@ -3375,7 +3378,7 @@ static NavigationPage navigation_page(const Browser *b) {
                     break;
                 case IZ_LFS_SETTINGS: case IZ_LFS_SAVED_DATA: case IZ_LFS_DUPLICATES: case IZ_LFS_CHOOSE_ARCHIVE:
                 case IZ_LFS_MODS_MENU: case IZ_LFS_CHOOSE_DONOR: case IZ_LFS_MODFILES:
-                case IZ_LFS_MODPROFILES: case IZ_LFS_MODZIP: case IZ_LFS_RETURN_SELECT:
+                case IZ_LFS_MODPROFILES: case IZ_LFS_MODZIP: case IZ_LFS_MOD_UPLOAD: case IZ_LFS_RETURN_SELECT:
                 case IZ_LFS_HOME_TITLES: case IZ_LFS_HOME_VERSIONS: case IZ_LFS_HOME_PACKS:
                 case IZ_LFS_PATCHES: case IZ_LFS_PATCH_SOURCE:
                     p.axes = vertical;
@@ -4503,6 +4506,24 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
 #include "layered/input.inc"
 #include "external_library_ui.inc"
 
+static void open_usb_mod_picker(Browser *b, NetworkTransfer *network) {
+    ExternalLibrary *ext = &b->external;
+    const uint64_t program = b->layered.home_catalog ? b->layered.home_revision.program : b->layered.id;
+    if (!b->layered.data[0] || !program) {
+        notice(b, "The mod destination for this game is unavailable.");
+        return;
+    }
+    if (network->active && network->receiver.mods) stop_transfer(network);
+    ext->mod_picker = true;
+    ext->mod_changed = false;
+    ext->mod_focus[0] = 0;
+    ext->mod_program = program;
+    strcpy(ext->mod_data, b->layered.data);
+    strcpy(ext->mod_game, b->layered.name);
+    external_open_list(b, IZ_EXTERNAL_USB, "/", NULL);
+}
+
+
 static bool start_switch1(Browser *b, const char *self, const char *path) {
     IzLaunchError *error = &b->launch_error;
     *error = (IzLaunchError){0};
@@ -4680,8 +4701,18 @@ static bool poll_archives_scan(Browser *b, Scan *scan, bool first_frame, bool li
 }
 
 static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
-    if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES)
-        return update_external_library(b, scan, self, keys);
+    if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES) {
+        const bool changed = update_external_library(b, scan, self, keys);
+        if (b->external.mod_return) {
+            b->external.mod_return = false;
+            iz_layered_back(&b->layered);
+            if (b->external.mod_changed) {
+                strcpy(b->layered.mod_zip, b->external.mod_focus);
+                start_layered_work(b, self, LAYERED_MOD_REFRESH);
+            }
+        }
+        return changed;
+    }
     if (b->dialog == DIALOG_ARCHIVES) return update_archives(b, scan, keys);
     if (b->dialog == DIALOG_RETURN_SNAPSHOT) return update_return_snapshot(b, self, keys);
     if (b->dialog == DIALOG_HOST_REQUIRED) {
@@ -4693,6 +4724,11 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
         return update_layered_work(b, self, keys);
     if (b->dialog == DIALOG_LAYERED) {
         const bool changed = update_layered(b, self, keys);
+        if (b->mod_usb_requested) {
+            b->mod_usb_requested = false;
+            open_usb_mod_picker(b, network);
+            return true;
+        }
         if (b->mod_transfer_requested) {
             b->mod_transfer_requested = false;
             if (!start_transfer(network, b, self, true))

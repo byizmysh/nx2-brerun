@@ -3,6 +3,8 @@
 #include "usb_import.h"
 #include "checked_file_io.h"
 #include "nup_parts.h"
+#include "mod_archive.h"
+#include "layered/modimport.h"
 #include "switch_archive.h"
 
 enum { USB_DUMP_NONE, USB_DUMP_NUP, USB_DUMP_PFS, USB_DUMP_XCI };
@@ -52,6 +54,16 @@ bool iz_usb_dump_candidate(const char *name) {
 bool iz_usb_nup_candidate(const char *name) {
     size_t base_length = 0;
     return dump_kind(name, &base_length) == USB_DUMP_NUP && iz_usb_dump_candidate(name);
+}
+
+bool iz_usb_mod_candidate(const char *name) {
+    if (!iz_external_component(name)) return false;
+    const size_t size = strlen(name), suffix = iz_mod_archive_suffix(name);
+    if (!suffix || size >= sizeof(((IzModArchive *)0)->name) || size - suffix > 91) return false;
+    char stem[sizeof(((IzModArchive *)0)->name)];
+    memcpy(stem, name, size - suffix);
+    stem[size - suffix] = 0;
+    return stem[0] != '.' && stem[0] != ' ' && stem[size - suffix - 1] != ' ' && iz_external_component(stem);
 }
 
 static bool stopped(const Dump *dump) {
@@ -142,7 +154,8 @@ static bool output_part(char out[512], const char *dir, const char *base, bool s
     return length >= 0 && length < 512;
 }
 
-static int copy_part(Dump *dump, const char *path, uint64_t start, uint64_t size, unsigned char *block) {
+static int copy_part(Dump *dump, const char *path, uint64_t start, uint64_t size, unsigned char *block,
+                     unsigned char copied_hash[32]) {
     const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (fd < 0) return errno;
     FILE *out = fdopen(fd, "wb");
@@ -170,6 +183,7 @@ static int copy_part(Dump *dump, const char *path, uint64_t start, uint64_t size
     else if (!digest_end(&hash, expected)) error = EIO;
     else if (!hash_file_interruptible(path, size, actual, dump->cancel, dump->user) ||
              memcmp(actual, expected, sizeof actual)) error = stopped(dump) ? ECANCELED : EIO;
+    else if (copied_hash) memcpy(copied_hash, expected, sizeof expected);
     return error;
 }
 
@@ -217,7 +231,7 @@ static int copy_dump(Dump *dump, const char *games_dir, int kind, char destinati
         }
         const uint64_t amount = size - at < step ? size - at : step;
         ++attempted;
-        error = copy_part(dump, path, at, amount, block);
+        error = copy_part(dump, path, at, amount, block, NULL);
         at += amount;
     }
     free(block);
@@ -236,9 +250,9 @@ static int copy_dump(Dump *dump, const char *games_dir, int kind, char destinati
     return error;
 }
 
-static Dump *new_dump(const IzExternalSource *src, const char *folder, const char *name,
-                      bool (*cancel)(void *), void *ctx, int *kind) {
-    if (!src || !src->read || !src->list || !folder || strlen(folder) >= IZ_EXT_PATH || !iz_usb_dump_candidate(name)) {
+static Dump *create_dump(const IzExternalSource *src, const char *folder, const char *name,
+                         bool (*cancel)(void *), void *ctx) {
+    if (!src || !src->read || !src->list || !folder || strlen(folder) >= IZ_EXT_PATH) {
         errno = EINVAL;
         return NULL;
     }
@@ -250,6 +264,14 @@ static Dump *new_dump(const IzExternalSource *src, const char *folder, const cha
     strcpy(dump->folder, folder);
     strcpy(dump->name, name);
     dump->parts = (NupParts){.read = read_part, .user = dump};
+    return dump;
+}
+
+static Dump *new_dump(const IzExternalSource *src, const char *folder, const char *name,
+                      bool (*cancel)(void *), void *ctx, int *kind) {
+    if (!iz_usb_dump_candidate(name)) { errno = EINVAL; return NULL; }
+    Dump *dump = create_dump(src, folder, name, cancel, ctx);
+    if (!dump) return NULL;
     *kind = dump_kind(name, &dump->base_length);
     if (name[dump->base_length]) {
         NupPartName names;
@@ -306,6 +328,52 @@ int iz_usb_import_dump(const IzExternalSource *src, const char *folder, const ch
     int error = read_layout(dump, selected_bytes);
     if (!error) error = validate_dump(dump, kind);
     if (!error) error = copy_dump(dump, games_dir, kind, destination);
+    free(dump);
+    return error;
+}
+
+int iz_usb_copy_mod_archive(const IzExternalSource *src, const char *folder, const char *name, uint64_t selected_bytes,
+                            const char *data, bool (*cancel)(void *), IzUsbImportProgress progress, void *ctx) {
+    if (!iz_usb_mod_candidate(name) || !data || !*data) return EINVAL;
+    char downloads[512], pending[512], target[512];
+    const int root_len = snprintf(downloads, sizeof downloads, "%s/downloads", data);
+    if (root_len < 0 || root_len >= (int)sizeof downloads ||
+        snprintf(pending, sizeof pending, "%s/.brerun-usb-mod-copy", downloads) >= (int)sizeof pending ||
+        snprintf(target, sizeof target, "%s/%s", downloads, name) >= (int)sizeof target) return ENAMETOOLONG;
+
+    Dump *dump = create_dump(src, folder, name, cancel, ctx);
+    if (!dump) return errno;
+    dump->progress = progress;
+    int error = read_layout(dump, selected_bytes);
+    const uint64_t size = nup_parts_size(&dump->parts);
+    const bool seven = iz_mod_archive_suffix(name) == 3;
+    unsigned char header[6];
+    const size_t header_size = seven ? 6 : 4;
+    if (!error && (size < header_size || !nup_parts_read(&dump->parts, 0, header, header_size) ||
+        memcmp(header, seven ? "7z\xBC\xAF\x27\x1C" : "PK\x03\x04", header_size)))
+        error = dump->read_error ? dump->read_error : EBADMSG;
+    if (!error) error = import_parent(downloads);
+    // There is one USB import worker. Remove its incomplete copy from an earlier run.
+    if (!error && unlink(pending) && errno != ENOENT) error = errno;
+    struct statvfs space;
+    if (!error && !statvfs(downloads, &space) && space.f_frsize && (size - 1) / space.f_frsize >= space.f_bavail)
+        error = ENOSPC;
+    unsigned char *block = error ? NULL : malloc(256 * 1024);
+    if (!error && !block) error = ENOMEM;
+    if (block) {
+        unsigned char copied_hash[32], existing_hash[32];
+        error = copy_part(dump, pending, 0, size, block, copied_hash);
+        if (!error && stopped(dump)) error = ECANCELED;
+        if (!error && !publish(pending, target, false)) {
+            error = errno ? errno : EIO;
+            if (error == EEXIST && hash_file_interruptible(target, size, existing_hash, cancel, ctx) &&
+                !memcmp(copied_hash, existing_hash, sizeof copied_hash)) error = 0;
+            if (error == EEXIST && stopped(dump)) error = ECANCELED;
+        }
+        unlink(pending);
+        if (!error && !durable_directory(downloads)) error = EIO;
+    }
+    free(block);
     free(dump);
     return error;
 }

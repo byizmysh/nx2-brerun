@@ -3,6 +3,7 @@
 #include "usb_import.h"
 #include "game_account.h"
 #include "usb_prepare.h"
+#include "layered/modimport.h"
 static void external_stop_watch(ExternalLibrary *ext) {
     if (ext->watching) iz_usb_watch_close();
     ext->watching = ext->watch_attempted = false;
@@ -73,6 +74,10 @@ static bool usb_collect_row(const char *name, bool directory, uint64_t bytes, vo
 
 static bool usb_browse_row(const char *name, bool directory, uint64_t bytes, void *ctx) {
     ExternalLibraryJob *job = ctx;
+    if (job->mod_picker) {
+        if (!directory && !iz_usb_mod_candidate(name)) return true;
+        return usb_collect_row(name, directory, bytes, ctx);
+    }
     if (directory && !strcmp(name, "exefs")) job->has_usb_exefs = true;
     if (!strcmp(name, "romfs.bin")) job->has_usb_romfs = true;
     if (!job->show_all_files && !directory && !iz_usb_dump_candidate(name)) return true;
@@ -108,6 +113,26 @@ static int usb_copy_dump(ExternalLibraryJob *job) {
                                 external_cancelled, usb_copy_progress, job, job->local_folder);
     const int close_result = iz_usb_source_close(&source);
     return result ? (close_result ? close_result : result) : 0;
+}
+
+static int usb_import_mod(ExternalLibraryJob *job) {
+    IzExternalSource source = {0};
+    int result = iz_usb_source_open_cancellable(&source, external_cancelled, job);
+    if (result) return result;
+    result = iz_usb_copy_mod_archive(&source, job->file_path, job->copy_name, job->copy_bytes, job->mod_data,
+                                    external_cancelled, usb_copy_progress, job);
+    job->mod_saved = result == 0;
+    const int close_result = iz_usb_source_close(&source);
+    if (result) return close_result ? close_result : result;
+
+    if (external_cancelled(job)) return ECANCELED;
+    atomic_store(&job->mod_installing, true);
+    result = iz_modarchive_auto(job->mod_data, job->copy_name, job->mod_program, true,
+                                external_cancelled, NULL, job, job->mod_message, sizeof job->mod_message);
+    if (result == 0) strcpy(job->mod_message, "This mod is already installed.");
+    if (result == 1) strcpy(job->mod_message, "Mod installed. Enable it from Mods.");
+    if (result >= 0) return 0;
+    return external_cancelled(job) ? ECANCELED : EBADMSG;
 }
 
 static int usb_check_game(ExternalLibraryJob *job) {
@@ -187,6 +212,8 @@ static void external_worker(void *ctx) {
     } else if (job->file_action == USB_FILE_INSTALL_ROMFS) {
         job->result = iz_usb_install_romfs(&job->chosen, external_cancelled, usb_prepare_progress, job,
                                           &job->prep_result, job->local_folder);
+    } else if (job->file_action == USB_FILE_IMPORT_MOD) {
+        job->result = usb_import_mod(job);
     } else if (job->file_action == USB_FILE_PLAY_NUP) {
         job->result = usb_check_game(job);
     } else if (job->copy_name[0]) {
@@ -234,6 +261,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
     atomic_init(&job->finished, false);
     atomic_init(&job->cancelled, false);
     atomic_init(&job->copied, 0);
+    atomic_init(&job->mod_installing, false);
     atomic_init(&job->copy_total, 0);
     atomic_init(&job->prepare_phase, USB_PREPARE_EXISTING);
     atomic_init(&job->prepare_bytes_per_second, 0);
@@ -242,6 +270,10 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
         snprintf(job->copy_name, sizeof job->copy_name, "%s", file->name);
         job->copy_bytes = file->bytes;
         job->file_action = file_action;
+        if (file_action == USB_FILE_IMPORT_MOD) {
+            job->mod_program = ext->mod_program;
+            strcpy(job->mod_data, ext->mod_data);
+        }
         if (file_action == USB_FILE_PREPARE_SWITCH) {
             snprintf(job->prep_app, sizeof job->prep_app, "%s", self);
             strcpy(job->prep_confirmation, ext->prep_confirmation);
@@ -249,6 +281,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
     }
     job->kind = ext->kind;
     job->show_all_files = ext->show_all_files;
+    job->mod_picker = ext->mod_picker;
     if (!game) strcpy(job->file_path, folder ? folder : ext->file_path);
     job->grant = grant;
     job->grant_confirmed = confirmed;

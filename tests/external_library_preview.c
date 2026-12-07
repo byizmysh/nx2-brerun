@@ -126,6 +126,19 @@ int main(void) {
     render(&b,"usb-unfinished");
     b.external.delete_confirmation=true;
     render(&b,"usb-remove-confirm");
+    b.external.delete_confirmation=false;
+    b.external.mod_picker=true;
+    strcpy(b.external.file_path,"/Mods");
+    strcpy(b.external.mod_game,"Super Mario Odyssey");
+    strcpy(b.external.message,"Mod installed. Enable it from Mods.");
+    UsbFileRow mods[] = {{"Costumes",0,true},{"Classic colors.zip",2379340,false},{"Retro textures.7z",8279340,false}};
+    b.external.files=(UsbDirectory){mods,3,3};
+    b.external.file_selected=1;
+    render(&b,"usb-mods");
+    ExternalLibraryJob installing = {.file_action=USB_FILE_IMPORT_MOD,.copy_name="Classic colors.zip"};
+    atomic_store(&installing.mod_installing, true);
+    b.external.job=&installing;
+    render(&b,"usb-mod-install");
     free(pixels);
     return 0;
 }

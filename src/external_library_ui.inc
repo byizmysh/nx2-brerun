@@ -184,6 +184,18 @@ static bool poll_external_library(Browser *b, const char *self) {
         external_dispose_job(job);
         return true;
     }
+    if (job->file_action == USB_FILE_IMPORT_MOD) {
+        ext->mod_changed |= job->mod_saved;
+        if (!job->result) snprintf(ext->mod_focus, sizeof ext->mod_focus, "%.95s", job->copy_name);
+        if (job->result == ECANCELED)
+            strcpy(ext->message, job->mod_saved ? "Import cancelled. The copy is in Mod archives." : "Import cancelled.");
+        else if (job->mod_message[0]) strcpy(ext->message, job->mod_message);
+        else if (job->result == EEXIST) strcpy(ext->message, "A different archive has this name on microSD. Rename the USB archive or check Mod archives.");
+        else if (job->result == EBADMSG) strcpy(ext->message, "This file is not a readable ZIP or 7z mod archive.");
+        else external_error(ext, "Import mod", job->result);
+        external_dispose_job(job);
+        return true;
+    }
     if (usb_install_to_sd(job->file_action)) {
         const IzLayeredProgress *prep = &job->prep_result;
         strcpy(ext->prep_confirmation, prep->recovery);
@@ -293,14 +305,14 @@ static void draw_usb_files(const ExternalLibrary *ext) {
     char path[IZ_EXT_PATH + 5], count[50];
     snprintf(path, sizeof path, "USB:%s", ext->file_path);
     snprintf(count, sizeof count, ext->job ? "Reading folder…" : "%zu entries", ext->files.count);
-    text(89, 64, "USB FILES", TEAL, BG, BODY_TEXT, 610);
+    text(89, 64, ext->mod_picker ? "IMPORT MOD FROM USB" : "USB FILES", TEAL, BG, BODY_TEXT, 610);
     text(88, 166, path, TEXT, PANEL, BODY_TEXT, 875);
     text(1010, 166, count, MUTED, PANEL, FOOTER_TEXT, 190);
     draw_file_columns();
     const size_t first = ext->file_selected / FILE_PAGE * FILE_PAGE;
     for (size_t i = first; i < ext->files.count && i - first < FILE_PAGE; ++i) {
         const UsbFileRow *row = &ext->files.rows[i];
-        const char *type = row->directory ? "Folder" : iz_usb_nup_candidate(row->name) ? "NUP" :
+        const char *type = row->directory ? "Folder" : ext->mod_picker ? "Mod archive" : iz_usb_nup_candidate(row->name) ? "NUP" :
             iz_usb_dump_candidate(row->name) ? "Game archive" : !strcmp(row->name, "romfs.bin") ? "RomFS" : "File";
         draw_file_row(i - first, row->name, type, row->bytes, row->directory, ext->file_selected == i, MUTED, MUTED);
     }
@@ -312,8 +324,12 @@ static void draw_usb_files(const ExternalLibrary *ext) {
         const UsbFileRow *row = &ext->files.rows[ext->file_selected];
         wrapped_title(1290, 213, row->name, TITLE_TEXT, 530);
     }
-    text(1290, 342, ext->show_all_files ? "All files" : "Game files", TEAL, PANEL, BODY_TEXT, 530);
-    if (ext->has_usb_game)
+    if (ext->mod_picker) {
+        text(1290, 342, "Install for this game", TEAL, PANEL, BODY_TEXT, 530);
+        wrapped_title(1290, 396, ext->mod_game, BODY_TEXT, 530);
+        wrapped_title(1290, 490, "Choose a ZIP or 7z archive. Installed mods can be enabled in Mods.", BODY_TEXT, 530);
+    } else text(1290, 342, ext->show_all_files ? "All files" : "Game files", TEAL, PANEL, BODY_TEXT, 530);
+    if (!ext->mod_picker && ext->has_usb_game)
         wrapped_title(1290, 439, "This folder contains ExeFS and RomFS. Press ZR to install it on microSD.",
                       BODY_TEXT, 530);
     if (ext->message[0]) wrapped_title(1290, 705, ext->message, BODY_TEXT, 530);
@@ -340,11 +356,14 @@ static void draw_external_library(const Browser *b) {
         const bool play = job->file_action == USB_FILE_PLAY_NUP;
         const bool prep = usb_install_to_sd(job->file_action);
         const UsbPreparePhase phase = atomic_load(&job->prepare_phase);
-        game_menu_page(play ? "Open USB game" : prep ? "Install RomFS on microSD" : "Copy to SD card",
+        const bool mod = job->file_action == USB_FILE_IMPORT_MOD;
+        game_menu_page(mod ? "Import mod from USB" : play ? "Open USB game" :
+                       prep ? "Install RomFS on microSD" : "Copy to SD card",
                        job->copy_name, MENU_ICON_HARD_DRIVE);
         const uint64_t total = atomic_load(&job->copy_total), copied = atomic_load(&job->copied);
         char progress[112];
         if (atomic_load(&job->cancelled)) strcpy(progress, "Cancelling…");
+        else if (mod && atomic_load(&job->mod_installing)) strcpy(progress, "Checking and installing the mod…");
         else if (play) strcpy(progress, "Reading the NUP from USB…");
         else if (prep) {
             static const char *const phases[] = {
@@ -506,9 +525,10 @@ static void usb_file_action(Browser *b, const char *self, const char *folder,
     if (!copy && iz_usb_nup_candidate(row->name)) action = USB_FILE_PLAY_NUP;
     else if (!copy && iz_usb_prepare_candidate(row->name)) action = USB_FILE_PREPARE_SWITCH;
     else if (!copy) {
-        strcpy(ext->message, iz_usb_dump_candidate(row->name) ?
-               "Press Y to copy this game archive to the SD card library." :
-               "Select a game archive or its first part to copy it to the SD card library.");
+        if (iz_usb_dump_candidate(row->name))
+            snprintf(ext->message, sizeof ext->message, "Press %s to copy this game archive to the SD card library.",
+                     ext->file_path[0] ? "ZR" : "Y");
+        else strcpy(ext->message, "Select a game archive or its first part to copy it to the SD card library.");
         return;
     }
     if (action == USB_FILE_PLAY_NUP && b->host_platform == IZ_HOST_SWITCH1) {
@@ -599,12 +619,14 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         usb_free_directory(&ext->files);
         ext->file_selected = 0;
         ext->file_path[0] = 0;
-        b->dialog = DIALOG_EXTERNAL_SOURCES;
+        ext->mod_return = ext->mod_picker;
+        ext->mod_picker = false;
+        b->dialog = ext->mod_return ? DIALOG_LAYERED : DIALOG_EXTERNAL_SOURCES;
     } else if (ext->file_path[0]) {
         const size_t count = ext->files.count;
         const UsbFileRow *row = count ? &ext->files.rows[ext->file_selected] : NULL;
-        if ((keys & (HidNpadButton_X | HidNpadButton_Y)) && !ext->job) {
-            if (keys & HidNpadButton_Y) ext->show_all_files = !ext->show_all_files;
+        if ((keys & (HidNpadButton_X | (ext->mod_picker ? 0 : HidNpadButton_Y))) && !ext->job) {
+            if (!ext->mod_picker && (keys & HidNpadButton_Y)) ext->show_all_files = !ext->show_all_files;
             external_open_list(b, IZ_EXTERNAL_USB, ext->file_path, row ? row->name : NULL);
         } else if (count && (keys & (grid_up | grid_down | HidNpadButton_L | HidNpadButton_R))) {
             const size_t before = ext->file_selected;
@@ -613,7 +635,7 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
                 ext->file_selected = before > step ? before - step : 0;
             else ext->file_selected = step < count - before ? before + step : count - 1;
             if (before != ext->file_selected) ext->message[0] = ext->prep_confirmation[0] = 0;
-        } else if ((keys & HidNpadButton_ZR) && !ext->job) {
+        } else if ((keys & HidNpadButton_ZR) && !ext->job && !ext->mod_picker) {
             if (ext->has_usb_game) {
                 IzExternalGame folder = {0};
                 strcpy(folder.folder, ext->file_path);
@@ -625,7 +647,11 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
             } else return false;
         } else if ((keys & HidNpadButton_A) && row) {
             if (!row->directory) {
-                usb_file_action(b, self, ext->file_path, row, false);
+                if (ext->mod_picker) {
+                    const int rc = external_start(ext, NULL, (IzPathHost){0}, false, false, row,
+                                                  ext->file_path, USB_FILE_IMPORT_MOD, NULL);
+                    if (rc) external_error(ext, "Import mod", rc);
+                } else usb_file_action(b, self, ext->file_path, row, false);
                 return true;
             }
             char path[IZ_EXT_PATH];

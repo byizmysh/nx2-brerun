@@ -331,6 +331,14 @@ static void run_layered_work(void *argument) {
             l->mods_loaded = work->result != 0;
             if (work->result) iz_atmosphere_inspect(l->data, &l->atmosphere);
             break;
+        case LAYERED_MOD_REFRESH:
+            l->message[0] = 0;
+            if (l->screen == IZ_LFS_MODZIP) work->result = iz_modarchives_list(l->data, l->message, sizeof l->message);
+            else {
+                work->result = iz_modsets_edit(l->data);
+                l->mods_loaded = work->result != 0;
+            }
+            break;
         case LAYERED_MOD_PREPARE:
             work->result = iz_modsets_edit(l->data);
             break;
@@ -909,6 +917,23 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
                 if (!keep_focus || l->cursor >= iz_modsets_count() + 2) l->cursor = 0;
             }
             break;
+        case LAYERED_MOD_REFRESH:
+            if (!work->result && l->message[0]) iz_layered_show(l, IZ_LFS_MESSAGE);
+            else if (!work->result) layered_note(l, "Could not refresh the mods. Check card access.");
+            else if (l->screen == IZ_LFS_MODZIP) {
+                l->cursor = 0;
+                for (int i = 0; i < iz_modarchives_count(); ++i)
+                    if (!strcmp(l->mod_zip, iz_modarchive_name(i))) { l->cursor = i; break; }
+            } else {
+                const size_t stem = strlen(l->mod_zip) - iz_mod_archive_suffix(l->mod_zip);
+                const int count = iz_modsets_count();
+                l->cursor = count + 1;
+                for (int i = 0; stem && i < count; ++i) {
+                    const char *name = iz_modset_name(i);
+                    if (strlen(name) == stem && !strncasecmp(name, l->mod_zip, stem)) { l->cursor = i; break; }
+                }
+            }
+            break;
         case LAYERED_MOD_PROFILES:
             if (!work->result) layered_note(l, "Could not read the mod profiles.");
             else {
@@ -1223,7 +1248,9 @@ static void open_home_catalog(Browser *b, const char *self) {
 }
 
 static void open_mod_upload(Browser *b) {
-    if (save_mod_edits(&b->layered)) b->mod_transfer_requested = true;
+    if (!save_mod_edits(&b->layered)) return;
+    iz_layered_show(&b->layered, IZ_LFS_MOD_UPLOAD);
+    b->layered.cursor = 0;
 }
 
 static void open_mod_inbox(Browser *b, const char *self) {
@@ -1587,6 +1614,17 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (l->screen) {
+        case IZ_LFS_MOD_UPLOAD:
+            if (keys & grid_up) l->cursor = 0;
+            else if (keys & grid_down) l->cursor = 1;
+            else if (accept) {
+                if (!l->cursor) b->mod_usb_requested = true;
+                else {
+                    iz_layered_back(l);
+                    b->mod_transfer_requested = true;
+                }
+            }
+            break;
         case IZ_LFS_DONOR_ERROR:
             if (accept) {
                 iz_layered_back(l);

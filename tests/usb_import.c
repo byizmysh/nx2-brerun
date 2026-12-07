@@ -62,8 +62,49 @@ static int import(Fixture *f, char destination[512]) {
     return iz_usb_import_dump(&src, "/", f->names[0], f->sizes[0], "Games", stop, progress, f, destination);
 }
 
+static int import_mod(Fixture *f, uint64_t selected_bytes) {
+    IzExternalSource src = {f, list, read_file};
+    f->copied = 0;
+    return iz_usb_copy_mod_archive(&src, "/", f->names[0], selected_bytes, "GameData", stop, progress, f);
+}
+
+static void check_mod_import(void) {
+    const char *pending = "GameData/downloads/.brerun-usb-mod-copy";
+    const char *zip = "GameData/downloads/Costume.ZIP";
+    const char *seven = "GameData/downloads/Texture.7z";
+    assert(!mkdir("GameData", 0700));
+    assert(!mkdir("GameData/downloads", 0700));
+    FILE *residue = fopen(pending, "wb");
+    assert(residue && fputs("interrupted copy", residue) >= 0 && !fclose(residue));
+    static unsigned char payload[300 * 1024] = "PK\x03\x04";
+    Fixture f = {.names = {"Costume.ZIP"}, .sizes = {sizeof payload}, .count = 1,
+                 .data = payload, .size = sizeof payload, .fail_at = 280 * 1024};
+    assert(iz_usb_mod_candidate(f.names[0]) && iz_usb_mod_candidate("Texture.7z"));
+    assert(!iz_usb_mod_candidate(NULL) && !iz_usb_mod_candidate("../mod.zip") &&
+           !iz_usb_mod_candidate("mod.zip.001") && !iz_usb_mod_candidate("mod .zip"));
+    assert(import_mod(&f, f.size) == EIO && f.copied == 256 * 1024);
+    assert(access(zip, F_OK) && access(pending, F_OK));
+    f.fail_at = UINT64_MAX;
+    assert(import_mod(&f, f.size + 1) == ESTALE && access(zip, F_OK));
+    f.cancelled = true;
+    assert(import_mod(&f, f.size) == ECANCELED && access(zip, F_OK));
+    f.cancelled = false;
+    assert(import_mod(&f, f.size) == 0 && import_mod(&f, f.size) == 0);
+    check_file(zip, &f);
+    payload[sizeof payload - 1] = 'X';
+    assert(import_mod(&f, f.size) == EEXIST && access(pending, F_OK));
+    payload[sizeof payload - 1] = 0;
+    check_file(zip, &f);
+    f.names[0] = "Texture.7z";
+    assert(import_mod(&f, f.size) == EBADMSG && access(seven, F_OK));
+    memcpy(payload, "7z\xBC\xAF\x27\x1C", 6);
+    assert(import_mod(&f, f.size) == 0);
+    check_file(seven, &f);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
+    check_mod_import();
     unsigned char pfs[512] = "PFS0\1";
     pfs[8] = 9;
     pfs[24] = 4;
@@ -127,5 +168,5 @@ int main(int argc, char **argv) {
     f.names[0] = "Short.nup.00"; f.names[1] = "Short.nup.01";
     assert(import(&f,destination) == EBADMSG && access("Games/Switch2/Short",F_OK));
     free(data);
-    puts("USB dump import: platform routing, split assembly, integrity, corruption, disconnect, cancel, collision and retry passed.");
+    puts("USB game and mod import: routing, integrity, corruption, disconnect, cancel, collision and retry passed.");
 }

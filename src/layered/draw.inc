@@ -212,6 +212,7 @@ static const char *const layered_actions[] = {
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
     [LAYERED_BUILD_IMAGE] = "Preparing a full resource image",
     [LAYERED_MOD_SETS] = "Reading RomFS mod sets",
+    [LAYERED_MOD_REFRESH] = "Refreshing mods",
     [LAYERED_MOD_PREPARE] = "Reading RomFS mod sets",
     [LAYERED_UPDATE_READ] = "Reading the game update",
     [LAYERED_UPDATE_CHANGE] = "Saving the update selection",
@@ -332,7 +333,8 @@ static void draw_layered(const Browser *b) {
     const bool launch = (l->nsz || l->external.title) && !l->settings_only;
     const bool cards = l->screen == IZ_LFS_MODSETS;
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
-    const char *title = l->screen == IZ_LFS_SAVED_DATA ? "Saved data" : l->home_catalog ? "Installed game mods" :
+    const char *title = l->screen == IZ_LFS_SAVED_DATA ? "Saved data" :
+        l->screen == IZ_LFS_MOD_UPLOAD ? "Add mods" : l->home_catalog ? "Installed game mods" :
         iz_layered_mod_screen(l->screen) ? "Mods" : launch ? "Launch with LayeredFS" :
         (l->nsz || l->external.title) ? "LayeredFS settings" : "Launch settings";
     const char *subtitle = l->screen == IZ_LFS_HOME_TITLES ? "Console library" : l->name;
@@ -438,6 +440,14 @@ static void draw_layered(const Browser *b) {
         layered_text(442, l->home_pack.enabled ? "Remove this pack's verified files from the installed game?" :
             "Apply this resource pack to the installed game? It will be active when you start the game from HOME.", GOLD);
         draw_source_value(l->home_pack.data, 565, 3);
+        return;
+    }
+    if (l->screen == IZ_LFS_MOD_UPLOAD) {
+        text(x, 227, "ZIP and 7z archives", TEAL, PANEL, BODY_TEXT, width);
+        game_menu_icon_row(GAME_MENU_BODY_Y, "USB drive", "Choose an archive on a connected drive",
+                           l->cursor == 0, false, MENU_ICON_HARD_DRIVE);
+        game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, "Network transfer", "Upload from a browser using a PIN",
+                           l->cursor == 1, false, MENU_ICON_DOWNLOAD);
         return;
     }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
@@ -615,7 +625,7 @@ static void draw_layered(const Browser *b) {
             } else if (i == count) {
                 mod_card(i - first, "Atmosphère", ui_label("Automatic source"), ui_label(mod_atmosphere_status(a)),
                          l->cursor == i, atmosphere_active ? MOD_CARD_ON : !a->program || a->message[0] || a->disabled_flag || !a->romfs ? MOD_CARD_NOTICE : MOD_CARD_OFF, "SD / atmosphere");
-            } else mod_card(i - first, ui_label("Add mods"), ui_label("Upload mods"), "+", l->cursor == i, MOD_CARD_ADD, "ZIP / 7z");
+            } else mod_card(i - first, ui_label("Add mods"), "From USB or network", "+", l->cursor == i, MOD_CARD_ADD, "ZIP / 7z");
         }
         rounded_panel(1298, 286, 516, 548, 18, CARD, CARD);
         const bool pack = l->cursor >= 0 && l->cursor < count;
@@ -623,7 +633,7 @@ static void draw_layered(const Browser *b) {
         const char *label = pack ? iz_modset_name(l->cursor) : source ? "Atmosphère" : ui_label("Add mods");
         wrapped_title(1328, 311, label, BODY_TEXT, 446);
         const char *status = pack ? iz_modset_missing(l->cursor) ? "Folder missing" : iz_modset_selected(l->cursor) ? "On" : "Off" :
-            source ? mod_atmosphere_status(a) : "Upload mods";
+            source ? mod_atmosphere_status(a) : "ZIP / 7z";
         const ModCardState state = pack ? iz_modset_missing(l->cursor) ? MOD_CARD_NOTICE : iz_modset_selected(l->cursor) ? MOD_CARD_ON : MOD_CARD_OFF :
             source ? atmosphere_active ? MOD_CARD_ON : !a->program || a->message[0] || a->disabled_flag || !a->romfs ? MOD_CARD_NOTICE : MOD_CARD_OFF : MOD_CARD_ADD;
         mod_state_badge(1328, 396, 446, ui_label(status), state);
@@ -642,7 +652,7 @@ static void draw_layered(const Browser *b) {
             mod_info_text(486, ui_label(note), TEXT, 5);
             mod_info_text(681, ui_label("Local packs take priority over this source."), MUTED, 3);
         } else {
-            mod_info_text(486, "Send ZIP or 7z files through Transfers. They are checked and installed automatically.", TEXT, 5);
+            mod_info_text(486, "Choose ZIP or 7z files on a USB drive or upload them from a browser.", TEXT, 5);
             mod_info_text(681, "Or copy unpacked packs to this game's mods/ folder.", MUTED, 3);
         }
         char page[64]; snprintf(page, sizeof page, ui_label("Page %d / %d"), first / IZ_CONTENT_PAGE + 1,
