@@ -16,6 +16,8 @@ extern "C" {
 bool iz_external_cache_path(const char *home, uint64_t title);
 // Revalidate the local inventory, file contents and NPDM without the source.
 int iz_external_cache_verify(const char *home, uint64_t title);
+// Compare the current source inventory and bytes to the selected SD generation. Read-only.
+int iz_external_cache_matches_source(const IzExternalSource *, const char *remote, const char *home, uint64_t title);
 // Cache a selection in an existing dedicated SD directory. Source.list and
 // source.read run serially on the calling worker. Returns zero or errno.
 // Output is a verified local game folder. It is empty on every error. Finish

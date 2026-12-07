@@ -26,6 +26,7 @@ enum Fault {
     CHANGED_LAYOUT,
     CANCEL_IN_READ,
     LOST_DEVICE,
+    NO_DEVICE,
     FAIL_OPEN,
     LOCAL_CANCEL
 } fault;
@@ -90,6 +91,7 @@ static int read_file(void *ctx, const char *name, uint64_t expected, uint64_t of
 }
 static int acquired(IzExternalSource *src, bool pc) {
     assert(!src->ctx && !src->read && !src->list);
+    if (fault == NO_DEVICE) return ENODEV;
     if (fault == FAIL_OPEN) return EIO;
     ++opened;
     pc_active = pc;
@@ -223,6 +225,28 @@ int main(void) {
            ECANCELED && !speed.measured && !speed.bytes && !*out);
     cancelled = false;
     strcpy(out, saved);
+    assert(!iz_external_recheck_for_launch(IZ_EXTERNAL_PC, endpoint, &selected, saved, stopping, NULL));
+    code[sizeof code - 1] ^= 1;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &selected, saved, stopping, NULL) == ESTALE);
+    assert(!iz_external_cache_verify(saved, id));
+    code[sizeof code - 1] ^= 1;
+    fault = NO_DEVICE;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &selected, saved, stopping, NULL) == ENODEV);
+    fault = CANCEL_IN_READ;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_PC, endpoint, &selected, saved, stopping, NULL) == ECANCELED);
+    fault = OK; cancelled = false;
+    old = selected; ++old.parts;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_PC, endpoint, &old, saved, stopping, NULL) == ESTALE);
+    npdm[145] ^= 0x10;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &selected, saved, stopping, NULL) == ESTALE);
+    npdm[145] ^= 0x10;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_PC, "", &selected, saved, stopping, NULL) == EINVAL);
+    assert(rename(IZ_EXTERNAL_CACHE_ROOT, "offline") == 0);
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &selected, saved, stopping, NULL) == ENOENT);
+    assert(access(IZ_EXTERNAL_CACHE_ROOT, F_OK) == -1 && errno == ENOENT);
+    assert(rename("offline", IZ_EXTERNAL_CACHE_ROOT) == 0);
+    assert(!iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &selected, saved, stopping, NULL));
+    assert(opened == closed);
     assert(iz_external_cache_path(out, id) && iz_external_cache_verify(out, id) == 0);
     assert(!iz_external_cache_path(out, id + 1) && iz_external_cache_verify(out, id + 1) == EINVAL);
     snprintf(path, sizeof path, "%s/", out);

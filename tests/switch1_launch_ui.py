@@ -25,7 +25,7 @@ code = r'''
 #include "layered/session.h"
 
 enum { LAYERED_OPEN, IZ_HOST_SWITCH1 = 1, DIALOG_LAYERED = 2, HidNpadButton_B = 4,
-       IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_RETURN_FILES, LAYERED_SPACE,
+       IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_EXTERNAL_CHECK, LAYERED_RETURN_FILES, LAYERED_SPACE,
        HidNpadButton_A = 1, grid_up = 8, grid_down = 16 };
 typedef struct { uint64_t title_id; } Entry;
 typedef struct { int action; bool settings_only; const char *self, *path; Entry entry; } Work;

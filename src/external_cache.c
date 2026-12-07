@@ -357,7 +357,7 @@ static int local_listing(void *ctx, const char *path, IzExternalVisit visit, voi
     if (closedir(d) && !rc) rc = errno;
     return rc;
 }
-int iz_external_cache_verify(const char *home, uint64_t title) {
+static int cache_directories(const char *home, uint64_t title) {
     if (!iz_external_cache_path(home, title)) return EINVAL;
     const char *root = cache_root(home);
     char parent[LOCAL_CAP];
@@ -367,16 +367,33 @@ int iz_external_cache_verify(const char *home, uint64_t title) {
     int rc = directory(IZ_EXTERNAL_CACHE_PARENT);
     if (!rc) rc = directory(root);
     if (!rc) rc = directory(parent);
-    if (!rc) rc = directory(home);
+    return rc ? rc : directory(home);
+}
+int iz_external_cache_verify(const char *home, uint64_t title) {
+    int rc = cache_directories(home, title);
     IzExternalSource src = {.list = local_listing, .read = local_read};
     Inventory inv;
     if (!rc) rc = inventory(&src, home, &inv);
     if (rc) return rc;
     char hash[65];
     rc = generation(NULL, home, &inv, NULL, hash);
-    if (!rc && strcmp(hash, home + n + 1)) rc = ESTALE;
+    if (!rc && strcmp(hash, strrchr(home, '/') + 1)) rc = ESTALE;
     // The generation hash covers all supported files. Also reject unexpected
     // files/directories and confirm identity in the local program metadata.
     if (!rc) rc = verify(home, &inv, title, false, NULL, NULL);
+    return rc;
+}
+int iz_external_cache_matches_source(const IzExternalSource *src, const char *remote, const char *home, uint64_t title) {
+    if (!src || !src->read || !src->list || !remote) return EINVAL;
+    Inventory inv;
+    int rc = cache_directories(home, title);
+    if (!rc) rc = inventory(src, remote, &inv);
+    if (rc) return rc;
+    void *block = malloc(CHUNK);
+    if (!block) return ENOMEM;
+    char hash[65];
+    rc = generation(src, remote, &inv, block, hash);
+    free(block);
+    if (!rc && strcmp(hash, strrchr(home, '/') + 1)) rc = ESTALE;
     return rc;
 }

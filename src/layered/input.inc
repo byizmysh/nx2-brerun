@@ -428,6 +428,11 @@ static void run_layered_work(void *argument) {
             work->result = lfs_enlarge(&l->preview, l->data, l->message, sizeof l->message);
             iz_layered_log_step(l, work->self, "Resize donor save", l->message);
             break;
+        case LAYERED_EXTERNAL_CHECK:
+            work->result = iz_external_recheck_for_launch(l->external_endpoint[0] ? IZ_EXTERNAL_PC : IZ_EXTERNAL_USB,
+                                                         l->external_endpoint, &l->external, l->folder,
+                                                         stop_image_work, work);
+            break;
         case LAYERED_LAUNCH:
             work->result = iz_layered_start(l, work->self, layered_library_handoff, b);
             iz_layered_log_step(l, work->self, "Launch", work->result == 0 ? "Horizon accepted the request" : l->message);
@@ -483,6 +488,16 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     atomic_init(&work->finished, false);
     atomic_init(&work->stop_preparing, false);
     work->restore_sleep = false;
+    work->pc_owner = false;
+    work->check_before_resize = false;
+    if (action == LAYERED_EXTERNAL_CHECK && b->layered.external_endpoint[0]) {
+        if (!iz_network_acquire()) {
+            b->dialog = DIALOG_LAYERED;
+            layered_note(&b->layered, "Network unavailable. Reconnect to the PC and try again.");
+            return;
+        }
+        work->pc_owner = true;
+    }
     Result rc = threadCreate(&work->thread, run_layered_work, b, NULL, 0x80000, 0x30, -2);
     if (R_SUCCEEDED(rc)) {
         const bool keep_awake = action == LAYERED_MOD_INSTALL || action == LAYERED_MOD_SETS ||
@@ -505,6 +520,8 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         }
     }
     if (R_FAILED(rc)) {
+        if (work->pc_owner) iz_network_release();
+        work->pc_owner = false;
         work->active = false;
         b->dialog = work->previous;
         char message[160];
@@ -527,8 +544,21 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     }
 }
 
+static void confirm_donor_resize(Browser *b, const char *self) {
+    if (b->layered_work.active) return;
+    if (b->layered.external.title) {
+        start_layered_work(b, self, LAYERED_EXTERNAL_CHECK);
+        // Only the UI thread reads this continuation after joining the worker.
+        b->layered_work.check_before_resize = b->layered_work.active;
+    } else {
+        start_layered_work(b, self, LAYERED_ENLARGE);
+    }
+}
+
 static void join_layered_work(LayeredWork *work) {
     threadWaitForExit(&work->thread);
+    if (work->pc_owner) iz_network_release();
+    work->pc_owner = false;
     if (work->restore_sleep) appletSetAutoSleepDisabled(false);
     work->restore_sleep = false;
     threadClose(&work->thread);
@@ -644,7 +674,7 @@ static void layered_request_start(Browser *b, const char *self) {
     } else if (l->preview.small) {
         iz_layered_show(l, IZ_LFS_CONFIRM_SAVE);
     } else {
-        start_layered_work(b, self, LAYERED_LAUNCH);
+        start_layered_work(b, self, l->external.title ? LAYERED_EXTERNAL_CHECK : LAYERED_LAUNCH);
     }
 }
 
@@ -767,7 +797,7 @@ static void layered_settings_changed(IzLayeredSession *l) {
 static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     LayeredWork *work = &b->layered_work;
     IzLayeredSession *l = &b->layered;
-    if ((keys & HidNpadButton_B) && work->action == LAYERED_BUILD_IMAGE)
+    if ((keys & HidNpadButton_B) && (work->action == LAYERED_BUILD_IMAGE || work->action == LAYERED_EXTERNAL_CHECK))
         atomic_store_explicit(&work->stop_preparing,true,memory_order_relaxed);
     const bool retreat = (keys & HidNpadButton_B) && layered_work_can_go_back(work->action) && !work->back_requested;
     if (retreat) work->back_requested = true;
@@ -983,8 +1013,19 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             b->dialog = DIALOG_LAYERED;
             break;
         case LAYERED_ENLARGE:
-            if (work->result == 0) start_layered_work(b, self, LAYERED_LAUNCH);
+            if (work->result == 0) start_layered_work(b, self, l->external.title ? LAYERED_EXTERNAL_CHECK : LAYERED_LAUNCH);
             else layered_launch_error(l);
+            break;
+        case LAYERED_EXTERNAL_CHECK:
+            if (atomic_load_explicit(&work->stop_preparing, memory_order_relaxed) || work->result == ECANCELED) {
+                b->dialog = b->layered_parent;
+            } else if (work->result) {
+                snprintf(l->message, sizeof l->message, "External game unavailable or changed (%s). Reconnect and select it again.",
+                         strerror(work->result));
+                layered_launch_error(l);
+            } else {
+                start_layered_work(b, self, work->check_before_resize ? LAYERED_ENLARGE : LAYERED_LAUNCH);
+            }
             break;
         case LAYERED_LAUNCH:
             if (work->result < 0 || work->result == 0 || work->result == 1 || work->result == 5)
@@ -1652,7 +1693,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             }
             break;
         case IZ_LFS_CONFIRM_SAVE:
-            if (accept) start_layered_work(b, self, LAYERED_ENLARGE);
+            if (accept) confirm_donor_resize(b, self);
             break;
         case IZ_LFS_CONFIRM_BITS:
         case IZ_LFS_CONFIRM_SERVICES:

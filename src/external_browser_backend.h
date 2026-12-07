@@ -15,3 +15,6 @@ int iz_external_prepare(IzExternalKind, const char *endpoint, const IzExternalGa
 int iz_external_prepare_measured(IzExternalKind, const char *endpoint, const IzExternalGame *,
                                  bool (*cancelled)(void *), void *ctx, char *local_folder, size_t capacity,
                                  IzExternalSpeed *speed);
+// Final read-only source check on a worker before starting a launch.
+int iz_external_recheck_for_launch(IzExternalKind, const char *endpoint, const IzExternalGame *,
+                                   const char *cache_home, bool (*cancelled)(void *), void *ctx);

@@ -70,6 +70,29 @@ static void poll_pause(void) {
     nanosleep(&(const struct timespec){.tv_nsec = 1000000}, NULL);
 }
 
+static bool reject_network, owns_network, checking_test;
+static unsigned staged, resized, owners, releases;
+static int check_error;
+bool iz_network_acquire(void) {
+    assert(pthread_equal(controller, pthread_self()) && !owns_network);
+    if (reject_network) return false;
+    ++owners;
+    return owns_network = true;
+}
+void iz_network_release(void) {
+    assert(pthread_equal(controller, pthread_self()) && owns_network);
+    ++releases; owns_network = false;
+}
+int iz_external_recheck_for_launch(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+                                   const char *folder, bool (*cancel)(void *), void *ctx) {
+    assert(checking_test && !pthread_equal(controller, pthread_self()) && game->title && folder[0]);
+    assert((kind == IZ_EXTERNAL_PC) == owns_network && (kind == IZ_EXTERNAL_PC) == !!endpoint[0]);
+    atomic_store(&blocked, true);
+    while (atomic_load(&hold) && !cancel(ctx)) poll_pause();
+    return cancel(ctx) ? ECANCELED : check_error;
+}
+static void layered_launch_error(IzLayeredSession *l) { assert(checking_test && l->message[0]); }
+#include "check_cancelled.inc"
 static bool has_suffix(const char *path, const char *suffix) {
     const size_t path_len = strlen(path), suffix_len = strlen(suffix);
     return path_len >= suffix_len && !strcmp(path + path_len - suffix_len, suffix);
@@ -167,7 +190,7 @@ void lfs_hooks(void *work, void (*line)(void *, const char *), void (*file)(void
 }
 static IzLibraryFocus capture_launch_focus(Browser *b, const char *path) {
     (void)b; (void)path;
-    assert(false);
+    assert(checking_test);
     return (IzLibraryFocus){0};
 }
 static void recovery_interrupted(Browser *b, const char *self, const char *note) {
@@ -256,6 +279,9 @@ static void run_layered_work(void *argument) {
 #include "import_save.inc"
 #include "history_save.inc"
 #include "history_targets.inc"
+#include "external_check.inc"
+        case LAYERED_LAUNCH: assert(checking_test && !owns_network); ++staged; break;
+        case LAYERED_ENLARGE: assert(checking_test && !owns_network); ++resized; break;
         case LAYERED_RETURN_FILES:
         case LAYERED_RESTORE:
         case LAYERED_RETURN_SNAPSHOT:
@@ -280,6 +306,8 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
 #include "show_import.inc"
 #include "show_history_save.inc"
 #include "show_history_targets.inc"
+#include "show_external_check.inc"
+        case LAYERED_LAUNCH: assert(checking_test); break;
         default: assert(false);
     }
     return true;
@@ -595,10 +623,62 @@ static void check_return_sleep(Browser *b, const char *self) {
     }
 }
 
+static void exercise_recheck(void) {
+    Browser b = {0};
+    b.layered.external.title = 1;
+    b.layered_parent = DIALOG_EXTERNAL_GAMES;
+    strcpy(b.layered.external_endpoint, "192.168.1.3:28380");
+    strcpy(b.layered.folder, "sdmc:/generation");
+    checking_test = true;
+    const char *app = "sdmc:/test.nro";
+    reject_network = true;
+    start_layered_work(&b, app, LAYERED_EXTERNAL_CHECK);
+    assert(!b.layered_work.active && !owns_network && !staged);
+    reject_network = false;
+    for (unsigned i = 0; i < 2; ++i) {
+        fail_create = i == 0; fail_start = i == 1;
+        start_layered_work(&b, app, LAYERED_EXTERNAL_CHECK);
+        assert(!b.layered_work.active && !owns_network && owners == releases);
+        fail_create = fail_start = false;
+    }
+    atomic_store(&blocked,false); atomic_store(&hold,true);
+    start_layered_work(&b, app, LAYERED_EXTERNAL_CHECK);
+    wait_for_read(); assert(owns_network);
+    update_layered_work(&b, app, HidNpadButton_B);
+    wait_for_completion(&b);
+    assert(!staged && !owns_network && b.dialog == b.layered_parent);
+    atomic_store(&hold,false);
+    check_error=ESTALE;
+    start_layered_work(&b, app, LAYERED_EXTERNAL_CHECK); wait_for_completion(&b);
+    assert(!staged && !owns_network && owners == releases);
+    check_error=0;
+    for (unsigned i=0;i<2;++i) {
+        if (i) b.layered.external_endpoint[0]=0;
+        start_layered_work(&b, app, LAYERED_EXTERNAL_CHECK); wait_for_completion(&b);
+        assert(staged == i+1 && !owns_network && owners == releases);
+    }
+    // A Back event delivered on the same frame as a completed check still cancels.
+    start_layered_work(&b, app, LAYERED_EXTERNAL_CHECK);
+    while (!atomic_load(&b.layered_work.finished)) poll_pause();
+    update_layered_work(&b,app,HidNpadButton_B);
+    assert(!b.layered_work.active && staged==2);
+    b.layered.preview.small = 1;
+    check_error = ESTALE;
+    confirm_donor_resize(&b, app);
+    wait_for_completion(&b);
+    assert(!resized && staged == 2);
+    check_error = 0;
+    confirm_donor_resize(&b, app);
+    wait_for_completion(&b);
+    assert(resized == 1 && staged == 3 && !b.layered.preview.small);
+    checking_test = false;
+    atomic_store(&blocked,false);
+}
 int main(void) {
     Browser b = {0};
     IzLayeredSession *l = &b.layered;
     controller = pthread_self();
+    exercise_recheck();
     const char *self = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
 
     l->id = UINT64_C(0x0100000000001000);
