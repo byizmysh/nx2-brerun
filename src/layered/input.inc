@@ -1029,8 +1029,11 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             if (atomic_load_explicit(&work->stop_preparing, memory_order_relaxed) || work->result == ECANCELED) {
                 b->dialog = b->layered_parent;
             } else if (work->result) {
-                snprintf(l->message, sizeof l->message, "External game unavailable or changed (%s). Reconnect and select it again.",
-                         strerror(work->result));
+                if (work->result == ENOTRECOVERABLE && !l->external_endpoint[0])
+                    snprintf(l->message, sizeof l->message, "%s", IZ_EXTERNAL_USB_RESTART);
+                else
+                    snprintf(l->message, sizeof l->message, "External game unavailable or changed (%s). Reconnect and select it again.",
+                             strerror(work->result));
                 layered_launch_error(l);
             } else {
                 start_layered_work(b, self, work->check_before_resize ? LAYERED_ENLARGE : LAYERED_LAUNCH);

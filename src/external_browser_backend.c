@@ -49,11 +49,12 @@ static int connect_device(Connection *c, IzExternalKind kind, const char *endpoi
     if (kind == IZ_EXTERNAL_USB) return iz_usb_source_open_cancellable(&c->device, c->cancel, c->user);
     return EINVAL;
 }
-static void disconnect_device(Connection *c, IzExternalKind kind) {
+static int disconnect_device(Connection *c, IzExternalKind kind, int result) {
     if (kind == IZ_EXTERNAL_PC)
         iz_pc_source_close(&c->device);
-    else if (kind == IZ_EXTERNAL_USB)
-        iz_usb_source_close(&c->device);
+    else if (kind == IZ_EXTERNAL_USB && iz_usb_source_close(&c->device) == ENOTRECOVERABLE)
+        return ENOTRECOVERABLE;
+    return result;
 }
 int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)(void *),
                        bool (*found)(const IzExternalGame *, void *), void *ctx, unsigned *invalid, char resolved[22]) {
@@ -65,7 +66,7 @@ int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)
     if (!rc) {
         IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
         rc = iz_external_scan(&source, cancel, found, ctx, invalid);
-        disconnect_device(&c, kind);
+        rc = disconnect_device(&c, kind, rc);
     }
     strcpy(resolved, rc ? "" : address);
     return rc;
@@ -89,7 +90,7 @@ int iz_external_read_options(IzExternalKind kind, const char *endpoint, const Iz
     if (rc) return rc;
     IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
     rc = iz_layered_external_options_metadata(&source, game, out);
-    disconnect_device(&c, kind);
+    rc = disconnect_device(&c, kind, rc);
     return rc;
 }
 
@@ -141,7 +142,7 @@ int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint, IzEx
     if (!rc) rc = iz_external_sample(&source, game, kind == IZ_EXTERNAL_PC, sample);
     if (!rc && stopped(&c)) rc = ECANCELED;
     if (!rc && lfs_in_place()) rc = EBUSY;
-    disconnect_device(&c, kind);
+    rc = disconnect_device(&c, kind, rc);
     if (rc) {
         out[0] = 0;
         if (speed) *speed = (IzExternalSpeed){0};
@@ -173,6 +174,6 @@ int iz_external_recheck_for_launch(IzExternalKind kind, const char *endpoint, co
     if (!rc && memcmp(game->sample, sample, sizeof sample)) rc = ESTALE;
     if (!rc && stopped(&c)) rc = ECANCELED;
     if (!rc && lfs_in_place()) rc = EBUSY;
-    disconnect_device(&c, kind);
+    rc = disconnect_device(&c, kind, rc);
     return rc;
 }

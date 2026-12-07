@@ -406,6 +406,10 @@ int hs_changed(void) {
     return 1;
 }
 
+bool hs_needs_restart(void) {
+    return !g_attached && (g_in.outstanding || g_out.outstanding);
+}
+
 void hs_close(void) {
     hs_detach();
     g_open_tried = false;  /* (an open that failed may be tried again after a close) */

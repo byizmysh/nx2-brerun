@@ -321,6 +321,10 @@ int main(int argc, char **argv) {
     finish(&b);
     assert(begins==2 && strstr(ext->message,strerror(EIO)));
 
+    browse_error=ENOTRECOVERABLE;
+    external_select_source(&b,IZ_EXTERNAL_USB);
+    finish(&b);
+    assert(!ext->count && strstr(ext->message,"Close and reopen BreRun"));
     browse_error=EIO;
     external_select_source(&b,IZ_EXTERNAL_PC);
     finish(&b);

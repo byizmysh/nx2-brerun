@@ -7,6 +7,7 @@ static void external_error(ExternalLibrary *ext, const char *action, int error) 
         case ENODEV: why = ext->kind == IZ_EXTERNAL_USB ? "Check that a USB drive is connected." : strerror(error); break;
         case EHOSTUNREACH: case ENETUNREACH: case ETIMEDOUT: case ECONNREFUSED:
             why = ext->kind == IZ_EXTERNAL_PC ? "Check the network and PC server address." : strerror(error); break;
+        case ENOTRECOVERABLE: why = ext->kind == IZ_EXTERNAL_USB ? IZ_EXTERNAL_USB_RESTART : strerror(error); break;
         case ENOSPC: why = "The SD card needs more free space."; break;
         case ENOTSUP: why = "Check that the active host supports this external RomFS source."; break;
         default: why = strerror(error); break;

@@ -151,7 +151,8 @@ int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *)
     if (active) rc = EBUSY;
     else {
         stop_watching();
-        if (usbms_open(open_service, NULL, 2000)) rc = ENOTSUP;
+        if (hs_needs_restart()) rc = ENOTRECOVERABLE;
+        else if (usbms_open(open_service, NULL, 2000)) rc = ENOTSUP;
         else {
             int attach = usbms_attach_cancellable(0x1000, 4, cancel, ctx);
             if (attach) rc = attach == USBMS_NO_DRIVE ? ENODEV : EIO;
@@ -160,6 +161,7 @@ int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *)
         if (rc) {
             if (usbms_cancel_observed()) rc = ECANCELED;
             usbms_close();
+            if (hs_needs_restart()) rc = ENOTRECOVERABLE;
         } else {
             if (!++generation) ++generation;
             active = generation;
@@ -174,14 +176,17 @@ int iz_usb_source_open(IzExternalSource *out) {
     return iz_usb_source_open_cancellable(out, NULL, NULL);
 }
 
-void iz_usb_source_close(IzExternalSource *source) {
-    if (!source) return;
+int iz_usb_source_close(IzExternalSource *source) {
+    if (!source) return 0;
+    int rc = 0;
     mutexLock(&volume_lock);
     if (current(source->ctx)) {
         close_cached();
         usbms_close();
+        if (hs_needs_restart()) rc = ENOTRECOVERABLE;
         active = 0;
     }
     *source = (IzExternalSource){0};
     mutexUnlock(&volume_lock);
+    return rc;
 }

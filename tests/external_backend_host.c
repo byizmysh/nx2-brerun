@@ -116,7 +116,8 @@ static void released(IzExternalSource *src, bool pc) {
     ++closed;
 }
 void iz_pc_source_close(IzExternalSource *src) { released(src, true); }
-void iz_usb_source_close(IzExternalSource *src) { released(src, false); }
+static int usb_close_result;
+int iz_usb_source_close(IzExternalSource *src) { released(src, false); return usb_close_result; }
 int lfs_in_place(void) {
     ++journal_checks;
     return fault == JOURNAL_NOW || (fault == JOURNAL_AFTER_PROBE && journal_checks >= 2) ||
@@ -229,6 +230,10 @@ int main(void) {
     strcpy(out, saved);
     assert(!iz_external_recheck_for_launch(IZ_EXTERNAL_PC, endpoint, &selected, saved, stopping, NULL));
     assert(selected.sampled);
+    usb_close_result = ENOTRECOVERABLE;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &selected, saved, NULL, NULL) == ENOTRECOVERABLE);
+    usb_close_result = 0;
+
     image[sizeof image - 1] ^= 1;
     assert(iz_external_recheck_for_launch(IZ_EXTERNAL_PC, endpoint, &selected, saved, stopping, NULL) == ESTALE);
     image[sizeof image - 1] ^= 1;

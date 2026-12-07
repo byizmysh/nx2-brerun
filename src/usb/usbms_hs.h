@@ -36,6 +36,8 @@ int hs_receive_csw(u8* csw);
 const u8* hs_in_data(void);
 void hs_detach(void);
 void hs_close(void);
+/* After close, an unacknowledged transfer pins its buffers for this process. */
+bool hs_needs_restart(void);
 /* 1 when the state event fired since the last look (never waits). */
 int hs_changed(void);
 

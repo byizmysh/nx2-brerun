@@ -103,6 +103,8 @@ int hs_attach(u32 bytes, HsDrive *d) {
     ++attaches;
     memset(d, 0, sizeof *d); assert(bytes == sizeof input); return faults == NO_DRIVE ? USBMS_NO_DRIVE : 0;
 }
+static bool needs_restart;
+bool hs_needs_restart(void) { return needs_restart; }
 void hs_close(void) { held=0; }
 void hs_detach(void) {}
 const u8 *hs_in_data(void) { return input; }
@@ -262,7 +264,12 @@ int main(int argc, char **argv) {
     assert(!iz_usb_source_open(&source));
     assert(!source.read(source.ctx, file, FILE_BYTES, 0, all, sizeof all));
     for (unsigned i = 0; i < sizeof all; ++i) assert(all[i] == pattern(i));
-    iz_usb_source_close(&source);
+    needs_restart = true; // Mock a teardown without the final controller report.
+    assert(iz_usb_source_close(&source) == ENOTRECOVERABLE);
+    const unsigned previous_attaches = attaches;
+    assert(iz_usb_source_open(&source) == ENOTRECOVERABLE);
+    assert(attaches == previous_attaches && !held);
+
     assert(!fclose(image));
 }
 #endif

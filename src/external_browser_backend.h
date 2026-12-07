@@ -2,6 +2,8 @@
 #pragma once
 #include "external_source.h"
 
+#define IZ_EXTERNAL_USB_RESTART "USB did not confirm the end of the read. Close and reopen BreRun before retrying USB."
+
 typedef enum { IZ_EXTERNAL_USB = 1, IZ_EXTERNAL_PC = 2 } IzExternalKind;
 
 /* Successful PC scans return the numeric address and port actually used.

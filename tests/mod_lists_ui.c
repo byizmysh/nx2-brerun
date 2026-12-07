@@ -715,6 +715,10 @@ static void exercise_recheck(void) {
     while (!atomic_load(&b.layered_work.finished)) poll_pause();
     update_layered_work(&b,app,HidNpadButton_B);
     assert(!b.layered_work.active && staged==2);
+    check_error = ENOTRECOVERABLE;
+    start_layered_work(&b, app, LAYERED_EXTERNAL_CHECK);
+    wait_for_completion(&b);
+    assert(staged == 2 && !strcmp(b.layered.message, IZ_EXTERNAL_USB_RESTART));
     b.layered.preview.small = 1;
     check_error = ESTALE;
     confirm_donor_resize(&b, app);
