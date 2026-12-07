@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "nup.h"
+#include "../bridge.h"
 
 namespace Extract {
 
@@ -42,6 +43,7 @@ bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, co
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
                  const char* name, const char* replace, std::uint64_t reclaim, std::string& error,
                  const std::string& confirmed = {});
+bool StartUsbRomfs(const std::string& source, const std::string& into, const IzLayeredMetadata&, std::string& error);
 /// Whether the main module of a verified 64-bit Switch import has a Switch 2 code header.
 bool SwitchEditionProgram(const std::string& imported);
 struct SwitchCopy {

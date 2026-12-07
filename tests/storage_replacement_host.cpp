@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <mutex>
+#include <openssl/sha.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -25,6 +26,10 @@ int lfs_in_place(void);
 }
 using s64 = int64_t;
 using Result = int;
+using Sha256Context = SHA256_CTX;
+static void sha256ContextUpdate(Sha256Context *ctx, const void *data, size_t size) {
+    SHA256_Update(ctx, data, size);
+}
 struct FsFileSystem {};
 #define R_FAILED(x) ((x) != 0)
 #define R_SUCCEEDED(x) ((x) == 0)

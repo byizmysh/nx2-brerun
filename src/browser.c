@@ -23,6 +23,7 @@
 #include "switch1/archive_preview.h"
 #include "transfer.h"
 #include "mod_ftp.h"
+#include "usb_prepare.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -47,7 +48,6 @@
 #include "layered/session.h"
 #include "external_library_state.h"
 #include "usb_import.h"
-#include "usb_prepare.h"
 #include "layered/return_snapshot.h"
 #endif
 #include "font.h"
@@ -897,7 +897,7 @@ static void collect_footer(const Browser *b) {
         if (ext->job && ext->job->copy_name[0]) {
             shortcut(64, "B", ext->job->file_action == USB_FILE_REMOVE_UNFINISHED ? "Cancel removal" :
                      ext->job->file_action == USB_FILE_PLAY_NUP ? "Cancel launch" :
-                     ext->job->file_action == USB_FILE_PREPARE_SWITCH ? "Cancel preparation" : "Cancel copy");
+                     usb_install_to_sd(ext->job->file_action) ? "Cancel preparation" : "Cancel copy");
             return;
         }
         int next = shortcut(64, "B", "Back");
@@ -912,7 +912,7 @@ static void collect_footer(const Browser *b) {
                 const bool folder = row->directory;
                 next = shortcut(next, "A", folder ? "Open folder" : iz_usb_nup_candidate(row->name) ?
                                 "Play from USB" : iz_usb_prepare_candidate(row->name) ?
-                                (ext->prep_confirmation[0] ? "Keep and retry" : "Open game") : "File info");
+                                (ext->prep_confirmation[0] ? "Keep and retry" : "Prepare on SD") : "File info");
                 if (folder && iz_usb_unfinished_name(ext->file_path, row->name))
                     next = shortcut(next, "Y", "Remove unfinished");
                 else if (!folder && iz_usb_dump_candidate(row->name))
@@ -923,13 +923,15 @@ static void collect_footer(const Browser *b) {
         } else {
             if (!ext->job && external_total(ext)) {
                 if (ext->selected < ext->count) {
-                    next = shortcut(next, "A", "Play");
+                    const IzExternalGame *game = &ext->items[ext->selected];
+                    next = shortcut(next, "A", ext->kind == IZ_EXTERNAL_USB && game->title >> 56 == 1 &&
+                                    (game->kind == 1 || game->kind == 4) ? "Install on SD" : "Play");
                     next = shortcut(next, "Y", "Options");
                 } else {
                     const char *name = usb_archive_name(&ext->archives.rows[ext->selected - ext->count]);
                     if (iz_usb_nup_candidate(name)) next = shortcut(next, "A", "Play from USB");
                     else if (iz_usb_prepare_candidate(name))
-                        next = shortcut(next, "A", ext->prep_confirmation[0] ? "Keep and retry" : "Open game");
+                        next = shortcut(next, "A", ext->prep_confirmation[0] ? "Keep and retry" : "Prepare on SD");
                     next = shortcut(next, "Y", "Copy to SD");
                 }
             }
@@ -2126,7 +2128,7 @@ static const char *entry_type(const Entry *entry) {
     if (entry->directory) return "Folder";
     if (entry->switch1) return switch1_format(entry);
     if (entry->archive) return switch1_format(entry);
-    if (entry->layered_only) return "LayeredFS";
+    if (entry->layered_only) return iz_usb_sd_romfs_path(entry->name) ? "RomFS" : "LayeredFS";
     if (entry->loose) return entry->needs_exefs ? "RomFS" : "ExeFS + RomFS";
     if (entry->incomplete) return "Incomplete NUP";
     if (entry->nup) return entry->split ? "Split NUP" : "NUP";
@@ -2174,7 +2176,8 @@ static void draw_tile_badges(const Entry *entry, int x, int y) {
     const bool switch1 = !switch2 && (entry->switch1 || prefix == 1);
     const char *platform = switch2 ? "Switch 2" : switch1 ? "Switch 1" : "Unknown";
     const char *format = entry->switch1 ? switch1_format(entry) : entry->nup ? "NUP" :
-        entry->archive ? entry_type(entry) : entry->layered_only ? "LFS" : "RomFS";
+        entry->archive ? entry_type(entry) :
+        entry->layered_only && !iz_usb_sd_romfs_path(entry->name) ? "LFS" : "RomFS";
     draw_tile_badge(x + INSET, y, platform, PLATFORM_WIDTH,
                     switch2 ? SWITCH2_INK : switch1 ? SWITCH1_INK : MUTED,
                     switch2 ? SWITCH2_BG : switch1 ? SWITCH1_BG : FORMAT_BG);
@@ -5114,6 +5117,16 @@ int iz_browser(const char *self, const IzLaunchError *error) {
         }
         if (b.exit_requested) break;
         if (poll_external_library(&b, self)) dirty = true;
+        if (b.external.installed_game[0]) {
+            b.dialog = DIALOG_NONE;
+            b.external.sd_changed = false;
+            switch_view(&b, &scan, VIEW_LIBRARY);
+            snprintf(b.return_game, sizeof b.return_game, "%s", b.external.installed_game + sizeof sd_root - 1);
+            b.restore_game = true;
+            b.external.installed_game[0] = 0;
+            notice(&b, "RomFS ready on microSD.");
+            dirty = true;
+        }
         if ((b.slot_reader || b.switch_saves_loading) && poll_save_slots(&b)) dirty = true;
         if (poll_modfiles_reader(&b.mod_files)) dirty = true;
         if (update_grid_scroll(&b, now)) dirty = true;

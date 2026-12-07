@@ -146,6 +146,11 @@ static void usb_prepare_progress(void *ctx, const IzLayeredProgress *progress) {
     else if (!strcmp(progress->stage, IZ_USB_STAGE_FLUSH)) phase = USB_PREPARE_FLUSH;
     else if (!strcmp(progress->stage, IZ_USB_STAGE_VERIFY)) phase = USB_PREPARE_VERIFY;
     else if (!strcmp(progress->stage, IZ_USB_STAGE_COMMIT)) phase = USB_PREPARE_COMMIT;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_SD_SPACE)) phase = USB_PREPARE_SD_SPACE;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_SD_EXEFS)) phase = USB_PREPARE_SD_EXEFS;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_SD_WRITE)) phase = USB_PREPARE_SD_WRITE;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_SD_FLUSH)) phase = USB_PREPARE_SD_FLUSH;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_SD_VERIFY)) phase = USB_PREPARE_SD_VERIFY;
 
     const uint64_t now = armGetSystemTick();
     if (progress->done != atomic_load(&job->copied) || phase != (UsbPreparePhase)atomic_load(&job->prepare_phase))
@@ -170,7 +175,10 @@ static void external_worker(void *ctx) {
         job->result = iz_usb_remove_unfinished(job->file_path, job->copy_name, external_cancelled, job);
     } else if (job->file_action == USB_FILE_PREPARE_SWITCH) {
         job->result = iz_usb_prepare_switch(job->file_path, job->copy_name, job->prep_app, job->prep_confirmation,
-                                           external_cancelled, usb_prepare_progress, job, &job->prep_result, &job->chosen);
+                                           external_cancelled, usb_prepare_progress, job, &job->prep_result, job->local_folder);
+    } else if (job->file_action == USB_FILE_INSTALL_ROMFS) {
+        job->result = iz_usb_install_romfs(&job->chosen, external_cancelled, usb_prepare_progress, job,
+                                          &job->prep_result, job->local_folder);
     } else if (job->file_action == USB_FILE_PLAY_NUP) {
         job->result = usb_check_game(job);
     } else if (job->copy_name[0]) {
@@ -236,7 +244,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
     job->grant = grant;
     job->grant_confirmed = confirmed;
     job->options_only = options_only;
-    job->preparing = game && !options_only;
+    job->preparing = game && !options_only && !file;
     if (game) job->chosen = *game;
     if (job->kind == IZ_EXTERNAL_PC) {
         strcpy(job->endpoint, game ? ext->resolved : ext->pc_address);

@@ -239,7 +239,7 @@ static bool prep_existing;
 bool iz_usb_prepare_candidate(const char *name) { return !strcmp(name, "Mario.nsp"); }
 int iz_usb_prepare_switch(const char *folder, const char *name, const char *self, const char *confirmed,
                           bool (*cancel)(void *), void (*progress)(void *, const IzLayeredProgress *), void *ctx,
-                          IzLayeredProgress *result, IzExternalGame *ready_game) {
+                          IzLayeredProgress *result, char installed[512]) {
     assert(!pthread_equal(pthread_self(), main_thread));
     assert((!strcmp(folder,"/") || !strcmp(folder,"/Dumps")) &&
            !strcmp(self,"self") && iz_usb_prepare_candidate(name));
@@ -249,7 +249,7 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
     if (cancel(ctx)) return ECANCELED;
     if (prep_existing) {
         assert(!confirmed[0]);
-        *ready_game = (IzExternalGame){.title=title, .folder="/Games/Switch1/Mario - Prepared"};
+        strcpy(installed, "sdmc:/" IZ_USB_SD_LIBRARY "/Mario - RomFS");
         return 0;
     }
     if (!prep_attempts++) {
@@ -259,7 +259,20 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
     }
     assert(!strcmp(confirmed,"brusb:/Games/Switch1/.archive-abc"));
     result->finished = true;
-    *ready_game = (IzExternalGame){.title=title, .folder="/Games/Switch1/Mario - Prepared"};
+    strcpy(installed, "sdmc:/" IZ_USB_SD_LIBRARY "/Mario - RomFS");
+    return 0;
+}
+static unsigned romfs_installs;
+int iz_usb_install_romfs(const IzExternalGame *game, bool (*cancel)(void *),
+                         void (*progress)(void *, const IzLayeredProgress *), void *ctx,
+                         IzLayeredProgress *result, char installed[512]) {
+    assert(!pthread_equal(pthread_self(), main_thread) && game->title == title);
+    ++romfs_installs;
+    *result = (IzLayeredProgress){.done = 25, .total = 50, .stage = IZ_USB_STAGE_SD_WRITE};
+    progress(ctx,result);
+    maybe_wait(cancel,ctx);
+    if (cancel(ctx)) return ECANCELED;
+    strcpy(installed, "sdmc:/" IZ_USB_SD_LIBRARY "/Alpha - RomFS");
     return 0;
 }
 static unsigned removals;
@@ -432,17 +445,16 @@ static void check_usb_files(void) {
     assert(strstr(ext->message,"keep it and retry") && ext->prep_confirmation[0]);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);
-    assert(strstr(ext->message,"Ready on USB") && !ext->prep_confirmation[0] && prep_attempts == 2);
+    assert(strstr(ext->message,"RomFS ready on microSD") && !ext->prep_confirmation[0] && prep_attempts == 2);
+    assert(strstr(ext->installed_game,"Mario - RomFS"));
+    ext->installed_game[0] = 0;
     prep_existing = true;
     probe_error = ENOTSUP;
-    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
-    finish(&b);
-    assert(strstr(ext->message, "active protocol 14 host") && prep_attempts == 2 && !ext->review);
     probe_fast7 = true;
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);
-    assert(strstr(ext->message, "IZ2S fast7") && strstr(ext->message, "press Y to copy"));
-    assert(prep_attempts == 2 && !ext->review && !prepare_calls && !ext->sd_changed);
+    assert(strstr(ext->installed_game,"Mario - RomFS") && prep_attempts == 2 && !ext->review && !prepare_calls);
+    ext->installed_game[0] = 0;
     probe_fast7 = false;
     probe_error = 0;
     prep_existing = false;
@@ -560,8 +572,19 @@ static void check_usb_archives(void) {
     assert(ext->prep_confirmation[0]);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);
-    assert(ext->count == 3 && ext->selected < ext->count && ext->archives.count == 3);
-    assert(!strcmp(ext->items[ext->selected].folder, "/Games/Switch1/Mario - Prepared"));
+    assert(strstr(ext->installed_game,"Mario - RomFS"));
+    ext->installed_game[0] = 0;
+    ext->selected = 0;
+    hold();
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    wait_active();
+    assert(ext->job->file_action == USB_FILE_INSTALL_ROMFS && sleep_disabled);
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
+    finish(&b);
+    assert(!ext->installed_game[0] && strstr(ext->message,"cancelled"));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(romfs_installs == 2 && strstr(ext->installed_game,"Alpha - RomFS") && !prepare_calls && !launches);
     ext->selected = external_total(ext) - 1;
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);

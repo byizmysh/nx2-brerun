@@ -2,6 +2,7 @@
 #include "library_cache.h"
 #include "switch_archive.h"
 #include "settings.h"
+#include "usb_prepare.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -58,7 +59,7 @@ bool iz_library_update_file(const char *path) {
 
 static bool better_switch1_card(const IzLibraryEntry *entries, size_t count, const IzLibraryEntry *current) {
     const uint64_t base = current->title_id & ~UINT64_C(0xfff);
-    if (base >> 56 != 1) return false;
+    if (base >> 56 != 1 || (current->loose && iz_usb_sd_romfs_path(current->name))) return false;
     for (size_t i = 0; i < count; ++i) {
         const IzLibraryEntry *entry = &entries[i];
         if (!entry->switch1 || entry->needs_exefs || entry->incomplete ||

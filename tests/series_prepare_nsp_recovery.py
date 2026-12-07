@@ -122,6 +122,14 @@ extern "C" int __wrap_fsync(int fd) {
     if (n>0) p[n]=0;
     int rc=__real_fsync(fd);
     if (getenv("BRERUN_TEST_CUT_ROMFS") && strstr(p, "/romfs.bin")) _Exit(77);
+    if (getenv("BRERUN_TEST_CORRUPT_ROMFS") && strstr(p, "/.usb-importing-") && strstr(p, "/romfs.bin")) {
+        assert(pwrite(fd, "!", 1, 200) == 1);
+        assert(!__real_fsync(fd));
+    }
+    if (getenv("BRERUN_TEST_USB_SD_IO_ERROR") && strstr(p, "/.usb-importing-") && strstr(p, "/romfs.bin")) {
+        errno = EIO;
+        return -1;
+    }
     return rc;
 }
 extern "C" int __real_renameat2(int,const char*,int,const char*,unsigned);
@@ -155,7 +163,12 @@ int main(int argc, char** argv) {
         return 0;
     }
     char error[512]{};
-    bool started = !strcmp(argv[4],"recover")
+    bool started;
+    if (!strcmp(argv[4], "copy-usb")) {
+        IzLayeredMetadata metadata{};
+        started = iz_layered_folder(argv[1], &metadata) &&
+            iz_layered_copy_usb_romfs(argv[1], argv[2], &metadata, error, sizeof error);
+    } else started = !strcmp(argv[4],"recover")
         ? iz_layered_recover_archive(argv[1], argv[2], argv[3], title, argv[5], error, sizeof error)
         : iz_layered_unpack(argv[1], argv[2], argv[3], title, error, sizeof error);
     if (!started) { fprintf(stderr, "start: %s\n", error); return 2; }
@@ -186,7 +199,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     (root / 'runner.cpp').write_text(runner)
     exe = root / 'runner'
     objects = []
-    for source in ('src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c', 'src/nup_lz4b.c', 'src/layered/direct_metadata.c', 'src/external_source.c', 'src/usb_prepare.c'):
+    for source in ('src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c', 'src/nup_lz4b.c', 'src/layered/direct_metadata.c', 'src/external_source.c', 'src/virtual_romfs.c', 'src/usb_prepare.c'):
         obj = root / (Path(source).stem + '.o')
         subprocess.run(['cc', '-std=gnu11', '-O1', '-ffunction-sections', '-fdata-sections', '-Isrc', '-Itests/usb_host', '-c', source, '-o', str(obj)], check=True, cwd=repo)
         objects.append(str(obj))
@@ -365,5 +378,31 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     cut = run(source=usb_source, dest=after_publish, env={**os.environ, 'BRERUN_TEST_CUT_PUBLISH': after_publish})
     assert cut.returncode == 78 and (card / after_publish / '.brerun-ready-v2').exists()
     assert (card / usb_source).read_bytes() == original_usb
+    imports = 'sdmc:/Games/Switch1/USB Imports'
+    (card / imports).mkdir(parents=True)
+    extracted = f'{imports}/From archive - RomFS'
+    done = run(source=usb_source, dest=extracted)
+    assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
+    image = (card / usb_target / 'romfs.bin').read_bytes()
+    assert (card / extracted / 'romfs.bin').read_bytes() == image
+    ready = f'{imports}/From prepared folder - RomFS'
+    input_image = card / usb_target / 'romfs.bin'
+    input_image.unlink()
+    input_image.mkdir()
+    (input_image / '00').write_bytes(image[:37])
+    (input_image / '01').write_bytes(image[37:])
+    for fault in ('BRERUN_TEST_CORRUPT_ROMFS', 'BRERUN_TEST_USB_SD_IO_ERROR'):
+        attempt = run(source=usb_target, dest=ready, mode='copy-usb', env={**os.environ, fault: '1'})
+        assert attempt.returncode == 3 and not (card / ready).exists(), (attempt.returncode, attempt.stderr)
+        assert not list((card / imports).glob('.usb-importing-*'))
+    done = run(source=usb_target, dest=ready, mode='copy-usb')
+    assert done.returncode == 0 and (card / ready / 'romfs.bin').read_bytes() == image, (done.returncode, done.stderr)
+    assert (card / ready / '.brerun-ready-v2').exists()
+    assert run(dest=ready, mode='ready').stdout.strip() == 'ready'
+    collision = run(source=usb_target, dest=ready, mode='copy-usb')
+    assert collision.returncode == 3 and (card / ready / 'romfs.bin').read_bytes() == image
+    assert (input_image / '00').read_bytes() + (input_image / '01').read_bytes() == image
+    assert (card / usb_source).read_bytes() == original_usb
+    print('USB to microSD: direct archive preparation, split RomFS import, corrupt readback and failed sync passed')
     print('USB destination: ExeFS and RomFS published together, interrupted preparation preserved, archive unchanged')
     print('NSP/XCI/split, scratch/published recovery, base/update source change and FTP collisions passed')

@@ -16,6 +16,7 @@ int iz_usb_source_close(IzExternalSource *source);
 // Exclusive writable mount for preparation. The worker must close every
 // file and join the extractor before releasing the mount.
 int iz_usb_preparation_open(IzExternalSource *source);
+int iz_usb_preparation_read_only(IzExternalSource *source, bool (*cancel)(void *), void *ctx);
 int iz_usb_preparation_close(IzExternalSource *source);
 bool iz_usb_preparation_commit(void);
 // Enumerate one FAT directory on a worker, without scanning or opening games.

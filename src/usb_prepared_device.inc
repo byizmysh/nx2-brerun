@@ -246,12 +246,20 @@ static const devoptab_t usb_device = {
     .statvfs_r = device_statvfs, .fsync_r = device_sync,
 };
 
-int iz_usb_preparation_open(IzExternalSource *source) {
-    const int result = open_volume(source, NULL, NULL, true);
+static int mount_device(IzExternalSource *source, bool (*cancel)(void *), void *ctx, bool writable) {
+    const int result = open_volume(source, cancel, ctx, writable);
     if (result) return result;
     if (AddDevice(&usb_device) >= 0) return 0;
     iz_usb_source_close(source);
     return EIO;
+}
+
+int iz_usb_preparation_open(IzExternalSource *source) {
+    return mount_device(source, NULL, NULL, true);
+}
+
+int iz_usb_preparation_read_only(IzExternalSource *source, bool (*cancel)(void *), void *ctx) {
+    return mount_device(source, cancel, ctx, false);
 }
 
 int iz_usb_preparation_close(IzExternalSource *source) {

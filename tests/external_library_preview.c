@@ -51,6 +51,8 @@ static void render(Preview *b, const char *name) {
 int main(void) {
     pixels = calloc(WIDTH * HEIGHT, sizeof(*pixels));
     assert(pixels);
+    Entry installed = {.name=IZ_USB_SD_LIBRARY "/Mario - RomFS", .layered_only=true, .loose=true};
+    assert(!strcmp(entry_type(&installed), "RomFS"));
     Preview b = {.dialog=DIALOG_EXTERNAL_SOURCES};
     b.external.source_row=LIBRARY_SOURCE_PC;
     strcpy(b.external.pc_address,"192.168.123.123:65535");
@@ -105,11 +107,11 @@ int main(void) {
     ExternalLibraryJob preparing = {.file_action=USB_FILE_PREPARE_SWITCH,.copy_name="Mario.nsp"};
     atomic_store(&preparing.copied, 134217728);
     atomic_store(&preparing.copy_total, 268435456);
-    atomic_store(&preparing.prepare_phase, USB_PREPARE_WRITE);
+    atomic_store(&preparing.prepare_phase, USB_PREPARE_SD_WRITE);
     atomic_store(&preparing.prepare_bytes_per_second, 10485760);
     b.external.job=&preparing;
     render(&b,"usb-preparation");
-    atomic_store(&preparing.prepare_phase, USB_PREPARE_FLUSH);
+    atomic_store(&preparing.prepare_phase, USB_PREPARE_SD_FLUSH);
     ticks = armNsToTicks(8000000000);
     render(&b,"usb-waiting-for-write");
     ticks = 0;

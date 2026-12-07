@@ -3,6 +3,7 @@
 #include "usb_source.h"
 #include "settings.h"
 #include "switch_archive.h"
+#include "layered/external_image.h"
 #include "layered/upstream/lfs_run.h"
 
 #include <errno.h>
@@ -14,6 +15,7 @@
 #include <switch.h>
 
 #define USB_SWITCH1 IZ_USB_PREPARED_PREFIX "Games/Switch1"
+#define SD_USB_IMPORTS "sdmc:/" IZ_USB_SD_LIBRARY
 
 bool iz_usb_prepare_candidate(const char *name) {
     if (!iz_external_component(name) || name[0] == '.' || name[0] == ' ') return false;
@@ -28,12 +30,31 @@ static int ensure_directory(const char *path) {
     return S_ISDIR(status.st_mode) ? 0 : ENOTDIR;
 }
 
+static int ensure_sd_imports(void) {
+    int error = ensure_directory("sdmc:/Games");
+    if (!error) error = ensure_directory("sdmc:/Games/Switch1");
+    if (!error) error = ensure_directory(SD_USB_IMPORTS);
+    return error;
+}
+
+static int wait_preparation(bool (*cancel)(void *), void (*progress)(void *, const IzLayeredProgress *),
+                            void *ctx, IzLayeredProgress *result) {
+    do {
+        if (cancel && cancel(ctx)) iz_layered_cancel();
+        iz_layered_poll(result);
+        if (progress) progress(ctx, result);
+        if (!result->finished) svcSleepThread(50000000);
+    } while (!result->finished);
+    iz_layered_clear();
+    return result->error[0] ? result->cancelled ? ECANCELED : EIO : 0;
+}
+
 int iz_usb_prepare_switch(const char *folder, const char *name, const char *self,
                           const char *confirmed, bool (*cancel)(void *),
                           void (*progress)(void *, const IzLayeredProgress *), void *ctx,
-                          IzLayeredProgress *result, IzExternalGame *ready_game) {
+                          IzLayeredProgress *result, char installed[512]) {
     *result = (IzLayeredProgress){0};
-    *ready_game = (IzExternalGame){0};
+    installed[0] = 0;
     if (!folder || folder[0] != '/' || !iz_usb_prepare_candidate(name)) return EINVAL;
     if (lfs_in_place()) return EBUSY;
     if (cancel && cancel(ctx)) return ECANCELED;
@@ -44,30 +65,28 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
     size_t base;
     iz_archive_kind(name, &base);
     const int stem_len = (int)base - 4;
-    if ((size_t)stem_len + sizeof(" - Prepared") > 255) return ENAMETOOLONG;
-    length = snprintf(target, sizeof target, USB_SWITCH1 "/%.*s - Prepared", stem_len, name);
+    if ((size_t)stem_len + sizeof(" - RomFS") > 256) return ENAMETOOLONG;
+    length = snprintf(target, sizeof target, SD_USB_IMPORTS "/%.*s - RomFS", stem_len, name);
     if (length < 0 || (size_t)length >= sizeof target) return ENAMETOOLONG;
 
     IzExternalSource usb = {0};
-    int error = iz_usb_preparation_open(&usb);
+    int error = iz_usb_preparation_read_only(&usb, cancel, ctx);
     if (error) return error;
-    const char *ready = target + sizeof(IZ_USB_PREPARED_DEVICE);
     if (!confirmed || !*confirmed) {
         struct stat status;
-        IzExternalGame existing = {0};
         if (!lstat(target, &status)) {
-            error = S_ISDIR(status.st_mode) ? iz_external_game_at(&usb, ready, &existing) : ENOTDIR;
-            if (!error && !iz_layered_usb_archive_ready(archive, target, existing.title)) {
-                strcpy(result->error, "A USB game already uses this folder. The archive or update could not be matched. Open the game from USB drive.");
-                error = EEXIST;
-            } else if (error == ENOENT || error == EBADMSG || error == ENOTDIR) {
-                strcpy(result->error, "The destination already exists and is not a playable USB game. Inspect it in USB files.");
-            }
+            IzLayeredMetadata metadata;
+            const bool match = S_ISDIR(status.st_mode) && iz_layered_folder(target, &metadata) &&
+                (metadata.kind == 1 || metadata.kind == 4) &&
+                iz_layered_usb_archive_ready(archive, target, metadata.title);
             const int close_error = iz_usb_preparation_close(&usb);
             if (close_error) return close_error;
             if (cancel && cancel(ctx)) return ECANCELED;
-            if (error) return error;
-            *ready_game = existing;
+            if (!match) {
+                strcpy(result->error, "The destination already exists on microSD and could not be matched to this archive. Its files were kept.");
+                return EEXIST;
+            }
+            strcpy(installed, target);
             return 0;
         }
         if (errno != ENOENT) {
@@ -82,35 +101,68 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
         error = EINVAL;
     }
     if (cancel && cancel(ctx)) error = ECANCELED;
-    if (!error) error = ensure_directory(IZ_USB_PREPARED_PREFIX "Games");
-    if (!error) error = ensure_directory(USB_SWITCH1);
+    if (!error) error = ensure_sd_imports();
     if (!error) {
         const bool resumed = confirmed && *confirmed;
         const bool started = resumed ?
             iz_layered_recover_archive(archive, target, keys, 0, confirmed, result->error, sizeof result->error) :
             iz_layered_unpack(archive, target, keys, 0, result->error, sizeof result->error);
         if (!started) error = EINVAL;
-        else {
-            do {
-                if (cancel && cancel(ctx)) iz_layered_cancel();
-                iz_layered_poll(result);
-                if (progress) progress(ctx, result);
-                if (!result->finished) svcSleepThread(50000000);
-            } while (!result->finished);
-            iz_layered_clear();
-            if (result->error[0]) error = result->cancelled ? ECANCELED : EIO;
-        }
+        else error = wait_preparation(cancel, progress, ctx, result);
     }
+    if (!error) strcpy(installed, target);
+    const int close_error = iz_usb_preparation_close(&usb);
+    return close_error ? close_error : error;
+}
+
+int iz_usb_install_romfs(const IzExternalGame *game, bool (*cancel)(void *),
+                         void (*progress)(void *, const IzLayeredProgress *), void *ctx,
+                         IzLayeredProgress *result, char installed[512]) {
+    *result = (IzLayeredProgress){0};
+    installed[0] = 0;
+    if (!game || game->title >> 56 != 1 || (game->kind != 1 && game->kind != 4) ||
+        !memchr(game->folder, 0, sizeof game->folder) || game->folder[0] != '/') return EINVAL;
+    if (lfs_in_place()) return EBUSY;
+    char source[512], target[512];
+    const char *leaf = strrchr(game->folder, '/') + 1;
+    if (!*leaf) leaf = "USB game";
+    if (!iz_external_component(leaf)) return EINVAL;
+    const size_t size = strlen(leaf), suffix = sizeof(" - Prepared") - 1;
+    const size_t stem = size > suffix && !strcmp(leaf + size - suffix, " - Prepared") ? size - suffix : size;
+    if (stem + sizeof(" - RomFS") > 256) return ENAMETOOLONG;
+    const int src_len = snprintf(source, sizeof source, IZ_USB_PREPARED_DEVICE ":%s", game->folder);
+    const int dst_len = snprintf(target, sizeof target, SD_USB_IMPORTS "/%.*s - RomFS", (int)stem, leaf);
+    if (src_len < 0 || (size_t)src_len >= sizeof source || dst_len < 0 || (size_t)dst_len >= sizeof target)
+        return ENAMETOOLONG;
+
+    IzExternalSource usb = {0};
+    int error = iz_usb_preparation_read_only(&usb, cancel, ctx);
+    if (error) return error;
+    IzExternalGame actual = {0};
+    error = iz_external_game_at(&usb, game->folder, &actual);
+    if (!error && (actual.title != game->title || actual.kind != game->kind || actual.image_bytes != game->image_bytes ||
+                   actual.parts != game->parts || actual.npdm_bytes != game->npdm_bytes)) error = ESTALE;
     if (!error) {
-        IzExternalGame game = {0};
-        error = iz_external_game_at(&usb, ready, &game);
-        if (error) strcpy(result->error, "Could not read the finished ExeFS and RomFS as a USB game.");
-        else {
-            *ready_game = game;
-            snprintf(result->stage, sizeof result->stage, "Ready in USB games");
-        }
+        error = iz_external_image_layout(&usb, &actual, false);
+        if (error == ENOTSUP) strcpy(result->error, "This folder contains extra RomFS or ExeFS layers. Copy the complete folder to SD to keep them.");
+    }
+    IzLayeredMetadata metadata;
+    if (!error && (!iz_layered_folder(source, &metadata) || metadata.title != actual.title ||
+                   metadata.kind != actual.kind || metadata.bytes != actual.image_bytes ||
+                   metadata.romfs_parts != actual.parts)) {
+        error = EBADMSG;
+        strcpy(result->error, "The files do not describe the selected prepared Switch 1 game.");
+    }
+    if (!error && cancel && cancel(ctx)) error = ECANCELED;
+    if (!error) error = ensure_sd_imports();
+    if (!error) {
+        if (!metadata.name[0] || !strcmp(metadata.name, "Game"))
+            snprintf(metadata.name, sizeof metadata.name, "%.*s", (int)stem, leaf);
+        if (!iz_layered_copy_usb_romfs(source, target, &metadata, result->error, sizeof result->error)) error = EINVAL;
+        else error = wait_preparation(cancel, progress, ctx, result);
     }
     const int close_error = iz_usb_preparation_close(&usb);
+    if (!error) strcpy(installed, target);
     return close_error ? close_error : error;
 }
 

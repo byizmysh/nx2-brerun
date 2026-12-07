@@ -171,24 +171,17 @@ static bool poll_external_library(Browser *b, const char *self) {
         external_dispose_job(job);
         return true;
     }
-    if (job->file_action == USB_FILE_PREPARE_SWITCH) {
+    if (usb_install_to_sd(job->file_action)) {
         const IzLayeredProgress *prep = &job->prep_result;
         strcpy(ext->prep_confirmation, prep->recovery);
-        if (!job->result && job->chosen.title && !prep->finished && !external_cancelled(job)) {
-            int rc = external_start_job(ext, &job->chosen, b->layered.paths_grant, false, false);
-            if (rc) external_error(ext, "Open USB game", rc);
-            else strcpy(ext->message, "Checking the host and preparing game files…");
-        } else if (!job->result && !ext->file_path[0] && job->chosen.title) {
-            external_select_source(b, IZ_EXTERNAL_USB);
-            ExternalLibraryFocus *focus = &ext->focus[IZ_EXTERNAL_USB];
-            focus->title = job->chosen.title;
-            strcpy(focus->folder, job->chosen.folder);
-        } else if (!job->result) strcpy(ext->message, "Ready on USB. Press A to play or R to open USB games.");
-        else if (job->result == ENOTRECOVERABLE) external_error(ext, "Prepare on USB", job->result);
+        if (!job->result && job->local_folder[0]) {
+            strcpy(ext->installed_game, job->local_folder);
+            strcpy(ext->message, "RomFS ready on microSD.");
+        } else if (job->result == ENOTRECOVERABLE) external_error(ext, "Import to microSD", job->result);
         else if (prep->recovery[0]) strcpy(ext->message, "An unfinished preparation exists. Press A again to keep it and retry.");
         else if (prep->error[0]) snprintf(ext->message, sizeof ext->message, "%.255s", prep->error);
         else if (job->result == ECANCELED) strcpy(ext->message, "Preparation cancelled.");
-        else external_error(ext, "Prepare on USB", job->result);
+        else external_error(ext, "Import to microSD", job->result ? job->result : EIO);
         external_dispose_job(job);
         return true;
     }
@@ -300,10 +293,9 @@ static void draw_external_library(const Browser *b) {
             return;
         }
         const bool play = job->file_action == USB_FILE_PLAY_NUP;
-        const bool prep = job->file_action == USB_FILE_PREPARE_SWITCH;
+        const bool prep = usb_install_to_sd(job->file_action);
         const UsbPreparePhase phase = atomic_load(&job->prepare_phase);
-        game_menu_page(play || (prep && phase == USB_PREPARE_EXISTING) ? "Open USB game" :
-                       prep ? "Prepare on USB" : "Copy to SD card",
+        game_menu_page(play ? "Open USB game" : prep ? "Install RomFS on microSD" : "Copy to SD card",
                        job->copy_name, MENU_ICON_HARD_DRIVE);
         const uint64_t total = atomic_load(&job->copy_total), copied = atomic_load(&job->copied);
         char progress[112];
@@ -320,6 +312,11 @@ static void draw_external_library(const Browser *b) {
                 [USB_PREPARE_FLUSH] = IZ_USB_STAGE_FLUSH,
                 [USB_PREPARE_VERIFY] = IZ_USB_STAGE_VERIFY,
                 [USB_PREPARE_COMMIT] = IZ_USB_STAGE_COMMIT,
+                [USB_PREPARE_SD_SPACE] = IZ_USB_STAGE_SD_SPACE,
+                [USB_PREPARE_SD_EXEFS] = IZ_USB_STAGE_SD_EXEFS,
+                [USB_PREPARE_SD_WRITE] = IZ_USB_STAGE_SD_WRITE,
+                [USB_PREPARE_SD_FLUSH] = IZ_USB_STAGE_SD_FLUSH,
+                [USB_PREPARE_SD_VERIFY] = IZ_USB_STAGE_SD_VERIFY,
             };
             snprintf(progress, sizeof progress, "%s", phases[phase]);
             const uint64_t last = atomic_load(&job->prepare_activity_tick), now = armGetSystemTick();
@@ -330,13 +327,13 @@ static void draw_external_library(const Browser *b) {
                 text(GAME_MENU_X, GAME_MENU_BODY_Y + 2 * GAME_MENU_ROW_STEP, waiting, MUTED, PANEL, BODY_TEXT,
                      GAME_MENU_WIDTH);
             }
-            if (total && phase != USB_PREPARE_SPACE) {
+            if (total && phase != USB_PREPARE_SPACE && phase != USB_PREPARE_SD_SPACE) {
                 char detail[112];
                 const uint64_t rate = atomic_load(&job->prepare_bytes_per_second);
                 int length = snprintf(detail, sizeof detail, "%.1f / %.1f MiB prepared", copied / 1048576.0,
                                       total / 1048576.0);
                 if (stalled < 3 && rate && (phase == USB_PREPARE_READ || phase == USB_PREPARE_WRITE ||
-                    phase == USB_PREPARE_UNPACK) &&
+                    phase == USB_PREPARE_UNPACK || phase == USB_PREPARE_SD_EXEFS || phase == USB_PREPARE_SD_WRITE) &&
                     length > 0 && (size_t)length < sizeof detail)
                     snprintf(detail + length, sizeof detail - (size_t)length, "  ·  %.1f MiB/s", rate / 1048576.0);
                 text(GAME_MENU_X, GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, detail, TEXT, PANEL, BODY_TEXT,
@@ -461,7 +458,7 @@ static void draw_external_library(const Browser *b) {
                 const UsbFileRow *row = &ext->archives.rows[i - ext->count];
                 const char *name = usb_archive_name(row);
                 const char *action = iz_usb_nup_candidate(name) ? "Play from USB" :
-                    iz_usb_prepare_candidate(name) ? "Open or prepare on USB" : "Copy to SD";
+                    iz_usb_prepare_candidate(name) ? "Prepare RomFS on microSD" : "Copy to SD";
                 snprintf(detail, sizeof detail, "%s  ·  %.1f MiB", action, row->bytes / 1048576.0);
                 game_menu_icon_row(y, row->name + 1, detail, ext->selected == i, false, MENU_ICON_FILES);
             }
@@ -488,12 +485,13 @@ static void usb_file_action(Browser *b, const char *self, const char *folder,
                "Select a game archive or its first part to copy it to the SD card library.");
         return;
     }
-    if (action != USB_FILE_COPY && b->host_platform == IZ_HOST_SWITCH1) {
+    if (action == USB_FILE_PLAY_NUP && b->host_platform == IZ_HOST_SWITCH1) {
         show_switch2_host_required(b, row->name);
         return;
     }
     const int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, folder, action, self);
-    if (result) external_error(ext, action == USB_FILE_COPY ? "Copy to SD" : "Open USB game", result);
+    if (result) external_error(ext, usb_install_to_sd(action) ? "Import to microSD" :
+                               action == USB_FILE_COPY ? "Copy to SD" : "Open USB game", result);
 }
 
 static bool update_external_library(Browser *b, Scan *scan, const char *self, u64 keys) {
@@ -621,7 +619,13 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
             else strcpy(ext->message, "Reading game settings…");
         } else if (keys & HidNpadButton_A) {
             const IzExternalGame *game = &ext->items[ext->selected];
-            if (b->host_platform == IZ_HOST_SWITCH1 && iz_program_platform(game->title) == IZ_HOST_SWITCH2) {
+            if (ext->kind == IZ_EXTERNAL_USB && game->title >> 56 == 1 && (game->kind == 1 || game->kind == 4)) {
+                char label[256];
+                snprintf(label, sizeof label, "%.255s", external_name(game));
+                const UsbFileRow row = {.name = label};
+                int rc = external_start(ext, game, (IzPathHost){0}, false, false, &row, NULL, USB_FILE_INSTALL_ROMFS, NULL);
+                if (rc) external_error(ext, "Import to microSD", rc);
+            } else if (b->host_platform == IZ_HOST_SWITCH1 && iz_program_platform(game->title) == IZ_HOST_SWITCH2) {
                 show_switch2_host_required(b, external_name(game));
             } else {
                 int rc = external_start_job(ext, game, b->layered.paths_grant, false, false);

@@ -954,6 +954,14 @@ extern "C" bool iz_layered_unpack(const char* path, const char* destination, con
     return start_archive(path, destination, keys, title, "", error, error_size);
 }
 
+extern "C" bool iz_layered_copy_usb_romfs(const char* source, const char* destination, const IzLayeredMetadata* metadata,
+                                         char* error, size_t error_size) {
+    std::string reason;
+    if (Extract::StartUsbRomfs(source, destination, *metadata, reason)) return true;
+    std::snprintf(error, error_size, "%s", reason.c_str());
+    return false;
+}
+
 extern "C" bool iz_layered_recover_archive(const char* path, const char* destination, const char* keys, uint64_t title,
                                             const char* confirmed, char* error, size_t error_size) {
     if (!confirmed || !*confirmed || lfs_in_place()) {

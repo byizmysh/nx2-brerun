@@ -16,11 +16,18 @@ typedef struct {
     size_t count, capacity;
 } UsbDirectory;
 
-typedef enum { USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH, USB_FILE_REMOVE_UNFINISHED } UsbFileAction;
+typedef enum {
+    USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH, USB_FILE_INSTALL_ROMFS, USB_FILE_REMOVE_UNFINISHED
+} UsbFileAction;
+
+static inline bool usb_install_to_sd(UsbFileAction action) {
+    return action == USB_FILE_PREPARE_SWITCH || action == USB_FILE_INSTALL_ROMFS;
+}
 
 typedef enum {
     USB_PREPARE_EXISTING, USB_PREPARE_ARCHIVE, USB_PREPARE_SPACE, USB_PREPARE_READ,
-    USB_PREPARE_UNPACK, USB_PREPARE_WRITE, USB_PREPARE_FLUSH, USB_PREPARE_VERIFY, USB_PREPARE_COMMIT
+    USB_PREPARE_UNPACK, USB_PREPARE_WRITE, USB_PREPARE_FLUSH, USB_PREPARE_VERIFY, USB_PREPARE_COMMIT,
+    USB_PREPARE_SD_SPACE, USB_PREPARE_SD_EXEFS, USB_PREPARE_SD_WRITE, USB_PREPARE_SD_FLUSH, USB_PREPARE_SD_VERIFY
 } UsbPreparePhase;
 
 typedef struct {
@@ -62,6 +69,7 @@ typedef struct {
     bool rescan, watch_attempted, watching, sd_changed, delete_confirmation;
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
+    char installed_game[512];
     // A nonempty absolute path selects the USB file browser.
     char file_path[IZ_EXT_PATH], file_focus[IZ_EXT_PATH], prep_confirmation[512];
     UsbDirectory files, archives;

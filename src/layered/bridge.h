@@ -106,6 +106,8 @@ bool iz_layered_unpack_nup(const char *source, const char *destination, uint64_t
 bool iz_layered_unpack(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                        char *error, size_t error_size);
 bool iz_layered_usb_archive_ready(const char *source, const char *destination, uint64_t game_title);
+bool iz_layered_copy_usb_romfs(const char *source, const char *destination, const IzLayeredMetadata *,
+                               char *error, size_t error_size);
 bool iz_layered_recover_archive(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                                  const char *confirmed, char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,

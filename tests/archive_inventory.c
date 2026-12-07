@@ -40,6 +40,9 @@ int main(void) {
   assert(!strcmp(excluded[0].entry.name,scanned[1].name) && excluded[0].reason==IZ_ARCHIVE_EXCLUDED_DUPLICATE);
   assert(!strcmp(excluded[1].entry.name,scanned[2].name) && excluded[1].reason==IZ_ARCHIVE_EXCLUDED_UPDATE);
   assert(iz_archive_inventory_excluded(scanned,4,visible,launchable,NULL,0)==2);
+  IzLibraryEntry usb_romfs[2] = {scanned[0], {.title_id=scanned[0].title_id, .loose=true, .layered_only=true}};
+  strcpy(usb_romfs[1].name,"Games/Switch1/USB Imports/A - RomFS");
+  assert(iz_library_filter_switch1(usb_romfs,2)==2);
   /* A background refresh can reorder visible games and excluded rows while
      the archive dialog is open. Its selected path must survive that swap. */
   size_t refreshed_indices[] = {0,1,2,3};

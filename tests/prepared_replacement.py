@@ -27,7 +27,7 @@ def build(tmp):
     copy += section(src, 'u64 NpdmProgramId(', 'struct Facts {')
     copy += section(src, 'bool WriteStubs(', '// A NUP container')
     copy += src[src.rindex('bool CreateExtractWork('):src.index('bool WriteNupIntent(')]
-    copy += src[src.rindex('bool PublishExtract('):src.index('void RunNup(')]
+    copy += src[src.rindex('bool PublishExtract('):src.index('bool UsbRomfsHeader(')]
     copy += section(src, 'bool RemoveSwitchCopy(', 'bool StartNup(')
     (tmp/'prepared_copy.inc').write_text(copy)
     objects = []

@@ -17,6 +17,7 @@
 #include "switch_archive.h"
 #include "usb_source.h"
 #include "usb_prepare.h"
+#include "romfs_header.h"
 
 #include <algorithm>
 #include <atomic>
@@ -760,13 +761,13 @@ u64 NpdmProgramId(const std::vector<u8>& npdm) {
     return Rd64(npdm.data() + at + 0x10);
 }
 
-std::vector<u8> ReadAll(const std::string& path) {
+std::vector<u8> ReadAll(const std::string& path, long limit = (256l << 20) - 1) {
     std::vector<u8> out;
     if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
         std::fseek(f, 0, SEEK_END);
         const long n = std::ftell(f);
         std::fseek(f, 0, SEEK_SET);
-        if (n > 0 && n < (256l << 20)) {
+        if (n > 0 && n <= limit) {
             out.resize(static_cast<std::size_t>(n));
             if (std::fread(out.data(), 1, out.size(), f) != out.size()) {
                 out.clear();
@@ -855,21 +856,48 @@ bool WriteStubs(const std::string& exefs) {
     return true;
 }
 
-bool CopyExact(const std::string& path, u64 length, Out& out, std::vector<u8>& buffer) {
+bool ReadExact(const std::string& path, u64 length, Out* out, std::vector<u8>& buffer,
+               Sha256Context* hash = nullptr) {
     std::FILE* in = std::fopen(path.c_str(), "rb");
     if (!in) return false;
     bool ok = true;
     while (ok && length && !StopRequested()) {
         const std::size_t count = static_cast<std::size_t>(std::min<u64>(length, buffer.size()));
-        ok = std::fread(buffer.data(), 1, count, in) == count && out.Write(buffer.data(), count);
+        ok = std::fread(buffer.data(), 1, count, in) == count && (!out || out->Write(buffer.data(), count));
+        if (ok && hash) sha256ContextUpdate(hash, buffer.data(), count);
         length -= count;
     }
     ok = ok && !length && !StopRequested() && std::fgetc(in) == EOF && !std::ferror(in);
     return std::fclose(in) == 0 && ok;
 }
 
+bool CopyExact(const std::string& path, u64 length, Out& out, std::vector<u8>& buffer) {
+    return ReadExact(path, length, &out, buffer);
+}
+
+bool ImageParts(const std::string& image, u64 size, std::vector<Nup::Part>& parts) {
+    struct stat status{};
+    if (!size || lstat(image.c_str(), &status)) return false;
+    if (S_ISREG(status.st_mode) && status.st_size > 0 && u64(status.st_size) == size) {
+        parts.push_back({image, size});
+        return true;
+    }
+    u64 bytes = 0;
+    if (!S_ISDIR(status.st_mode) || !iz_layered_split_image(image.c_str(), &bytes) || bytes != size) return false;
+    for (unsigned index = 0; bytes && index < 64; ++index) {
+        char leaf[4];
+        std::snprintf(leaf, sizeof leaf, "/%02u", index);
+        const auto path = image + leaf;
+        if (lstat(path.c_str(), &status) || !S_ISREG(status.st_mode) ||
+            status.st_size <= 0 || u64(status.st_size) > bytes) return false;
+        parts.push_back({path, u64(status.st_size)});
+        bytes -= u64(status.st_size);
+    }
+    return !bytes;
+}
+
 bool SwitchFiles(const std::string& imported, u64 size, std::vector<Nup::Part>& parts,
-                 std::vector<Nup::Part>& modules, u64& total) {
+                 std::vector<Nup::Part>& modules, u64& total, bool usb_source = false) {
     if (!size || size > INT64_MAX) return false;
     const auto part = [](const std::string& path) -> u64 {
         struct stat st{};
@@ -877,7 +905,9 @@ bool SwitchFiles(const std::string& imported, u64 size, std::vector<Nup::Part>& 
     };
     const std::string whole = imported + "/romfs.bin";
     struct stat image{};
-    if (!lstat(whole.c_str(), &image) && S_ISDIR(image.st_mode)) {
+    if (usb_source) {
+        if (!ImageParts(whole, size, parts)) return false;
+    } else if (!lstat(whole.c_str(), &image) && S_ISDIR(image.st_mode)) {
         u64 bytes;
         if (!iz_layered_split_image(whole.c_str(), &bytes) || bytes != size) return false;
         // A validated part directory is borrowed as a single unit, like a regular image.
@@ -910,7 +940,12 @@ bool SwitchFiles(const std::string& imported, u64 size, std::vector<Nup::Part>& 
         if (name == "." || name == "..") continue;
         const std::string path = exefs + "/" + name;
         const u64 bytes = part(path);
-        if (!bytes || name.find_first_of("/\\:\t\r\n") != std::string::npos || bytes > INT64_MAX - total) {
+        if (usb_source && !bytes && name.ends_with(".stub")) {
+            struct stat status{};
+            if (!lstat(path.c_str(), &status) && S_ISREG(status.st_mode) && !status.st_size) continue;
+        }
+        if (!bytes || name.find_first_of("/\\:\t\r\n") != std::string::npos || bytes > INT64_MAX - total ||
+            (usb_source && modules.size() >= 64)) {
             ok = false;
             break;
         }
@@ -945,7 +980,7 @@ static void SwitchCheckStage(const char *text, u64 total) {
 
 bool CreateExtractWork(const std::string& into, std::string& work, std::string& error,
                        const std::string& prefix = ".unpacking-");
-bool PublishExtract(std::string& work, const std::string& into, std::string& error);
+bool PublishExtract(std::string& work, const std::string& into, std::string& error, bool ready_before_rename = false);
 
 bool SaveWorkReceipt(const std::string& path, const void* receipt, size_t left);
 bool PublishWorkReceipt(const std::string& path, const void* receipt, size_t size);
@@ -1330,23 +1365,23 @@ bool PublishArchiveReceipt(const std::string& work, const IzArchiveWork::Receipt
     return PublishWorkReceipt(work + '/' + IzArchiveWork::leaf, &receipt, sizeof receipt);
 }
 
-bool PublishExtract(std::string& work, const std::string& into, std::string& error) {
+bool PublishExtract(std::string& work, const std::string& into, std::string& error, bool ready_before_rename) {
     struct stat st{};
     char inventory_error[192]{};
     if (!iz_layered_inventory_publish(work.c_str(), inventory_error, sizeof inventory_error)) {
         error = inventory_error;
         return false;
     }
-    if (IsUsbPath(into)) {
+    if (IsUsbPath(into) || ready_before_rename) {
         const std::string ready = work + "/" IZ_PREPARE_READY_NAME;
         if (StopRequested() || !PublishWorkReceipt(ready, IZ_PREPARE_RECORD, sizeof(IZ_PREPARE_RECORD) - 1) ||
             StopRequested() || !PublishNew(work, into, true)) {
-            error = "Could not publish the prepared game on USB. Existing files were kept.";
+            error = "Could not publish the prepared game. Existing files were kept.";
             return false;
         }
         work.clear();
         if (!CommitStorage(into)) {
-            error = "The game folder was published, but the USB drive did not confirm the write. Inspect its files.";
+            error = "The game folder was published, but storage did not confirm the write. Inspect its files.";
             return false;
         }
         return true;
@@ -1391,6 +1426,113 @@ bool PublishExtract(std::string& work, const std::string& into, std::string& err
         return false;
     }
     return true;
+}
+
+bool UsbRomfsHeader(const std::string& image, u64 size) {
+    std::vector<Nup::Part> parts;
+    if (!ImageParts(image, size, parts)) return false;
+    unsigned char header[80];
+    std::size_t used = 0;
+    for (const auto& part : parts) {
+        std::FILE* file = std::fopen(part.path.c_str(), "rb");
+        if (!file) return false;
+        const auto count = static_cast<std::size_t>(std::min<u64>(part.size, sizeof header - used));
+        const bool ok = std::fread(header + used, 1, count, file) == count;
+        if (std::fclose(file) || !ok) return false;
+        used += count;
+        if (used == sizeof header) return romfs_image_fits(header, size);
+    }
+    return false;
+}
+
+void RunUsbRomfs(std::string source, std::string into, IzLayeredMetadata metadata) {
+    g_cancel_seen = false;
+    const u64 size = metadata.bytes;
+    const u64 title = metadata.title;
+    std::string work, error;
+    std::vector<Nup::Part> parts, modules;
+    u64 total = 0, free = 0;
+    Stage(IZ_USB_STAGE_SD_SPACE);
+    bool ok = !StopRequested() && SwitchFiles(source, size, parts, modules, total, true);
+    if (!ok) error = "Could not read the ExeFS or all RomFS parts on USB.";
+    if (ok && (!QueryFreeSpace("sdmc:/", free) || free < total || free - total < (4u << 20))) {
+        error = "Could not confirm enough free space on microSD for the game.";
+        ok = false;
+    }
+    if (ok && !lfs_in_place() && !StopRequested()) {
+        {
+            std::lock_guard lock{g_mutex};
+            g_progress.total = total;
+        }
+        ok = CreateExtractWork(into, work, error, ".usb-importing-");
+    } else if (ok) {
+        error = "Finish the active game and restore its donor before importing.";
+        ok = false;
+    }
+    std::vector<u8> buffer(ok ? kBlock : 0);
+    Facts facts;
+    if (ok) {
+        facts.title_id = title;
+        facts.title = metadata.name;
+        facts.version = metadata.version;
+        facts.nacp = ReadAll(source + "/control.nacp", 0x4000);
+        facts.icon = ReadAll(source + "/icon.jpg", 2 * 1024 * 1024);
+    }
+    if (ok) Stage(IZ_USB_STAGE_SD_EXEFS);
+    for (const auto& part : modules) {
+        if (!ok) break;
+        const auto leaf = part.path.substr(part.path.rfind('/') + 1);
+        Out file;
+        ok = file.Open(work + "/exefs/" + leaf) && CopyExact(part.path, part.size, file, buffer) &&
+             file.Sync() && file.Close();
+        if (!ok) error = "Could not copy ExeFS " + leaf + " to microSD.";
+    }
+    Sha256Context source_hash;
+    sha256ContextCreate(&source_hash);
+    if (ok) {
+        Stage(IZ_USB_STAGE_SD_WRITE);
+        Out image;
+        ok = image.OpenImage(work + "/romfs.bin", size);
+        for (const auto& part : parts)
+            if (ok) ok = ReadExact(part.path, part.size, &image, buffer, &source_hash);
+        if (ok) {
+            Stage(IZ_USB_STAGE_SD_FLUSH);
+            ok = image.written == size && image.Sync() && image.Close();
+        }
+        if (!ok) error = "Could not copy RomFS from USB to microSD.";
+    }
+    if (ok) {
+        Stage(IZ_USB_STAGE_SD_VERIFY);
+        const auto npdm = ReadAll(work + "/exefs/main.npdm", 1024 * 1024);
+        Sha256Context copied_hash;
+        sha256ContextCreate(&copied_hash);
+        parts.clear();
+        ok = title >> 56 == 1 && (NpdmProgramId(npdm) & ~0xfffull) == title &&
+             UsbRomfsHeader(work + "/romfs.bin", size) && ImageParts(work + "/romfs.bin", size, parts);
+        for (const auto& part : parts)
+            if (ok) ok = ReadExact(part.path, part.size, nullptr, buffer, &copied_hash);
+        unsigned char expected[32], actual[32];
+        sha256ContextGetHash(&source_hash, expected);
+        sha256ContextGetHash(&copied_hash, actual);
+        ok = ok && !std::memcmp(expected, actual, sizeof expected);
+        if (!ok) error = "The RomFS or game identity did not match when read back from microSD.";
+    }
+    if (ok) {
+        ok = !StopRequested() && WriteStubs(work + "/exefs") && WriteInfo(work, facts, error, true, size);
+        if (!ok && error.empty()) error = "Could not finish the game files on microSD.";
+    }
+    if (ok) {
+        Stage(IZ_USB_STAGE_COMMIT);
+        ok = PublishExtract(work, into, error, true);
+    }
+    if (!ok && !work.empty()) RemoveTree(work);
+    std::lock_guard lock{g_mutex};
+    g_progress.running = false;
+    g_progress.finished = true;
+    g_progress.cancelled = !ok && g_cancel_seen;
+    g_progress.error = ok ? "" : g_progress.cancelled ? "Copy to microSD cancelled." : error;
+    g_progress.folder = ok ? into : "";
+    g_progress.stage = ok ? "Done" : "Stopped";
 }
 
 void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, u64 expected_title) {
@@ -2085,7 +2227,7 @@ u64 RomfsSize(Nca& nca, const Section& s) {
 }
 
 /// The program NCA's RomFS section written out as a game reads it: as it is, or a compressed one unpacked.
-bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, std::string& error) {
+bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, bool to_sd, std::string& error) {
     if (s.sparse || (nca.under_section && nca.under_section->sparse)) {
         error = "its RomFS is a sparse one, which this doesn't read";
         return false;
@@ -2107,7 +2249,7 @@ bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, std::string& 
                 error = "stopped";
                 return false;
             }
-            if (usb) Stage(IZ_USB_STAGE_WRITE);
+            if (usb) Stage(to_sd ? IZ_USB_STAGE_SD_WRITE : IZ_USB_STAGE_WRITE);
             if (!out.Write(block.data(), take)) {
                 error = "romfs.bin couldn't be written (is the card full?)";
                 return false;
@@ -2182,7 +2324,7 @@ bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, std::string& 
             error = "a block of its RomFS can't be read";
             return false;
         }
-        if (usb) Stage(IZ_USB_STAGE_WRITE);
+        if (usb) Stage(to_sd ? IZ_USB_STAGE_SD_WRITE : IZ_USB_STAGE_WRITE);
         if (!out.Write(plain.data(), plain.size())) {
             error = "romfs.bin couldn't be written (is the card full?)";
             return false;
@@ -2332,6 +2474,8 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             std::string confirmed) {
     g_cancel_seen = false;
     const bool usb = IsUsbPath(into);
+    const bool usb_input = IsUsbPath(path);
+    const bool usb_to_sd = usb_input && !usb;
     std::string error;
     std::string work;
     Keys keys;
@@ -2388,7 +2532,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             ok = false;
         }
     }
-    if (ok && usb && (program->program_id >> 56 != 1 || !romfs || !modules.count("main.npdm"))) {
+    if (ok && (usb || usb_input) && (program->program_id >> 56 != 1 || !romfs || !modules.count("main.npdm"))) {
         error = "USB preparation requires a Switch 1 base game with main.npdm and a complete RomFS image.";
         ok = false;
     }
@@ -2421,9 +2565,9 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             std::lock_guard lock{g_mutex};
             g_progress.total = total;
         }
-        if (usb) Stage(IZ_USB_STAGE_SPACE);
+        if (usb || usb_input) Stage(usb_to_sd ? IZ_USB_STAGE_SD_SPACE : IZ_USB_STAGE_SPACE);
         const u64 free = FreeSpace(Parent(into) + "/");
-        if (free && free < total + (64ull << 20)) {
+        if ((usb_to_sd && !free) || (free && (free < total || free - total < (64ull << 20)))) {
             error = "it needs " + std::to_string(total >> 20) + " MB on the card once unpacked (its files are compressed in the NSP), and " +
                     std::to_string(free >> 20) + " MB is free";
             ok = false;
@@ -2440,7 +2584,8 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         if (!ok) {
             break;
         }
-        Stage("The game's program: " + name);
+        if (usb_to_sd) Stage(IZ_USB_STAGE_SD_EXEFS);
+        else Stage("The game's program: " + name);
         std::vector<u8> bytes(static_cast<std::size_t>(std::min<u64>(e.size, kBlock)));
         Out out;
         ok = out.Open(work + "/exefs/" + name);
@@ -2465,10 +2610,11 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         Stage("The game's files");
         Out out;
         const u64 size = expected_romfs_size;
-        ok = size && out.OpenImage(work + "/romfs.bin", size) && WriteNspRomfs(*program, *romfs, out, usb, error) &&
+        ok = size && out.OpenImage(work + "/romfs.bin", size) &&
+             WriteNspRomfs(*program, *romfs, out, usb || usb_input, usb_to_sd, error) &&
              out.written == size;
         if (ok) {
-            if (usb) Stage(IZ_USB_STAGE_FLUSH);
+            if (usb || usb_input) Stage(usb_to_sd ? IZ_USB_STAGE_SD_FLUSH : IZ_USB_STAGE_FLUSH);
             ok = out.Sync() && out.Close();
         }
         if (!ok && error.empty()) {
@@ -2483,14 +2629,18 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         ok = WriteInfo(work, ControlFacts(nsp.control, program->program_id), error,
                        program->program_id >> 56 == 1, expected_romfs_size);
     }
-    if (ok && usb) Stage(IZ_USB_STAGE_VERIFY);
+    if (ok && (usb || usb_input)) Stage(IZ_USB_STAGE_VERIFY);
     if (ok && !ArchiveSourcesStillMatch(path, update_path, receipt)) {
         error = "The archive or update changed. The unfinished files were kept.";
         ok = false;
     }
-    if (ok && usb) Stage(IZ_USB_STAGE_COMMIT);
-    if (ok) ok = PublishExtract(work, into, error);
-    const bool removed = !ok && usb && !work.empty() && RemoveTree(work);
+    if (ok && usb_to_sd && !UsbRomfsHeader(work + "/romfs.bin", expected_romfs_size)) {
+        error = "The RomFS written to microSD has an invalid header or size.";
+        ok = false;
+    }
+    if (ok && (usb || usb_input)) Stage(IZ_USB_STAGE_COMMIT);
+    if (ok) ok = PublishExtract(work, into, error, usb_to_sd);
+    const bool removed = !ok && (usb || usb_input) && !work.empty() && RemoveTree(work);
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;
@@ -2617,6 +2767,18 @@ bool StartSwitch(const std::string& imported, const std::string& into, std::uint
                  const std::string& confirmed) {
     if (!Begin(error)) return false;
     g_thread = std::thread{RunSwitch, imported, into, title, romfs_size, std::string(name), std::string(replace), reclaim, confirmed};
+    return true;
+}
+
+bool StartUsbRomfs(const std::string& source, const std::string& into, const IzLayeredMetadata& metadata,
+                   std::string& error) {
+    if (!IsUsbPath(source) || !into.starts_with("sdmc:/" IZ_USB_SD_LIBRARY "/") ||
+        metadata.title >> 56 != 1 || (metadata.kind != 1 && metadata.kind != 4) || !metadata.bytes) {
+        error = "Select a prepared Switch 1 game on USB.";
+        return false;
+    }
+    if (!Begin(error)) return false;
+    g_thread = std::thread{RunUsbRomfs, source, into, metadata};
     return true;
 }
 
