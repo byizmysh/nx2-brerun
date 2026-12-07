@@ -113,6 +113,7 @@ int iz_external_image_probe(IzPathHost *host) {
     return probe_error;
 }
 static int browse_error, prepare_error, begin_error;
+static unsigned prep_attempts;
 static bool empty_address, empty_folder;
 static IzExternalSpeed sample = {.measured=true,.mib_per_sec=50,.link=IZ_EXT_LINK_WIRED};
 static const uint64_t title = UINT64_C(0x0100000000010000);
@@ -124,20 +125,32 @@ static void maybe_wait(bool (*cancel)(void *), void *ctx) {
     }
 }
 int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)(void *),
-                       bool (*found)(const IzExternalGame *, void *), void *ctx,
+                       bool (*found)(const IzExternalGame *, void *), IzExternalFileFound file_found, void *ctx,
                        unsigned *invalid, char resolved[22]) {
     assert(!pthread_equal(pthread_self(), main_thread));
     if (kind == IZ_EXTERNAL_PC) {
-        assert(net_refs);
+        assert(net_refs && !file_found);
         if (!empty_address) strcpy(resolved, endpoint[0] ? endpoint : server);
     }
     IzExternalGame game = {.title=title, .image_bytes=4096, .kind=1};
     strcpy(game.folder, "Beta");
     found(&game,ctx);
     maybe_wait(cancel,ctx);
+    if (cancel(ctx)) return ECANCELED;
     if (browse_error) return browse_error;
     strcpy(game.folder, "Alpha");
     found(&game,ctx);
+    if (kind == IZ_EXTERNAL_USB && prep_attempts == 2) {
+        strcpy(game.folder, "/Games/Switch1/Mario - Prepared");
+        found(&game,ctx);
+    }
+    if (file_found) {
+        assert(file_found("/", "Mario.nsp", 1048576, ctx));
+        assert(file_found("/", "Wonder.nup.001", 2097152, ctx));
+        assert(file_found("/Dumps", "Mario.nsp", 531, ctx));
+        assert(file_found("/Dumps", "Wonder.nup.002", 256, ctx));
+        assert(file_found("/Dumps", "notes.txt", 37, ctx));
+    }
     *invalid = 1;
     return 0;
 }
@@ -213,14 +226,14 @@ int iz_usb_import_dump(const IzExternalSource *src, const char *path, const char
     return copy_error;
 }
 #include "usb_prepare.h"
-static unsigned prep_attempts;
 static bool prep_existing;
 bool iz_usb_prepare_candidate(const char *name) { return !strcmp(name, "Mario.nsp"); }
 int iz_usb_prepare_switch(const char *folder, const char *name, const char *self, const char *confirmed,
                           bool (*cancel)(void *), void (*progress)(void *, const IzLayeredProgress *), void *ctx,
                           IzLayeredProgress *result, IzExternalGame *ready_game) {
     assert(!pthread_equal(pthread_self(), main_thread));
-    assert(!strcmp(folder,"/") && !strcmp(self,"self") && iz_usb_prepare_candidate(name));
+    assert((!strcmp(folder,"/") || !strcmp(folder,"/Dumps")) &&
+           !strcmp(self,"self") && iz_usb_prepare_candidate(name));
     *result = (IzLayeredProgress){.done = 25, .total = 50, .stage = IZ_USB_STAGE_READ};
     progress(ctx,result);
     maybe_wait(cancel,ctx);
@@ -236,6 +249,8 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
         return EEXIST;
     }
     assert(!strcmp(confirmed,"brusb:/Games/Switch1/.archive-abc"));
+    result->finished = true;
+    *ready_game = (IzExternalGame){.title=title, .folder="/Games/Switch1/Mario - Prepared"};
     return 0;
 }
 static unsigned removals;
@@ -500,10 +515,45 @@ static void check_usb_cleanup(void) {
     assert(!update_external_library(&b,&scan,"self",HidNpadButton_Y));
     external_close(ext);
 }
+static void check_usb_archives(void) {
+    Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES, .host_platform = IZ_HOST_SWITCH2};
+    Scan scan = 0;
+    ExternalLibrary *ext = &b.external;
+    ext->source_row = LIBRARY_SOURCE_USB;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(ext->count == 2 && ext->archives.count == 3 && !ext->file_path[0]);
+    assert(!strcmp(ext->archives.rows[0].name, "/Dumps/Mario.nsp"));
+    ext->selected = ext->count;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_X));
+    finish(&b);
+    assert(ext->selected == ext->count);
+    hold();
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    wait_active();
+    assert(!strcmp(ext->job->file_path, "/Dumps") && !strcmp(ext->job->copy_name, "Mario.nsp"));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
+    finish(&b);
+    assert(!prep_attempts && strstr(ext->message, "cancelled"));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(ext->prep_confirmation[0]);
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(ext->count == 3 && ext->selected < ext->count && ext->archives.count == 3);
+    assert(!strcmp(ext->items[ext->selected].folder, "/Games/Switch1/Mario - Prepared"));
+    ext->selected = external_total(ext) - 1;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(direct_launches == 1);
+    external_close(ext);
+}
+
 int main(int argc, char **argv) {
     main_thread = pthread_self();
     if (argc == 2 && !strcmp(argv[1], "hotplug")) { check_hotplug(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "files")) { check_usb_files(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "archives")) { check_usb_archives(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "cleanup")) { check_usb_cleanup(); return 0; }
     Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES, .host_platform=IZ_HOST_SWITCH1, .host_program_id=title+42};
     Scan scan = 0;

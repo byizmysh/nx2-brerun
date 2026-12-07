@@ -10,7 +10,7 @@ typedef enum { IZ_EXTERNAL_USB = 1, IZ_EXTERNAL_PC = 2 } IzExternalKind;
  * Reuse that address for prepare and launch, including after auto-discovery.
  * Functions return zero on success or a positive errno value. */
 int iz_external_browse(IzExternalKind, const char *endpoint, bool (*cancelled)(void *),
-                       bool (*found)(const IzExternalGame *, void *), void *ctx,
+                       bool (*found)(const IzExternalGame *, void *), IzExternalFileFound, void *ctx,
                        unsigned *invalid, char resolved_endpoint[22]);
 int iz_external_read_options(IzExternalKind, const char *endpoint, const IzExternalGame *,
                              bool (*cancelled)(void *), void *ctx, IzExternalOptions *options);

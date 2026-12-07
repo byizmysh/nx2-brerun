@@ -158,13 +158,13 @@ int main(void) {
     assert(mkdir("sdmc:", 0700) == 0);
     char endpoint[22] = "", out[512], saved[512], path[600];
     unsigned invalid;
-    assert(iz_external_browse(IZ_EXTERNAL_PC, endpoint, stopping, found, NULL, &invalid, endpoint) == 0);
+    assert(iz_external_browse(IZ_EXTERNAL_PC, endpoint, stopping, found, NULL, NULL, &invalid, endpoint) == 0);
     assert(!invalid && visited == 1 && selected.title == id && selected.kind == 2 &&
            !strcmp(endpoint, "192.168.1.3:28380"));
-    assert(iz_external_browse(IZ_EXTERNAL_USB, NULL, stopping, found, NULL, &invalid, out) == 0 && !*out &&
+    assert(iz_external_browse(IZ_EXTERNAL_USB, NULL, stopping, found, NULL, NULL, &invalid, out) == 0 && !*out &&
            visited == 2);
     fault = FAIL_OPEN;
-    assert(iz_external_browse(IZ_EXTERNAL_PC, endpoint, stopping, found, NULL, &invalid, out) == EIO && !*out);
+    assert(iz_external_browse(IZ_EXTERNAL_PC, endpoint, stopping, found, NULL, NULL, &invalid, out) == EIO && !*out);
     fault = OK;
     assert(prepare(IZ_EXTERNAL_PC, "", &selected, out) == EINVAL);
     assert(prepare(IZ_EXTERNAL_PC, "different", &selected, out) == EINVAL);

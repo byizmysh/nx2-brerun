@@ -7,6 +7,7 @@
 extern "C" {
 #endif
 typedef bool (*IzExternalVisit)(const char *name, bool directory, uint64_t size, void *ctx);
+typedef bool (*IzExternalFileFound)(const char *folder, const char *name, uint64_t size, void *ctx);
 typedef struct {
     void *ctx;
     int (*list)(void *, const char *, IzExternalVisit, void *);
@@ -35,9 +36,10 @@ int iz_external_measure(const IzExternalSource *, const IzExternalGame *, bool p
 bool iz_external_component(const char *name);
 int iz_external_title(const IzExternalSource *, const char *folder, uint64_t npdm_bytes, uint64_t *title, int *kind, int *flags);
 int iz_external_game_at(const IzExternalSource *, const char *folder, IzExternalGame *);
-// Invalid games are skipped. Discard collected entries on any other error.
+// Invalid games are skipped. The optional file visitor receives ordinary files
+// in the same scan. Discard collected entries on any other error.
 int iz_external_scan(const IzExternalSource *, bool (*cancelled)(void *),
-                     bool (*found)(const IzExternalGame *, void *), void *ctx, unsigned *invalid);
+                     bool (*found)(const IzExternalGame *, void *), IzExternalFileFound, void *ctx, unsigned *invalid);
 #ifdef __cplusplus
 }
 #endif

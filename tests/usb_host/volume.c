@@ -63,6 +63,8 @@ int main(int argc, char **argv) {
     assert(f_mkdir("/Папка;#=1") == FR_OK);
     write_file("/Папка;#=1", "Дамп.nup.001", "raw", 3);
     assert(f_mkdir("/Games") == FR_OK);
+    assert(f_mkdir("/Dumps") == FR_OK);
+    write_file("/Dumps", "Test.nsp.001", "raw", 3);
     assert(f_open(&f, "/Games/Long test file.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
     assert(f_write(&f, data, sizeof data, &wrote) == FR_OK && wrote == sizeof data);
     assert(f_close(&f) == FR_OK);
@@ -71,6 +73,7 @@ int main(int argc, char **argv) {
     assert(f_mkdir("/$Recycle.Bin") == FR_OK && f_mkdir("/$Recycle.Bin/S-1-5-21") == FR_OK);
     write_game("/$Recycle.Bin/S-1-5-21/$R12345");
     assert(f_mkdir("/.hidden") == FR_OK && f_mkdir("/System Volume Information") == FR_OK);
+    write_file("/.hidden", "Ignored.nsp", "raw", 3);
     write_game("/.hidden/Other");
     write_game("/System Volume Information/Other");
     assert(f_unmount("") == FR_OK);
@@ -214,6 +217,13 @@ static bool found(const IzExternalGame *game, void *ctx) {
     ++*(unsigned *)ctx;
     return true;
 }
+static bool found_file(const char *folder, const char *name, uint64_t size, void *ctx) {
+    if (strstr(name, ".nsp")) {
+        assert(!strcmp(folder, "/Dumps") && !strcmp(name, "Test.nsp.001") && size == 3);
+        ++((unsigned *)ctx)[1];
+    }
+    return true;
+}
 static bool raw_entry(const char *name, bool directory, uint64_t bytes, void *ctx) {
     assert(!directory && bytes == 3 && !strcmp(name, "Дамп.nup.001"));
     ++*(unsigned *)ctx;
@@ -355,9 +365,9 @@ int main(int argc, char **argv) {
     assert(iz_usb_source_open(&other) == EBUSY);
     Probe p = {&source, 0, 0};
     assert(!source.list(source.ctx, "/", check_dir, &p) && p.dirs == 1 && p.files == 1);
-    unsigned visible_games = 0, invalid = 0;
-    assert(!iz_external_scan(&source, NULL, found, &visible_games, &invalid));
-    assert(!invalid && visible_games == 2);
+    unsigned visible[2] = {0}, invalid = 0;
+    assert(!iz_external_scan(&source, NULL, found, found_file, visible, &invalid));
+    assert(!invalid && visible[0] == 2 && visible[1] == 1);
     IzExternalGame regular = {0}, multipart = {0};
     uint8_t sample[32], other_sample[32];
     assert(!iz_external_game_at(&source, "/Prepared", &regular) && !regular.parts);

@@ -88,7 +88,8 @@ static void external_begin_scan(Browser *b) {
     ext->rescan = false;
     int rc = external_start_job(ext, NULL, (IzPathHost){0}, false, false);
     if (rc) external_error(ext, "Start scan", rc);
-    else strcpy(ext->message, ext->file_path[0] ? "Reading folder…" : "Looking for prepared games…");
+    else strcpy(ext->message, ext->file_path[0] ? "Reading folder…" :
+                ext->kind == IZ_EXTERNAL_USB ? "Looking for USB games and archives…" : "Looking for prepared games…");
 }
 
 static void external_open_list(Browser *b, IzExternalKind kind, const char *path, const char *focus) {
@@ -99,6 +100,7 @@ static void external_open_list(Browser *b, IzExternalKind kind, const char *path
     if (path != ext->file_path)
         snprintf(ext->file_path, sizeof ext->file_path, "%s", path ? path : "");
     usb_free_directory(&ext->files);
+    usb_free_directory(&ext->archives);
     ext->file_selected = 0;
     ext->prep_confirmation[0] = 0;
     ext->delete_confirmation = false;
@@ -132,6 +134,7 @@ static bool poll_external_library(Browser *b, const char *self) {
                 ext->items = NULL;
                 ext->count = ext->selected = ext->invalid = 0;
                 usb_free_directory(&ext->files);
+                usb_free_directory(&ext->archives);
                 ext->file_selected = 0;
                 ext->prep_confirmation[0] = 0;
                 ext->delete_confirmation = false;
@@ -171,10 +174,15 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (job->file_action == USB_FILE_PREPARE_SWITCH) {
         const IzLayeredProgress *prep = &job->prep_result;
         strcpy(ext->prep_confirmation, prep->recovery);
-        if (!job->result && job->chosen.title && !external_cancelled(job)) {
+        if (!job->result && job->chosen.title && !prep->finished && !external_cancelled(job)) {
             int rc = external_start_job(ext, &job->chosen, b->layered.paths_grant, false, false);
             if (rc) external_error(ext, "Open USB game", rc);
             else strcpy(ext->message, "Checking the host and preparing game files…");
+        } else if (!job->result && !ext->file_path[0] && job->chosen.title) {
+            external_select_source(b, IZ_EXTERNAL_USB);
+            ExternalLibraryFocus *focus = &ext->focus[IZ_EXTERNAL_USB];
+            focus->title = job->chosen.title;
+            strcpy(focus->folder, job->chosen.folder);
         } else if (!job->result) strcpy(ext->message, "Ready on USB. Press A to play or R to open USB games.");
         else if (job->result == ENOTRECOVERABLE) external_error(ext, "Prepare on USB", job->result);
         else if (prep->recovery[0]) strcpy(ext->message, "An unfinished preparation exists. Press A again to keep it and retry.");
@@ -238,9 +246,9 @@ static bool poll_external_library(Browser *b, const char *self) {
         } else {
             external_adopt(ext, job);
             if (ext->invalid)
-                snprintf(ext->message, sizeof ext->message, "%zu games  ·  %u incomplete or unsupported", ext->count, ext->invalid);
-            else if (!ext->count)
-                strcpy(ext->message, "No prepared games found.");
+                snprintf(ext->message, sizeof ext->message, "%u incomplete or unsupported game folders", ext->invalid);
+            else if (!external_total(ext))
+                strcpy(ext->message, ext->kind == IZ_EXTERNAL_USB ? "No games or archives found." : "No prepared games found.");
             else ext->message[0] = 0;
         }
     }
@@ -407,7 +415,8 @@ static void draw_external_library(const Browser *b) {
         if (pc && ext->resolved[0]) snprintf(subtitle, sizeof subtitle, "PC server  ·  %s", ext->resolved);
         else snprintf(subtitle, sizeof subtitle, "%s", pc ? "PC server" : "USB drive");
         game_menu_page("External games", subtitle, pc ? MENU_ICON_MONITOR : MENU_ICON_HARD_DRIVE);
-        if (!ext->count) {
+        const size_t count = external_total(ext);
+        if (!count) {
             wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y, ext->message, BODY_TEXT, GAME_MENU_WIDTH);
             if (!ext->job) {
                 const int y = GAME_MENU_BODY_Y + 2 * GAME_MENU_ROW_STEP;
@@ -416,29 +425,58 @@ static void draw_external_library(const Browser *b) {
                 text(GAME_MENU_X, y + GAME_MENU_ROW_STEP + 40, "exefs/main.npdm", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
                 text(GAME_MENU_X, y + GAME_MENU_ROW_STEP + 80, "romfs.bin", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
                 if (!pc) wrapped_title(GAME_MENU_X, y + 3 * GAME_MENU_ROW_STEP,
-                    "To play a game archive, copy it to the SD card library. R opens the USB file browser.",
+                    "R opens the USB file browser to browse other folders.",
                     BODY_TEXT, GAME_MENU_WIDTH);
             }
             return;
         }
         enum { PAGE = 8 };
         size_t first = ext->selected / PAGE * PAGE;
-        for (size_t i = first; i < ext->count && i - first < PAGE; ++i) {
-            const IzExternalGame *game = &ext->items[i];
+        for (size_t i = first; i < count && i - first < PAGE; ++i) {
             char detail[100];
-            snprintf(detail, sizeof detail, "%016llX  ·  %llu MiB", (unsigned long long)game->title,
-                     (unsigned long long)(game->image_bytes / 1048576));
-            game_menu_icon_row(GAME_MENU_BODY_Y + (int)(i - first) * GAME_MENU_ROW_STEP,
-                               external_name(game), detail, ext->selected == i, false, MENU_ICON_GAMEPAD_2);
+            const int y = GAME_MENU_BODY_Y + (int)(i - first) * GAME_MENU_ROW_STEP;
+            if (i < ext->count) {
+                const IzExternalGame *game = &ext->items[i];
+                snprintf(detail, sizeof detail, "%016llX  ·  %llu MiB", (unsigned long long)game->title,
+                         (unsigned long long)(game->image_bytes / 1048576));
+                game_menu_icon_row(y, external_name(game), detail, ext->selected == i, false, MENU_ICON_GAMEPAD_2);
+            } else {
+                const UsbFileRow *row = &ext->archives.rows[i - ext->count];
+                const char *name = usb_archive_name(row);
+                const char *action = iz_usb_nup_candidate(name) ? "Play from USB" :
+                    iz_usb_prepare_candidate(name) ? "Open or prepare on USB" : "Copy to SD";
+                snprintf(detail, sizeof detail, "%s  ·  %.1f MiB", action, row->bytes / 1048576.0);
+                game_menu_icon_row(y, row->name + 1, detail, ext->selected == i, false, MENU_ICON_FILES);
+            }
         }
-        if (ext->count > PAGE) {
+        if (count > PAGE) {
             char position[64];
-            snprintf(position, sizeof position, "%zu / %zu", ext->selected + 1, ext->count);
+            snprintf(position, sizeof position, "%zu / %zu", ext->selected + 1, count);
             text(GAME_MENU_X, GAME_MENU_CONTEXT_Y, position, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
         }
     }
     if (ext->message[0])
         wrapped_title(GAME_MENU_X, 795, ext->message, BODY_TEXT, GAME_MENU_WIDTH);
+}
+
+static void usb_file_action(Browser *b, const char *self, const char *folder,
+                            const UsbFileRow *row, bool copy) {
+    ExternalLibrary *ext = &b->external;
+    UsbFileAction action = USB_FILE_COPY;
+    if (!copy && iz_usb_nup_candidate(row->name)) action = USB_FILE_PLAY_NUP;
+    else if (!copy && iz_usb_prepare_candidate(row->name)) action = USB_FILE_PREPARE_SWITCH;
+    else if (!copy) {
+        strcpy(ext->message, iz_usb_dump_candidate(row->name) ?
+               "Press Y to copy this game archive to the SD card library." :
+               "Select a game archive or its first part to copy it to the SD card library.");
+        return;
+    }
+    if (action != USB_FILE_COPY && b->host_platform == IZ_HOST_SWITCH1) {
+        show_switch2_host_required(b, row->name);
+        return;
+    }
+    const int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, folder, action, self);
+    if (result) external_error(ext, action == USB_FILE_COPY ? "Copy to SD" : "Open USB game", result);
 }
 
 static bool update_external_library(Browser *b, Scan *scan, const char *self, u64 keys) {
@@ -454,7 +492,7 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         if (!(keys & HidNpadButton_B) && ext->file_selected < ext->files.count) {
             const UsbFileRow *row = &ext->files.rows[ext->file_selected];
             if (row->directory && iz_usb_unfinished_name(ext->file_path, row->name)) {
-                int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row,
+                int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, NULL,
                                             USB_FILE_REMOVE_UNFINISHED, NULL);
                 if (result) external_error(ext, "Remove unfinished folder", result);
             }
@@ -530,29 +568,10 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         } else if ((keys & HidNpadButton_Y) && row && row->directory && iz_usb_unfinished_name(ext->file_path, row->name)) {
             ext->delete_confirmation = true;
         } else if ((keys & HidNpadButton_Y) && row && !row->directory && iz_usb_dump_candidate(row->name)) {
-            int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, USB_FILE_COPY, NULL);
-            if (result) external_error(ext, "Copy to SD", result);
+            usb_file_action(b, self, ext->file_path, row, true);
         } else if ((keys & HidNpadButton_A) && row) {
-            if (!row->directory && iz_usb_nup_candidate(row->name)) {
-                if (b->host_platform == IZ_HOST_SWITCH1) show_switch2_host_required(b, row->name);
-                else {
-                    int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, USB_FILE_PLAY_NUP, NULL);
-                    if (result) external_error(ext, "Open USB game", result);
-                }
-                return true;
-            }
-            if (!row->directory && iz_usb_prepare_candidate(row->name)) {
-                if (b->host_platform == IZ_HOST_SWITCH1) show_switch2_host_required(b, row->name);
-                else {
-                    int result = external_start(ext, NULL, (IzPathHost){0}, false, false, row, USB_FILE_PREPARE_SWITCH, self);
-                    if (result) external_error(ext, "Prepare on USB", result);
-                }
-                return true;
-            }
             if (!row->directory) {
-                strcpy(ext->message, iz_usb_dump_candidate(row->name) ?
-                       "Press Y to copy this game archive to the SD card library." :
-                       "Select a game archive or its first part to copy it to the SD card library.");
+                usb_file_action(b, self, ext->file_path, row, false);
                 return true;
             }
             char path[IZ_EXT_PATH];
@@ -564,10 +583,22 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         external_open_list(b, IZ_EXTERNAL_USB, "/", NULL);
     } else if (keys & HidNpadButton_X) {
         external_select_source(b, ext->kind);
-    } else if (!ext->job && ext->count) {
-        if ((keys & grid_up) && ext->selected) ext->selected--;
-        else if ((keys & grid_down) && ext->selected + 1 < ext->count) ext->selected++;
-        else if (keys & HidNpadButton_Y) {
+    } else if (!ext->job && external_total(ext)) {
+        if ((keys & grid_up) && ext->selected) {
+            --ext->selected;
+            ext->message[0] = ext->prep_confirmation[0] = 0;
+        } else if ((keys & grid_down) && ext->selected + 1 < external_total(ext)) {
+            ++ext->selected;
+            ext->message[0] = ext->prep_confirmation[0] = 0;
+        } else if (ext->selected >= ext->count && (keys & (HidNpadButton_A | HidNpadButton_Y))) {
+            UsbFileRow row = ext->archives.rows[ext->selected - ext->count];
+            const char *name = usb_archive_name(&row);
+            char folder[IZ_EXT_PATH];
+            const size_t prefix = name - row.name - 1;
+            snprintf(folder, sizeof folder, "%.*s", (int)prefix, row.name);
+            row.name += prefix + 1;
+            usb_file_action(b, self, prefix ? folder : "/", &row, !(keys & HidNpadButton_A));
+        } else if (keys & HidNpadButton_Y) {
             int rc = external_start_job(ext, &ext->items[ext->selected], (IzPathHost){0}, false, true);
             if (rc) external_error(ext, "Open options", rc);
             else strcpy(ext->message, "Reading game settings…");

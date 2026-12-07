@@ -20,6 +20,7 @@ typedef struct {
     uint64_t image_bytes;
     int error;
     bool (*cancel)(void *);
+    IzExternalFileFound file_found;
     void *ctx;
 } Walk;
 bool iz_external_component(const char *name) {
@@ -67,6 +68,10 @@ static bool entry(const char *name, bool dir, uint64_t bytes, void *user) {
     if (!iz_external_component(name)) return true;
     if (!strcmp(name, "exefs")) w->exefs = dir;
     else if (!strcmp(name, "romfs.bin")) { w->image = true; w->split = dir; w->image_bytes = bytes; }
+    else if (!dir && name[0] != '.' && w->file_found && !w->file_found(w->current->path, name, bytes, w->ctx)) {
+        w->error = ECANCELED;
+        return false;
+    }
     else if (w->queue && dir && w->current->depth < MAX_DEPTH && browse_folder(name, w->current->depth)) {
         if (w->tail >= MAX_DIRS) { w->error = E2BIG; return false; }
         Folder *f = &w->queue[w->tail];
@@ -287,12 +292,13 @@ int iz_external_game_at(const IzExternalSource *src, const char *folder, IzExter
     return probe(src, &walk, game);
 }
 int iz_external_scan(const IzExternalSource *src, bool (*cancelled)(void *),
-                     bool (*found)(const IzExternalGame *, void *), void *ctx, unsigned *invalid) {
+                     bool (*found)(const IzExternalGame *, void *), IzExternalFileFound file_found,
+                     void *ctx, unsigned *invalid) {
     if (!src || !src->list || !src->read || !found || !invalid) return EINVAL;
     *invalid = 0;
     Folder *queue = calloc(MAX_DIRS, sizeof *queue);
     if (!queue) return ENOMEM;
-    Walk walk = {.queue = queue, .tail = 1, .ctx = ctx, .cancel = cancelled};
+    Walk walk = {.queue = queue, .tail = 1, .ctx = ctx, .cancel = cancelled, .file_found = file_found};
     strcpy(queue[0].path, "/");
     int rc = 0;
     for (size_t i = 0; i < walk.tail; ++i) {

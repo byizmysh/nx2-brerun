@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     unsigned count = 0, invalid = 99;
-    assert(!iz_external_scan(&src, NULL, choose, &count, &invalid));
+    assert(!iz_external_scan(&src, NULL, choose, NULL, &count, &invalid));
     assert(count == 1 && !invalid && selected.title == UINT64_C(0x0400000000001000));
     assert(!strcmp(selected.folder, "/set/prepared") && selected.image_bytes == 1000);
     IzExternalSpeed speed;

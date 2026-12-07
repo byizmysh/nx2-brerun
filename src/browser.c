@@ -921,9 +921,17 @@ static void collect_footer(const Browser *b) {
             if (!ext->job) next = shortcut(next, "X", "Refresh");
             shortcut(next, "R", "USB games");
         } else {
-            if (ext->count && !ext->job) {
-                next = shortcut(next, "A", "Play");
-                next = shortcut(next, "Y", "Options");
+            if (!ext->job && external_total(ext)) {
+                if (ext->selected < ext->count) {
+                    next = shortcut(next, "A", "Play");
+                    next = shortcut(next, "Y", "Options");
+                } else {
+                    const char *name = usb_archive_name(&ext->archives.rows[ext->selected - ext->count]);
+                    if (iz_usb_nup_candidate(name)) next = shortcut(next, "A", "Play from USB");
+                    else if (iz_usb_prepare_candidate(name))
+                        next = shortcut(next, "A", ext->prep_confirmation[0] ? "Keep and retry" : "Open game");
+                    next = shortcut(next, "Y", "Copy to SD");
+                }
             }
             next = shortcut(next, "X", "Refresh");
             if (ext->kind == IZ_EXTERNAL_USB) shortcut(next, "R", "Browse files");

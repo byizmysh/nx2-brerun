@@ -80,6 +80,15 @@ int main(void) {
     render(&b,"read-performance");
     b.external.review=NULL;
     b.external.kind=IZ_EXTERNAL_USB;
+    UsbFileRow archives[] = {{"/Dumps/Mario.nsp",4294967295ULL,false},
+                            {"/Wonder.nup.001",4294967295ULL,false}};
+    b.external.count=1;
+    b.external.archives=(UsbDirectory){archives,2,2};
+    b.external.selected=1;
+    b.external.message[0]=0;
+    render(&b,"usb-drive");
+    b.external.archives=(UsbDirectory){0};
+    b.external.count=b.external.selected=0;
     strcpy(b.external.file_path, "/Games");
     b.external.source_row=LIBRARY_SOURCE_USB_FILES;
     UsbFileRow files[] = {{"Prepared titles",0,true},{"Zelda",0,true},

@@ -105,7 +105,10 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
         IzExternalGame game = {0};
         error = iz_external_game_at(&usb, ready, &game);
         if (error) strcpy(result->error, "Could not read the finished ExeFS and RomFS as a USB game.");
-        else snprintf(result->stage, sizeof result->stage, "Ready in USB games");
+        else {
+            *ready_game = game;
+            snprintf(result->stage, sizeof result->stage, "Ready in USB games");
+        }
     }
     const int close_error = iz_usb_preparation_close(&usb);
     return close_error ? close_error : error;

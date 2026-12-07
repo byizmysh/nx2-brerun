@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <string.h>
 #include "external_browser_backend.h"
 #include "layered/external_image.h"
 #include "layered/bridge.h"
@@ -62,10 +63,19 @@ typedef struct {
     char pc_address[22], resolved[22], message[256];
     // A nonempty absolute path selects the USB file browser.
     char file_path[IZ_EXT_PATH], file_focus[IZ_EXT_PATH], prep_confirmation[512];
-    UsbDirectory files;
+    UsbDirectory files, archives;
     size_t file_selected;
     ExternalLibraryJob *job, *review;
     IzExternalGame *items;
     size_t count, selected;
     ExternalLibraryFocus focus[3];
 } ExternalLibrary;
+
+static inline size_t external_total(const ExternalLibrary *ext) {
+    return ext->count + ext->archives.count;
+}
+
+static inline const char *usb_archive_name(const UsbFileRow *row) {
+    const char *slash = strrchr(row->name, '/');
+    return slash ? slash + 1 : row->name;
+}

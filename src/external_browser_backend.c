@@ -57,7 +57,8 @@ static int disconnect_device(Connection *c, IzExternalKind kind, int result) {
     return result;
 }
 int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)(void *),
-                       bool (*found)(const IzExternalGame *, void *), void *ctx, unsigned *invalid, char resolved[22]) {
+                       bool (*found)(const IzExternalGame *, void *), IzExternalFileFound file_found,
+                       void *ctx, unsigned *invalid, char resolved[22]) {
     if (!invalid || !resolved) return EINVAL;
     *invalid = 0;
     char address[22] = {0};
@@ -65,7 +66,7 @@ int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)
     int rc = found ? connect_device(&c, kind, endpoint, address) : EINVAL;
     if (!rc) {
         IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
-        rc = iz_external_scan(&source, cancel, found, ctx, invalid);
+        rc = iz_external_scan(&source, cancel, found, file_found, ctx, invalid);
         rc = disconnect_device(&c, kind, rc);
     }
     strcpy(resolved, rc ? "" : address);
