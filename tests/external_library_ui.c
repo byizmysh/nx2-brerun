@@ -63,7 +63,7 @@ static void threadClose(Thread *t) { (void)t; closed++; }
 enum { DIALOG_NONE, DIALOG_EXTERNAL_GAMES, DIALOG_EXTERNAL_SOURCES, DIALOG_LAYERED, VIEW_FILES, VIEW_LIBRARY };
 enum { IZ_HOST_SWITCH1 = 1, IZ_HOST_SWITCH2, MENU_ICON_FILES, MENU_ICON_FOLDER_OPEN, MENU_ICON_GAMEPAD_2,
     MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, GAME_MENU_BODY_Y, GAME_MENU_ROW_STEP, GAME_MENU_X,
-    GAME_MENU_CONTEXT_Y, TEAL, PANEL, TEXT, BODY_TEXT, GAME_MENU_WIDTH };
+    GAME_MENU_CONTEXT_Y, TEAL, PANEL, TEXT, MUTED, BODY_TEXT, GAME_MENU_WIDTH };
 enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_X = 4, HidNpadButton_Y = 8,
     grid_up = 16, grid_down = 32, HidNpadButton_R = 64 };
 typedef unsigned IzMenuIcon, Scan, SwkbdConfig;
@@ -97,7 +97,14 @@ static void wrapped_title(int x, int y, const char *note, int scale, int width) 
     if (drawn_note_count < sizeof drawn_notes / sizeof drawn_notes[0])
         drawn_notes[drawn_note_count++] = note;
 }
-#define text(...) ignore_arguments(0,__VA_ARGS__)
+static bool displayed_pause;
+static void text(int x, int y, const char *label, int color, int background, int size, int width) {
+    ignore_arguments(0, x, y, color, background, size, width);
+    if (!strcmp(label, "No new progress for 4 s")) {
+        assert(color == MUTED);
+        displayed_pause = true;
+    }
+}
 #define show_switch2_host_required(...) ignore_arguments(0,__VA_ARGS__)
 #define switch_view(...) ignore_arguments(0,__VA_ARGS__)
 
@@ -410,6 +417,11 @@ static void check_usb_files(void) {
     wait_active();
     assert(ext->job->file_action == USB_FILE_PREPARE_SWITCH);
     assert(sleep_disabled && atomic_load(&ext->job->prepare_phase) == USB_PREPARE_READ);
+    draw_external_library(&b);
+    assert(!displayed_pause);
+    ticks += armNsToTicks(4000000000);
+    draw_external_library(&b);
+    assert(displayed_pause);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
     finish(&b);
     assert(!sleep_disabled && strstr(ext->message,"Preparation cancelled"));

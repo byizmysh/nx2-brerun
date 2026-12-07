@@ -19,8 +19,8 @@ typedef struct {
 typedef enum { USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH, USB_FILE_REMOVE_UNFINISHED } UsbFileAction;
 
 typedef enum {
-    USB_PREPARE_ARCHIVE, USB_PREPARE_SPACE, USB_PREPARE_READ,
-    USB_PREPARE_WRITE, USB_PREPARE_VERIFY, USB_PREPARE_COMMIT
+    USB_PREPARE_EXISTING, USB_PREPARE_ARCHIVE, USB_PREPARE_SPACE, USB_PREPARE_READ,
+    USB_PREPARE_UNPACK, USB_PREPARE_WRITE, USB_PREPARE_FLUSH, USB_PREPARE_VERIFY, USB_PREPARE_COMMIT
 } UsbPreparePhase;
 
 typedef struct {
@@ -38,7 +38,7 @@ typedef struct {
     char endpoint[22], resolved[22], local_folder[512];
     char file_path[IZ_EXT_PATH], copy_name[256];
     uint64_t copy_bytes;
-    _Atomic uint64_t copied, copy_total, prepare_bytes_per_second;
+    _Atomic uint64_t copied, copy_total, prepare_bytes_per_second, prepare_activity_tick;
     atomic_int prepare_phase;
     uint64_t rate_at, rate_bytes;
     UsbDirectory files;

@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 #include <fcntl.h>
@@ -82,7 +83,7 @@ bool StopRequested() {
     return true;
 }
 
-void Stage(const std::string& text) {
+void Stage(std::string_view text) {
     std::lock_guard lock{g_mutex};
     g_progress.stage = text;
 }
@@ -174,6 +175,7 @@ public:
     }
     bool OpenImage(const std::string& path, u64 size) {
         image_size = size;
+        usb = IsUsbPath(path);
         if (size <= kFat32FileLimit) return Create(path);
         if (size > INT64_MAX || (!IsUsbPath(path) && !path.starts_with("sdmc:/"))) return false;
         FsFileSystem* sd = IsUsbPath(path) ? nullptr : fsdevGetDeviceFileSystem("sdmc");
@@ -201,7 +203,11 @@ public:
                 if (StopRequested()) return false;
                 const u64 offset = written % kRomfsPartSize;
                 if (!offset) {
-                    if (f && !FinishPart()) return false;
+                    if (f) {
+                        if (usb) Stage(IZ_USB_STAGE_FLUSH);
+                        if (!FinishPart()) return false;
+                        if (usb) Stage(IZ_USB_STAGE_WRITE);
+                    }
                     char name[4];
                     std::snprintf(name, sizeof name, "/%02u", static_cast<unsigned>(written / kRomfsPartSize));
                     if (!Create(directory + name)) return false;
@@ -260,6 +266,7 @@ private:
         return synced && closed;
     }
     u64 image_size{};
+    bool usb{};
     std::string directory;
     std::FILE* f{};
 };
@@ -2109,6 +2116,7 @@ bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, std::string& 
         return true;
     }
     // compressed: a run of blocks, each kept as it was, as zeros or as LZ4; a table at the end says which, and where each goes
+    if (usb) Stage(IZ_USB_STAGE_READ);
     std::vector<u8> t(static_cast<std::size_t>(s.packed_size));
     if (!nca.Read(s, s.packed_off, t.data(), t.size())) {
         error = "its RomFS's table of blocks can't be read";
@@ -2153,12 +2161,19 @@ bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, std::string& 
         plain.resize(static_cast<std::size_t>(n));
         bool ok = true;
         if (e.kind == 1) {
+            if (usb) Stage(IZ_USB_STAGE_UNPACK);
             std::fill(plain.begin(), plain.end(), 0);
         } else if (e.kind == 0) {
+            if (usb) Stage(IZ_USB_STAGE_READ);
             ok = nca.Read(s, e.phys, plain.data(), plain.size());
         } else if (e.kind == 3) {
+            if (usb) Stage(IZ_USB_STAGE_READ);
             packed.resize(e.kept);
-            ok = nca.Read(s, e.phys, packed.data(), packed.size()) && Lz4(packed.data(), packed.size(), plain.data(), plain.size());
+            ok = nca.Read(s, e.phys, packed.data(), packed.size());
+            if (ok) {
+                if (usb) Stage(IZ_USB_STAGE_UNPACK);
+                ok = Lz4(packed.data(), packed.size(), plain.data(), plain.size());
+            }
         } else {
             error = "a block of its RomFS is compressed in a way this doesn't know";
             return false;
@@ -2167,6 +2182,7 @@ bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, std::string& 
             error = "a block of its RomFS can't be read";
             return false;
         }
+        if (usb) Stage(IZ_USB_STAGE_WRITE);
         if (!out.Write(plain.data(), plain.size())) {
             error = "romfs.bin couldn't be written (is the card full?)";
             return false;
@@ -2450,7 +2466,11 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         Out out;
         const u64 size = expected_romfs_size;
         ok = size && out.OpenImage(work + "/romfs.bin", size) && WriteNspRomfs(*program, *romfs, out, usb, error) &&
-             out.written == size && out.Sync() && out.Close();
+             out.written == size;
+        if (ok) {
+            if (usb) Stage(IZ_USB_STAGE_FLUSH);
+            ok = out.Sync() && out.Close();
+        }
         if (!ok && error.empty()) {
             error = "romfs.bin couldn't be written (is the card full?)";
         }

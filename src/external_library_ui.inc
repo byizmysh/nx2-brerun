@@ -297,7 +297,9 @@ static void draw_external_library(const Browser *b) {
         }
         const bool play = job->file_action == USB_FILE_PLAY_NUP;
         const bool prep = job->file_action == USB_FILE_PREPARE_SWITCH;
-        game_menu_page(play ? "Play from USB" : prep ? "Prepare on USB" : "Copy to SD card",
+        const UsbPreparePhase phase = atomic_load(&job->prepare_phase);
+        game_menu_page(play || (prep && phase == USB_PREPARE_EXISTING) ? "Open USB game" :
+                       prep ? "Prepare on USB" : "Copy to SD card",
                        job->copy_name, MENU_ICON_HARD_DRIVE);
         const uint64_t total = atomic_load(&job->copy_total), copied = atomic_load(&job->copied);
         char progress[112];
@@ -305,21 +307,32 @@ static void draw_external_library(const Browser *b) {
         else if (play) strcpy(progress, "Reading the NUP from USB…");
         else if (prep) {
             static const char *const phases[] = {
+                [USB_PREPARE_EXISTING] = "Looking for a prepared copy…",
                 [USB_PREPARE_ARCHIVE] = "Checking the game archive…",
                 [USB_PREPARE_SPACE] = IZ_USB_STAGE_SPACE,
                 [USB_PREPARE_READ] = IZ_USB_STAGE_READ,
+                [USB_PREPARE_UNPACK] = IZ_USB_STAGE_UNPACK,
                 [USB_PREPARE_WRITE] = IZ_USB_STAGE_WRITE,
+                [USB_PREPARE_FLUSH] = IZ_USB_STAGE_FLUSH,
                 [USB_PREPARE_VERIFY] = IZ_USB_STAGE_VERIFY,
                 [USB_PREPARE_COMMIT] = IZ_USB_STAGE_COMMIT,
             };
-            const UsbPreparePhase phase = atomic_load(&job->prepare_phase);
             snprintf(progress, sizeof progress, "%s", phases[phase]);
+            const uint64_t last = atomic_load(&job->prepare_activity_tick), now = armGetSystemTick();
+            const uint64_t stalled = now >= last ? (now - last) / armNsToTicks(1000000000) : 0;
+            if (stalled >= 3) {
+                char waiting[80];
+                snprintf(waiting, sizeof waiting, "No new progress for %llu s", (unsigned long long)stalled);
+                text(GAME_MENU_X, GAME_MENU_BODY_Y + 2 * GAME_MENU_ROW_STEP, waiting, MUTED, PANEL, BODY_TEXT,
+                     GAME_MENU_WIDTH);
+            }
             if (total && phase != USB_PREPARE_SPACE) {
                 char detail[112];
                 const uint64_t rate = atomic_load(&job->prepare_bytes_per_second);
                 int length = snprintf(detail, sizeof detail, "%.1f / %.1f MiB prepared", copied / 1048576.0,
                                       total / 1048576.0);
-                if (rate && (phase == USB_PREPARE_READ || phase == USB_PREPARE_WRITE) &&
+                if (stalled < 3 && rate && (phase == USB_PREPARE_READ || phase == USB_PREPARE_WRITE ||
+                    phase == USB_PREPARE_UNPACK) &&
                     length > 0 && (size_t)length < sizeof detail)
                     snprintf(detail + length, sizeof detail - (size_t)length, "  ·  %.1f MiB/s", rate / 1048576.0);
                 text(GAME_MENU_X, GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, detail, TEXT, PANEL, BODY_TEXT,

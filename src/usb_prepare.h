@@ -6,7 +6,9 @@
 
 #define IZ_USB_STAGE_SPACE "Checking free space on the USB drive"
 #define IZ_USB_STAGE_READ "Reading RomFS from USB"
+#define IZ_USB_STAGE_UNPACK "Decompressing RomFS"
 #define IZ_USB_STAGE_WRITE "Writing RomFS to USB"
+#define IZ_USB_STAGE_FLUSH "Waiting for USB to save the written data"
 #define IZ_USB_STAGE_VERIFY "Checking the original archive"
 #define IZ_USB_STAGE_COMMIT "Saving the prepared game"
 

@@ -102,7 +102,8 @@ static u8 cbw[HS_CBW_LEN], input[0x4000 * HS_MAX_URB];
 static unsigned blocks, faults, attempts, reads, writes, syncs;
 static bool write_test, awaiting_output;
 static const u8 *unplug_after_first_sector;
-enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE, WRITE_DISCONNECT };
+enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE,
+       WRITE_DISCONNECT, SYNC_DISCONNECT };
 Result smGetService(Service *out, const char *name) {
     assert(strcmp(name, "usb:hs") == 0); *out = 1; return faults == NO_SERVICE;
 }
@@ -148,7 +149,12 @@ int hs_send(const void *in, u32 size) {
     assert(!memcmp(cbw, "USBC", 4));
     switch (cbw[15]) {
     case 0x2a: assert(write_test && cbw[12] == 0); awaiting_output = true; break;
-    case 0x35: assert(write_test && cbw[12] == 0); assert(!fflush(image)); ++syncs; break;
+    case 0x35:
+        assert(write_test && cbw[12] == 0);
+        ++syncs;
+        if (faults == SYNC_DISCONNECT) return -1;
+        assert(!fflush(image));
+        break;
     case 0x00: assert(cbw[12] == 0); break;
     case 0x03: case 0x12: case 0x25: case 0x28: assert(cbw[12] == 0x80); break;
     default: assert(!"Unexpected SCSI command");
@@ -286,6 +292,8 @@ static void check_writes(const char *path) {
     assert(device->mkdir_r(&reent,"brusb:/Games/Switch1/.foreign",0) == 0);
     assert(device->rename_r(&reent,"brusb:/Games/Switch1/Prepared","brusb:/Games/Switch1/.foreign") < 0);
     assert(reent._errno == EEXIST && iz_usb_preparation_commit() && writes && syncs);
+    const unsigned committed = syncs;
+    assert(iz_usb_preparation_commit() && iz_usb_preparation_commit() && syncs == committed);
     // A sequential run crosses small FatFs clusters without dozens of commands.
     const u32 read_start = volume / 2;
     u8 expected[HS_OUT_BYTES];
@@ -318,11 +326,19 @@ static void check_writes(const char *path) {
     assert(disk_read(0, block, 0, 1) == RES_OK && writes == before + 1);
     assert(disk_read(0, block, tail, 1) == RES_OK && writes == before + 2);
     assert(!memcmp(block, window, sizeof block));
+    const unsigned pending = syncs;
+    assert(iz_usb_preparation_commit() && syncs == pending + 1);
     // A failed deferred write makes the commit and later writes fail.
     assert(disk_write(0,window,tail,1) == RES_OK);
     faults = WRITE_DISCONNECT;
     assert(disk_ioctl(0,CTRL_SYNC,NULL) == RES_ERROR);
     assert(disk_write(0,block,0,1) == RES_NOTRDY);
+    faults = 0;
+    assert(!iz_usb_preparation_close(&unused) && !device);
+    assert(!iz_usb_preparation_open(&unused) && device);
+    assert(disk_write(0, window, tail, 1) == RES_OK);
+    faults = SYNC_DISCONNECT;
+    assert(!iz_usb_preparation_commit() && disk_ioctl(0, CTRL_SYNC, NULL) == RES_NOTRDY);
     faults = 0;
     assert(!iz_usb_preparation_close(&unused) && !device);
     unsigned previous_writes = writes;

@@ -11,6 +11,9 @@ typedef unsigned Thread;
 #include "usb_prepare.h"
 #include "layered/session.h"
 typedef struct { ExternalLibrary external; IzLayeredSession layered; Dialog dialog; } Preview;
+static uint64_t ticks;
+static uint64_t armGetSystemTick(void) { return ticks; }
+static uint64_t armNsToTicks(uint64_t ns) { return ns; }
 #define Browser Preview
 #include "external_preview_functions.inc"
 #undef Browser
@@ -106,6 +109,10 @@ int main(void) {
     atomic_store(&preparing.prepare_bytes_per_second, 10485760);
     b.external.job=&preparing;
     render(&b,"usb-preparation");
+    atomic_store(&preparing.prepare_phase, USB_PREPARE_FLUSH);
+    ticks = armNsToTicks(8000000000);
+    render(&b,"usb-waiting-for-write");
+    ticks = 0;
     b.external.job=NULL;
     b.external.files=(UsbDirectory){0};
     strcpy(b.external.message,"This folder is empty.");

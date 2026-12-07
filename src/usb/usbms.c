@@ -24,6 +24,7 @@ static u32 g_volume_blocks;
 // Combine those calls without reordering writes or exposing stale reads.
 static u8 *g_write_buffer;
 static u32 g_write_start, g_write_count;
+static bool g_writes_since_sync;
 // Read ahead only on an explicit preparation mount, after consecutive
 // physical reads. A nonsequential miss still reads only what FatFs asked for.
 static u8 *g_read_buffer;
@@ -192,8 +193,10 @@ static bool flush_writes(void) {
     wr32be(cdb + 2, g_write_start);
     cdb[7] = (u8)(blocks >> 8);
     cdb[8] = (u8)blocks;
-    if (!command_data(cdb, sizeof cdb, blocks * g_info.block_size, 0, 0, NULL, g_write_buffer))
+    if (!command_data(cdb, sizeof cdb, blocks * g_info.block_size, 0, 0, NULL, g_write_buffer)) {
+        g_writes_since_sync = true;
         return true;
+    }
     // Do not retry a write with unknown completion, or let FatFs continue
     // publishing allocation metadata after a transport failure.
     g_ready = false;
@@ -260,12 +263,14 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void* buff) {
     if (pdrv || !g_ready) return RES_NOTRDY;
     switch (cmd) {
     case CTRL_SYNC:
-        if (g_writable) {
+        if (g_writable && !flush_writes()) return RES_ERROR;
+        if (g_writes_since_sync) {
             const u8 sync[10] = {0x35, 0};
-            if (!flush_writes() || command(sync, sizeof sync, 0, NULL)) {
+            if (command(sync, sizeof sync, 0, NULL)) {
                 g_ready = false;
                 return RES_ERROR;
             }
+            g_writes_since_sync = false;
         }
         return RES_OK;
     case GET_SECTOR_SIZE: *(WORD*)buff = (WORD)g_info.block_size; return RES_OK;
@@ -458,6 +463,7 @@ void usbms_close(void) {
     free(g_write_buffer);
     g_write_buffer = NULL;
     g_write_count = 0;
+    g_writes_since_sync = false;
     free(g_read_buffer);
     g_read_buffer = NULL;
     g_read_count = 0;
