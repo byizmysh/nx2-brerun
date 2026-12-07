@@ -125,7 +125,7 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE,
                LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE,
                LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE, LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS,
-               LAYERED_ATMOSPHERE_READ, LAYERED_ATMOSPHERE_CHANGE, LAYERED_MOD_PREPARE, LAYERED_UPDATE_READ, LAYERED_UPDATE_CHANGE, LAYERED_EXTERNAL_CHECK } LayeredAction;
+               LAYERED_ATMOSPHERE_READ, LAYERED_ATMOSPHERE_CHANGE, LAYERED_MOD_PREPARE, LAYERED_UPDATE_READ, LAYERED_UPDATE_CHANGE, LAYERED_EXTERNAL_CHECK, LAYERED_DIRECT_BACKUP } LayeredAction;
 typedef struct {
     Thread thread;
     UEvent wake;
@@ -4634,8 +4634,9 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     }
     if (b->dialog == DIALOG_SAVE_BACKUP) {
         if (b->backup_queued) {
-            b->backup_result = iz_backup_saves(self, b->options_game.title_id, b->backup_label);
             b->backup_queued = false;
+            b->layered_work.entry = b->options_game;
+            start_layered_work(b, self, LAYERED_DIRECT_BACKUP);
         } else if (keys & (HidNpadButton_A | HidNpadButton_B)) b->dialog = DIALOG_OPTIONS;
         else return false;
         return true;

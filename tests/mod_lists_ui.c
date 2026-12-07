@@ -34,6 +34,9 @@ typedef struct {
 
 typedef struct {
     LayeredWork layered_work;
+    Entry options_game;
+    IzSaveBackupResult backup_result;
+    char backup_label[IZ_SAVE_BACKUP_LABEL_SIZE];
     IzLayeredSession layered;
     IzReturnSnapshot return_snapshot;
     char return_snapshot_message[128];
@@ -68,6 +71,17 @@ static unsigned creates, starts, joins, closes, disables, enables;
 
 static void poll_pause(void) {
     nanosleep(&(const struct timespec){.tv_nsec = 1000000}, NULL);
+}
+
+static IzSaveBackupResult next_backup;
+static unsigned backup_runs;
+IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]) {
+    assert(!pthread_equal(controller, pthread_self()) && title == 99 && self);
+    ++backup_runs;
+    atomic_store(&blocked, true);
+    while (atomic_load(&hold)) poll_pause();
+    strcpy(label, "direct/slot-1/example");
+    return next_backup;
 }
 
 static bool reject_network, owns_network, checking_test;
@@ -276,6 +290,7 @@ static void run_layered_work(void *argument) {
 #include "reads.inc"
 #include "update_jobs.inc"
 #include "install.inc"
+#include "direct_backup.inc"
 #include "import_save.inc"
 #include "history_save.inc"
 #include "history_targets.inc"
@@ -303,6 +318,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
 #include "show_lists.inc"
 #include "show_update.inc"
 #include "show_install.inc"
+#include "show_direct_backup.inc"
 #include "show_import.inc"
 #include "show_history_save.inc"
 #include "show_history_targets.inc"
@@ -623,6 +639,43 @@ static void check_return_sleep(Browser *b, const char *self) {
     }
 }
 
+static bool backup_dialog(Browser *b, const char *self, u64 keys) {
+#include "backup_button.inc"
+    return false;
+}
+static void exercise_direct_backup(void) {
+    Browser b = {0};
+    const char *self = "sdmc:/test.nro";
+    b.options_game.title_id = 99;
+    b.dialog = DIALOG_SAVE_BACKUP;
+    for (unsigned i = 0; i < 2; ++i) {
+        b.backup_queued = true;
+        fail_create = i == 0;
+        fail_start = i == 1;
+        assert(backup_dialog(&b, self, 0));
+        assert(!b.layered_work.active && !b.backup_queued && b.dialog == DIALOG_SAVE_BACKUP &&
+               b.backup_result == IZ_SAVE_BACKUP_ERROR && !sleep_disabled);
+        fail_create = fail_start = false;
+    }
+    const IzSaveBackupResult outcomes[] = {IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY,
+                                          IZ_SAVE_BACKUP_ERROR, IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED};
+    for (unsigned i = 0; i < sizeof outcomes / sizeof *outcomes; ++i) {
+        b.backup_queued = true;
+        next_backup = outcomes[i];
+        atomic_store(&blocked, false);
+        atomic_store(&hold, true);
+        assert(backup_dialog(&b, self, 0) && !b.backup_queued && b.dialog == DIALOG_LAYERED_WAIT);
+        wait_for_read();
+        assert(sleep_disabled && b.layered_work.active && backup_runs == i + 1);
+        update_layered_work(&b, self, HidNpadButton_A | HidNpadButton_B);
+        assert(b.dialog == DIALOG_LAYERED_WAIT && b.layered_work.active);
+        atomic_store(&hold, false);
+        wait_for_completion(&b);
+        assert(!sleep_disabled && b.dialog == DIALOG_SAVE_BACKUP && b.backup_result == outcomes[i]);
+    }
+    assert(backup_dialog(&b, self, HidNpadButton_B) && b.dialog == DIALOG_OPTIONS);
+    atomic_store(&blocked, false);
+}
 static void exercise_recheck(void) {
     Browser b = {0};
     b.layered.external.title = 1;
@@ -679,6 +732,7 @@ int main(void) {
     IzLayeredSession *l = &b.layered;
     controller = pthread_self();
     exercise_recheck();
+    exercise_direct_backup();
     const char *self = "sdmc:/switch/nx2-brerun/nx2-brerun.nro";
 
     l->id = UINT64_C(0x0100000000001000);

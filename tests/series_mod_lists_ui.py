@@ -51,6 +51,10 @@ with tempfile.TemporaryDirectory() as work:
                                  '    if (b->dialog == DIALOG_SWITCH_CONTENT) {', '    if (b->dialog >= DIALOG_GLOBAL_SETTINGS)'),
         'install': section(ui, install_start, install_end),
         'import_save': case(ui, 'LAYERED_IMPORT_SAVE'),
+        'direct_backup': case(ui, 'LAYERED_DIRECT_BACKUP'),
+        'show_direct_backup': case(update, 'LAYERED_DIRECT_BACKUP'),
+        'backup_button': section(browser[browser.index('static bool update_dialog('):],
+                                 '    if (b->dialog == DIALOG_SAVE_BACKUP) {', '    if (b->dialog == DIALOG_CANCEL_TRANSFER)'),
         'external_check': case(ui, 'LAYERED_EXTERNAL_CHECK'),
         'check_cancelled': section(ui, 'static bool stop_image_work(', 'static void layered_library_handoff('),
         'show_external_check': case(update, 'LAYERED_EXTERNAL_CHECK') + case(update, 'LAYERED_ENLARGE'),
@@ -129,3 +133,4 @@ print('Mod/ZIP deletion confirmation, B cancellation, worker execution, selectio
 print('Direct save import uses the real confirmation and worker; blocked I/O, start failures, input suppression, sleep ownership and joined shutdown passed.')
 print('History save and restore-target jobs use the same scheduler; blocked I/O, no double start, wait input suppression, sleep ownership, failed starts and joined shutdown passed.')
 print('Manual file return and its retry hold the sleep flag until the worker joins; ordinary recovery retains its previous behavior.')
+print('Manual Direct backup remained responsive with blocked I/O; thread-start failure, result handoff, final commit errors and sleep ownership passed.')

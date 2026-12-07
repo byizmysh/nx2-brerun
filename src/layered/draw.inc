@@ -198,6 +198,7 @@ static void draw_patch_source(const IzLayeredSession *l) {
 }
 
 static const char *const layered_actions[] = {
+    [LAYERED_DIRECT_BACKUP] = "Copying and verifying the Direct save slot",
     [LAYERED_RETURN_SNAPSHOT] = "Copying and verifying the save slot",
     [LAYERED_RETURN_CHOICES] = "Finding game folders",
     [LAYERED_RETURN_FILES] = "Returning game files",

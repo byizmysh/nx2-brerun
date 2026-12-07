@@ -269,6 +269,9 @@ static void run_layered_work(void *argument) {
     if (!work->compact_progress && layered_donor_progress(work->action))
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
+        case LAYERED_DIRECT_BACKUP:
+            work->result = iz_backup_saves(work->self, work->entry.title_id, b->backup_label);
+            break;
         case LAYERED_RETURN_SNAPSHOT:
             work->result = iz_commit_return_snapshot(&b->return_snapshot, b->return_snapshot_message,
                                                       sizeof b->return_snapshot_message);
@@ -445,7 +448,7 @@ static void run_layered_work(void *argument) {
     work->ended = armGetSystemTick();
     char path[512];
     if (work->action != LAYERED_SAVE_SWITCH_SETTINGS && work->action != LAYERED_PATCH_SOURCE &&
-        work->action != LAYERED_RETURN_SNAPSHOT && work->action != LAYERED_IMPORT_SAVE &&
+        work->action != LAYERED_DIRECT_BACKUP && work->action != LAYERED_RETURN_SNAPSHOT && work->action != LAYERED_IMPORT_SAVE &&
         work->action != LAYERED_HISTORY_SAVE && work->action != LAYERED_HISTORY_TARGETS &&
         work->action != LAYERED_UPDATE_READ && work->action != LAYERED_UPDATE_CHANGE &&
         !layered_work_opens_mod_list(work->action) &&
@@ -471,7 +474,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     }
     work->self = self;
     work->action = action;
-    work->compact_progress = action == LAYERED_UPDATE_READ || action == LAYERED_UPDATE_CHANGE || action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
+    work->compact_progress = action == LAYERED_DIRECT_BACKUP || action == LAYERED_UPDATE_READ || action == LAYERED_UPDATE_CHANGE || action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
         action == LAYERED_HISTORY_TARGETS || layered_work_opens_mod_list(action) ||
         (layered_donor_progress(action) && !b->original_global_settings.progress_screens);
     work->previous = b->dialog;
@@ -504,7 +507,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
                                 action == LAYERED_MOD_INBOX || action == LAYERED_HOME_PACKS ||
                                 action == LAYERED_MOD_DELETE || action == LAYERED_HOME_CHANGE ||
                                 action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
-                                action == LAYERED_RETURN_SNAPSHOT ||
+                                action == LAYERED_RETURN_SNAPSHOT || action == LAYERED_DIRECT_BACKUP ||
                                 action == LAYERED_RETURN_FILES || (action == LAYERED_RESTORE && iz_return_pending());
         bool sleep_disabled;
         work->restore_sleep = keep_awake && R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) &&
@@ -528,6 +531,8 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         snprintf(message, sizeof message, "Could not start the LayeredFS task (0x%x).", rc);
         if (action == LAYERED_RESTORE) {
             recovery_interrupted(b, self, message);
+        } else if (action == LAYERED_DIRECT_BACKUP) {
+            b->backup_result = IZ_SAVE_BACKUP_ERROR;
         } else if (action == LAYERED_RETURN_SNAPSHOT) {
             snprintf(b->return_snapshot_message, sizeof b->return_snapshot_message, "%s",
                      "Could not start the copy. Press A to retry.");
@@ -836,6 +841,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_UPDATE_CHANGE:
             if (work->action == LAYERED_UPDATE_CHANGE && work->result) b->transfer_refresh = true;
             b->dialog = DIALOG_SWITCH_CONTENT;
+            break;
+        case LAYERED_DIRECT_BACKUP:
+            b->backup_result = work->result;
+            b->dialog = DIALOG_SAVE_BACKUP;
             break;
         case LAYERED_RETURN_SNAPSHOT:
             b->return_snapshot_finished = work->result == IZ_SAVE_BACKUP_DONE || work->result == IZ_SAVE_BACKUP_EMPTY;
