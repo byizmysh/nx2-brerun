@@ -129,7 +129,27 @@ static int usb_check_game(ExternalLibraryJob *job) {
 }
 
 static void usb_prepare_progress(void *ctx, const IzLayeredProgress *progress) {
+    ExternalLibraryJob *job = ctx;
     usb_copy_progress(ctx, progress->done, progress->total);
+    UsbPreparePhase phase = USB_PREPARE_ARCHIVE;
+    if (!strcmp(progress->stage, IZ_USB_STAGE_SPACE)) phase = USB_PREPARE_SPACE;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_READ)) phase = USB_PREPARE_READ;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_WRITE)) phase = USB_PREPARE_WRITE;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_VERIFY)) phase = USB_PREPARE_VERIFY;
+    else if (!strcmp(progress->stage, IZ_USB_STAGE_COMMIT)) phase = USB_PREPARE_COMMIT;
+    atomic_store(&job->prepare_phase, phase);
+
+    const uint64_t now = armGetSystemTick();
+    if (!progress->done || !job->rate_at || progress->done < job->rate_bytes) {
+        job->rate_at = now;
+        job->rate_bytes = progress->done;
+        atomic_store(&job->prepare_bytes_per_second, 0);
+    } else if (now - job->rate_at >= armNsToTicks(1000000000)) {
+        const double seconds = (double)(now - job->rate_at) / armNsToTicks(1000000000);
+        atomic_store(&job->prepare_bytes_per_second, (uint64_t)((progress->done - job->rate_bytes) / seconds));
+        job->rate_at = now;
+        job->rate_bytes = progress->done;
+    }
 }
 
 static void external_worker(void *ctx) {
@@ -183,6 +203,8 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
     atomic_init(&job->cancelled, false);
     atomic_init(&job->copied, 0);
     atomic_init(&job->copy_total, 0);
+    atomic_init(&job->prepare_phase, USB_PREPARE_ARCHIVE);
+    atomic_init(&job->prepare_bytes_per_second, 0);
     if (file) {
         snprintf(job->copy_name, sizeof job->copy_name, "%s", file->name);
         job->copy_bytes = file->bytes;
@@ -216,6 +238,10 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
         free(job);
         return EAGAIN;
     }
+    bool sleep_disabled;
+    job->restore_sleep = file && file_action != USB_FILE_PLAY_NUP &&
+        R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) && !sleep_disabled &&
+        R_SUCCEEDED(appletSetAutoSleepDisabled(true));
     ext->job = job;
     return 0;
 }
@@ -261,6 +287,7 @@ static ExternalLibraryJob *external_join(ExternalLibrary *ext) {
     ExternalLibraryJob *job = ext->job;
     threadWaitForExit(&job->thread);
     threadClose(&job->thread);
+    if (job->restore_sleep) appletSetAutoSleepDisabled(false);
     if (job->kind == IZ_EXTERNAL_PC) iz_network_release();
     ext->job = NULL;
     return job;

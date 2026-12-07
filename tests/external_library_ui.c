@@ -30,6 +30,17 @@ static void iz_network_release(void) {
     assert(pthread_equal(pthread_self(), main_thread) && net_refs);
     net_refs--; released++;
 }
+static bool sleep_disabled;
+static Result appletIsAutoSleepDisabled(bool *out) {
+    assert(pthread_equal(pthread_self(), main_thread));
+    *out = sleep_disabled;
+    return 0;
+}
+static Result appletSetAutoSleepDisabled(bool disabled) {
+    assert(pthread_equal(pthread_self(), main_thread));
+    sleep_disabled = disabled;
+    return 0;
+}
 static Result threadCreate(Thread *t, void (*fn)(void *), void *ctx, void *stack,
                            size_t size, int prio, int core) {
     (void)stack; (void)size; (void)prio; (void)core;
@@ -209,7 +220,7 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
                           IzLayeredProgress *result) {
     assert(!pthread_equal(pthread_self(), main_thread));
     assert(!strcmp(folder,"/") && !strcmp(self,"self") && iz_usb_prepare_candidate(name));
-    *result = (IzLayeredProgress){.done = 25, .total = 50};
+    *result = (IzLayeredProgress){.done = 25, .total = 50, .stage = IZ_USB_STAGE_READ};
     progress(ctx,result);
     maybe_wait(cancel,ctx);
     if (cancel(ctx)) return ECANCELED;
@@ -377,9 +388,10 @@ static void check_usb_files(void) {
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     wait_active();
     assert(ext->job->file_action == USB_FILE_PREPARE_SWITCH);
+    assert(sleep_disabled && atomic_load(&ext->job->prepare_phase) == USB_PREPARE_READ);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
     finish(&b);
-    assert(strstr(ext->message,"Preparation cancelled"));
+    assert(!sleep_disabled && strstr(ext->message,"Preparation cancelled"));
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);
     assert(strstr(ext->message,"keep it and retry") && ext->prep_confirmation[0]);

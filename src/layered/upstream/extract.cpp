@@ -16,6 +16,7 @@
 #include "../prepared_state.h"
 #include "switch_archive.h"
 #include "usb_source.h"
+#include "usb_prepare.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2077,23 +2078,29 @@ u64 RomfsSize(Nca& nca, const Section& s) {
 }
 
 /// The program NCA's RomFS section written out as a game reads it: as it is, or a compressed one unpacked.
-bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, std::string& error) {
+bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, std::string& error) {
     if (s.sparse || (nca.under_section && nca.under_section->sparse)) {
         error = "its RomFS is a sparse one, which this doesn't read";
         return false;
     }
-    static std::vector<u8> block(16 << 20);
     if (!s.packed) {
+        std::vector<u8> block(usb ? kBlock : 16u << 20);
         for (u64 at = 0; at < s.data_size; at += block.size()) {
             if (StopRequested()) {
                 error = "stopped";
                 return false;
             }
             const std::size_t take = static_cast<std::size_t>(std::min<u64>(block.size(), s.data_size - at));
+            if (usb) Stage(IZ_USB_STAGE_READ);
             if (!nca.Read(s, at, block.data(), take)) {
                 error = "its RomFS can't be read" + (nca.why.empty() ? std::string{} : ": " + nca.why);
                 return false;
             }
+            if (StopRequested()) {
+                error = "stopped";
+                return false;
+            }
+            if (usb) Stage(IZ_USB_STAGE_WRITE);
             if (!out.Write(block.data(), take)) {
                 error = "romfs.bin couldn't be written (is the card full?)";
                 return false;
@@ -2308,6 +2315,7 @@ bool ArchiveSourcesStillMatch(const std::string& path, const std::string& update
 void RunNsp(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want,
             std::string confirmed) {
     g_cancel_seen = false;
+    const bool usb = IsUsbPath(into);
     std::string error;
     std::string work;
     Keys keys;
@@ -2364,7 +2372,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             ok = false;
         }
     }
-    if (ok && IsUsbPath(into) && (program->program_id >> 56 != 1 || !romfs || !modules.count("main.npdm"))) {
+    if (ok && usb && (program->program_id >> 56 != 1 || !romfs || !modules.count("main.npdm"))) {
         error = "USB preparation requires a Switch 1 base game with main.npdm and a complete RomFS image.";
         ok = false;
     }
@@ -2397,6 +2405,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             std::lock_guard lock{g_mutex};
             g_progress.total = total;
         }
+        if (usb) Stage(IZ_USB_STAGE_SPACE);
         const u64 free = FreeSpace(Parent(into) + "/");
         if (free && free < total + (64ull << 20)) {
             error = "it needs " + std::to_string(total >> 20) + " MB on the card once unpacked (its files are compressed in the NSP), and " +
@@ -2440,7 +2449,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         Stage("The game's files");
         Out out;
         const u64 size = expected_romfs_size;
-        ok = size && out.OpenImage(work + "/romfs.bin", size) && WriteNspRomfs(*program, *romfs, out, error) &&
+        ok = size && out.OpenImage(work + "/romfs.bin", size) && WriteNspRomfs(*program, *romfs, out, usb, error) &&
              out.written == size && out.Sync() && out.Close();
         if (!ok && error.empty()) {
             error = "romfs.bin couldn't be written (is the card full?)";
@@ -2454,12 +2463,14 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         ok = WriteInfo(work, ControlFacts(nsp.control, program->program_id), error,
                        program->program_id >> 56 == 1, expected_romfs_size);
     }
+    if (ok && usb) Stage(IZ_USB_STAGE_VERIFY);
     if (ok && !ArchiveSourcesStillMatch(path, update_path, receipt)) {
         error = "The archive or update changed. The unfinished files were kept.";
         ok = false;
     }
+    if (ok && usb) Stage(IZ_USB_STAGE_COMMIT);
     if (ok) ok = PublishExtract(work, into, error);
-    const bool removed = !ok && IsUsbPath(into) && !work.empty() && RemoveTree(work);
+    const bool removed = !ok && usb && !work.empty() && RemoveTree(work);
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
     g_progress.finished = true;

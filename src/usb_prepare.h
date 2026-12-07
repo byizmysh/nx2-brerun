@@ -4,6 +4,12 @@
 #include <stdbool.h>
 #include "layered/bridge.h"
 
+#define IZ_USB_STAGE_SPACE "Checking free space on the USB drive"
+#define IZ_USB_STAGE_READ "Reading RomFS from USB"
+#define IZ_USB_STAGE_WRITE "Writing RomFS to USB"
+#define IZ_USB_STAGE_VERIFY "Checking the original archive"
+#define IZ_USB_STAGE_COMMIT "Saving the prepared game"
+
 bool iz_usb_prepare_candidate(const char *name);
 int iz_usb_prepare_switch(const char *folder, const char *name, const char *self,
                           const char *confirmed, bool (*cancel)(void *),

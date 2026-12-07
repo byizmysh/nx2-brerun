@@ -291,9 +291,31 @@ static void draw_external_library(const Browser *b) {
         char progress[112];
         if (atomic_load(&job->cancelled)) strcpy(progress, "Cancelling…");
         else if (play) strcpy(progress, "Reading the NUP from USB…");
-        else if (!total) strcpy(progress, "Checking the archive…");
-        else snprintf(progress, sizeof progress, "%.1f / %.1f MiB %s%s", copied / 1048576.0, total / 1048576.0,
-                      prep ? "prepared" : "copied", copied >= total ? "  ·  Finishing" : "");
+        else if (prep) {
+            static const char *const phases[] = {
+                [USB_PREPARE_ARCHIVE] = "Checking the game archive…",
+                [USB_PREPARE_SPACE] = IZ_USB_STAGE_SPACE,
+                [USB_PREPARE_READ] = IZ_USB_STAGE_READ,
+                [USB_PREPARE_WRITE] = IZ_USB_STAGE_WRITE,
+                [USB_PREPARE_VERIFY] = IZ_USB_STAGE_VERIFY,
+                [USB_PREPARE_COMMIT] = IZ_USB_STAGE_COMMIT,
+            };
+            const UsbPreparePhase phase = atomic_load(&job->prepare_phase);
+            snprintf(progress, sizeof progress, "%s", phases[phase]);
+            if (total && phase != USB_PREPARE_SPACE) {
+                char detail[112];
+                const uint64_t rate = atomic_load(&job->prepare_bytes_per_second);
+                int length = snprintf(detail, sizeof detail, "%.1f / %.1f MiB prepared", copied / 1048576.0,
+                                      total / 1048576.0);
+                if (rate && (phase == USB_PREPARE_READ || phase == USB_PREPARE_WRITE) &&
+                    length > 0 && (size_t)length < sizeof detail)
+                    snprintf(detail + length, sizeof detail - (size_t)length, "  ·  %.1f MiB/s", rate / 1048576.0);
+                text(GAME_MENU_X, GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, detail, TEXT, PANEL, BODY_TEXT,
+                     GAME_MENU_WIDTH);
+            }
+        } else if (!total) strcpy(progress, "Checking the archive…");
+        else snprintf(progress, sizeof progress, "%.1f / %.1f MiB copied%s", copied / 1048576.0, total / 1048576.0,
+                      copied >= total ? "  ·  Finishing" : "");
         text(GAME_MENU_X, GAME_MENU_BODY_Y, progress, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
         return;
     }

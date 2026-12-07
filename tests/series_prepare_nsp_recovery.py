@@ -323,7 +323,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     (usb / 'Games/Switch1').mkdir(parents=True)
     usb_source = 'brusb:/Switch1.nsp'
     usb_target = 'brusb:/Games/Switch1/Prepared'
-    original_usb = pfs0([('program.nca', nca_fixture(usb=True))])
+    original_usb = pfs0([('program.nca', nca_fixture(romfs_size=3 << 20, usb=True))])
     (card / usb_source).write_bytes(original_usb)
     fault = {**os.environ, 'BRERUN_TEST_CUT_ROMFS': '1'}
     first = run(source=usb_source, dest=usb_target, env=fault)

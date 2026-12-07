@@ -93,6 +93,8 @@ int main(void) {
     ExternalLibraryJob preparing = {.file_action=USB_FILE_PREPARE_SWITCH,.copy_name="Mario.nsp"};
     atomic_store(&preparing.copied, 134217728);
     atomic_store(&preparing.copy_total, 268435456);
+    atomic_store(&preparing.prepare_phase, USB_PREPARE_WRITE);
+    atomic_store(&preparing.prepare_bytes_per_second, 10485760);
     b.external.job=&preparing;
     render(&b,"usb-preparation");
     b.external.job=NULL;
