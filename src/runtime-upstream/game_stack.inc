@@ -5,7 +5,7 @@
 #include <stdint.h>
 typedef struct {
     void *backing;
-    u64 address, size, host_size;
+    u64 address, size, host_available;
     Result result;
     const char *error;
 } IzRuntimeStack;
@@ -33,9 +33,10 @@ static bool iz_runtime_stack_prepare(unsigned requested, u64 current_sp, IzRunti
         stack->error = "Could not determine the current main-thread stack size.";
         return false;
     }
-    stack->host_size = current.size;
+    // The game inherits this SP. Only the bytes below it can hold new frames.
+    stack->host_available = current_sp - current.addr;
     const u64 need = ((u64)requested + 0x10000 + 0xfff) & ~UINT64_C(0xfff);
-    if (current.size >= need) return true;
+    if (stack->host_available >= need) return true;
     u64 base = 0, span = 0;
     stack->result = svcGetInfo(&base, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
     if (R_SUCCEEDED(stack->result))
@@ -44,15 +45,17 @@ static bool iz_runtime_stack_prepare(unsigned requested, u64 current_sp, IzRunti
     if (R_FAILED(stack->result) || base > UINT64_MAX - span || span < need + 0x20000) return false;
     const u64 end = base + span;
     u64 address = 0;
-    for (u64 at = base + 0x10000, steps = 0; at < end && steps < 4096; ++steps) {
+    for (u64 at = base, steps = 0; at < end && steps < 4096; ++steps) {
         MemoryInfo region = {0};
         stack->result = svcQueryMemory(&region, &page, at);
         if (R_FAILED(stack->result) || region.addr > at || !region.size ||
             region.addr > UINT64_MAX - region.size || region.addr + region.size <= at) return false;
         const u64 hi = region.addr + region.size < end ? region.addr + region.size : end;
-        if ((region.type & 0xffu) == MemType_Unmapped && at <= UINT64_MAX - 0xffff) {
-            const u64 aligned = (at + 0xffff) & ~UINT64_C(0xffff);
-            if (aligned <= hi && hi - aligned >= need + 0x10000) { address = aligned; break; }
+        // The entire guarded stack must fit inside one unmapped interval.
+        const u64 guard = 0x10000;
+        if ((region.type & 0xffu) == MemType_Unmapped && hi - at >= guard + need + guard) {
+            const u64 aligned = (at + guard + guard - 1) & ~(guard - 1);
+            if (hi - aligned >= need + guard) { address = aligned; break; }
         }
         at = region.addr + region.size;
     }

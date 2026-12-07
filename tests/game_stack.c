@@ -14,19 +14,22 @@ enum { OK, HOST_QUERY, INFO_ADDRESS, INFO_SIZE, REGION_QUERY, NO_PROGRESS, OVERF
        OCCUPIED, TOO_SMALL, ALLOC_FAIL, MAP_FAIL, UNMAP_FAIL, SKIP_OCCUPIED };
 static unsigned scenario, queries, maps, unmaps, allocations, frees;
 static u64 host_size = 1u << 20;
-static const u64 current_sp = 0x80010000, region_base = 0x90000000, region_size = 32u << 20;
+static u64 current_sp = 0x80010000;
+static const u64 host_base = 0x80000000, region_base = 0x90000000, region_size = 32u << 20;
 static void *owned;
 static Result svcQueryMemory(MemoryInfo *out, u32 *page, u64 address) {
     ++queries; *page = 0;
     if (address == current_sp) {
         if (scenario == HOST_QUERY) return 7;
-        *out = (MemoryInfo){0x80000000, host_size, 1};
+        *out = (MemoryInfo){host_base, host_size, 1};
         return 0;
     }
     if (scenario == REGION_QUERY) return 9;
     if (scenario == NO_PROGRESS) { *out = (MemoryInfo){address, 0, 0}; return 0; }
-    if (scenario == SKIP_OCCUPIED && address == region_base + 0x10000) {
-        *out = (MemoryInfo){region_base, 0x20000, 1}; return 0;
+    if (scenario == SKIP_OCCUPIED) {
+        if (address < region_base + 0x20000) *out = (MemoryInfo){region_base, 0x20000, 1};
+        else *out = (MemoryInfo){region_base + 0x20000, region_size - 0x20000, 0};
+        return 0;
     }
     *out = (MemoryInfo){region_base, region_size, scenario == OCCUPIED ? 1u : 0u};
     return 0;
@@ -60,6 +63,7 @@ static Result svcMapMemory(void *to, void *from, u64 bytes) {
     assert(from == owned && bytes == (2u << 20) + 0x10000);
     assert((u64)to >= region_base + 0x10000 && !((u64)to & 0xffff));
     assert((u64)to + bytes + 0x10000 <= region_base + region_size);
+    if (scenario == SKIP_OCCUPIED) assert((u64)to >= region_base + 0x20000 + 0x10000);
     for (u64 i = 0; i < bytes; ++i) assert(!((unsigned char *)from)[i]);
     return scenario == MAP_FAIL ? 12 : 0;
 }
@@ -89,7 +93,14 @@ int main(void) {
     assert(iz_runtime_stack_prepare(0, current_sp, &stack) && !queries && !stack.address);
     assert(!iz_runtime_stack_prepare(UINT32_MAX, current_sp, &stack) && stack.error && !queries);
     host_size = 4u << 20;
+    const u64 needed = (2u << 20) + 0x10000;
+    current_sp = host_base + needed;
     assert(iz_runtime_stack_prepare(2u << 20, current_sp, &stack) && !allocations && !stack.address);
+    // Same four-MiB mapping, but a deeper caller now leaves too little room below SP.
+    current_sp -= 16;
+    assert(iz_runtime_stack_prepare(2u << 20, current_sp, &stack) && stack.address);
+    assert(iz_runtime_stack_release(&stack));
+    current_sp = host_base + 0x10000;
     host_size = 1u << 20;
     for (scenario = HOST_QUERY; scenario <= MAP_FAIL; ++scenario) {
         assert(!iz_runtime_stack_prepare(2u << 20, current_sp, &stack));

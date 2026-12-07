@@ -92,8 +92,8 @@ replace("main.c", '    if (nx2_load()) {',
         return 1;
     }
     if (game_stack.address)
-        nx2_log("[stack] requested %u KiB; host %u KiB; mapped %u KiB\\n",
-                (u64)iz_memory.stack_bytes >> 10, game_stack.host_size >> 10, game_stack.size >> 10);
+        nx2_log("[stack] requested %u KiB; available below SP %u KiB; mapped %u KiB\\n",
+                (u64)iz_memory.stack_bytes >> 10, game_stack.host_available >> 10, game_stack.size >> 10);
     if (nx2_load()) {
         if (!iz_runtime_stack_release(&game_stack)) {
             nx2_log("[stack] could not release the mapped stack after a load error\\n");
