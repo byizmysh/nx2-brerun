@@ -38,10 +38,12 @@ series_setting_row_reset.py series_startup_account.py series_switch_update_metad
 series_switch_update_selection.py series_transfer_lifecycle.py series_transfer_xci.py
 series_ui_labels.py series_usb_source.py switch1_donor_edition.py switch1_launch_ui.py
 series_sd_parts_large.py series_sd_parts_large_ui.py series_pc_server_files.py
+sd_save_runtime_report.py check_storage.sh check_save_history.sh
 """.split()
 NETWORK = [
     "series_mod_7z.py", "series_mod_auto_install.py", "series_mod_ftp.py",
     "series_transfer_shared.py", "series_pc_reader.py", "series_brerun_server.py",
+    "series_ftp_protocol_faults.py", "series_mod_large_zip.py",
 ]
 
 

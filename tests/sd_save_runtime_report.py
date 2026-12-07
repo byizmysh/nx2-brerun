@@ -28,8 +28,10 @@ preamble = r'''
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "external_cache.h"
 typedef uint64_t u64;
 typedef struct { unsigned mode, previous, replacement; } IzNativeResourceEdit;
 FLOW_TYPE
@@ -160,6 +162,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-runtime-report-") as temp:
     test = folder / "test.c"
     test.write_text(preamble.replace("FLOW_TYPE", save_versions + "\n" + flow_type) + journal + source[start:end] + harness)
     subprocess.run(["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    str(test), "-o", str(folder / "test")], check=True)
+                    "-ffunction-sections", "-fdata-sections", "-I", root / "src", test, root / "src/external_cache.c",
+                    "-Wl,--gc-sections", "-o", folder / "test"], check=True)
     env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1")
     subprocess.run([str(folder / "test")], cwd=folder, env=env, check=True)
