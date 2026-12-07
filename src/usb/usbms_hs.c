@@ -283,19 +283,35 @@ static int transfer(Endpoint* e, u32 offset, u32 size, u32 urbs, u32* got) {
     return 0;
 }
 
+static Result query_offered(void) {
+    memset(g_profile, 0, sizeof(g_profile));
+    return serviceDispatch(
+        &g_client, 1,
+        .buffer_attrs = {SfBufferAttr_Out | SfBufferAttr_HipcPointer | SfBufferAttr_FixedSize},
+        .buffers = {{g_profile, sizeof(g_profile)}});
+}
+
+// The profile from the finished scan survives its close. On opening a fresh
+// event-only session, compare it with the current offer to cover that gap.
+int hs_watch_drive(bool first) {
+    if (!g_open || g_attached || g_state == INVALID_HANDLE) return -1;
+    if (!first && !hs_changed()) return 0;
+    u32 before = rd32(g_profile);
+    // A client with no offered drive can receive an empty profile or a query
+    // error. Keep its change event armed in both cases. Interface numbers
+    // are compared only within one client session.
+    const u32 after = R_SUCCEEDED(query_offered()) ? rd32(g_profile) : 0;
+    return first ? (before != 0) != (after != 0) : before != after;
+}
+
 int hs_attach(u32 in_data, HsDrive* drive) {
     if (!g_open || g_attached || g_broken) return -1;
     if (!in_data || in_data % HS_PAGE) return -1;
-    memset(g_profile, 0, sizeof(g_profile));
-    Result rc = serviceDispatch(
-        &g_client, 1,
-        .buffer_attrs = {SfBufferAttr_Out | SfBufferAttr_HipcPointer |
-                         SfBufferAttr_FixedSize},
-        .buffers = {{g_profile, sizeof(g_profile)}});
-    if (R_FAILED(rc) || !rd32(g_profile)) {
-        hs_logf("usb:hs no drive (query rc=0x%x)", rc);
+    if (R_FAILED(query_offered()) || !rd32(g_profile)) {
+        hs_logf("usb:hs no drive offered");
         return -2;
     }
+    Result rc;
     if (!parse_profile(drive)) {
         hs_logf("usb:hs the offered interface is not one bulk-only drive");
         return -1;

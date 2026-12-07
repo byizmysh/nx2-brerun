@@ -155,6 +155,24 @@ static void layered_request_start(Browser *b,const char *self) {
     assert(b->layered.host_candidate==b->host_program_id);
     launches++;
 }
+static uint64_t ticks;
+static unsigned watch_calls, stops;
+static int watch_result;
+static bool watching;
+static uint64_t armGetSystemTick(void) { return ticks; }
+static uint64_t armNsToTicks(uint64_t ns) { return ns; }
+int iz_usb_watch_drive(bool first) {
+    assert(pthread_equal(pthread_self(), main_thread));
+    assert(watching == !first);
+    ++watch_calls;
+    watching = watch_result >= 0;
+    return watch_result;
+}
+void iz_usb_watch_close(void) {
+    assert(watching && pthread_equal(pthread_self(), main_thread));
+    watching=false;
+    ++stops;
+}
 #include "external_library_ui.inc"
 
 static void finish(Browser *b) {
@@ -169,8 +187,43 @@ static void hold(void) {
 }
 static void wait_active(void) { while (!atomic_load(&entered)) sched_yield(); }
 
-int main(void) {
+static void check_hotplug(void) {
+    Browser b = {0};
+    Scan scan = 0;
+    b.dialog=DIALOG_EXTERNAL_SOURCES;
+    b.external.kind=IZ_EXTERNAL_USB;
+    assert(!poll_external_library(&b,"self") && !watch_calls);
+    b.dialog=DIALOG_EXTERNAL_GAMES;
+    assert(!poll_external_library(&b,"self") && watching && watch_calls==1);
+    assert(!poll_external_library(&b,"self") && watch_calls==1);
+    watch_result=1;
+    ticks+=500000000;
+    assert(poll_external_library(&b,"self") && b.external.job && !watching && stops==1);
+    unsigned calls=watch_calls;
+    finish(&b);
+    assert(watch_calls==calls && b.external.count);
+    watch_result=0;
+    assert(!poll_external_library(&b,"self") && watching);
+    update_external_library(&b,&scan,"self",HidNpadButton_B);
+    assert(!watching && b.dialog==DIALOG_EXTERNAL_SOURCES);
+    ticks+=1000000000;
+    assert(!poll_external_library(&b,"self") && watch_calls==calls+1);
+    b.dialog=DIALOG_EXTERNAL_GAMES;
+    watch_result=-1;
+    assert(!poll_external_library(&b,"self") && !watching && watch_calls==calls+2);
+    ticks+=1000000000;
+    assert(!poll_external_library(&b,"self") && watch_calls==calls+2);
+    watch_result=0;
+    update_external_library(&b,&scan,"self",HidNpadButton_X);
+    assert(b.external.job);
+    finish(&b);
+    assert(!poll_external_library(&b,"self") && watching);
+    external_close(&b.external);
+    assert(!watching);
+}
+int main(int argc, char **argv) {
     main_thread = pthread_self();
+    if (argc == 2 && !strcmp(argv[1], "hotplug")) { check_hotplug(); return 0; }
     Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES, .host_platform=IZ_HOST_SWITCH1, .host_program_id=title+42};
     Scan scan = 0;
     ExternalLibrary *ext = &b.external;

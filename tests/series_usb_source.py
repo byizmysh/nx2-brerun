@@ -39,9 +39,42 @@ def partitioned(target, volume, gpt):
         shutil.copyfileobj(src, disk)
 
 
+def check_events(work):
+    hs = (USB / "usbms_hs.c").read_text()
+    function = hs[hs.index("int hs_watch_drive(bool first)"):hs.index("int hs_attach(")]
+    case = work / "events.c"
+    case.write_text("""#include <assert.h>
+#include <stdbool.h>
+typedef unsigned u32;
+static bool g_open = true, g_attached, change;
+static int g_state = 1, queries, error;
+static u32 g_profile[1], offered;
+#define INVALID_HANDLE 0
+#define R_SUCCEEDED(result) ((result)==0)
+static int hs_changed(void) { bool fired = change; change=false; return fired; }
+static u32 rd32(const u32 *p) { return *p; }
+static int query_offered(void) { ++queries; *g_profile=error?0:offered; return error; }
+""" + function + """
+int main(void) {
+    error=1; assert(hs_watch_drive(true)==0 && queries==1);
+    assert(hs_watch_drive(false)==0 && queries==1);
+    error=0; change=true; offered=13; assert(hs_watch_drive(false)==1);
+    change=true; assert(hs_watch_drive(false)==0);
+    change=true; offered=17; assert(hs_watch_drive(false)==1);
+    offered=21; assert(hs_watch_drive(true)==0);
+    change=true; error=1; assert(hs_watch_drive(false)==1);
+    change=true; assert(hs_watch_drive(false)==0);
+    g_state=INVALID_HANDLE; assert(hs_watch_drive(true)<0);
+}
+""")
+    run("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", case, "-o", work / "events")
+    run(work / "events")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
+        check_events(tmp)
         cfg = (USB / "ffconf.h").read_text().replace("FF_FS_READONLY\t1", "FF_FS_READONLY\t0")
         (tmp / "writer.h").write_text(cfg)
         flags = ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",

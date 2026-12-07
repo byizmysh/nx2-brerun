@@ -38,3 +38,6 @@ void hs_detach(void);
 void hs_close(void);
 /* 1 when the state event fired since the last look (never waits). */
 int hs_changed(void);
+
+/* Compare the offered interface ID after an event. Never acquires an interface. */
+int hs_watch_drive(bool first);

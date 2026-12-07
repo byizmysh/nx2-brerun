@@ -81,11 +81,24 @@ Result smGetService(Service *out, const char *name) {
 }
 void hs_set_log(UsbmsLog log) { (void)log; }
 void hs_logf(const char *fmt, ...) { (void)fmt; }
-int hs_open(UsbmsOpenService service, u32 wait) { Service out; assert(wait <= 2000); return service(&out) ? -1 : 0; }
+static unsigned service_wait, held;
+int hs_open(UsbmsOpenService service, u32 wait) {
+    Service out; assert(wait <= 2000 && !held); service_wait = wait;
+    if (service(&out)) return -1;
+    held=1;
+    return 0;
+}
+static unsigned watch_reads, attaches;
+int hs_watch_drive(bool first) {
+    assert(service_wait==0 && held);
+    ++watch_reads;
+    return first ? 0 : 1;
+}
 int hs_attach(u32 bytes, HsDrive *d) {
+    ++attaches;
     memset(d, 0, sizeof *d); assert(bytes == sizeof input); return faults == NO_DRIVE ? USBMS_NO_DRIVE : 0;
 }
-void hs_close(void) {}
+void hs_close(void) { held=0; }
 void hs_detach(void) {}
 const u8 *hs_in_data(void) { return input; }
 static unsigned get_be(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
@@ -169,8 +182,13 @@ int main(int argc, char **argv) {
     assert(!fseek(image, 0, SEEK_END));
     blocks = ftell(image) / SECTOR;
     IzExternalSource source = {0}, other = {0};
+    assert(iz_usb_watch_drive(true)==0 && !attaches && watch_reads==1);
+    assert(iz_usb_watch_drive(false)==1 && !attaches && watch_reads==2);
+    iz_usb_watch_close();
+    assert(!held && iz_usb_watch_drive(false)==-1 && watch_reads==2);
+    assert(iz_usb_watch_drive(true)==0 && held);
     faults = NO_SERVICE;
-    assert(iz_usb_source_open(&source) == ENOTSUP);
+    assert(iz_usb_source_open(&source) == ENOTSUP && !held);
     faults = NO_DRIVE;
     assert(iz_usb_source_open(&source) == ENODEV);
     faults = REFUSE_ONCE;

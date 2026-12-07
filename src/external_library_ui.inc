@@ -90,6 +90,20 @@ static void external_select_source(Browser *b, IzExternalKind kind) {
 
 static bool poll_external_library(Browser *b, const char *self) {
     ExternalLibrary *ext = &b->external;
+    if (!ext->job && !ext->review && b->dialog == DIALOG_EXTERNAL_GAMES && ext->kind == IZ_EXTERNAL_USB) {
+        if (!ext->watch_attempted || (ext->watching && armGetSystemTick() >= ext->next_watch)) {
+            const int changed = iz_usb_watch_drive(!ext->watch_attempted);
+            ext->watch_attempted = true;
+            ext->watching = changed >= 0;
+            ext->next_watch = armGetSystemTick() + armNsToTicks(500000000);
+            if (changed > 0) {
+                external_select_source(b, IZ_EXTERNAL_USB);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (ext->watch_attempted) external_stop_watch(ext);
     if (!ext->job || !atomic_load_explicit(&ext->job->finished, memory_order_acquire)) return false;
     ExternalLibraryJob *job = external_join(ext);
     if (!external_cancelled(job) && b->dialog == DIALOG_EXTERNAL_GAMES && job->kind == ext->kind) {

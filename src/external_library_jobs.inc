@@ -1,4 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "usb_source.h"
+static void external_stop_watch(ExternalLibrary *ext) {
+    if (ext->watching) iz_usb_watch_close();
+    ext->watching = ext->watch_attempted = false;
+    ext->next_watch = 0;
+}
+
 static bool external_cancelled(void *ctx) {
     ExternalLibraryJob *job = ctx;
     return atomic_load_explicit(&job->cancelled, memory_order_relaxed);
@@ -58,6 +65,7 @@ static void external_worker(void *ctx) {
 
 static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed) {
     if (ext->job) return EBUSY;
+    external_stop_watch(ext);
     ExternalLibraryJob *job = calloc(1, sizeof(*job));
     if (!job) return ENOMEM;
     atomic_init(&job->finished, false);
@@ -116,6 +124,7 @@ static void external_adopt(ExternalLibrary *ext, ExternalLibraryJob *job) {
 }
 
 static void external_cancel(ExternalLibrary *ext) {
+    external_stop_watch(ext);
     if (ext->job) atomic_store_explicit(&ext->job->cancelled, true, memory_order_relaxed);
     ext->rescan = false;
 }

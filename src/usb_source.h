@@ -10,6 +10,11 @@ extern "C" {
 // the process's own usb:hs session. It returns 0 or a positive errno.
 int iz_usb_source_open(IzExternalSource *out);
 void iz_usb_source_close(IzExternalSource *source);
+// Idle USB source screen only. Returns 1 on a changed offer, 0 if unchanged,
+// or -1 if event monitoring is unavailable. Initial observation never waits.
+int iz_usb_watch_drive(bool first);
+void iz_usb_watch_close(void);
+
 #ifdef __cplusplus
 }
 #endif

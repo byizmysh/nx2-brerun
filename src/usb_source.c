@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "usb_source.h"
-#include "usb/usbms.h"
+#include "usb/usbms_hs.h"
 #include "usb/ffconf.h"
 #include "usb/fatfs/ff.h"
 
@@ -116,12 +116,39 @@ static int read_exact(void *ctx, const char *path, uint64_t expected, uint64_t o
 
 static Result open_service(Service *out) { return smGetService(out, "usb:hs"); }
 
+static bool watching;
+
+static void stop_watching(void) {
+    if (watching) usbms_close();
+    watching = false;
+}
+int iz_usb_watch_drive(bool first) {
+    mutexLock(&volume_lock);
+    int rc = -1;
+    if (!active && first && !watching) {
+        if (!usbms_open(open_service, NULL, 0)) watching = true;
+        else usbms_close();
+    }
+    if (watching) {
+        rc = hs_watch_drive(first);
+        if (rc < 0) stop_watching();
+    }
+    mutexUnlock(&volume_lock);
+    return rc;
+}
+void iz_usb_watch_close(void) {
+    mutexLock(&volume_lock);
+    stop_watching();
+    mutexUnlock(&volume_lock);
+}
+
 int iz_usb_source_open(IzExternalSource *out) {
     if (!out) return EINVAL;
     mutexLock(&volume_lock);
     int rc = 0;
     if (active) rc = EBUSY;
     else {
+        stop_watching();
         if (usbms_open(open_service, NULL, 2000)) rc = ENOTSUP;
         else {
             int attach = usbms_attach(0x1000, 4);

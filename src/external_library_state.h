@@ -27,7 +27,8 @@ enum { LIBRARY_SOURCE_SD, LIBRARY_SOURCE_USB, LIBRARY_SOURCE_PC, LIBRARY_SOURCE_
 typedef struct {
     unsigned source_row, invalid;
     IzExternalKind kind;
-    bool rescan;
+    bool rescan, watch_attempted, watching;
+    uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
     ExternalLibraryJob *job, *review;
     IzExternalGame *items;

@@ -11,3 +11,4 @@ with tempfile.TemporaryDirectory() as work:
                     "-I" + str(repo / "src"), str(repo / "tests/external_library_ui.c"), "-o", binary],
                    check=True)
     subprocess.run([binary], check=True, timeout=15)
+    subprocess.run([binary, "hotplug"], check=True, timeout=15)
