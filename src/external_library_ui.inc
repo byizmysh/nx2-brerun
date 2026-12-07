@@ -155,7 +155,7 @@ static void draw_external_library(const Browser *b) {
                           "The files on SD match a supported kaiHEN build. Continue if this console is running that build.",
                           BODY_TEXT, GAME_MENU_WIDTH);
             wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y + 3 * GAME_MENU_ROW_STEP,
-                          "Allow this game once, or confirm the host for this session in Settings / External RomFS paths.",
+                          "For a session-wide confirmation, open External RomFS paths in Global settings.",
                           BODY_TEXT, GAME_MENU_WIDTH);
             return;
         }
@@ -190,6 +190,17 @@ static void draw_external_library(const Browser *b) {
         if (pc && ext->resolved[0]) snprintf(subtitle, sizeof subtitle, "PC server  ·  %s", ext->resolved);
         else snprintf(subtitle, sizeof subtitle, "%s", pc ? "PC server" : "USB drive");
         game_menu_page("External games", subtitle, pc ? MENU_ICON_MONITOR : MENU_ICON_HARD_DRIVE);
+        if (!ext->count) {
+            wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y, ext->message, BODY_TEXT, GAME_MENU_WIDTH);
+            if (!ext->job) {
+                const int y = GAME_MENU_BODY_Y + 2 * GAME_MENU_ROW_STEP;
+                text(GAME_MENU_X, y, "Expected files in each game folder", TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+                text(GAME_MENU_X, y + GAME_MENU_ROW_STEP, "exefs/main", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+                text(GAME_MENU_X, y + GAME_MENU_ROW_STEP + 40, "exefs/main.npdm", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+                text(GAME_MENU_X, y + GAME_MENU_ROW_STEP + 80, "romfs.bin", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+            }
+            return;
+        }
         enum { PAGE = 8 };
         size_t first = ext->selected / PAGE * PAGE;
         for (size_t i = first; i < ext->count && i - first < PAGE; ++i) {

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#define main unused_library_preview_main
+#include "browser.c"
+#undef main
+#include "frame_copy.h"
+#include <assert.h>
+#include <stdatomic.h>
+typedef unsigned Thread;
+#include "external_library_state.h"
+#include "layered/session.h"
+typedef struct { ExternalLibrary external; IzLayeredSession layered; Dialog dialog; } Preview;
+#define Browser Preview
+#include "external_preview_functions.inc"
+#undef Browser
+
+static void render(Preview *b, const char *name) {
+    draw_external_library(b);
+    footer_count = 0;
+    collect_external_footer(b);
+    int total = 0;
+    for (unsigned i = 0; i < footer_count; ++i)
+        total += shortcut_width(footer_shortcuts[i].key, footer_shortcuts[i].label);
+    assert(footer_count >= 2 && total + 12 * (int)(footer_count - 1) <= 1792);
+    paint_footer();
+    uint16_t screen_x[WIDTH];
+    uint32_t *target = malloc(WIDTH * HEIGHT * sizeof(*target));
+    assert(target);
+    for (int w = WIDTH; w >= 1280; w -= WIDTH - 1280) {
+        const int h = w * 9 / 16;
+        for (int x = 0; x < w; x++) screen_x[x] = x * WIDTH / w;
+        copy_frame((unsigned char *)target, w * sizeof(*target), w, h, pixels, screen_x, NULL);
+        char filename[96];
+        snprintf(filename, sizeof filename, "%s-%dp.rgba", name, h);
+        FILE *file = fopen(filename, "wb");
+        assert(file && fwrite(target, sizeof(*target), (size_t)w*h, file) == (size_t)w*h && !fclose(file));
+    }
+    free(target);
+}
+
+int main(void) {
+    pixels = calloc(WIDTH * HEIGHT, sizeof(*pixels));
+    assert(pixels);
+    Preview b = {.dialog=DIALOG_EXTERNAL_SOURCES};
+    b.external.source_row=LIBRARY_SOURCE_PC;
+    strcpy(b.external.pc_address,"192.168.123.123:65535");
+    render(&b,"sources");
+    IzExternalGame games[9] = {0};
+    for (unsigned i=0; i<9; ++i) {
+        games[i].title=UINT64_C(0x0100000000010000)+i*4096;
+        games[i].image_bytes=UINT64_C(7310255112)+i*1048576u;
+        snprintf(games[i].folder,sizeof games[i].folder,"/Library/Test game %u",i+1);
+    }
+    strcpy(games[0].folder,"/Library/A prepared game with an exceptionally long folder name that has to end inside its own row without touching the arrow");
+    b.dialog=DIALOG_EXTERNAL_GAMES;
+    b.external.kind=IZ_EXTERNAL_PC;
+    strcpy(b.external.resolved,b.external.pc_address);
+    b.external.items=games; b.external.count=9;
+    strcpy(b.external.message,"9 games  ·  2 incomplete or unsupported");
+    render(&b,"games");
+    b.external.count=0;
+    strcpy(b.external.message,"0 games  ·  2 incomplete or unsupported");
+    render(&b,"incomplete");
+    strcpy(b.external.message,"Scan: Check the network and PC server address. (110)");
+    render(&b,"disconnected");
+    ExternalLibraryJob job={.kind=IZ_EXTERNAL_PC,.chosen=games[0],.needs_grant=true,.observed={88433,14}};
+    b.external.review=&job;
+    render(&b,"allow-once");
+    job.needs_grant=false;
+    job.speed=(IzExternalSpeed){.measured=true,.link=IZ_EXT_LINK_WIFI,.mib_per_sec=6.4};
+    b.layered.metadata.kind=3;
+    strcpy(b.layered.name,"A prepared game with an exceptionally long title that needs to be clipped in the subtitle area");
+    render(&b,"read-performance");
+    free(pixels);
+    return 0;
+}
