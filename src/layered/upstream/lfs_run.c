@@ -1067,11 +1067,11 @@ failed:
 
 // Prefer the game's binary metadata. Prepared nx2-layered folders may keep only its
 // requirements in direct.txt. Never substitute text for an unreadable or damaged binary.
-static u32 game_srs, game_stack;
+static u32 game_srs, game_stack, game_gpu;
 static int game_srs_known;
 static char game_sac[1024];
 static void game_npdm(void) {
-    game_stack = 0, game_srs = 0, game_srs_known = 0, game_sac[0] = 0;
+    game_stack = 0, game_srs = 0, game_gpu = 0, game_srs_known = 0, game_sac[0] = 0;
     char p[300];
     if (snprintf(p, sizeof p, "%s/exefs/main.npdm", G->home) >= (int)sizeof p) return;
     FILE *f = fopen(p, "rb");
@@ -1085,20 +1085,25 @@ static void game_npdm(void) {
         fclose(f);
         if (failed) return;
         if (manifest.stack_known) game_stack = manifest.stack_bytes;
+        if (manifest.gpu_known) game_gpu = manifest.gpu_bytes;
         game_srs = manifest.resource_bytes;
         game_srs_known = manifest.resource_known;
         snprintf(game_sac, sizeof game_sac, "%s", manifest.services);
         if (G->kind == 4 && manifest.aspace >= 0) lfs_aspace = manifest.aspace;
         if (manifest.resource_known) say("direct.txt: system resource size %u bytes\n", (unsigned)game_srs);
         if (manifest.stack_known) say("direct.txt: requested main thread stack %u bytes\n", (unsigned)manifest.stack_bytes);
+        if (manifest.gpu_known) say("direct.txt: requested graphics memory %u bytes\n", (unsigned)game_gpu);
         return;
     }
     static u8 d[0x10000];
     const size_t n = fread(d, 1, sizeof d, f);
-    fclose(f);
-    if (n < 0x80 || memcmp(d, "META", 4)) return;
+    int failed = ferror(f);
+    if (fclose(f)) failed = 1;
+    if (failed || n < 0x80 || memcmp(d, "META", 4)) return;
     memcpy(&game_stack, d + 0x1c, 4);
     memcpy(&game_srs, d + 0x14, 4);
+    memcpy(&game_gpu, d + 0x10, 4);
+    if (game_gpu % 4096) game_gpu = 0;
     game_srs_known = 1;
     npdm_services(d, n);
     snprintf(game_sac, sizeof game_sac, "%s", npdm_sac_last);
@@ -1164,8 +1169,13 @@ static u64 a_card(void) {
 // Keep this independent of the diagnostic cache. Only a fresh read of the exact
 // native title, before its folder is staged, can supply a launch-time template.
 static u8 native_memory_file[sizeof donor_image];
-static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int missing_card) {
-    if (!g->native_resources || is_self(donor) || missing_card || (!game_srs && !game_stack)) return 0;
+static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int missing_card, bool *failed) {
+    *failed = false;
+    if (!g->native_resources || is_self(donor) || (!game_srs && !game_stack && !game_gpu)) return 0;
+    // GPU requirements cannot be compared against the cached stack/SRS fit.
+    // If the fresh descriptor is unavailable, do not claim that they were applied.
+    *failed = game_gpu != 0;
+    if (missing_card) return 0;
     char guest_exefs[300];
     if (snprintf(guest_exefs, sizeof guest_exefs, "%s/exefs", g->home) >= (int)sizeof guest_exefs ||
         !is_dir(guest_exefs)) return 0;
@@ -1176,8 +1186,9 @@ static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int
     npdm_id_now = 0;
     if (flags < 0 || !live_donor_bytes || !donor_snapshot_valid(donor_image, live_donor_bytes, run)) return 0;
     memcpy(native_memory_file, donor_image, live_donor_bytes);
-    return iz_native_resource_sizes(native_memory_file, live_donor_bytes, run, game_srs, game_stack)
-        ? live_donor_bytes : 0;
+    const bool changed = iz_native_resource_sizes(native_memory_file, live_donor_bytes, run, game_srs, game_stack, game_gpu);
+    *failed = game_gpu > donor_word(native_memory_file + 0x10);
+    return !*failed && changed ? live_donor_bytes : 0;
 }
 
 static int donor_fit(u64 id) {
@@ -2222,8 +2233,15 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         goto end;
     }
     const int card_out = !usable(donor);
-    const size_t native_bytes = g->native_resources && donor_fit(donor) != IZ_DONOR_MEMORY_FITS
-        ? prepare_native_resources(g, run, donor, card_out) : 0;
+    bool native_failed = false;
+    const size_t native_bytes = g->native_resources && (game_gpu || donor_fit(donor) != IZ_DONOR_MEMORY_FITS)
+        ? prepare_native_resources(g, run, donor, card_out, &native_failed) : 0;
+    if (native_failed) {
+        nsExit();
+        snprintf(msg, size, "Could not verify the donor's graphics memory settings. Insert its game card or choose another installed donor.");
+        say("%s\n", msg);
+        goto end;
+    }
     if (g->native_resources && !g->whole && !is_self(donor) && !native_bytes && game_srs) {
         const long long current = title_srs(run);
         if (current >= 0 && (uint64_t)current < game_srs) {
@@ -2283,9 +2301,9 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
             snprintf(msg, size, "Could not stage the native memory settings. Check the LayeredFS log before retrying.");
             goto end;
         }
-        say("native memory settings offered for %016llx: stack %u KiB, system reserve %u KiB\n",
+        say("native memory settings offered for %016llx: stack %u KiB, system reserve %u KiB, graphics %u MiB\n",
             (unsigned long long)run, (unsigned)(donor_word(native_memory_file + 0x1c) >> 10),
-            (unsigned)(donor_word(native_memory_file + 0x14) >> 10));
+            (unsigned)(donor_word(native_memory_file + 0x14) >> 10), (unsigned)(donor_word(native_memory_file + 0x10) >> 20));
     }
     if (g->language) {
         char exefs[320];

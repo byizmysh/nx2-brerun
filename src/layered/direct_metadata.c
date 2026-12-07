@@ -58,6 +58,9 @@ void iz_read_direct_requirements(FILE *file, IzDirectRequirements *out) {
         } else if (!strcmp(line, "stack") && decimal(value, UINT32_MAX, &number)) {
             out->stack_bytes = (uint32_t)number;
             out->stack_known = true;
+        } else if (!strcmp(line, "gpu") && decimal(value, UINT32_MAX, &number) && !(number % 4096)) {
+            out->gpu_bytes = (uint32_t)number;
+            out->gpu_known = true;
         } else if (!strcmp(line, "flags") && decimal(value, UINT8_MAX, &number)) out->flags = (int)number;
         else if (!strcmp(line, "aspace") && decimal(value, 7, &number)) out->aspace = (int)number;
         else if (!strcmp(line, "services")) read_services(value, out->services, sizeof out->services);

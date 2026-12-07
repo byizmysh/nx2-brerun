@@ -30,7 +30,7 @@ static bool file_hash(const char *path, uint32_t *hash) {
     if (ok) *hash = value;
     return ok;
 }
-bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint32_t srs, uint32_t stack) {
+bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint32_t srs, uint32_t stack, uint32_t gpu) {
     if (!donor_snapshot_valid(native, size, donor)) return false;
     // Both checked policy sections must lie wholly outside the adjustable header.
     const uint32_t acid = donor_word(native + 0x78), alen = donor_word(native + 0x7c);
@@ -38,9 +38,11 @@ bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint
     if (acid < 0x80 || !alen || !(aci + len <= acid || acid + alen <= aci)) return false;
     const bool grow_srs = srs > donor_word(native + 0x14) && !(srs % 4096);
     const bool grow_stack = stack > donor_word(native + 0x1c) && !(stack % 4096);
+    const bool grow_gpu = gpu > donor_word(native + 0x10) && !(gpu % 4096);
     if (grow_srs) memcpy(native + 0x14, &srs, sizeof srs);
     if (grow_stack) memcpy(native + 0x1c, &stack, sizeof stack);
-    return grow_srs || grow_stack;
+    if (grow_gpu) memcpy(native + 0x10, &gpu, sizeof gpu);
+    return grow_srs || grow_stack || grow_gpu;
 }
 bool iz_native_resource_plan(const char *stage, const uint8_t *native, size_t size, IzNativeResourceEdit *edit) {
     Paths p;

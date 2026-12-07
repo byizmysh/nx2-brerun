@@ -10,9 +10,9 @@ extern "C" {
 #endif
 
 typedef struct {
-    uint32_t resource_bytes, stack_bytes;
+    uint32_t resource_bytes, stack_bytes, gpu_bytes;
     uint64_t save_bytes, journal_bytes;
-    bool resource_known, stack_known;
+    bool resource_known, stack_known, gpu_known;
     int flags, aspace;  // -1 when absent
     char services[1024];
 } IzDirectRequirements;

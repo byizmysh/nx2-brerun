@@ -34,13 +34,14 @@ int main(void) {
     memcpy(expected, base, sizeof base);
     put32(expected + 0x14, 16384);
     put32(expected + 0x1c, 8192);
+    put32(expected + 0x10, 64u << 20);
     memcpy(native, base, sizeof base);
-    assert(!iz_native_resource_sizes(native, sizeof native, id + 1, 16384, 8192));
-    assert(!iz_native_resource_sizes(native, sizeof native, id, 23, 45));
+    assert(!iz_native_resource_sizes(native, sizeof native, id + 1, 16384, 8192, 64u << 20));
+    assert(!iz_native_resource_sizes(native, sizeof native, id, 23, 45, 37));
     assert(!memcmp(native, base, sizeof native));
-    assert(iz_native_resource_sizes(native, sizeof native, id, 16384, 8192));
+    assert(iz_native_resource_sizes(native, sizeof native, id, 16384, 8192, 64u << 20));
     assert(!memcmp(native, expected, sizeof native));
-    assert(!iz_native_resource_sizes(native, sizeof native, id, 4096, 4096));
+    assert(!iz_native_resource_sizes(native, sizeof native, id, 4096, 4096, 32u << 20));
     assert(!memcmp(native, expected, sizeof native));
 
     const char *path = "exefs/main.npdm", *backup = ".brerun-memory.original";
