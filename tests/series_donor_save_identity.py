@@ -129,6 +129,21 @@ def check(exe, temp, layout):
     legacy_verified = b'BRSAVE4\0' + identities[8:1168]
     legacy_checked = b'BRSAVE3\0' + identities[8:1168]
     stable = save_signatures()
+    # The complete save phase is essential for interpreting every earlier field.
+    last_phase = b'saves\t1\n'
+    assert pending.endswith(last_phase)
+    for cut in (pending.index(b'romfs_dir\t'), pending.index(current_roster),
+                len(pending) - len(last_phase), len(pending) - 2, len(pending) - 1):
+        incomplete = pending[:cut]
+        write(journal, incomplete)
+        run('recover', status=1)
+        assert journal.read_bytes() == incomplete and save_signatures() == stable
+    # A complete journal from the previous writer has the phase before the slot.
+    prior = pending[:-len(last_phase)].replace(b'\nslot\t', b'\n' + last_phase + b'slot\t', 1)
+    write(journal, prior)
+    assert 'recovery remains pending' in run('recover', 'recreated', status=1)
+    assert journal.read_bytes() == prior and save_signatures() == stable
+    write(journal, pending)
     for changed in ('recreated', 'missing', 'changed-index', 'changed-program', 'metadata-error'):
         assert 'recovery remains pending' in run('recover', changed, status=1)
         assert journal.read_bytes() == pending and save_signatures() == stable

@@ -160,8 +160,8 @@ static int state_write(const FlowState *s) {
     if (!is_dir("sdmc:/nx2-flow") && mkdir("sdmc:/nx2-flow", 0777)) return -1;
     FILE *f = fopen(FLOW_STATE ".tmp", "w");
     if (!f) return -1;
-    fprintf(f, "nx2-flow layered 1\nhome\t%s\nfolder\t%016llx\nkept\t%d\ndonor\t%016llx\nsaves\t%d\nslot\t%s\nmods\t%s\npatches\t%s\nromfs_dir\t%d\n",
-            s->home, (unsigned long long)s->folder, s->kept, (unsigned long long)s->donor, s->saves, s->slot, s->mods, s->patches,
+    fprintf(f, "nx2-flow layered 1\nhome\t%s\nfolder\t%016llx\nkept\t%d\ndonor\t%016llx\nslot\t%s\nmods\t%s\npatches\t%s\nromfs_dir\t%d\n",
+            s->home, (unsigned long long)s->folder, s->kept, (unsigned long long)s->donor, s->slot, s->mods, s->patches,
             s->romfs_dir);
     if (s->locale_sdk) fputs("locale_sdk\t1\n", f);
     if (s->external_title) {
@@ -187,6 +187,9 @@ static int state_write(const FlowState *s) {
     if (s->native_edit.mode) fprintf(f, "native_memory2\t%u %08x %08x\n", s->native_edit.mode,
         (unsigned)s->native_edit.previous, (unsigned)s->native_edit.replacement);
     if (s->romfs_replace) fputs("romfs_replace\t1\n", f);
+    // All supported readers require this field. Writing it last keeps an
+    // interrupted prefix from being mistaken for a complete recovery record.
+    fprintf(f, "saves\t%d\n", s->saves);
     const int failed = ferror(f) || fflush(f) || fsync(fileno(f));
     if (fclose(f) || failed) return -1;
     if (exists(FLOW_STATE)) {
@@ -210,6 +213,7 @@ static int state_read(FlowState *s) {
     bool report_seen = false, started_seen = false;
     bool valid = true, loan_guard = false, loan_origin = false, external_guard = false;
     while (fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n')) { valid = false; break; }
         line[strcspn(line, "\r\n")] = 0;
         char *v = strchr(line, '\t');
         if (!v) continue;
@@ -327,8 +331,8 @@ static int state_read(FlowState *s) {
     }
     if (s->folder != folder_of(s->report_program) || (s->donor && folder_of(s->donor) != folder_of(s->report_donor)))
         s->report_nonce = 0;
-    const bool complete = !ferror(f);
-    fclose(f);
+    const bool read_failed = ferror(f);
+    const bool complete = fclose(f) == 0 && !read_failed;
     return got == 15 && s->home[0] && s->folder && s->folder == folder_of(s->folder) &&
         (loan_guard == (s->prepared_sha[0] != 0)) &&
         (!loan_guard || (s->romfs_replace && !s->ini_fingerprint && (!s->romfs_source[0] || loan_origin))) &&
