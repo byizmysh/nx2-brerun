@@ -476,7 +476,14 @@ replace("rom.c", "    if (object < ROM_OBJECT || object >= ROM_OBJECT + image_co
     if (!storage) {
         if (kind != 1 || !has_cmd) return 0;""")
 replace("rom.c", 'if (image_count < 2 || (type != 4 && type != 6)) return 0;',
-        'if ((image_count < 2 && !iz_rom_addons_disabled()) || (type != 4 && type != 6)) return 0;')
+        'if ((!images[0].ok && image_count < 2 && !iz_rom_addons_disabled()) || (type != 4 && type != 6)) return 0;')
+# nx2-flow 0.7.1, 6e22969ea8: a mounted game with no DLC must report zero,
+# not the donor's DLC. Keep BreRun's explicit add-on switch authoritative.
+replace("rom.c", "count = image_count - 1;",
+        "count = !iz_rom_addons_disabled() && image_count > 1 ? image_count - 1 : 0;")
+replace("rom.c", "// was started over; the game is told of the ones on the card instead. Asked only when there are some: without any, the service's\n"
+        "// own answers stand.",
+        "// was started over; the game is told only of its own card content, including zero when absent or disabled.")
 replace("rom.c", "        const u32 from = rd32(q + 16), want = rd32(q + 20);",
         "        if (q + 24 > m + 0x100) return 0;\n"
         "        const u32 from = rd32(q + 16), want = rd32(q + 20);")
