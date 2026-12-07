@@ -11,7 +11,7 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=0.9.5-45
+version=0.9.5-46
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}

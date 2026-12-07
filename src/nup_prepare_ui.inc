@@ -142,7 +142,10 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
             b->nup_ready = !b->nup_message[0];
             if (!b->nup_ready) iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
         }
-        if (b->nup_back_requested && !b->nup_running) b->dialog = DIALOG_OPTIONS;
+        if (b->nup_back_requested && !b->nup_running) {
+            if (!b->nup_message[0]) b->dialog = DIALOG_OPTIONS;
+            b->nup_back_requested = b->nup_cancel_requested = false;
+        }
         return true;
     }
     if (b->nup_running) {
@@ -173,10 +176,17 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
             snprintf(b->nup_message, sizeof b->nup_message, "%s", b->nup_success ?
                      "Prepared LayeredFS folder is ready. The original NUP was kept." :
                      progress.error[0] ? progress.error : "The prepared folder could not be verified.");
+            bool clean_cancel = false;
             if (b->nup_success) b->transfer_refresh = true;
-            else if (!b->nup_existing && !b->nup_unready)
-                iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
-            if (b->nup_back_requested) b->dialog = DIALOG_OPTIONS;
+            else if (!b->nup_existing && !b->nup_unready) {
+                const bool checked = iz_layered_nup_orphan(b->nup_target, &b->nup_orphan);
+                clean_cancel = progress.cancelled && checked && !b->nup_orphan.present;
+                if (progress.cancelled && !checked)
+                    snprintf(b->nup_message, sizeof b->nup_message,
+                             "Preparation cancelled. Could not check for unfinished files beside %s.", b->nup_target);
+            }
+            if (b->nup_back_requested && (b->nup_success || clean_cancel)) b->dialog = DIALOG_OPTIONS;
+            b->nup_back_requested = b->nup_cancel_requested = false;
         }
         return changed || (keys & HidNpadButton_B) != 0;
     }

@@ -15,7 +15,7 @@ source = r'''
 #include <stdatomic.h>
 typedef uint64_t u64;
 typedef struct { bool present, verified; unsigned count; char path[512]; } IzNupOrphan;
-typedef struct { bool finished; uint64_t done,total; char stage[80],error[160]; } IzLayeredProgress;
+typedef struct { bool finished,cancelled; uint64_t done,total; char stage[80],error[160]; } IzLayeredProgress;
 typedef struct { uint64_t title; } IzLayeredMetadata;
 typedef struct { uint64_t title_id; } Entry;
 enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_NUP_PREPARE, VIEW_FILES,
@@ -34,7 +34,8 @@ typedef struct {
     Entry options_game;
 } Browser;
 static int action, prepares, layered, canceled, opened_files;
-static bool published_pending;
+static bool published_pending, work_left, work_check_failed;
+static IzLayeredProgress outcome;
 static bool nup_prepare_begin(Browser *b,unsigned task) {
     action=task;
     b->nup_checking=task==NUP_CHECK;
@@ -50,12 +51,12 @@ static void threadWaitForExit(int *thread){(void)thread;}
 static void threadClose(int *thread){(void)thread;}
 static void appletSetAutoSleepDisabled(bool off){(void)off;}
 static void iz_layered_cancel(void){++canceled;}
-static void iz_layered_poll(IzLayeredProgress *p){*p=(IzLayeredProgress){0};}
+static void iz_layered_poll(IzLayeredProgress *p){*p=outcome;}
 static void iz_layered_clear(void){}
 static bool iz_layered_folder(const char *p,IzLayeredMetadata *m){(void)p;(void)m;return false;}
 static bool iz_layered_incomplete_preparation(const char *p){(void)p;return published_pending;}
 static bool iz_layered_recoverable_nup(const char *a,const char *b,uint64_t t){(void)a;(void)b;(void)t;return published_pending;}
-static bool iz_layered_nup_orphan(const char *p,IzNupOrphan *o){(void)p;*o=(IzNupOrphan){0};return false;}
+static bool iz_layered_nup_orphan(const char *p,IzNupOrphan *o){(void)p;*o=(IzNupOrphan){.present=work_left};return !work_check_failed;}
 static void nup_prepare_open_layered(Browser *b,const char *s,bool mods){(void)b;(void)s;(void)mods;++layered;}
 static void switch_view(Browser *b,Scan *s,int view){(void)b;(void)s;assert(view==VIEW_FILES);++opened_files;}
 ''' + handler + r'''
@@ -106,6 +107,30 @@ int main(void) {
     const int previous_action=action;
     assert(!update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && action==previous_action);
     assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_X) && opened_files==4);
+    // Back arrives before the starting worker publishes its outcome.
+    for (unsigned result=0; result<5; ++result) {
+        b=(Browser){.dialog=DIALOG_NUP_PREPARE,.nup_starting=true};
+        atomic_init(&b.nup_done,false);outcome=(IzLayeredProgress){0};
+        assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && b.nup_back_requested);
+        if (!result) strcpy(b.nup_message,"Not enough free space to prepare the NUP.");
+        atomic_store(&b.nup_done,true);
+        assert(update_nup_prepare(&b,&scan,"self",0));
+        if (result) {
+            assert(b.nup_running && b.nup_back_requested);
+            outcome.finished=true;
+            outcome.cancelled=result>=2;
+            work_left=result==3; work_check_failed=result==4;
+            strcpy(outcome.error,outcome.cancelled ? "Preparation cancelled." : "Could not read the source NUP.");
+            assert(update_nup_prepare(&b,&scan,"self",0));
+        }
+        assert(b.dialog==(result==2 ? DIALOG_OPTIONS : DIALOG_NUP_PREPARE));
+        assert(!b.nup_back_requested && !b.nup_cancel_requested);
+        if (b.dialog==DIALOG_NUP_PREPARE) {
+            assert(b.nup_message[0] && (result!=3 || b.nup_orphan.present));
+            if (result==4) assert(strstr(b.nup_message,"Could not check for unfinished files"));
+            assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && b.dialog==DIALOG_OPTIONS);
+        }
+    }
     puts("NUP dialog retirement, preflight retry, read-only gate and Back passed");
 }
 '''
