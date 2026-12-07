@@ -55,7 +55,7 @@ static bool deleting;
 #else
 #define INSTALL "nx2-brerun"
 #endif
-#define TITLE_ROOT "sdmc:/switch/" INSTALL "/nup-0100123456789000"
+#define TITLE_ROOT "sdmc:/switch/" INSTALL "/contents/0100123456789000"
 enum {FsDirEntryType_Dir=1,FsDirEntryType_File};
 static atomic_uint opens, rows, joins;
 static void rest(unsigned ms) {struct timespec n={ms/1000,(ms%1000)*1000000};nanosleep(&n,NULL);}
@@ -124,12 +124,12 @@ static Result fsFsOpenDirectory(FsFileSystem *fs,const char *path,int flags,FsDi
         atomic_store(&directory_entered,true);
         while(atomic_load(&block_directory))rest(1);
     }
-    d->handle=opendir(d->path);if(d->handle && strstr(d->path,"/save-lfs-"))++open_save_dirs;
+    d->handle=opendir(d->path);if(d->handle && strstr(d->path,"/saves/slot-"))++open_save_dirs;
     return !d->handle;
 }
 static Result fsDirRead(FsDir *d,s64 *n,size_t cap,FsDirectoryEntry *dest){
     assert_io(); *n=0;
-    if(!strcmp(d->path,TITLE_ROOT "/save-lfs-1/nested") && atomic_load(&slow_save_read)){
+    if(!strcmp(d->path,TITLE_ROOT "/saves/slot-1/nested") && atomic_load(&slow_save_read)){
         atomic_store(&entered_save_read,true);while(atomic_load(&slow_save_read))rest(1);
     }
     if(atomic_load(&fail_dir) && strstr(d->path,"switch/nx2-relink"))return EIO;
@@ -138,7 +138,7 @@ static Result fsDirRead(FsDir *d,s64 *n,size_t cap,FsDirectoryEntry *dest){
         dest[*n].directory=entry->d_type==DT_DIR;
         dest[*n].type=dest[*n].directory?FsDirEntryType_Dir:FsDirEntryType_File;dest[*n].file_size=10;++*n;}return 0;
 }
-static Result fsDirClose(FsDir *d){assert_io();if(strstr(d->path,"/save-lfs-"))--open_save_dirs;return closedir(d->handle);}
+static Result fsDirClose(FsDir *d){assert_io();if(strstr(d->path,"/saves/slot-"))--open_save_dirs;return closedir(d->handle);}
 static Result fsFsGetEntryType(FsFileSystem *f,const char *p,FsDirEntryType *t){
     if(pthread_equal(controller,pthread_self()))assert(deleting);
     (void)f;char path[544];snprintf(path,sizeof path,"sdmc:%s",p);
@@ -149,7 +149,7 @@ static bool lfs_language_pending(void){return false;}
 static Result fsFsDeleteFile(FsFileSystem *fs,const char *p){
     assert(fs && deleting && !atomic_load(&open_save_dirs));
     char path[544];snprintf(path,sizeof path,"sdmc:%s",p);
-    assert(!strcmp(path,TITLE_ROOT "/save-lfs-2/remove.dat"));return unlink(path)!=0;
+    assert(!strcmp(path,TITLE_ROOT "/saves/slot-2/remove.dat"));return unlink(path)!=0;
 }
 static Result fsFsDeleteDirectoryRecursively(FsFileSystem *fs,const char *p){(void)fs;(void)p;abort();}
 static int scan_stat(const char *p,struct stat *st){assert_io();return stat(p,st);}
@@ -286,7 +286,7 @@ static void save_navigation(Browser *b,Scan *scan){
     Entry *library=b->items;size_t focus=b->selected;unsigned joined=joins;
     uint64_t generation=b->cache_generation;
     b->dialog=DIALOG_NONE;b->switch_saves_active=true;b->save_return_view=VIEW_LIBRARY;
-    strcpy(b->save_root,TITLE_ROOT "/save-lfs-1");strcpy(b->save_path,b->save_root);
+    strcpy(b->save_root,TITLE_ROOT "/saves/slot-1");strcpy(b->save_path,b->save_root);
     switch_view(b,scan,VIEW_SAVES);finish(b,scan);assert(b->count==2);
     const Entry *child=find_game(b->items,b->count,"nested");assert(child && child->directory);
     select_entry(b,child-b->items);atomic_store(&slow_save_read,true);
@@ -300,7 +300,7 @@ static void save_navigation(Browser *b,Scan *scan){
     assert(browse(b,scan,b->self,HidNpadButton_B) && b->view==VIEW_LIBRARY && b->dialog==DIALOG_SWITCH_SAVES);
     assert(b->items==library && b->selected==focus && !cache_reopens && joined==joins);
     // Pick a different slot while the old directory remains blocked.
-    b->dialog=DIALOG_NONE;strcpy(b->save_root,TITLE_ROOT "/save-lfs-2");strcpy(b->save_path,b->save_root);
+    b->dialog=DIALOG_NONE;strcpy(b->save_root,TITLE_ROOT "/saves/slot-2");strcpy(b->save_path,b->save_root);
     switch_view(b,scan,VIEW_SAVES);
     for(unsigned i=0;i<10000;++i){scan_step(b,scan);assert(!b->count);}
     assert(browse(b,scan,b->self,HidNpadButton_Y) && b->dialog==DIALOG_NONE);
@@ -311,19 +311,19 @@ static void save_navigation(Browser *b,Scan *scan){
     select_entry(b,1);
     assert(browse(b,scan,b->self,HidNpadButton_Y) && b->dialog==DIALOG_DELETE);
     // Type changed after opening the confirmation. The directory is preserved.
-    const char *target=TITLE_ROOT "/save-lfs-2/remove.dat";
+    const char *target=TITLE_ROOT "/saves/slot-2/remove.dat";
     assert(!unlink(target) && !mkdir(target,0700));
     deleting=true;delete_save(b,scan);deleting=false;assert(strstr(b->notice,"no longer available"));
     assert(!rmdir(target));put(target);finish(b,scan);select_entry(b,1);
     assert(browse(b,scan,b->self,HidNpadButton_Y) && b->dialog==DIALOG_DELETE);
     deleting=true;delete_save(b,scan);deleting=false;finish(b,scan);
     assert(b->count==1 && !strcmp(b->items[0].name,"only-" INSTALL) && access(target,F_OK));
-    assert(!access(TITLE_ROOT "/save-lfs-1/nested/stale.dat",F_OK));
-    strcpy(b->save_path,TITLE_ROOT "/save-lfs-2/missing");scan_begin(b,scan);finish(b,scan);assert(!b->count);
+    assert(!access(TITLE_ROOT "/saves/slot-1/nested/stale.dat",F_OK));
+    strcpy(b->save_path,TITLE_ROOT "/saves/slot-2/missing");scan_begin(b,scan);finish(b,scan);assert(!b->count);
     // A changed root or LayeredFS mode must not make an old path browsable.
-    strcpy(b->save_path,TITLE_ROOT "/save-lfs-1");scan_begin(b,scan);finish(b,scan);assert(!b->count);
+    strcpy(b->save_path,TITLE_ROOT "/saves/slot-1");scan_begin(b,scan);finish(b,scan);assert(!b->count);
     strcpy(b->save_path,b->save_root);b->switch_saves_active=false;scan_begin(b,scan);finish(b,scan);assert(!b->count);
-    strcpy(b->save_root,TITLE_ROOT "/save");strcpy(b->save_path,b->save_root);scan_begin(b,scan);finish(b,scan);
+    strcpy(b->save_root,TITLE_ROOT "/saves/direct/slot-1");strcpy(b->save_path,b->save_root);scan_begin(b,scan);finish(b,scan);
     assert(b->count==1 && !strcmp(b->items[0].name,"direct.dat"));
     assert(browse(b,scan,b->self,HidNpadButton_B) && b->view==VIEW_LIBRARY && b->dialog==DIALOG_OPTIONS);
     assert(b->items==library && b->selected==focus && !cache_reopens && b->cache_generation==generation);
@@ -424,9 +424,9 @@ with tempfile.TemporaryDirectory() as temp:
             d=card/"sdmc:"/sub;d.mkdir(parents=True,exist_ok=True)
             for name in leaves: (d/name).touch()
         for install in ("nx2-brerun","nx2-brerun-test"):
-            title=card/"sdmc:/switch"/install/"nup-0100123456789000"
-            for sub,leaves in (("save",("direct.dat",)),("save-lfs-1/nested",("stale.dat",)),
-                               ("save-lfs-1",("local.dat",)),("save-lfs-2",("only-"+install,"remove.dat"))):
+            title=card/"sdmc:/switch"/install/"contents/0100123456789000"
+            for sub,leaves in (("saves/direct/slot-1",("direct.dat",)),("saves/slot-1/nested",("stale.dat",)),
+                               ("saves/slot-1",("local.dat",)),("saves/slot-2",("only-"+install,"remove.dat"))):
                 d=title/sub;d.mkdir(parents=True,exist_ok=True)
                 for name in leaves: (d/name).touch()
         flags=["-DIZ_BRERUN_TEST_INSTALL"] if edition.endswith("-test") else []
