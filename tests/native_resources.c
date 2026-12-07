@@ -31,6 +31,7 @@ int main(void) {
     memcpy(base + 0x90, &id, sizeof id);
     memcpy(base + 0x100, "native-signed", 13);
     const uint8_t original[] = "original guest descriptor", foreign[] = "foreign";
+    put32(base + 0x10, 32u << 20);
     memcpy(expected, base, sizeof base);
     put32(expected + 0x14, 16384);
     put32(expected + 0x1c, 8192);

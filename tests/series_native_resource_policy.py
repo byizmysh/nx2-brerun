@@ -145,6 +145,11 @@ int main(void) {
     game_gpu = game_stack = game_srs = 0; before = reads;
     assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && !failed && reads == before);
     assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && reads == before);
+    put32(fixture + 0x10, 0); game_gpu = 256u << 20;
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed);
+    game_stack = 65536;
+    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+    assert(!donor_word(native_memory_file + 0x10) && donor_word(native_memory_file + 0x1c) == game_stack);
     puts("Native resource policy: metadata bounds/priority, host support, fresh exact-title reads, grow-only edits and failures passed.");
 }
 '''

@@ -1189,7 +1189,8 @@ static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int
     if (flags < 0 || !live_donor_bytes || !donor_snapshot_valid(donor_image, live_donor_bytes, run)) return 0;
     memcpy(native_memory_file, donor_image, live_donor_bytes);
     const bool changed = iz_native_resource_sizes(native_memory_file, live_donor_bytes, run, game_srs, game_stack, game_gpu);
-    *failed = game_gpu > donor_word(native_memory_file + 0x10) ||
+    const u32 effective_gpu = donor_word(native_memory_file + 0x10);
+    *failed = (effective_gpu && game_gpu > effective_gpu) ||
         (is_self(donor) && ((!(game_srs % 4096) && game_srs > donor_word(native_memory_file + 0x14)) ||
                            (!(game_stack % 4096) && game_stack > donor_word(native_memory_file + 0x1c))));
     return !*failed && changed ? live_donor_bytes : 0;

@@ -38,7 +38,9 @@ bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint
     if (acid < 0x80 || !alen || !(aci + len <= acid || acid + alen <= aci)) return false;
     const bool grow_srs = srs > donor_word(native + 0x14) && !(srs % 4096);
     const bool grow_stack = stack > donor_word(native + 0x1c) && !(stack % 4096);
-    const bool grow_gpu = gpu > donor_word(native + 0x10) && !(gpu % 4096);
+    // Zero lets the system choose the graphics allowance, including for Switch 1 titles.
+    const uint32_t current_gpu = donor_word(native + 0x10);
+    const bool grow_gpu = current_gpu && gpu > current_gpu && !(gpu % 4096);
     if (grow_srs) memcpy(native + 0x14, &srs, sizeof srs);
     if (grow_stack) memcpy(native + 0x1c, &stack, sizeof stack);
     if (grow_gpu) memcpy(native + 0x10, &gpu, sizeof gpu);
