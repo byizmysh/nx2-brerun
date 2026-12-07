@@ -1030,6 +1030,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
     }
     if ((keys & HidNpadButton_L) && l->screen == IZ_LFS_SETTINGS && !l->nsz) {
         iz_layered_settings_read(l->settings_root, &l->defaults);
+        l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
         iz_layered_show(l, IZ_LFS_DEFAULTS);
         l->cursor = 0;
         return;
@@ -1075,6 +1076,20 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
             s->slot = (s->slot + step + 8) % 9 + 1; break;
         case IZ_LAYERED_SELF_ROW: s->self = !s->self; break;
         case IZ_LAYERED_SELF_SLOT_ROW: s->self_slot = (s->self_slot + step + 10) % 10; break;
+        case IZ_LAYERED_GPU_ROW: {
+            static const unsigned choices[] = {0, 32, 48, 64, 96, 128, 192, 256, 384, 512};
+            unsigned next = 0;
+            if (iz_gpu_override_available(&l->support)) {
+                if (step < 0 && !s->gpu_mib) next = 512;
+                for (unsigned i = 1; i < sizeof choices / sizeof choices[0]; ++i) {
+                    if (step > 0 && choices[i] > s->gpu_mib) { next = choices[i]; break; }
+                    if (step < 0 && choices[i] < s->gpu_mib) next = choices[i];
+                }
+            }
+            s->gpu_mib = next;
+            if (!iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW)) l->cursor = IZ_LAYERED_ROMFS_ROW;
+            break;
+        }
         case IZ_LAYERED_ROMFS_ROW: s->whole = !s->whole; break;
         case IZ_LAYERED_ASK_ROW:
             if (l->nsz) return;

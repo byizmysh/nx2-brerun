@@ -80,6 +80,8 @@ typedef struct {
     int require_known_bits; // Require a verified matching 32-bit process layout for installed Switch archive donors.
     int bits_ok;            // the user accepted a donor whose 32-bit compatibility could not be verified
     int native_resources;    // Reported active host supports loose same-policy resource descriptors.
+    unsigned gpu_mib;         // Exact per-game graphics allowance in MiB, or zero for automatic.
+    uint64_t native_host_pid; // Ready host that reported native-resource support for this launch.
     int whole;              // Serve the full RomFS image, using romfs.replace and the legacy romfs.whole marker.
     const char* self_saves; // when it runs in place of itself (its installed copy): a slot's folder swapped in as with any other
                             // title; NULL: the console's own saves, as they are (nothing swapped)
@@ -89,6 +91,11 @@ typedef struct {
     uint64_t language;      // Optional SDK language override for a native Switch 1 launch.
     int svc_ok;             // the user was told the title doesn't allow services the game uses, and goes on
 } LfsGame;
+
+// Use one host observation per check; stale capability data must not enable an override.
+static inline int iz_gpu_override_available(const LfsSupport *host) {
+    return host->protocol == 14 && iz_path_host(host).pid != 0;
+}
 
 /// What a start would do, told before it: the title it would run in place of and how its save compares. Nothing is moved.
 typedef struct {

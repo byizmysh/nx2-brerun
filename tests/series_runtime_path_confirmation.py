@@ -9,6 +9,8 @@ browser = (ROOT / "src/browser.c").read_text()
 status = reader[reader.index("enum { RO_GET_HOMEBREW_SESSION"):reader.index("// ---------------------------------------------------------------- nx2-flow")]
 start = reader.index("static bool sd_layered_ready(")
 ready = reader[start:reader.index("\n}\n", start) + 2]
+gpu_start = reader.index("static bool gpu_host_ready(")
+gpu_ready = reader[gpu_start:reader.index("\n}\n", gpu_start) + 2]
 checks = reader[reader.index("    if (s.sdsaves && !sd_layered_ready("):reader.index("    reached_launch = true;")]
 session = (ROOT / "src/layered/session.c").read_text()
 request = session[session.index("static void find_launch_slots("):session.index("static const char save_folder_error")]
@@ -97,9 +99,11 @@ static bool known_external_romfs_file(const char *p) {
 
 HANDOFF = r'''
 static unsigned rollbacks;
-static void flow_put_back(bool rollback) {
+static int rollback_result;
+static int flow_put_back(bool rollback) {
     assert(rollback);
     ++rollbacks;
+    return rollback_result;
 }
 static bool check_handoff(LfsGame *g, bool configured, bool sd_saves, char *msg, size_t size) {
     struct {
@@ -140,11 +144,13 @@ static void check(bool candidate) {
     snprintf(expected_slot, sizeof expected_slot, "%s/game/saves/slot-3", root);
     assert(!strcmp(route.saves, expected_slot));
     protocol = 14;
+    b.layered.settings.gpu_mib = 192;
     route = make_request(&b.layered);
+    assert(route.gpu_mib == 192 && route.native_resources && route.native_host_pid == pid);
     assert(!route.confirmed_paths && route.standard_whole && route.whole && !b.layered.paths_grant.pid);
     protocol = 13;
     route = make_request(&b.layered);
-    assert(!route.confirmed_paths && !route.standard_whole);
+    assert(!route.confirmed_paths && !route.standard_whole && !route.native_resources);
     protocol = 14;
     open_global_settings(&b);
     assert(!b.draft_paths && !b.session_paths && !b.layered.paths_grant.pid);
@@ -199,6 +205,13 @@ static void check(bool candidate) {
     toggle_paths_setting(&b);
     save_paths_setting(&b);
     assert(b.layered.paths_grant.pid == 72);
+    game.gpu_mib=192; game.native_host_pid=72;
+    assert(check_handoff(&game,false,false,message,sizeof message));
+    ++pid;
+    assert(!check_handoff(&game,false,false,message,sizeof message) && rollbacks == 2 && strstr(message,"restored"));
+    rollback_result=-1;
+    assert(!check_handoff(&game,false,false,message,sizeof message) && rollbacks == 3 && strstr(message,"finish recovery"));
+    rollback_result=0; --pid;
     toggle_paths_setting(&b);
     save_paths_setting(&b);
     assert(!b.layered.paths_grant.pid);
@@ -215,7 +228,7 @@ with tempfile.TemporaryDirectory() as work:
     place = Path(work)
     code = place / "test.c"
     exe = place / "test"
-    code.write_text(PREAMBLE + status + ready + SETTINGS + controls + request + HANDOFF + checks + CASES)
+    code.write_text(PREAMBLE + status + ready + gpu_ready + SETTINGS + controls + request + HANDOFF + checks + CASES)
     for folder in ("nx2-brerun", "nx2-brerun-test"):
         flags = ["-DIZ_BRERUN_TEST_INSTALL"] if folder.endswith("-test") else []
         subprocess.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-Isrc", *flags, code,

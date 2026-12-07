@@ -837,7 +837,11 @@ static void draw_layered(const Browser *b) {
     const bool active = l->support.usable && l->settings.method != IZ_LAYERED_DIRECT;
     const char *donor_modes[] = {"Automatic", "Current title", "Random compatible title", "Choose an installed title"};
     const char *start_modes[] = {"Automatic", "Direct loader", "LayeredFS"};
-    char saved_data[128], donor[256];
+    char saved_data[128], donor[256], graphics[72];
+    if (l->settings.gpu_mib && !iz_gpu_override_available(&l->support))
+        snprintf(graphics, sizeof graphics, "%u MiB · Host unavailable · A for Auto", l->settings.gpu_mib);
+    else if (l->settings.gpu_mib) snprintf(graphics, sizeof graphics, "Fixed at %u MiB", l->settings.gpu_mib);
+    else snprintf(graphics, sizeof graphics, "Auto · Uses the game's requirements");
     layered_save_summary(l, saved_data, sizeof saved_data);
     const bool standin = iz_layered_standin_on(l);
     if (!l->support.usable)
@@ -866,6 +870,7 @@ static void draw_layered(const Browser *b) {
             standin ? "On  ·  If the game closes at startup, try Off" : "Off"},
         [IZ_LAYERED_SELF_ROW] = {"Allow its installed copy", l->settings.self ? "On" : "Off"},
         [IZ_LAYERED_ROMFS_ROW] = {"Whole RomFS", l->settings.whole ? "On (requires host support for full images)" : "Off"},
+        [IZ_LAYERED_GPU_ROW] = {"Graphics memory (advanced)", graphics},
         [IZ_LAYERED_NGC_ROW] = {"Name-filter SDK", l->settings.ngc ? "On, if the game's folder has ngc-sdk.nso" : "Off"},
     };
     enum { visible_rows = 9 };
@@ -876,7 +881,7 @@ static void draw_layered(const Browser *b) {
         [IZ_LAYERED_PATCHES_ROW] = MENU_ICON_CPU, [IZ_LAYERED_KEEP_ROW] = MENU_ICON_COPY,
         [IZ_LAYERED_ASK_ROW] = MENU_ICON_LIST_CHECKS, [IZ_LAYERED_STANDIN_ROW] = MENU_ICON_CPU,
         [IZ_LAYERED_SELF_ROW] = MENU_ICON_GAMEPAD_2,
-        [IZ_LAYERED_ROMFS_ROW] = MENU_ICON_PACKAGE_OPEN, [IZ_LAYERED_NGC_ROW] = MENU_ICON_FILE_SEARCH,
+        [IZ_LAYERED_ROMFS_ROW] = MENU_ICON_PACKAGE_OPEN, [IZ_LAYERED_GPU_ROW] = MENU_ICON_MEMORY_STICK, [IZ_LAYERED_NGC_ROW] = MENU_ICON_FILE_SEARCH,
     };
     int first = l->cursor, visible = 1;
     while (first > 0 && visible < visible_rows) {

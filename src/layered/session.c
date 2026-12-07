@@ -392,7 +392,8 @@ static LfsGame make_request(IzLayeredSession *l) {
         .save = l->metadata.save, .journal = l->metadata.journal, .mode = (int)l->settings.mode,
         .chosen = l->settings.donor, .self = l->settings.self, .whole = l->settings.whole,
         .self_saves = l->settings.self_slot ? l->self_slot : NULL,
-        .native_resources = l->support.usable && l->support.protocol == 14,
+        .native_resources = live.usable && live.protocol == 14,
+        .native_host_pid = iz_path_host(&live).pid, .gpu_mib = l->settings.gpu_mib,
         .card_save = l->slot[0] ? iz_layered_slot_size(l->slot) : 0, .ngc = l->settings.ngc,
         .standin = iz_layered_standin_on(l), .sdsaves = iz_layered_card_saves(l),
         .require_known_bits = l->nsz && l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
@@ -482,6 +483,7 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
     data_path(l, app);
     if (!iz_app_data_path(app, ".launch", l->settings_root, sizeof(l->settings_root))) l->settings_root[0] = 0;
     iz_layered_settings_read(l->settings_root, &l->defaults);
+    l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
     l->defaults.slot = iz_load_library_settings().save_slot;
     if (l->support.usable) {
 #ifdef IZ_HAS_SWITCH1

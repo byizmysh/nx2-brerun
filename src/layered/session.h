@@ -19,7 +19,7 @@ enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HIST
 enum {
     IZ_LAYERED_START_ROW, IZ_LAYERED_METHOD_ROW, IZ_LAYERED_DONOR_ROW, IZ_LAYERED_SAVED_DATA_ROW,
     IZ_LAYERED_SLOT_ROW, IZ_LAYERED_SD_ROW, IZ_LAYERED_SELF_ROW, IZ_LAYERED_SELF_SLOT_ROW, IZ_LAYERED_MODS_ROW,
-    IZ_LAYERED_KEEP_ROW, IZ_LAYERED_IMPORT_ROW, IZ_LAYERED_ASK_ROW, IZ_LAYERED_ROMFS_ROW,
+    IZ_LAYERED_KEEP_ROW, IZ_LAYERED_IMPORT_ROW, IZ_LAYERED_ASK_ROW, IZ_LAYERED_ROMFS_ROW, IZ_LAYERED_GPU_ROW,
     IZ_LAYERED_PATCHES_ROW, IZ_LAYERED_STANDIN_ROW, IZ_LAYERED_NGC_ROW, IZ_LAYERED_ROWS
 };
 typedef enum {
@@ -125,6 +125,9 @@ static inline bool iz_layered_row_visible(const IzLayeredSession *l, int row) {
             (row == IZ_LAYERED_SELF_SLOT_ROW && l->settings.self) || row == IZ_LAYERED_IMPORT_ROW;
     if (row == IZ_LAYERED_SLOT_ROW || row == IZ_LAYERED_SD_ROW ||
         row == IZ_LAYERED_SELF_SLOT_ROW || row == IZ_LAYERED_IMPORT_ROW) return false;
+    if (row == IZ_LAYERED_GPU_ROW)
+        return l->settings_only && l->id && l->settings.method != IZ_LAYERED_DIRECT &&
+               (iz_gpu_override_available(&l->support) || l->settings.gpu_mib);
     if (!l->nsz) return row != IZ_LAYERED_KEEP_ROW;
     return row != IZ_LAYERED_METHOD_ROW && row != IZ_LAYERED_ASK_ROW &&
         !(row == IZ_LAYERED_START_ROW && l->settings_only);

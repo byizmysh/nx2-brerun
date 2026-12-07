@@ -50,6 +50,7 @@ typedef struct {
     unsigned mode, method, slot, self_slot;
     bool whole, ask, self, ngc, sdsaves;
     IzStandinPreference standin;
+    unsigned gpu_mib;  // Zero selects automatic graphics memory.
 } IzLayeredSettings;
 
 static inline uint64_t iz_layered_configured_donor(const IzLayeredSettings *settings, bool switch1, uint64_t host) {

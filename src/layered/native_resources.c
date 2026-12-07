@@ -30,7 +30,7 @@ static bool file_hash(const char *path, uint32_t *hash) {
     if (ok) *hash = value;
     return ok;
 }
-bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint32_t srs, uint32_t stack, uint32_t gpu) {
+bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint32_t srs, uint32_t stack, uint32_t gpu, bool exact_gpu) {
     if (!donor_snapshot_valid(native, size, donor)) return false;
     // Both checked policy sections must lie wholly outside the adjustable header.
     const uint32_t acid = donor_word(native + 0x78), alen = donor_word(native + 0x7c);
@@ -40,11 +40,11 @@ bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint
     const bool grow_stack = stack > donor_word(native + 0x1c) && !(stack % 4096);
     // Zero lets the system choose the graphics allowance, including for Switch 1 titles.
     const uint32_t current_gpu = donor_word(native + 0x10);
-    const bool grow_gpu = current_gpu && gpu > current_gpu && !(gpu % 4096);
+    const bool change_gpu = gpu && !(gpu % 4096) && (exact_gpu ? gpu != current_gpu : current_gpu && gpu > current_gpu);
     if (grow_srs) memcpy(native + 0x14, &srs, sizeof srs);
     if (grow_stack) memcpy(native + 0x1c, &stack, sizeof stack);
-    if (grow_gpu) memcpy(native + 0x10, &gpu, sizeof gpu);
-    return grow_srs || grow_stack || grow_gpu;
+    if (change_gpu) memcpy(native + 0x10, &gpu, sizeof gpu);
+    return grow_srs || grow_stack || change_gpu;
 }
 bool iz_native_resource_plan(const char *stage, const uint8_t *native, size_t size, IzNativeResourceEdit *edit) {
     Paths p;

@@ -90,7 +90,7 @@ def build_probe(folder):
     (folder / "nx2.h").write_text(
         "#include <stdint.h>\n"
         "typedef struct { uint64_t end; } Nx2Module;\n"
-        "typedef struct { uint64_t image_size; } Nx2Image;\n"
+        "typedef struct { uint64_t image_size, prefix; } Nx2Image;\n"
     )
     source = folder / "probe.c"
     source.write_text(PROBE)

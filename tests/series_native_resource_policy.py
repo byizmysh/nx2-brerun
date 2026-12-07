@@ -27,6 +27,9 @@ typedef uint32_t u32;
 typedef uint8_t u8;
 static LfsGame game = {.home="game", .title=0x2000, .kind=4, .native_resources=1};
 static const LfsGame *G = &game;
+static LfsSupport observed;
+static unsigned observations;
+void lfs_support(LfsSupport *out) { *out = observed; ++observations; }
 static u32 game_srs, game_stack, game_gpu;
 static int game_srs_known, lfs_aspace;
 static char game_sac[1024], npdm_sac_last[1024];
@@ -150,13 +153,38 @@ int main(void) {
     game_stack = 65536;
     assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
     assert(!donor_word(native_memory_file + 0x10) && donor_word(native_memory_file + 0x1c) == game_stack);
+    assert(gpu_host_ready(&game) && !observations);
+    game.gpu_mib = 64; game.native_host_pid = 5;
+    observed = (LfsSupport){.answered=1,.protocol=14,.usable=1,.ready_host_pid=5};
+    assert(gpu_host_ready(&game) && observations == 1);
+    observed.ready_host_pid++; assert(!gpu_host_ready(&game));
+    observed.ready_host_pid = 0; assert(!gpu_host_ready(&game));
+    observed.ready_host_pid = 5; observed.protocol = 13; assert(!gpu_host_ready(&game));
+    observed.protocol = 14; observed.usable = 0; assert(!gpu_host_ready(&game));
+    observed.usable = 1; observed.answered = 0; assert(!gpu_host_ready(&game));
+    game_gpu = game_stack = game_srs = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const u32 native_gpu[] = {0, 128u << 20, 32u << 20};
+        put32(fixture + 0x10, native_gpu[i]);
+        assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+        assert(donor_word(native_memory_file + 0x10) == 64u << 20);
+        assert(donor_word(donor_image + 0x10) == native_gpu[i]);
+        assert(!memcmp(native_memory_file + 0x14,donor_image + 0x14,sizeof fixture - 0x14));
+    }
+    put32(fixture + 0x10, 64u << 20);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed);
+    read_mode=3;assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed);
+    read_mode=0; game.native_resources=0;
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed);
+    game.native_resources=1; game.gpu_mib=4096;
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed);
     puts("Native resource policy: metadata bounds/priority, host support, fresh exact-title reads, grow-only edits and failures passed.");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="brerun-native-policy-") as temporary:
     work = Path(temporary)
     test = work / "policy.c"
-    test.write_text(prefix + function("static void game_npdm(") + function("static size_t prepare_native_resources(") + main)
+    test.write_text(prefix + function("static void game_npdm(") + function("static size_t prepare_native_resources(") + function("static bool gpu_host_ready(") + main)
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie", "-Isrc", test,
                     "src/layered/direct_metadata.c", "src/layered/native_resources.c", "-o", work / "check"],

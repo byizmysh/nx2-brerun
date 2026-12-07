@@ -11,6 +11,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <charconv>
 #include <cerrno>
 #include <cctype>
 #include <cstdio>
@@ -764,8 +765,20 @@ extern "C" bool iz_layered_settings_read(const char* directory, IzLayeredSetting
         out->ngc = ngc != 0;
         char line[64];
         while (std::fgets(line, sizeof line, file)) {
+            if (!std::strchr(line, '\n') && !std::feof(file)) {
+                int ch;
+                while ((ch = std::fgetc(file)) != '\n' && ch != EOF) {}
+                continue;
+            }
             line[std::strcspn(line, "\r\n")] = 0;
-            if (!std::strcmp(line, "sdsaves=0")) out->sdsaves = false;
+            if (!std::strncmp(line, "gpu_mib=", 8)) {
+                unsigned value = 0;
+                const char *end = line + std::strlen(line);
+                const auto parsed = std::from_chars(line + 8, end, value);
+                if (parsed.ec == std::errc{} && parsed.ptr == end && value <= UINT32_MAX >> 20)
+                    out->gpu_mib = value;
+            }
+            else if (!std::strcmp(line, "sdsaves=0")) out->sdsaves = false;
             else if (!std::strcmp(line, "sdsaves=1")) out->sdsaves = true;
             else if (!std::strcmp(line, "standin=on")) out->standin = IZ_STANDIN_ON;
             else if (!std::strcmp(line, "standin=off")) out->standin = IZ_STANDIN_OFF;
@@ -778,6 +791,7 @@ extern "C" bool iz_layered_settings_read(const char* directory, IzLayeredSetting
 }
 
 extern "C" bool iz_layered_settings_write(const char* directory, const IzLayeredSettings* s) {
+    if (s->gpu_mib > UINT32_MAX >> 20) return false;
     if (mkdir(directory, 0777) && errno != EEXIST) return false;
     const std::string path = std::string(directory) + "/layered.cfg";
     const std::string pending = path + ".tmp";
@@ -791,6 +805,7 @@ extern "C" bool iz_layered_settings_write(const char* directory, const IzLayered
         s->method, s->mode, static_cast<unsigned long long>(s->donor), s->slot, s->self_slot,
         unsigned(s->whole), unsigned(s->ask), unsigned(s->self), unsigned(s->ngc), unsigned(s->sdsaves));
     bool ok = printed > 0;
+    if (ok && s->gpu_mib) ok = std::fprintf(file, "gpu_mib=%u\n", s->gpu_mib) > 0;
     if (ok && s->standin != IZ_STANDIN_AUTO)
         ok = std::fprintf(file, "standin=%s\n", s->standin == IZ_STANDIN_ON ? "on" : "off") > 0;
     ok = ok && !std::fflush(file) && !fsync(fileno(file));

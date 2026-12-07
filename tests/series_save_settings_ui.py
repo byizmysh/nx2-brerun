@@ -97,8 +97,28 @@ static void check(bool switch1) {
     assert(iz_layered_back(l));save_ok=true;
     l->nsz=false;l->settings.method=IZ_LAYERED_DIRECT;summary(l,"Direct-loader save");
 }
+static void gpu_settings(void) {
+    Browser b = {0}; IzLayeredSession *l = &b.layered;
+    l->id = 0x1000; l->cursor = IZ_LAYERED_GPU_ROW;
+    l->support = (LfsSupport){.answered=1,.protocol=14,.usable=1,.ready_host_pid=5};
+    assert(!iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW)); // Normal launch screen
+    l->settings_only = true;
+    assert(iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW));
+    const unsigned presets[] = {32,48,64,96,128,192,256,384,512,0};
+    for (unsigned i = 0; i < sizeof presets / sizeof *presets; ++i) {
+        press(&b,HidNpadButton_A); assert(l->settings.gpu_mib == presets[i]);
+    }
+    press(&b,HidNpadButton_Left); assert(l->settings.gpu_mib == 512);
+    l->settings.gpu_mib = 400; press(&b,HidNpadButton_Left); assert(l->settings.gpu_mib == 384);
+    l->support.ready_host_pid=0;
+    assert(iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW));
+    press(&b,HidNpadButton_A); assert(!l->settings.gpu_mib && !iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW));
+    assert(l->cursor == IZ_LAYERED_ROMFS_ROW);
+    l->support.ready_host_pid=5; l->settings.method=IZ_LAYERED_DIRECT;
+    assert(!iz_layered_row_visible(l, IZ_LAYERED_GPU_ROW));
+}
 int main(void) {
-    check(true);check(false);assert(writes==4 && !jobs && changed);
+    gpu_settings();check(true);check(false);assert(writes==4 && !jobs && changed);
     puts("Saved data: real navigation, hidden installed-copy controls, preserved routes, profile binding, slot cycling, import confirmation, save/failure and Back passed.");
 }
 '''

@@ -1170,13 +1170,14 @@ static u64 a_card(void) {
 // native title, before its folder is staged, can supply a launch-time template.
 static u8 native_memory_file[sizeof donor_image];
 static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int missing_card, bool *failed) {
-    *failed = false;
-    if (!g->native_resources || (!game_srs && !game_stack && !game_gpu)) return 0;
+    *failed = g->gpu_mib != 0;
+    if (!g->native_resources || g->gpu_mib > UINT32_MAX >> 20 || (!game_srs && !game_stack && !game_gpu && !g->gpu_mib)) return 0;
+    const u32 gpu = g->gpu_mib ? (u32)g->gpu_mib << 20 : game_gpu;
     // GPU requirements cannot be compared against the cached stack/SRS fit.
     // If the fresh descriptor is unavailable, do not claim that they were applied.
     // The installed copy can be older than the prepared game. Its identity alone
     // does not prove that its original memory settings satisfy the newer copy.
-    *failed = game_gpu != 0 || is_self(donor);
+    *failed = gpu != 0 || is_self(donor);
     if (missing_card) return 0;
     char guest_exefs[300];
     if (snprintf(guest_exefs, sizeof guest_exefs, "%s/exefs", g->home) >= (int)sizeof guest_exefs ||
@@ -1188,12 +1189,19 @@ static size_t prepare_native_resources(const LfsGame *g, u64 run, u64 donor, int
     npdm_id_now = 0;
     if (flags < 0 || !live_donor_bytes || !donor_snapshot_valid(donor_image, live_donor_bytes, run)) return 0;
     memcpy(native_memory_file, donor_image, live_donor_bytes);
-    const bool changed = iz_native_resource_sizes(native_memory_file, live_donor_bytes, run, game_srs, game_stack, game_gpu);
+    const bool changed = iz_native_resource_sizes(native_memory_file, live_donor_bytes, run, game_srs, game_stack, gpu, g->gpu_mib != 0);
     const u32 effective_gpu = donor_word(native_memory_file + 0x10);
-    *failed = (effective_gpu && game_gpu > effective_gpu) ||
+    *failed = (g->gpu_mib ? gpu != effective_gpu : effective_gpu && gpu > effective_gpu) ||
         (is_self(donor) && ((!(game_srs % 4096) && game_srs > donor_word(native_memory_file + 0x14)) ||
                            (!(game_stack % 4096) && game_stack > donor_word(native_memory_file + 0x1c))));
     return !*failed && changed ? live_donor_bytes : 0;
+}
+
+static bool gpu_host_ready(const LfsGame *g) {
+    if (!g->gpu_mib) return true;
+    LfsSupport live;
+    lfs_support(&live);
+    return iz_gpu_override_available(&live) && g->native_host_pid == live.ready_host_pid;
 }
 
 static int donor_fit(u64 id) {
@@ -2238,9 +2246,15 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         goto end;
     }
     const int card_out = !usable(donor);
+    if (!gpu_host_ready(g)) {
+        nsExit();
+        snprintf(msg, size, "Fixed graphics memory needs a ready, supported kaiHEN host. Reopen BreRun or choose Auto in Graphics memory.");
+        goto end;
+    }
     bool native_failed = false;
-    const size_t native_bytes = g->native_resources && (game_gpu || is_self(donor) || donor_fit(donor) != IZ_DONOR_MEMORY_FITS)
-        ? prepare_native_resources(g, run, donor, card_out, &native_failed) : 0;
+    const bool check_memory = g->gpu_mib ||
+        (g->native_resources && (game_gpu || is_self(donor) || donor_fit(donor) != IZ_DONOR_MEMORY_FITS));
+    const size_t native_bytes = check_memory ? prepare_native_resources(g, run, donor, card_out, &native_failed) : 0;
     if (native_failed) {
         nsExit();
         snprintf(msg, size, "Could not verify the selected title's memory settings. Insert its game card or choose another installed donor.");
@@ -2371,6 +2385,12 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     if (s.sdsaves && !sd_layered_ready(g, msg, size)) {
         flow_put_back(true);
+        goto end;
+    }
+    if (!gpu_host_ready(g)) {
+        const int recovered = flow_put_back(true);
+        snprintf(msg, size, "%s", recovered < 0 ? "The host changed. Reopen BreRun to finish recovery." :
+            "The host changed during preparation. Files were restored. Reopen BreRun and try again.");
         goto end;
     }
     if (s.ini_fingerprint && !iz_path_observe(g->paths_grant).confirmed_paths) {
