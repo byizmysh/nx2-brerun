@@ -282,8 +282,9 @@ static void draw_external_library(const Browser *b) {
                 else if (row->bytes < 1048576) snprintf(detail, sizeof detail, "%.1f KiB", row->bytes / 1024.0);
                 else snprintf(detail, sizeof detail, "%.1f MiB", row->bytes / 1048576.0);
             }
-            game_menu_icon_row(GAME_MENU_BODY_Y + (int)(i-first) * GAME_MENU_ROW_STEP, row->name, detail,
-                               ext->file_selected == i, false, row->directory ? MENU_ICON_FOLDER_OPEN : MENU_ICON_FILES);
+            game_menu_icon_row_with_action(GAME_MENU_BODY_Y + (int)(i-first) * GAME_MENU_ROW_STEP,
+                                          row->name, detail, ext->file_selected == i, false,
+                                          row->directory ? MENU_ICON_FOLDER_OPEN : MENU_ICON_FILES, row->directory);
         }
         char position[64];
         snprintf(position, sizeof position, "%zu / %zu", ext->file_selected + 1, ext->files.count);
@@ -302,6 +303,9 @@ static void draw_external_library(const Browser *b) {
                 text(GAME_MENU_X, y + GAME_MENU_ROW_STEP, "exefs/main", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
                 text(GAME_MENU_X, y + GAME_MENU_ROW_STEP + 40, "exefs/main.npdm", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
                 text(GAME_MENU_X, y + GAME_MENU_ROW_STEP + 80, "romfs.bin", TEXT, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+                if (!pc) wrapped_title(GAME_MENU_X, y + 3 * GAME_MENU_ROW_STEP,
+                    "To play a game archive, copy it to the SD card library. R opens the USB file browser.",
+                    BODY_TEXT, GAME_MENU_WIDTH);
             }
             return;
         }
@@ -379,9 +383,17 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         const UsbFileRow *row = count ? &ext->files.rows[ext->file_selected] : NULL;
         if ((keys & HidNpadButton_X) && !ext->job)
             external_open_list(b, IZ_EXTERNAL_USB, ext->file_path, row ? row->name : NULL);
-        else if ((keys & grid_up) && ext->file_selected) ext->file_selected--;
-        else if ((keys & grid_down) && ext->file_selected + 1 < count) ext->file_selected++;
-        else if ((keys & HidNpadButton_A) && row && row->directory) {
+        else if ((keys & grid_up) && ext->file_selected) {
+            ext->file_selected--;
+            ext->message[0] = 0;
+        } else if ((keys & grid_down) && ext->file_selected + 1 < count) {
+            ext->file_selected++;
+            ext->message[0] = 0;
+        } else if ((keys & HidNpadButton_A) && row) {
+            if (!row->directory) {
+                strcpy(ext->message, "USB files can be viewed here. To play a game archive, copy it to the SD card library.");
+                return true;
+            }
             char path[IZ_EXT_PATH];
             int len = snprintf(path, sizeof path, "%s/%s", strcmp(ext->file_path, "/") ? ext->file_path : "", row->name);
             if (len < 0 || (size_t)len >= sizeof path) external_error(ext, "Open folder", ENAMETOOLONG);

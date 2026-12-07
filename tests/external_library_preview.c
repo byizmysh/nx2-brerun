@@ -79,6 +79,9 @@ int main(void) {
     b.external.file_selected=1;
     b.external.message[0]=0;
     render(&b,"usb-files");
+    b.external.file_selected=2;
+    strcpy(b.external.message,"USB files can be viewed here. To play a game archive, copy it to the SD card library.");
+    render(&b,"usb-archive");
     b.external.files=(UsbDirectory){0};
     strcpy(b.external.message,"This folder is empty.");
     render(&b,"usb-empty");

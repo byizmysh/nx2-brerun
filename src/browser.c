@@ -892,7 +892,10 @@ static void collect_footer(const Browser *b) {
             next = shortcut(next, "A", "Open");
             if (ext->source_row == LIBRARY_SOURCE_PC) shortcut(next, "Y", "Server address");
         } else if (ext->file_path[0]) {
-            if (ext->files.count && ext->files.rows[ext->file_selected].directory) next = shortcut(next, "A", "Open folder");
+            if (ext->files.count) {
+                const bool folder = ext->files.rows[ext->file_selected].directory;
+                next = shortcut(next, "A", folder ? "Open folder" : "File info");
+            }
             if (!ext->job) shortcut(next, "X", "Refresh");
         } else if (ext->review) {
             shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
@@ -1403,7 +1406,8 @@ static void game_menu_page(const char *title, const char *subtitle, IzMenuIcon i
     menu_page_frame(GAME_MENU_X, GAME_MENU_WIDTH, title, subtitle, icon);
 }
 
-static void game_menu_icon_row(int y, const char *label, const char *detail, bool active, bool danger, IzMenuIcon icon) {
+static void game_menu_icon_row_with_action(int y, const char *label, const char *detail, bool active,
+                                           bool danger, IzMenuIcon icon, bool show_arrow) {
     const unsigned background = danger ? (active ? 0x482735 : 0x2e202b) : (active ? ACTIVE_CARD : CARD);
     const unsigned accent = danger ? DELETE_TEXT : TEAL;
     const unsigned edge = active ? accent : DELETE_EDGE;
@@ -1416,7 +1420,7 @@ static void game_menu_icon_row(int y, const char *label, const char *detail, boo
         const unsigned ink = menu_icon_color(icon), badge = menu_icon_badge(ink, active);
         rounded_panel(540, y + 6, 44, 44, 12, badge, badge);
         menu_icon(546, y + 12, icon, 32, ink);
-        if (icon != MENU_ICON_FLASK_CONICAL)
+        if (show_arrow)
             menu_icon(1352, y + 12, MENU_ICON_CHEVRON_RIGHT, 32, active ? accent : MUTED);
     }
     const int left = illustrated ? 600 : 544, width = illustrated ? 738 : 824;
@@ -1425,6 +1429,10 @@ static void game_menu_icon_row(int y, const char *label, const char *detail, boo
     text(left, y + (!*detail ? 14 : 4), label, active || danger ? accent : TEXT, background, BODY_TEXT, width);
     text(left, y + 30, detail, danger ? ALERT_INK : MUTED, background, DETAIL_TEXT, width);
     clip_bottom = previous_clip;
+}
+
+static void game_menu_icon_row(int y, const char *label, const char *detail, bool active, bool danger, IzMenuIcon icon) {
+    game_menu_icon_row_with_action(y, label, detail, active, danger, icon, icon != MENU_ICON_FLASK_CONICAL);
 }
 
 static void game_menu_row(int y, const char *label, const char *detail, bool active, bool danger) {

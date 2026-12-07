@@ -78,6 +78,7 @@ static void ignore_arguments(int unused, ...) { (void)unused; }
 #define swkbdClose(...) ignore_arguments(0,__VA_ARGS__)
 #define game_menu_page(...) ignore_arguments(0,__VA_ARGS__)
 #define game_menu_icon_row(...) ignore_arguments(0,__VA_ARGS__)
+#define game_menu_icon_row_with_action(...) ignore_arguments(0,__VA_ARGS__)
 static const char *drawn_notes[8];
 static size_t drawn_note_count;
 static void wrapped_title(int x, int y, const char *note, int scale, int width) {
@@ -284,8 +285,12 @@ static void check_usb_files(void) {
     finish(&b);
     assert(ext->file_selected == 1 && ext->files.count == 3);
     update_external_library(&b, &scan, "self", grid_down);
-    assert(!update_external_library(&b, &scan, "self", HidNpadButton_A));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    assert(strstr(ext->message, "copy it to the SD card library"));
     assert(!ext->job && !launches && ext->files.rows[2].bytes == 1048576);
+    update_external_library(&b, &scan, "self", grid_up);
+    assert(!ext->message[0]);
+    update_external_library(&b, &scan, "self", grid_down);
     update_external_library(&b, &scan, "self", HidNpadButton_X);
     finish(&b);
     assert(ext->file_selected == 2);
