@@ -71,14 +71,14 @@ typedef enum { DIALOG_NONE, DIALOG_ARCHIVES, DIALOG_OPTIONS, DIALOG_TRANSFER, DI
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_CONFIRM_COMPATIBILITY, DIALOG_LAUNCH_ERROR,
                DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_EXTERNAL_SOURCES, DIALOG_EXTERNAL_GAMES, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
-               DIALOG_SWITCH_SAVES, DIALOG_DIRECT_SLOT, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SD_PARTS, DIALOG_NUP_PREPARE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
+               DIALOG_SWITCH_SAVES, DIALOG_DIRECT_SLOT, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SD_PARTS, DIALOG_NUP_PREPARE, DIALOG_SWITCH_CONTENT, DIALOG_NUP_ADDONS, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED, DIALOG_RETURN_SNAPSHOT } Dialog;
 enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_MODS, GAME_OPTION_UPDATES,
        GAME_OPTION_SAVES, GAME_OPTION_TOOLS,
        GAME_OPTION_STORAGE, GAME_OPTION_PREPARE_NUP, GAME_OPTION_ARCHIVE, GAME_OPTION_SOURCE_FILES, GAME_OPTION_DIAGNOSTICS, GAME_OPTION_DIRECT_PROFILE,
        GAME_OPTION_BACKUP, GAME_OPTION_COMPATIBILITY,
        GAME_OPTION_DELETE_IMAGE, GAME_OPTION_DELETE_ALL_SAVES, GAME_OPTION_COUNT };
-enum { GAME_SETTING_LANGUAGE, GAME_SETTING_DLC, GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_REPORTED, GAME_SETTING_NATIVE_NVN,
+enum { GAME_SETTING_LANGUAGE, GAME_SETTING_ROOM, GAME_SETTING_EXEFS, GAME_SETTING_REPORTED, GAME_SETTING_NATIVE_NVN,
        GAME_SETTING_RESET };
 enum { GLOBAL_LANGUAGE, GLOBAL_SAVE_SLOT, GLOBAL_AUTO_CLEAN, GLOBAL_PROGRESS, GLOBAL_PATHS, GLOBAL_HOME_MODS, GLOBAL_SETTING_COUNT };
 enum { LANGUAGE_COLUMNS = 2, SWITCH_SAVE_FOLDERS = 28, SWITCH_SAVE_PAGE = 8 };
@@ -341,6 +341,7 @@ typedef struct {
     Dialog settings_return, content_return;
     uint64_t game_settings_title;
     bool settings_discard, settings_error, settings_exit, exit_requested;
+    bool nup_dlc_unreadable;
     bool profile_picker_returned;
     Dialog profile_launch_return;
     const char *profile_status;
@@ -421,7 +422,7 @@ static bool game_option_available(const Entry *game, unsigned option) {
             return known;
         case GAME_OPTION_LAUNCH: return !game->incomplete && (layered || (known && game->nup));
         case GAME_OPTION_MODS: return known && layered && !game->incomplete;
-        case GAME_OPTION_UPDATES: return known && !game->incomplete && (game->switch1 || game->nup);
+        case GAME_OPTION_UPDATES: return known && !game->incomplete && (game->switch1 || (game->nup && game->nup_addons == NUP_ADDONS_PRESENT));
         case GAME_OPTION_SETTINGS: return known && !game->nup;
         case GAME_OPTION_BACKUP: return known && !game->switch1;
         case GAME_OPTION_DIAGNOSTICS:
@@ -908,6 +909,11 @@ static void collect_footer(const Browser *b) {
         shortcut(next, "X", "Refresh");
         return;
     }
+    if (b->dialog == DIALOG_NUP_ADDONS) {
+        int next = shortcut(64, "B", "Back");
+        shortcut(next, "A", b->nup_dlc_unreadable ? "Retry" : b->settings.dlc_enabled ? "Turn off" : "Turn on");
+        return;
+    }
     if (b->dialog == DIALOG_STORAGE) {
         if (b->storage_verifying) shortcut(64, "B", b->storage_action == STORAGE_VERIFY ? "Cancel check" : "Pause");
         else if (b->storage_confirm) {
@@ -1178,9 +1184,7 @@ static void collect_footer(const Browser *b) {
         const bool confirm_delete = b->dialog == DIALOG_DELETE || b->dialog == DIALOG_DELETE_IMAGE ||
             b->dialog == DIALOG_DELETE_ALL_SAVES;
         const bool reset = b->dialog == DIALOG_SETTINGS && b->game_setting == GAME_SETTING_RESET;
-        const bool toggle = b->dialog == DIALOG_SETTINGS &&
-            (b->game_setting == GAME_SETTING_NATIVE_NVN ||
-             (b->game_setting == GAME_SETTING_DLC && b->options_game.nup));
+        const bool toggle = b->dialog == DIALOG_SETTINGS && b->game_setting == GAME_SETTING_NATIVE_NVN;
         const bool select = b->dialog == DIALOG_ROOM || b->dialog == DIALOG_EXEFS ||
             b->dialog == DIALOG_REPORTED_MEMORY || b->dialog == DIALOG_LANGUAGE || b->dialog == DIALOG_CONFIRM_SETTINGS ||
             b->dialog == DIALOG_GLOBAL_LANGUAGE || b->dialog == DIALOG_CONFIRM_GLOBAL;
@@ -1505,11 +1509,11 @@ static void draw_game_options(const Browser *b, const Entry *current) {
 static bool game_setting_visible(const Entry *game, unsigned setting) {
     if (setting == GAME_SETTING_REPORTED)
         return !game->switch1 && !game->layered_only && (game->nup || game->loose);
-    return setting != GAME_SETTING_DLC || game->nup;
+    return true;
 }
 
 static void draw_game_settings(const Browser *b, const Entry *current) {
-    static const IzMenuIcon icons[] = {MENU_ICON_LANGUAGES, MENU_ICON_PUZZLE, MENU_ICON_MEMORY_STICK,
+    static const IzMenuIcon icons[] = {MENU_ICON_LANGUAGES, MENU_ICON_MEMORY_STICK,
         MENU_ICON_CPU, MENU_ICON_MEMORY_STICK, MENU_ICON_MONITOR, MENU_ICON_ROTATE_CCW};
     char room[48], budget[48], language[96], reported[32] = "Auto";
     if (b->settings.reported_mib) snprintf(reported, sizeof reported, "%u MiB", b->settings.reported_mib);
@@ -1522,9 +1526,9 @@ static void draw_game_settings(const Browser *b, const Entry *current) {
         snprintf(language, sizeof language, "Global default (%s)",
                  iz_game_language_label(b->original_global_settings.language));
     else snprintf(language, sizeof language, "%s", iz_game_language_label(b->settings.language));
-    const char *labels[] = {"Language", "Add-on content", "Loader room", "ExeFS budget", "Game-reported memory",
+    const char *labels[] = {"Language", "Loader room", "ExeFS budget", "Game-reported memory",
                             "Native NVN", "Reset to defaults"};
-    const char *details[] = {language, b->settings.dlc_enabled ? "On" : "Off", room, budget, reported,
+    const char *details[] = {language, room, budget, reported,
                              b->settings.native_nvn ? "On" : "Off", "Restore this game's default settings"};
     game_menu_page("Game settings", display_name(current), MENU_ICON_SETTINGS_2);
     int y = GAME_MENU_BODY_Y;
@@ -1908,6 +1912,17 @@ static void draw_dialog(const Browser *b, const Entry *current) {
     }
     if (b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG) {
         draw_diagnostics(b, current);
+        return;
+    }
+    if (b->dialog == DIALOG_NUP_ADDONS) {
+        game_menu_page("Add-on content", display_name(current), MENU_ICON_PUZZLE);
+        game_menu_row(GAME_MENU_BODY_Y, ui_label("Use bundled DLC"),
+                      ui_label(b->nup_dlc_unreadable ? "Unavailable" : b->settings.dlc_enabled ? "On" : "Off"), true, false);
+        text(GAME_MENU_X, GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP + GAME_MENU_SECTION_GAP,
+             ui_label(b->nup_dlc_unreadable ? "Could not read the DLC setting. Check the SD card and retry." :
+                      b->settings_error ? "Could not save this change. Check the SD card and retry." :
+                      "Applies to DLC inside this NUP on the next Direct loader launch."),
+             b->nup_dlc_unreadable || b->settings_error ? ALERT_INK : MUTED, PANEL, FOOTER_TEXT, GAME_MENU_WIDTH);
         return;
     }
     if (b->dialog == DIALOG_SWITCH_CONTENT) {
@@ -2320,7 +2335,7 @@ static const Cover *draw(Browser *b) {
     const Entry *current = b->count ? &b->items[b->selected] : NULL;
     if (b->options_game.name[0] &&
         (b->dialog == DIALOG_OPTIONS || (b->dialog >= DIALOG_SETTINGS && b->dialog <= DIALOG_CONFIRM_SETTINGS) ||
-         b->dialog == DIALOG_SWITCH_CONTENT || b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG ||
+         b->dialog == DIALOG_SWITCH_CONTENT || b->dialog == DIALOG_NUP_ADDONS || b->dialog == DIALOG_DIAGNOSTICS || b->dialog == DIALOG_GAME_LOG ||
          b->dialog == DIALOG_DELETE_IMAGE || b->dialog == DIALOG_DELETE_ALL_SAVES ||
          b->dialog == DIALOG_CONFIRM_COMPATIBILITY || b->dialog == DIALOG_SAVE_BACKUP))
         current = &b->options_game;
@@ -2797,7 +2812,7 @@ static bool same_game(const Entry *x, const Entry *y) {
     return !strcmp(x->name, y->name) && !strcmp(x->title, y->title) && x->bytes == y->bytes && x->title_id == y->title_id &&
         !strcmp(x->display_version, y->display_version) && x->package_version == y->package_version &&
         x->cover_offset == y->cover_offset && x->cover_size == y->cover_size && x->parts == y->parts && x->source_key == y->source_key &&
-        x->art_key == y->art_key && x->nup == y->nup && x->loose == y->loose && x->split == y->split &&
+        x->art_key == y->art_key && x->nup == y->nup && x->nup_addons == y->nup_addons && x->loose == y->loose && x->split == y->split &&
         x->needs_exefs == y->needs_exefs && x->incomplete == y->incomplete &&
         x->layered_prepared == y->layered_prepared &&
         x->archive == y->archive && x->layered_only == y->layered_only && x->switch1 == y->switch1 &&
@@ -3097,7 +3112,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
     const bool first_part = !directory && nup_part_start(row->name, &part);
     const Entry *cached = library && !directory ? find_game(b->items, b->count, name) : NULL;
     uint64_t key = 0;
-    if (cached && cached->nup && cached->parts && !cached->split && !cached->incomplete) {
+    if (cached && cached->nup && cached->nup_addons != NUP_ADDONS_UNKNOWN && cached->parts && !cached->split && !cached->incomplete) {
         key = source_key(scan->sd, path, size);
         if (key && key == cached->source_key) {
             Entry *item = new_entry(b, scan);
@@ -3143,6 +3158,7 @@ static void scan_entry(Browser *b, Scan *scan, const FsDirectoryEntry *row) {
         memcpy(item->title, preview.title, sizeof(item->title));
         memcpy(item->display_version, preview.display_version, sizeof(item->display_version));
         item->package_version = preview.package_version;
+        item->nup_addons = preview.addons;
         if (library && item->title_id) item->layered_prepared = iz_layered_extraction_ready(item->title_id);
         if (!item->title[0] && first_part && part.bare) {
             const char *folder = strrchr(scan->path, '/');
@@ -4045,7 +4061,6 @@ static void reset_game_setting(Browser *b) {
     const IzGameSettings defaults = iz_default_game_settings(b->game_settings_title, b->options_game.switch1);
     switch (b->game_setting) {
         case GAME_SETTING_LANGUAGE: b->settings.language = defaults.language; break;
-        case GAME_SETTING_DLC: b->settings.dlc_enabled = defaults.dlc_enabled; break;
         case GAME_SETTING_ROOM:
             b->requested_room = defaults.room;
             b->settings.room = iz_room_for_exefs(b->requested_room, b->settings.exefs_budget);
@@ -4077,11 +4092,12 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
                 case GAME_SETTING_REPORTED: b->dialog = DIALOG_REPORTED_MEMORY; break;
                 case GAME_SETTING_LANGUAGE: b->dialog = DIALOG_LANGUAGE; break;
                 case GAME_SETTING_NATIVE_NVN: b->settings.native_nvn = !b->settings.native_nvn; break;
-                case GAME_SETTING_DLC: b->settings.dlc_enabled = !b->settings.dlc_enabled; break;
                 case GAME_SETTING_RESET: {
                     const unsigned direct_slot = b->settings.direct_slot;
+                    const bool dlc_enabled = b->settings.dlc_enabled;
                     b->settings = iz_default_game_settings(b->game_settings_title, game->switch1);
                     b->settings.direct_slot = direct_slot;
+                    b->settings.dlc_enabled = dlc_enabled;
                     b->requested_room = b->settings.room;
                     break;
                 }
@@ -4509,8 +4525,9 @@ static bool update_game_options(Browser *b, const char *self, u64 keys) {
         case GAME_OPTION_UPDATES:
             if (game->switch1) open_switch_content(b, game);
             else {
-                open_game_settings(b, self);
-                b->game_setting = GAME_SETTING_DLC;
+                b->nup_dlc_unreadable = !iz_read_game_dlc(self, game->title_id, &b->settings.dlc_enabled);
+                b->settings_error = false;
+                b->dialog = DIALOG_NUP_ADDONS;
             }
             break;
         case GAME_OPTION_LAUNCH: case GAME_OPTION_MODS:
@@ -4746,6 +4763,17 @@ static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, cons
     if (b->dialog >= DIALOG_SETTINGS && b->dialog <= DIALOG_CONFIRM_SETTINGS) {
         update_game_settings(b, self, keys);
         return true;
+    }
+    if (b->dialog == DIALOG_NUP_ADDONS) {
+        if (keys & HidNpadButton_B) b->dialog = DIALOG_OPTIONS;
+        else if ((keys & HidNpadButton_A) && b->nup_dlc_unreadable)
+            b->nup_dlc_unreadable = !iz_read_game_dlc(self, b->options_game.title_id, &b->settings.dlc_enabled);
+        else if (keys & HidNpadButton_A) {
+            const bool enabled = !b->settings.dlc_enabled;
+            b->settings_error = !iz_set_game_dlc(self, b->options_game.title_id, enabled);
+            if (!b->settings_error) b->settings.dlc_enabled = enabled;
+        }
+        return keys != 0;
     }
     if (b->dialog == DIALOG_OPTIONS) return update_game_options(b, self, keys);
     if (b->dialog == DIALOG_CONFIRM_COMPATIBILITY) return update_compatibility_confirmation(b, self, keys);

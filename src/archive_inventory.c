@@ -7,7 +7,7 @@ size_t iz_content_inventory_collect(const IzLibraryEntry *entries, size_t count,
     size_t written = 0;
     for (size_t i = 0; i < count && written < capacity; ++i) {
         const IzLibraryEntry *e = &entries[i];
-        if (e->title_id && !e->incomplete && (e->nup || e->switch1 || e->loose || e->archive || e->layered_only))
+        if (e->title_id && !e->incomplete && (e->nup ? e->nup_addons == NUP_ADDONS_PRESENT : e->switch1 || e->loose || e->archive || e->layered_only))
             indices[written++] = i;
     }
     return written;

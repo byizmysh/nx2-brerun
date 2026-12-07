@@ -50,7 +50,7 @@ int main(void) {
   assert(iz_archive_inventory_find(visible,launchable,excluded,2,NULL,0,
                                    scanned[2].name,0)==0);
   IzLibraryEntry content[6] = {
-    {.nup=true,.title_id=1}, {.loose=true,.title_id=2}, {.switch1=true,.title_id=3},
+    {.nup=true,.title_id=1,.nup_addons=NUP_ADDONS_PRESENT}, {.loose=true,.title_id=2}, {.switch1=true,.title_id=3},
     {.nup=true,.title_id=4,.incomplete=true}, {.nup=true}, {.title_id=5}
   };
   size_t content_indices[6];
@@ -58,6 +58,10 @@ int main(void) {
   assert(content_indices[0]==0 && content_indices[1]==1 && content_indices[2]==2);
   assert(iz_content_inventory_collect(content,6,content_indices,1)==1);
   assert(iz_content_inventory_collect(content,6,NULL,0)==0);
+  content[0].nup_addons=NUP_ADDONS_NONE;
+  assert(iz_content_inventory_collect(content,6,content_indices,6)==2 && content_indices[0]==1);
+  content[0].nup_addons=NUP_ADDONS_UNKNOWN;
+  assert(iz_content_inventory_collect(content,6,content_indices,6)==2);
   char dir[]="/tmp/brerun-archives-XXXXXX";assert(mkdtemp(dir));
   uint64_t generation=0;assert(iz_library_cache_write(dir,list,8,&generation));
   IzLibraryEntry *restored=NULL;size_t count=0;uint64_t loaded=0;
@@ -65,10 +69,20 @@ int main(void) {
   assert(count==8 && loaded==generation && restored[7].parts==8);
   free(restored);
   char path[512];snprintf(path,sizeof path,"%s/index.1",dir);
-  FILE *file=fopen(path,"r+b");assert(file);assert(fwrite("BRERIDX3",8,1,file)==1);fclose(file);
+  FILE *file=fopen(path,"r+b");assert(file);assert(fwrite("BRERIDX4",8,1,file)==1);fclose(file);
+  assert(iz_library_cache_read(dir,&restored,&count,&loaded));
+  assert(count==8 && restored[7].parts==8 && restored[7].nup_addons==NUP_ADDONS_UNKNOWN);
+  free(restored);
+  file=fopen(path,"r+b");assert(file);assert(fwrite("BRERIDX3",8,1,file)==1);fclose(file);
   restored=NULL;count=0;loaded=0;
   assert(iz_library_cache_read(dir,&restored,&count,&loaded));
-  assert(count==8 && restored[7].parts==0);
-  free(restored);remove(path);rmdir(dir);
+  assert(count==8 && restored[7].parts==0 && restored[7].nup_addons==NUP_ADDONS_UNKNOWN);
+  free(restored);remove(path);
+  list[0].nup_addons=NUP_ADDONS_PRESENT;
+  list[1].nup_addons=NUP_ADDONS_NONE;
+  assert(iz_library_cache_write(dir,list,8,&generation));
+  assert(iz_library_cache_read(dir,&restored,&count,&loaded));
+  assert(restored[0].nup_addons==NUP_ADDONS_PRESENT && restored[1].nup_addons==NUP_ADDONS_NONE);
+  free(restored);snprintf(path,sizeof path,"%s/index.0",dir);remove(path);rmdir(dir);
   puts("archive inventory passed");
 }

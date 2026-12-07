@@ -492,19 +492,36 @@ IzLearnedMemory iz_game_learned_memory(const char *self, uint64_t title) {
     return state;
 }
 
-static bool read_game_toggle(FILE *file, const char *key, bool enabled) {
-    if (!file) return enabled;
+static bool read_game_toggle_checked(FILE *file, const char *key, bool *setting) {
+    if (!file) return errno == ENOENT;
+    bool enabled = *setting;
     char line[CONFIG_LINE];
     for (const char *value; (value = next_value(file, key, line));) {
         if (!strcmp(value, "off")) enabled = false;
         else if (!strcmp(value, "on")) enabled = true;
     }
-    fclose(file);
-    return enabled;
+    const bool complete = !ferror(file);
+    if (fclose(file) || !complete) return false;
+    *setting = enabled;
+    return true;
+}
+
+static bool read_game_toggle(FILE *file, const char *key, bool fallback) {
+    read_game_toggle_checked(file, key, &fallback);
+    return fallback;
+}
+
+bool iz_read_game_dlc(const char *self, uint64_t title, bool *enabled) {
+    char folder[704];
+    *enabled = default_game_settings.dlc_enabled;
+    if (!iz_game_data_path(self, title, folder, sizeof folder)) return false;
+    return read_game_toggle_checked(open_config_folder(folder), "dlc", enabled);
 }
 
 bool iz_game_dlc(const char *self, uint64_t title) {
-    return read_game_toggle(open_game_config(self, title, false), "dlc", default_game_settings.dlc_enabled);
+    bool enabled;
+    iz_read_game_dlc(self, title, &enabled);
+    return enabled;
 }
 
 bool iz_game_native_nvn(const char *self, uint64_t title) {
@@ -638,7 +655,7 @@ bool iz_finish_config(const char *path, const char *previous, const char *tempor
 }
 
 static bool write_game_config(const char *self, uint64_t title, bool switch1, const IzGameSettings *settings,
-                              const IzLearnedMemory *expected, const IzLearnedMemory *learned, unsigned direct_slot) {
+                              const IzLearnedMemory *expected, const IzLearnedMemory *learned, unsigned direct_slot, const bool *dlc) {
     char folder[704], path[736], previous[736], temporary[736];
     if (!iz_app_data_prepare(self)) return false;
 #ifdef IZ_HAS_SWITCH1
@@ -676,6 +693,7 @@ static bool write_game_config(const char *self, uint64_t title, bool switch1, co
         if (fclose(existing)) ok = false;
     }
     if (file) {
+        if (ok && dlc) ok = fprintf(file, "\ndlc=%s\n", *dlc ? "on" : "off") > 0;
         if (ok && direct_slot) ok = fprintf(file, "\ndirect_slot=%u\n", direct_slot) > 0;
         if (ok && !switch1 && learned) {
             if (learned->enabled)
@@ -705,7 +723,7 @@ static atomic_flag game_config_busy = ATOMIC_FLAG_INIT;
 
 bool iz_update_game_learning(const char *self, uint64_t title, const IzLearnedMemory *expected, const IzLearnedMemory *next) {
     if (!expected->enabled || !next->enabled || !valid_learning(next) || atomic_flag_test_and_set(&game_config_busy)) return false;
-    const bool ok = write_game_config(self, title, false, NULL, expected, next, 0);
+    const bool ok = write_game_config(self, title, false, NULL, expected, next, 0, NULL);
     atomic_flag_clear(&game_config_busy);
     return ok;
 }
@@ -721,7 +739,14 @@ bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const
         (unsigned)settings->language >= IZ_LANGUAGE_COUNT) return false;
 
     if (atomic_flag_test_and_set(&game_config_busy)) return false;
-    const bool ok = write_game_config(self, title, switch1, settings, NULL, &settings->learned, 0);
+    const bool ok = write_game_config(self, title, switch1, settings, NULL, &settings->learned, 0, NULL);
+    atomic_flag_clear(&game_config_busy);
+    return ok;
+}
+
+bool iz_set_game_dlc(const char *self, uint64_t title, bool enabled) {
+    if (atomic_flag_test_and_set(&game_config_busy)) return false;
+    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, 0, &enabled);
     atomic_flag_clear(&game_config_busy);
     return ok;
 }
@@ -730,7 +755,7 @@ bool iz_select_direct_slot(const char *self, uint64_t title, unsigned slot) {
     char data[704];
     if (slot < 1 || slot > 9 || !iz_game_data_path(self, title, data, sizeof data) || !iz_direct_slots_ready(data)) return false;
     if (atomic_flag_test_and_set(&game_config_busy)) return false;
-    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, slot);
+    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, slot, NULL);
     atomic_flag_clear(&game_config_busy);
     return ok;
 }

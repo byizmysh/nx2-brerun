@@ -312,13 +312,9 @@ fail:
     return NULL;
 }
 
-static unsigned addon_index(const NupPackage *package) {
-    return (unsigned)(package->id & 0xfff);
-}
-
 static int addon_order(const void *a, const void *b) {
     const NupPackage *x = *(const NupPackage *const *)a, *y = *(const NupPackage *const *)b;
-    if (addon_index(x) != addon_index(y)) return (int)addon_index(x) - (int)addon_index(y);
+    if (nup_addon_index(x) != nup_addon_index(y)) return (int)nup_addon_index(x) - (int)nup_addon_index(y);
     if (x->version != y->version) return x->version < y->version ? -1 : 1;
     // Keep the container order when two layers report the same version.
     return (x > y) - (x < y);
@@ -346,13 +342,13 @@ bool nup_rom_set_open(NupRomSet *set, const Nup *nup, const NupPackage *const *l
     size_t used = 0;
     for (unsigned i = 0; i < nup->package_count; ++i) {
         const NupPackage *p = &nup->packages[i];
-        if (p->kind == 2 && p->romfs != NUP_NONE && addon_index(p)) addons[used++] = p;
+        if (nup_addon_index(p)) addons[used++] = p;
     }
     qsort(addons, used, sizeof(addons[0]), addon_order);
     for (size_t first = 0; first < used && set->addons < NUP_ADDON_LIMIT;) {
-        const unsigned index = addon_index(addons[first]);
+        const unsigned index = nup_addon_index(addons[first]);
         size_t end = first + 1;
-        while (end < used && addon_index(addons[end]) == index) ++end;
+        while (end < used && nup_addon_index(addons[end]) == index) ++end;
         VirtualRomFs *image = virtual_romfs_open(nup, addons + first, end - first, set->reader, true, NULL);
         if (!image) {
             if (error) *error = "Could not prepare DLC. Disable Add-on content in this game's Options to retry.";

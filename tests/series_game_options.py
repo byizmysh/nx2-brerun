@@ -61,6 +61,8 @@ typedef struct {
     IzDiagnosticLog log;
     struct { uint64_t game; } return_snapshot;
     Entry options_game, layered_entry;
+    struct { bool dlc_enabled; } settings;
+    bool settings_error, nup_dlc_unreadable;
     IzLayeredSession layered;
     struct { Entry entry; bool settings_only; char path[512]; } layered_work;
 '''
@@ -229,6 +231,21 @@ static bool start_switch1(Browser *b, const char *self, const char *path) {
     return true;
 }
 
+static bool stored_dlc = true, dlc_save_error, dlc_read_error;
+static unsigned dlc_writes;
+bool iz_read_game_dlc(const char *self, uint64_t id, bool *enabled) {
+    assert(id==2 && !strcmp(self,app));
+    if (dlc_read_error) return false;
+    *enabled=stored_dlc;
+    return true;
+}
+bool iz_set_game_dlc(const char *self, uint64_t id, bool enabled) {
+    assert(id==2 && !strcmp(self,app));
+    ++dlc_writes;
+    if (dlc_save_error) return false;
+    stored_dlc = enabled;
+    return true;
+}
 static void open_game_settings(Browser *b, const char *self) {
     assert(!strcmp(self, app));
     b->game_setting = GAME_SETTING_LANGUAGE;
@@ -356,7 +373,8 @@ code += report_dispatch + '    return false;\n}\n'
 launch_failure = portion(browser[browser.index('static bool update_dialog('):],
                          '    if (b->dialog == DIALOG_LAUNCH_ERROR) {', '    if (b->dialog == DIALOG_SAVE_BACKUP) {')
 code += ('static bool dismiss_error(Browser *b, u64 keys) {\n' + launch_failure + '    return false;\n}\n')
-options_dispatch = portion(browser, '    if (b->dialog == DIALOG_OPTIONS) return update_game_options',
+dialog_input = browser[browser.index('static bool update_dialog('):]
+options_dispatch = portion(dialog_input, '    if (b->dialog == DIALOG_NUP_ADDONS) {',
                            '    if (keys & HidNpadButton_B) {\n        b->dialog = DIALOG_NONE;')
 code += ('static bool input(Browser *b, u64 keys) {\n    Scan *scan = NULL;\n'
          '    const char *self = app;\n    if (!keys) return false;\n' +
@@ -371,7 +389,7 @@ code += r'''
 static const Entry switch1 = {
     .name = "Games/test.nsz", .title = "Title", .title_id = 1, .switch1 = true, .archive = true
 };
-static const Entry nup = {.name = "Games/test.nup", .title = "Title", .title_id = 2, .nup = true};
+static const Entry nup = {.name = "Games/test.nup", .title = "Title", .title_id = 2, .nup = true, .nup_addons = NUP_ADDONS_PRESENT};
 static const Entry loose = {.name = "Games/loose", .title = "Title", .title_id = 2, .loose = true};
 static const Entry archive = {
     .name = "Games/test.xci", .title = "Title", .title_id = 2, .archive = true, .layered_only = true
@@ -469,8 +487,36 @@ static void actions(void) {
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SETTINGS && b.game_setting == GAME_SETTING_LANGUAGE);
     open_game_options(&b, &nup, false);
     b.game_option = GAME_OPTION_UPDATES;
-    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SETTINGS && b.game_setting == GAME_SETTING_DLC);
-    assert(game_setting_visible(&b.options_game, b.game_setting));
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_NUP_ADDONS && b.settings.dlc_enabled && !dlc_writes);
+    assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_OPTIONS && b.game_option == GAME_OPTION_UPDATES && !dlc_writes);
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_NUP_ADDONS);
+    assert(input(&b,HidNpadButton_B));
+    dlc_read_error = true;
+    assert(input(&b,HidNpadButton_A) && b.nup_dlc_unreadable && b.dialog == DIALOG_NUP_ADDONS);
+    assert(input(&b,HidNpadButton_A) && b.nup_dlc_unreadable && !dlc_writes);
+    dlc_read_error = false;
+    assert(input(&b,HidNpadButton_A) && !b.nup_dlc_unreadable && b.settings.dlc_enabled && !dlc_writes);
+    dlc_save_error = true;
+    assert(input(&b,HidNpadButton_A) && b.settings_error && b.settings.dlc_enabled && stored_dlc && dlc_writes == 1);
+    dlc_save_error = false;
+    assert(input(&b,HidNpadButton_A) && !b.settings_error && !b.settings.dlc_enabled && !stored_dlc && dlc_writes == 2);
+    assert(input(&b,HidNpadButton_B) && b.game_option == GAME_OPTION_UPDATES);
+    assert(input(&b,HidNpadButton_A) && b.dialog == DIALOG_NUP_ADDONS && !b.settings.dlc_enabled && dlc_writes == 2);
+    assert(input(&b,HidNpadButton_A) && b.settings.dlc_enabled && stored_dlc && dlc_writes == 3);
+    Entry plain = nup;
+    for (unsigned status = NUP_ADDONS_UNKNOWN; status <= NUP_ADDONS_NONE; ++status) {
+        plain.nup_addons = status;
+        open_game_options(&b,&plain,false);
+        b.game_option = GAME_OPTION_UPDATES;
+        assert(!input(&b,HidNpadButton_A) && b.dialog == DIALOG_OPTIONS);
+        b.items=&plain; b.count=1; b.selected=0;
+        assert(!open_game_content(&b));
+    }
+    plain = nup;
+    assert(open_game_content(&b) && b.game_option == GAME_OPTION_UPDATES);
+    assert(input(&b,HidNpadButton_A) && b.dialog == DIALOG_NUP_ADDONS && dlc_writes == 3);
+    assert(input(&b,HidNpadButton_B) && b.dialog == DIALOG_OPTIONS && b.content_options);
+    assert(input(&b,HidNpadButton_B) && b.dialog == DIALOG_NONE && b.selected == 0);
     open_game_options(&b, &nup, false);
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A) && b.game_options_tools);
@@ -479,7 +525,7 @@ static void actions(void) {
     open_game_options(&b, &switch1, false);
     b.game_option = GAME_OPTION_UPDATES;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SWITCH_CONTENT);
-    assert(!game_setting_visible(&b.options_game, GAME_SETTING_DLC));
+    assert(!game_setting_visible(&b.options_game, GAME_SETTING_REPORTED));
 
     const Entry *native[] = {&loose, &archive, &prepared};
     for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); ++i) {

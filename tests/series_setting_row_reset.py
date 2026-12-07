@@ -57,7 +57,9 @@ int main(void) {
     reset(&b,GAME_SETTING_REPORTED);assert(!b.settings.reported_mib && !b.settings.learned.enabled &&
         !b.settings.learned.next && !b.settings.learned.good_mask && !b.settings.learned.blocked);
     assert(!b.settings.dlc_enabled && b.settings.native_nvn && b.settings.direct_slot==8);
-    reset(&b,GAME_SETTING_DLC);assert(b.settings.dlc_enabled);
+    Browser launch_reset=b;
+    launch_reset.game_setting=GAME_SETTING_RESET; press(&launch_reset,HidNpadButton_A);
+    assert(!launch_reset.settings.dlc_enabled && launch_reset.settings.direct_slot==8);
     reset(&b,GAME_SETTING_NATIVE_NVN);assert(!b.settings.native_nvn);
     press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_CONFIRM_SETTINGS && !saves);
     press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);assert(b.dialog==DIALOG_OPTIONS && !saves);

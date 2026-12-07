@@ -104,6 +104,8 @@ unsigned iz_step_reported_mib(unsigned current, int delta);
 unsigned iz_game_exefs_budget(const char *self, uint64_t title);
 unsigned iz_room_for_exefs(unsigned room, unsigned budget);
 bool iz_game_dlc(const char *self, uint64_t title);
+bool iz_read_game_dlc(const char *self, uint64_t title, bool *enabled);
+bool iz_set_game_dlc(const char *self, uint64_t title, bool enabled);
 bool iz_game_native_nvn(const char *self, uint64_t title);
 IzGameLanguage iz_game_language(const char *self, uint64_t title);
 IzGameLanguage iz_switch1_game_language(const char *self, uint64_t title);

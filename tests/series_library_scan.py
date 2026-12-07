@@ -187,7 +187,7 @@ static void scan_entry(Browser *b,Scan *s,const FsDirectoryEntry *row){
         strcpy(e->name,row->name);return;
     }
     if (!strstr(row->name,".nup"))return;
-    Entry *e=new_entry(b,s);assert(e);*e=(Entry){.nup=true,.title_id=1,.bytes=8192,.source_key=1,.art_key=1};
+    Entry *e=new_entry(b,s);assert(e);*e=(Entry){.nup=true,.nup_addons=NUP_ADDONS_PRESENT,.title_id=1,.bytes=8192,.source_key=1,.art_key=1};
     assert(join_path(e->name,s->path+6,row->name));
 }
 '''

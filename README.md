@@ -52,7 +52,7 @@ A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. It 
 
 ## Game content
 
-Highlight a game in the library and press **L Stick** to open that game’s **Mods** or **Game update**. NUP games show their supported **Add-on content** controls. **B** returns to the library with the same game selected. The same content controls are available through **Y** on a game. See the [usage FAQ](docs/FAQ.en.md) for mods, patches and game updates.
+Highlight a game in the library and press **L Stick** to open that game’s **Mods** or **Game update**. For a NUP with bundled DLC, the shortcut opens the selected game’s content menu, which includes **Add-on content**. **B** returns to the library with the same game selected. The same content controls are available through **Y** on a game. See the [usage FAQ](docs/FAQ.en.md) for mods, patches and game updates.
 
 Settings and game-option rows use muted, coloured Lucide icons with the same controller navigation. In Mods, an explicit **On / Off** switch shows each pack's state independently of the cursor outline.
 
@@ -208,7 +208,7 @@ The public status reports HEN's process ID, protocol and initialization result, 
 
 BreRun reads up to 64 add-ons bundled in the same NUP as the game. When an add-on has multiple layers, later versions override earlier files. The game and its add-ons are read directly from the archive, including split NUPs.
 
-Add-on content is enabled by default. Select the game and open **Y → Add-on content**. Press **A** to toggle it, then press **B** and choose **Save changes**. BreRun saves the choice as `dlc=on` or `dlc=off` in the game's `loader.cfg`.
+The Direct loader uses bundled DLC by default. When BreRun finds a supported add-on in the NUP, **Y → Add-on content** opens a page showing the current **On / Off** setting. Press **A** on **Use bundled DLC** to change it for this game’s next Direct loader launch. BreRun saves the change immediately. Press **B** to return. You can open and leave the page without changing anything.
 
 ## Native NVN
 

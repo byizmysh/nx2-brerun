@@ -29,7 +29,18 @@ int main(void){
  put(DATA "/saves/direct/slot-1/account.sav","account");
  put(DATA "/saves/direct/slot-1/slot_00/progress.sav","first playthrough");
  put(DATA "/saves/slot-1/0123456789abcdef0123456789abcdef/progress","layered");
+ bool enabled=false;
+ assert(iz_read_game_dlc(APP,ID,&enabled) && enabled);
+ assert(!mkdir(DATA "/loader.cfg",0700));
+ assert(!iz_read_game_dlc(APP,ID,&enabled));
+ assert(!rmdir(DATA "/loader.cfg"));
  put(DATA "/loader.cfg","language=ru\nroom=512\ncustom_setting=keep\n");
+ assert(iz_game_dlc(APP,ID) && iz_set_game_dlc(APP,ID,false) && !iz_game_dlc(APP,ID));
+ same(DATA "/loader.cfg","language=ru\nroom=512\ncustom_setting=keep\n\ndlc=off\n");
+ assert(!mkdir(DATA "/loader.cfg.tmp",0700));
+ assert(!iz_set_game_dlc(APP,ID,true) && !iz_game_dlc(APP,ID));
+ assert(!rmdir(DATA "/loader.cfg.tmp"));
+ assert(iz_set_game_dlc(APP,ID,true) && iz_game_dlc(APP,ID));
  for(unsigned slot=1;slot<=9;++slot){
   assert(iz_select_direct_slot(APP,ID,slot)&&iz_game_direct_slot(APP,ID)==slot);
   assert(iz_game_save_path(APP,ID,path,sizeof path));char suffix[40];snprintf(suffix,sizeof suffix,"/saves/direct/slot-%u",slot);assert(strstr(path,suffix));

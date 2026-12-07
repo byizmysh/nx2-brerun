@@ -12,6 +12,7 @@ typedef struct {
     uint32_t cover_size, package_version, parts;
     bool directory, loose, needs_exefs, nup, split, incomplete, archive, layered_only, switch1, layered_prepared;
     bool switch2_edition;
+    NupAddonStatus nup_addons;
 } IzLibraryEntry;
 
 typedef struct {

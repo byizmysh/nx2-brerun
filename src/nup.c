@@ -236,7 +236,11 @@ bool nup_preview(NupSource source, NupPreview *preview) {
         memcmp(table, "TOC\1", 4) || iz_le32(table + 4) != packages) return false;
 
     Nup nup = {.source = source, .data_at = data, .package_count = packages};
-    for (uint32_t i = 0; i < packages; ++i) nup.packages[i] = read_package(table + 48 + 64 * i);
+    preview->addons = NUP_ADDONS_NONE;
+    for (uint32_t i = 0; i < packages; ++i) {
+        nup.packages[i] = read_package(table + 48 + 64 * i);
+        if (nup_addon_index(&nup.packages[i])) preview->addons = NUP_ADDONS_PRESENT;
+    }
     const NupPackage *layers[NUP_PACKAGE_LIMIT];
     size_t count = nup_layers(&nup, layers);
     if (!count) return true;

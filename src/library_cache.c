@@ -18,7 +18,7 @@ const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/" I
     "nx2-flow/games", IZ_INSTALL_FOLDER "/games", "nx2", "switch/" IZ_INSTALL_FOLDER, "switch/nx2-relink", NULL};
 
 enum { NUP = 1, LOOSE = 2, NEEDS_EXEFS = 4, SPLIT = 8, INCOMPLETE = 16, ARCHIVE = 32, LAYERED_ONLY = 64,
-       SWITCH1 = 128, SWITCH2_EDITION = 256, LAYERED_PREPARED = 512, ALL_FLAGS = 1023 };
+       SWITCH1 = 128, SWITCH2_EDITION = 256, LAYERED_PREPARED = 512, NO_ADDONS = 1024, HAS_ADDONS = 2048, ALL_FLAGS = 4095 };
 typedef struct { char magic[8]; uint64_t generation, count; } IndexHeader;
 typedef struct {
     char name[512], title[128];
@@ -126,7 +126,8 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
     const bool legacy = !memcmp(head.magic, "BRERIDX1", 8);
     const bool old_archive_routes = legacy || !memcmp(head.magic, "BRERIDX2", 8);
     const bool old_record = !memcmp(head.magic, "BRERIDX3", 8);
-    if (!old_archive_routes && !old_record && memcmp(head.magic, "BRERIDX4", 8)) goto done;
+    const bool old_addons = old_archive_routes || old_record || !memcmp(head.magic, "BRERIDX4", 8);
+    if (!old_addons && memcmp(head.magic, "BRERIDX5", 8)) goto done;
     /* v4 stores the part count in the four bytes that padded v3 records. */
     const size_t record_size = legacy ? offsetof(Record, display_version) : sizeof(Record);
     if (head.count > SIZE_MAX / sizeof(*list) || head.count > (LONG_MAX - sizeof(head)) / record_size ||
@@ -140,6 +141,8 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
             !memchr(record.name, 0, sizeof(record.name)) || !memchr(record.title, 0, sizeof(record.title)) ||
             !memchr(record.display_version, 0, sizeof(record.display_version)) ||
             !iz_library_game_path(record.name) || (record.flags & ~ALL_FLAGS) ||
+            ((record.flags & (NO_ADDONS | HAS_ADDONS)) && (old_addons || !(record.flags & NUP))) ||
+            ((record.flags & NO_ADDONS) && (record.flags & HAS_ADDONS)) ||
             ((record.flags & NUP) && (record.flags & (LOOSE | ARCHIVE | LAYERED_ONLY))) ||
             ((record.flags & ARCHIVE) && (record.flags & LOOSE)) ||
             ((record.flags & SWITCH1) && (record.flags & (NUP | LOOSE | ARCHIVE | LAYERED_ONLY))) ||
@@ -162,7 +165,9 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
             .split = record.flags & SPLIT, .incomplete = record.flags & INCOMPLETE,
             .archive = record.flags & ARCHIVE, .layered_only = record.flags & LAYERED_ONLY,
             .switch1 = record.flags & SWITCH1, .layered_prepared = record.flags & LAYERED_PREPARED,
-            .switch2_edition = record.flags & SWITCH2_EDITION};
+            .switch2_edition = record.flags & SWITCH2_EDITION,
+            .nup_addons = record.flags & HAS_ADDONS ? NUP_ADDONS_PRESENT :
+                          record.flags & NO_ADDONS ? NUP_ADDONS_NONE : NUP_ADDONS_UNKNOWN};
         strcpy(list[kept].name, record.name);
         strcpy(list[kept].title, record.title);
         strcpy(list[kept].display_version, record.display_version);
@@ -301,7 +306,7 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
                                     bool (*current)(void *), void *context) {
     if (!*dir || *generation == UINT64_MAX) return false;
     char path[544], temporary[544];
-    const IndexHeader head = {{'B','R','E','R','I','D','X','4'}, *generation + 1, count};
+    const IndexHeader head = {{'B','R','E','R','I','D','X','5'}, *generation + 1, count};
     snprintf(path, sizeof(path), "%s/index.%u", dir, (unsigned)(head.generation % 2));
     snprintf(temporary, sizeof(temporary), "%s/index.tmp", dir);
     FILE *file = fopen(temporary, "wb");
@@ -316,7 +321,8 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
                      (entry->split ? SPLIT : 0) | (entry->incomplete ? INCOMPLETE : 0) |
                      (entry->archive ? ARCHIVE : 0) | (entry->layered_only ? LAYERED_ONLY : 0) |
                      (entry->switch1 ? SWITCH1 : 0) | (entry->switch2_edition ? SWITCH2_EDITION : 0) |
-                     (entry->layered_prepared ? LAYERED_PREPARED : 0)};
+                     (entry->layered_prepared ? LAYERED_PREPARED : 0) |
+                     (entry->nup_addons == NUP_ADDONS_PRESENT ? HAS_ADDONS : entry->nup_addons == NUP_ADDONS_NONE ? NO_ADDONS : 0)};
         strcpy(record.name, entry->name);
         strcpy(record.title, entry->title);
         strcpy(record.display_version, entry->display_version);
