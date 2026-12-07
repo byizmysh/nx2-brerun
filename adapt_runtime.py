@@ -36,6 +36,8 @@ replace("loader.c", "    if (p) *p = &manual_lookup;",
         nx2_symbol("_ZN2nn2ro6detail18LookupGlobalManualEPKNS1_8RoModuleEPKc") != NULL ||
         (nx2_module_count > 0 && *(const u32 *)nx2_host(&nx2_modules[0], 0) == 1 &&
          nx2_symbol("_ZN2nn2ro6detail18LookupGlobalManualEPKc") == NULL);""")
+replace("svc.c", '#include "nx2.h"', '#include "nx2.h"\n#include "module_query.inc"')
+replace("svc.c", "    case 0x07:  // ExitProcess", "    case 0x06: return iz_query_game_memory(r);\n    case 0x07:  // ExitProcess")
 
 replace("nx2.h", "#include <stdint.h>", '#include <stdint.h>\n#include "boot.h"')
 replace("nx2.h", '#ifdef __SWITCH2__\n#define NX2_TOOL "nx2-relink"\n#else\n#define NX2_TOOL "nx-relink"\n#endif\n'
