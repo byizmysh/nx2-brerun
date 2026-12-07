@@ -214,16 +214,22 @@ int iz_usb_import_dump(const IzExternalSource *src, const char *path, const char
 }
 #include "usb_prepare.h"
 static unsigned prep_attempts;
+static bool prep_existing;
 bool iz_usb_prepare_candidate(const char *name) { return !strcmp(name, "Mario.nsp"); }
 int iz_usb_prepare_switch(const char *folder, const char *name, const char *self, const char *confirmed,
                           bool (*cancel)(void *), void (*progress)(void *, const IzLayeredProgress *), void *ctx,
-                          IzLayeredProgress *result) {
+                          IzLayeredProgress *result, IzExternalGame *ready_game) {
     assert(!pthread_equal(pthread_self(), main_thread));
     assert(!strcmp(folder,"/") && !strcmp(self,"self") && iz_usb_prepare_candidate(name));
     *result = (IzLayeredProgress){.done = 25, .total = 50, .stage = IZ_USB_STAGE_READ};
     progress(ctx,result);
     maybe_wait(cancel,ctx);
     if (cancel(ctx)) return ECANCELED;
+    if (prep_existing) {
+        assert(!confirmed[0]);
+        *ready_game = (IzExternalGame){.title=title, .folder="/Games/Switch1/Mario - Prepared"};
+        return 0;
+    }
     if (!prep_attempts++) {
         assert(!confirmed[0]);
         strcpy(result->recovery,"brusb:/Games/Switch1/.archive-abc");
@@ -397,7 +403,14 @@ static void check_usb_files(void) {
     assert(strstr(ext->message,"keep it and retry") && ext->prep_confirmation[0]);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
     finish(&b);
-    assert(strstr(ext->message,"Ready on the USB drive") && !ext->prep_confirmation[0] && prep_attempts == 2);
+    assert(strstr(ext->message,"Ready on USB") && !ext->prep_confirmation[0] && prep_attempts == 2);
+    prep_existing = true;
+    probe_error = ENOTSUP;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(strstr(ext->message, "active protocol 14 host") && prep_attempts == 2 && !ext->review);
+    probe_error = 0;
+    prep_existing = false;
     assert(!ext->job && !launches && ext->files.rows[2].bytes == 1048576);
     update_external_library(&b, &scan, "self", grid_up);
     assert(!ext->message[0]);

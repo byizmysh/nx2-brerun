@@ -78,12 +78,11 @@ inline bool make(const std::string& into, const std::string& base, const std::st
     return true;
 }
 
-inline bool matches(const std::string& folder, const Receipt& wanted) {
+inline bool read_receipt(const std::string& folder, Receipt& seen) {
     struct stat status{};
     const std::string path = folder + '/' + leaf;
     const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
     if (fd < 0) return false;
-    Receipt seen{};
     const bool type_ok = !fstat(fd, &status) && S_ISREG(status.st_mode) && status.st_size == sizeof seen;
     unsigned char* dest = reinterpret_cast<unsigned char*>(&seen);
     size_t read_bytes = 0;
@@ -95,7 +94,12 @@ inline bool matches(const std::string& folder, const Receipt& wanted) {
     }
     char extra;
     const bool exact = read_bytes == sizeof seen && read(fd, &extra, 1) == 0;
-    return !close(fd) && exact && !std::memcmp(&seen, &wanted, sizeof seen);
+    return !close(fd) && exact;
+}
+
+inline bool matches(const std::string& folder, const Receipt& wanted) {
+    Receipt seen{};
+    return read_receipt(folder, seen) && !std::memcmp(&seen, &wanted, sizeof seen);
 }
 
 } // namespace IzArchiveWork

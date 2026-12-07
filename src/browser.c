@@ -904,13 +904,15 @@ static void collect_footer(const Browser *b) {
         if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
             next = shortcut(next, "A", "Open");
             if (ext->source_row == LIBRARY_SOURCE_PC) shortcut(next, "Y", "Server address");
+        } else if (ext->review) {
+            shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else if (ext->file_path[0]) {
             if (ext->files.count) {
                 const UsbFileRow *row = &ext->files.rows[ext->file_selected];
                 const bool folder = row->directory;
                 next = shortcut(next, "A", folder ? "Open folder" : iz_usb_nup_candidate(row->name) ?
                                 "Play from USB" : iz_usb_prepare_candidate(row->name) ?
-                                (ext->prep_confirmation[0] ? "Keep and retry" : "Prepare on USB") : "File info");
+                                (ext->prep_confirmation[0] ? "Keep and retry" : "Open game") : "File info");
                 if (folder && iz_usb_unfinished_name(ext->file_path, row->name))
                     next = shortcut(next, "Y", "Remove unfinished");
                 else if (!folder && iz_usb_dump_candidate(row->name))
@@ -918,8 +920,6 @@ static void collect_footer(const Browser *b) {
             }
             if (!ext->job) next = shortcut(next, "X", "Refresh");
             shortcut(next, "R", "USB games");
-        } else if (ext->review) {
-            shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else {
             if (ext->count && !ext->job) {
                 next = shortcut(next, "A", "Play");

@@ -158,7 +158,7 @@ static void external_worker(void *ctx) {
         job->result = iz_usb_remove_unfinished(job->file_path, job->copy_name, external_cancelled, job);
     } else if (job->file_action == USB_FILE_PREPARE_SWITCH) {
         job->result = iz_usb_prepare_switch(job->file_path, job->copy_name, job->prep_app, job->prep_confirmation,
-                                           external_cancelled, usb_prepare_progress, job, &job->prep_result);
+                                           external_cancelled, usb_prepare_progress, job, &job->prep_result, &job->chosen);
     } else if (job->file_action == USB_FILE_PLAY_NUP) {
         job->result = usb_check_game(job);
     } else if (job->copy_name[0]) {
@@ -215,7 +215,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
         }
     }
     job->kind = ext->kind;
-    strcpy(job->file_path, ext->file_path);
+    if (!game) strcpy(job->file_path, ext->file_path);
     job->grant = grant;
     job->grant_confirmed = confirmed;
     job->options_only = options_only;

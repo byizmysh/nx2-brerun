@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "archive_work.h"
 #include "direct_metadata.h"
 #include "nup_work.h"
 #include "prepared_state.h"
@@ -15,6 +16,7 @@ extern "C" {
 #include <cerrno>
 #include <cctype>
 #include <cstdio>
+#include <memory>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
@@ -912,6 +914,22 @@ extern "C" bool iz_layered_unpack_nup(const char* source, const char* destinatio
     if (started) started = Extract::StartNup(parts, source, destination, title, reason);
     if (!started && error && error_size) std::snprintf(error, error_size, "%s", reason.c_str());
     return started;
+}
+
+extern "C" bool iz_layered_usb_archive_ready(const char* source, const char* destination, uint64_t game_title) {
+    if (!source || !destination || !game_title ||
+        !preparation_record_matches(std::string(destination) + "/" IZ_PREPARE_READY_NAME)) return false;
+    IzArchiveWork::Receipt recorded{}, expected{};
+    if (!IzArchiveWork::read_receipt(destination, recorded) || (recorded.title & ~0xfffull) != game_title) return false;
+    char adjacent[IZ_ARCHIVE_PATH_CAP];
+    const int update = iz_archive_find_update(source, adjacent);
+    if (update < 0) return false;
+    using Archive = std::unique_ptr<IzSwitchArchive, decltype(&iz_archive_destroy)>;
+    Archive base{iz_archive_create(source), iz_archive_destroy};
+    Archive patch{update ? iz_archive_create(adjacent) : nullptr, iz_archive_destroy};
+    return IzArchiveWork::make(destination, source, update ? adjacent : "", recorded.title,
+                              base.get(), patch.get(), expected) &&
+           !std::memcmp(&recorded, &expected, sizeof recorded);
 }
 
 static bool start_archive(const char* path, const char* destination, const char* keys, uint64_t title,

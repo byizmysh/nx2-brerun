@@ -146,6 +146,9 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[4], "delete")) {
         return iz_usb_remove_unfinished(argv[1], argv[2], nullptr, nullptr) ? 5 : 0;
     }
+    if (!strcmp(argv[4], "usb-matches")) {
+        return iz_layered_usb_archive_ready(argv[1], argv[2], title) ? 0 : 6;
+    }
     if (!strcmp(argv[4], "ready")) {
         IzLayeredMetadata metadata{};
         puts(iz_layered_folder(argv[2], &metadata) && metadata.title == title ? "ready" : "blocked");
@@ -345,6 +348,17 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     assert run(source='/Games/Switch1', dest='Prepared', mode='delete').returncode == 5
     assert run(source='/', dest=early_cut.name, mode='delete').returncode == 5
     assert run(source='/Games/Switch1', dest='../../Switch1.nsp', mode='delete').returncode == 5
+    assert run(source=usb_source, dest=usb_target, mode='usb-matches').returncode == 0
+    modified_usb = bytearray(original_usb)
+    modified_usb[-1] ^= 0x31
+    (card / usb_source).write_bytes(modified_usb)
+    assert run(source=usb_source, dest=usb_target, mode='usb-matches').returncode == 6
+    (card / usb_source).write_bytes(original_usb)
+    marker = card / usb_target / '.brerun-ready-v2'
+    record = marker.read_bytes()
+    marker.unlink()
+    assert run(source=usb_source, dest=usb_target, mode='usb-matches').returncode == 6
+    marker.write_bytes(record)
     assert (card / usb_target / 'exefs/main.npdm').read_bytes()[:4] == b'META'
     assert (card / usb_target / 'romfs.bin').read_bytes()[:8] == struct.pack('<Q', 80)
     after_publish = 'brusb:/Games/Switch1/PublishCut'

@@ -31,17 +31,12 @@ static int ensure_directory(const char *path) {
 int iz_usb_prepare_switch(const char *folder, const char *name, const char *self,
                           const char *confirmed, bool (*cancel)(void *),
                           void (*progress)(void *, const IzLayeredProgress *), void *ctx,
-                          IzLayeredProgress *result) {
+                          IzLayeredProgress *result, IzExternalGame *ready_game) {
     *result = (IzLayeredProgress){0};
+    *ready_game = (IzExternalGame){0};
     if (!folder || folder[0] != '/' || !iz_usb_prepare_candidate(name)) return EINVAL;
     if (lfs_in_place()) return EBUSY;
     if (cancel && cancel(ctx)) return ECANCELED;
-    char keys[512];
-    if (!iz_find_import_keys(self, keys, sizeof keys)) {
-        strcpy(result->error, "A readable prod.keys is required on the SD card to prepare a Switch 1 archive.");
-        return EINVAL;
-    }
-
     char archive[512], target[512];
     int length = snprintf(archive, sizeof archive, IZ_USB_PREPARED_DEVICE ":%s/%s",
                           strcmp(folder, "/") ? folder : "", name);
@@ -56,6 +51,22 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
     IzExternalSource usb = {0};
     int error = iz_usb_preparation_open(&usb);
     if (error) return error;
+    if (!confirmed || !*confirmed) {
+        IzExternalGame existing = {0};
+        const char *ready = target + sizeof(IZ_USB_PREPARED_DEVICE);
+        if (!iz_external_game_at(&usb, ready, &existing) && iz_layered_usb_archive_ready(archive, target, existing.title)) {
+            const int close_error = iz_usb_preparation_close(&usb);
+            if (close_error) return close_error;
+            if (cancel && cancel(ctx)) return ECANCELED;
+            *ready_game = existing;
+            return 0;
+        }
+    }
+    char keys[512];
+    if (!iz_find_import_keys(self, keys, sizeof keys)) {
+        strcpy(result->error, "A readable prod.keys is required on the SD card to prepare a Switch 1 archive.");
+        error = EINVAL;
+    }
     if (cancel && cancel(ctx)) error = ECANCELED;
     if (!error) error = ensure_directory(IZ_USB_PREPARED_PREFIX "Games");
     if (!error) error = ensure_directory(USB_SWITCH1);

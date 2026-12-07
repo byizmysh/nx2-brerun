@@ -171,7 +171,11 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (job->file_action == USB_FILE_PREPARE_SWITCH) {
         const IzLayeredProgress *prep = &job->prep_result;
         strcpy(ext->prep_confirmation, prep->recovery);
-        if (!job->result) strcpy(ext->message, "Ready on the USB drive. Press R to open USB games.");
+        if (!job->result && job->chosen.title && !external_cancelled(job)) {
+            int rc = external_start_job(ext, &job->chosen, b->layered.paths_grant, false, false);
+            if (rc) external_error(ext, "Open USB game", rc);
+            else strcpy(ext->message, "Checking the host and preparing game files…");
+        } else if (!job->result) strcpy(ext->message, "Ready on USB. Press A to play or R to open USB games.");
         else if (job->result == ENOTRECOVERABLE) external_error(ext, "Prepare on USB", job->result);
         else if (prep->recovery[0]) strcpy(ext->message, "An unfinished preparation exists. Press A again to keep it and retry.");
         else if (prep->error[0]) snprintf(ext->message, sizeof ext->message, "%.255s", prep->error);
