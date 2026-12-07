@@ -75,6 +75,8 @@ bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLaye
 bool iz_layered_inventory_publish(const char *path, char *error, size_t error_size);
 bool iz_layered_inventory_verify(const char *path, char *error, size_t error_size);
 bool iz_layered_incomplete_preparation(const char *path);
+/* Resolve the recorded input of a completed NUP preparation, while its source still exists. */
+bool iz_layered_source_nup(const char *folder, uint64_t title, char *out, size_t capacity);
 bool iz_layered_recoverable_nup(const char *source, const char *destination, uint64_t title);
 bool iz_layered_retire_published_nup(const char *source, const char *destination, uint64_t title,
                                     char *retained_path, size_t retained_size,

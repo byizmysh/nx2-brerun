@@ -350,7 +350,7 @@ typedef struct {
     unsigned diagnostic;
     const char *diagnostic_status;
     bool diagnostic_ok, recovery_retry, log_profile_retry;
-    char diagnostic_host[104], diagnostic_memory[128];
+    char diagnostic_host[104], diagnostic_memory[128], diagnostic_nup[512];
     IzDiagnosticLog log;
     char log_path[512], log_export_folder[512], log_export_name[IZ_LOG_EXPORT_NAME_CAP];
     size_t log_first, log_column;
@@ -1126,6 +1126,12 @@ static void collect_footer(const Browser *b) {
     if (b->dialog == DIALOG_CANCEL_TRANSFER) {
         const int next = shortcut(64, "A", "Discard partial data");
         shortcut(next, "B", "Back");
+        return;
+    }
+    if (b->dialog == DIALOG_DIAGNOSTICS && b->diagnostic == DIAG_IMAGE) {
+        int next = shortcut(64, "A", "Check game files");
+        next = shortcut(next, "B", "Back");
+        if (b->diagnostic_nup[0]) shortcut(next, "X", "Check source NUP");
         return;
     }
     if (b->dialog == DIALOG_GAME_LOG) {
@@ -4069,8 +4075,22 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
     else edit_memory(b, keys);
 }
 
+static bool diagnostic_image_path(const Browser *b, const Entry *game, char path[512]) {
+    if (b->layered_recovery_tools || b->options_from_layered) {
+        if (!b->layered.path[0]) return false;
+        snprintf(path, 512, "%s", b->layered.path);
+        return true;
+    }
+    return join_path(path, view_path(b), game->name);
+}
+
 static void open_diagnostics(Browser *b, bool for_game) {
     if (!for_game) b->options_game.name[0] = 0;
+    b->diagnostic_nup[0] = 0;
+    char folder[512];
+    const Entry *game = &b->options_game;
+    if (for_game && game->loose && diagnostic_image_path(b, game, folder))
+        iz_layered_source_nup(folder, game->title_id, b->diagnostic_nup, sizeof b->diagnostic_nup);
     b->diagnostic = for_game ? DIAG_IMAGE : DIAG_SCAN;
     b->diagnostic_status = NULL;
     u64 used = 0, total = 0;
@@ -4231,15 +4251,6 @@ static bool return_from_recovery_tool(Browser *b) {
     return true;
 }
 
-static bool diagnostic_image_path(const Browser *b, const Entry *game, char path[512]) {
-    if (b->layered_recovery_tools) {
-        if (!b->layered.path[0]) return false;
-        snprintf(path, 512, "%s", b->layered.path);
-        return true;
-    }
-    return join_path(path, view_path(b), game->name);
-}
-
 static void open_return_snapshot(Browser *b) {
     b->return_snapshot_parent = b->dialog;
     b->return_snapshot_finished = false;
@@ -4255,6 +4266,20 @@ static void open_return_snapshot(Browser *b) {
     }
     snprintf(b->return_snapshot_name, sizeof b->return_snapshot_name, "%s", game ? display_name(game) : "");
     b->dialog = DIALOG_RETURN_SNAPSHOT;
+}
+
+static void check_diagnostic_source(Browser *b) {
+    const Entry *game = &b->options_game;
+    char folder[512], source[512];
+    const char *status = "The recorded source NUP moved or changed. Reopen Diagnostics to refresh.";
+    b->diagnostic_ok = false;
+    if (diagnostic_image_path(b, game, folder) &&
+        iz_layered_source_nup(folder, game->title_id, source, sizeof source) &&
+        !strcmp(source, b->diagnostic_nup)) {
+        b->diagnostic_ok = iz_check_game_image(source, false, game->title_id, &status);
+        if (b->diagnostic_ok) status = "Source NUP index, size and game title checked.";
+    } else b->diagnostic_nup[0] = 0;
+    b->diagnostic_status = status;
 }
 
 static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
@@ -4316,6 +4341,10 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
             break;
         }
     }
+    if ((keys & HidNpadButton_X) && b->diagnostic == DIAG_IMAGE && b->diagnostic_nup[0]) {
+        check_diagnostic_source(b);
+        return true;
+    }
     if (keys & HidNpadButton_A) {
         const Entry *game = &b->options_game;
         if (b->diagnostic == DIAG_IMAGE) {
@@ -4326,11 +4355,12 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
             if (diagnostic_image_path(b, game, path)) {
                 if (game->switch1 || game->archive) b->diagnostic_ok = check_switch_image(b, game, path, &error);
                 else if (game->layered_only) {
-                    b->diagnostic_ok = iz_layered_folder(path, &lfs_metadata) && lfs_metadata.title;
+                    b->diagnostic_ok = iz_layered_folder(path, &lfs_metadata) && lfs_metadata.title &&
+                        (!game->title_id || lfs_metadata.title == game->title_id);
                     error = b->diagnostic_ok ? "LayeredFS game folder and title ID checked." :
-                        "LayeredFS game folder or title ID is missing.";
+                        "The LayeredFS folder is missing, incomplete or belongs to a different title.";
                 } else {
-                    b->diagnostic_ok = iz_check_game_image(path, game->loose, &error);
+                    b->diagnostic_ok = iz_check_game_image(path, game->loose, game->title_id, &error);
                     if (b->diagnostic_ok) error = game->loose ? "RomFS layout and ExeFS headers checked." :
                         "NUP index, total size and executable entry checked.";
                 }

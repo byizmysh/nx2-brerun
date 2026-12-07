@@ -15,6 +15,7 @@
 #include "library_cache.h"
 #include "nso.h"
 #include "nup_parts.h"
+#include "nup_check.h"
 #include "rom_io.h"
 #include "settings.h"
 #include "switch_archive.h"
@@ -416,11 +417,12 @@ static bool sha256_matches(const void *bytes, size_t size, const unsigned char *
     return !memcmp(digest, expected, sizeof(digest));
 }
 
-bool iz_check_game_image(const char *path, bool loose, const char **error) {
+bool iz_check_game_image(const char *path, bool loose, uint64_t expected_title, const char **error) {
     if (loose) {
         uint64_t size, title;
         if (!iz_probe_loose(path, &size, &title)) *error = "RomFS is incomplete or unreadable.";
         else if (!title) *error = "The original ExeFS main or main.npdm is missing, invalid or unreadable.";
+        else if (expected_title && title != expected_title) *error = "The game files belong to a different title.";
         else return true;
         return false;
     }
@@ -430,17 +432,8 @@ bool iz_check_game_image(const char *path, bool loose, const char **error) {
         *error = "Could not open the NUP or its split parts.";
         return false;
     }
-    Nup nup;
     const NupSource archive = {nup_parts_read, sha256_matches, &source.parts, nup_parts_size(&source.parts)};
-    bool ok = nup_open(&nup, archive, error) && nup_check_index(&nup, error);
-    if (ok) {
-        const NupPackage *layers[NUP_PACKAGE_LIMIT];
-        const size_t count = nup_layers(&nup, layers);
-        uint64_t title;
-        ok = nup_program(&nup, layers, count, &title) && title;
-        if (!ok) *error = "No executable entry with a Switch 2 title ID was found.";
-    }
-    nup_close(&nup);
+    const bool ok = nup_check_game(archive, expected_title, error);
     close_nup(&source);
     return ok;
 }

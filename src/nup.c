@@ -1,4 +1,4 @@
-#include "nup.h"
+#include "nup_check.h"
 #include "nup_toc_layout.h"
 #include "game_account.h"
 #include "nup_lz4b.h"
@@ -535,4 +535,23 @@ fail:
     free(incoming);
     if (error) *error = reason;
     return false;
+}
+
+bool nup_check_game(NupSource archive, uint64_t expected_title, const char **error) {
+    Nup nup;
+    bool ok = nup_open(&nup, archive, error) && nup_check_index(&nup, error);
+    if (ok) {
+        const NupPackage *layers[NUP_PACKAGE_LIMIT];
+        const size_t count = nup_layers(&nup, layers);
+        uint64_t title;
+        const char *why = NULL;
+        if (!nup_program(&nup, layers, count, &title) || !title)
+            why = "No executable entry with a Switch 2 title ID was found.";
+        else if (expected_title && title != expected_title)
+            why = "The NUP belongs to a different title.";
+        if (why && error) *error = why;
+        ok = why == NULL;
+    }
+    nup_close(&nup);
+    return ok;
 }

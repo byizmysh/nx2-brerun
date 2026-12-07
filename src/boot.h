@@ -46,7 +46,7 @@ bool iz_probe_nup_parts(const char *, NupPreview *, unsigned *parts);
 bool iz_read_nup_cover(const char *, uint64_t, void *, size_t);
 uint64_t iz_probe_exefs_title(const char *folder);
 bool iz_probe_loose(const char *, uint64_t *, uint64_t *);
-bool iz_check_game_image(const char *path, bool loose, const char **error);
+bool iz_check_game_image(const char *path, bool loose, uint64_t expected_title, const char **error);
 bool iz_delete_game_image(const char *, bool loose, uint64_t size, uint64_t title, unsigned *removed);
 bool iz_delete_switch_archive(const char *, uint64_t size, bool incomplete, unsigned *removed);
 bool iz_decode_path(const char *, char *, unsigned);

@@ -21,13 +21,14 @@ files = [
     (b"addon.bin", b"old package", 0),
     (b"addon.bin", bytes((i * 7 + 31) % 251 for i in range(310_000)), 1),
     (b"empty.csv", b"", 0),
+    (b"main", b"NSO0", 0),
 ]
 dirs = [
     (b"", [1], []),
     (b"romfs", [], [0, 1, 6]),
     (b"", [3, 4], []),
     (b"romfs", [], [2]),
-    (b"exefs", [], [3]),
+    (b"exefs", [], [3, 7]),
     (b"", [6], []),
     (b"romfs", [], [4]),
     (b"", [8], []),

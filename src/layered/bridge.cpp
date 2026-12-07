@@ -237,18 +237,28 @@ bool nup_work_orphans(const std::string& into, IzNupOrphan& result) {
 
 // NUP work is moved aside, never automatically deleted. This avoids relying
 // on libc's unsupported openat/unlinkat implementations on this console.
-bool nup_receipt_matches(const std::string& work, const std::string& source,
-                         const std::string& into, uint64_t title) {
+bool read_nup_receipt(const std::string& work, const std::string& into, uint64_t title,
+                      IzNupWork::Receipt& receipt) {
     const std::string marker = work + '/' + IzNupWork::receipt_name;
     const int fd = open(marker.c_str(), O_RDONLY | O_NOFOLLOW);
     if (fd < 0) return false;
     struct stat st{};
+    bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == sizeof receipt;
+    size_t done = 0;
+    unsigned char* data = reinterpret_cast<unsigned char*>(&receipt);
+    while (ok && done < sizeof receipt) {
+        const ssize_t n = read(fd, data + done, sizeof receipt - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) ok = false;
+        else done += static_cast<size_t>(n);
+    }
+    return !close(fd) && ok && IzNupWork::valid(receipt, into) && receipt.title == title;
+}
+
+bool nup_receipt_matches(const std::string& work, const std::string& source,
+                         const std::string& into, uint64_t title) {
     IzNupWork::Receipt receipt{};
-    const bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == sizeof receipt &&
-        read(fd, &receipt, sizeof receipt) == sizeof receipt &&
-        IzNupWork::valid(receipt, into) && source == receipt.source && title == receipt.title;
-    close(fd);
-    return ok;
+    return read_nup_receipt(work, into, title, receipt) && source == receipt.source;
 }
 
 bool nup_no_replace_move(const std::string& from, const std::string& to) {
@@ -579,6 +589,41 @@ extern "C" bool iz_layered_incomplete_preparation(const char* path) {
     struct stat status{};
     const std::string intent = std::string(path) + "/" IZ_PREPARE_INTENT_NAME;
     return !lstat(intent.c_str(), &status) && !published_preparation(path);
+}
+
+extern "C" bool iz_layered_source_nup(const char* folder, uint64_t title, char* out, size_t cap) {
+    if (!out || !cap) return false;
+    out[0] = 0;
+    IzNupWork::Receipt receipt{};
+    if (!folder || !*folder || !title || !read_nup_receipt(folder, folder, title, receipt) ||
+        !preparation_record_matches(std::string(folder) + "/" IZ_PREPARE_INTENT_NAME) ||
+        !preparation_record_matches(std::string(folder) + "/" IZ_PREPARE_READY_NAME)) return false;
+    const std::string source(receipt.source);
+    if (source.size() >= cap || source.compare(0, 6, "sdmc:/")) return false;
+    size_t start = 6;
+    for (;;) {
+        const size_t end = source.find('/', start);
+        const std::string part = source.substr(start, end - start);
+        if (part.empty() || part == "." || part == ".." || part.find_first_of("\\:") != std::string::npos ||
+            std::any_of(part.begin(), part.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }))
+            return false;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    struct stat st{};
+    if (lstat(source.c_str(), &st)) return false;
+    std::string first = source;
+    if (S_ISDIR(st.st_mode)) {
+        const auto slash = source.rfind('/');
+        Nup::Found found;
+        if (Nup::Entry(source.substr(0, slash), source.substr(slash + 1), true, found) <= 0 ||
+            found.parts.empty()) return false;
+        first = found.parts.front().path;
+        if (first.size() >= cap || lstat(first.c_str(), &st)) return false;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size <= 0) return false;
+    std::memcpy(out, first.c_str(), first.size() + 1);
+    return true;
 }
 
 extern "C" bool iz_layered_recoverable_nup(const char* source, const char* destination, uint64_t title) {
