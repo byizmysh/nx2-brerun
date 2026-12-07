@@ -36,6 +36,19 @@ int main(int argc, char **argv) {
     stop = false;
     assert(!iz_pc_source_open(&src, argv[1], cancel, &stop, endpoint) && !strcmp(endpoint, argv[1]));
     assert(iz_pc_source_open(&src, argv[1], cancel, &stop, endpoint) == EBUSY);
+    if (!strcmp(argv[2], "--wait-for-disconnect")) {
+        unsigned char data[2];
+        const char *path = "/set/prepared/exefs/main";
+        assert(!src.read(src.ctx, path, 500111, 0, data, sizeof data));
+        assert(data[0] == 0 && data[1] == 1);
+        puts("READING");
+        fflush(stdout);
+        assert(getchar() == '\n');  // Parent has stopped the server.
+        assert(src.read(src.ctx, path, 500111, 2, data, sizeof data) != 0);
+        iz_pc_source_close(&src);
+        assert(!src.ctx && !src.read);
+        return 0;
+    }
     unsigned count = 0, invalid = 99;
     assert(!iz_external_scan(&src, NULL, choose, &count, &invalid));
     assert(count == 1 && !invalid && selected.title == UINT64_C(0x0400000000001000));

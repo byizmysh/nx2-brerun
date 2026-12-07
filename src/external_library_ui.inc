@@ -211,7 +211,7 @@ static void draw_external_library(const Browser *b) {
         game_menu_page("Library sources", "Choose where to browse games", MENU_ICON_FOLDER_OPEN);
         const char *labels[] = {"SD card library", "USB drive", "PC server", "Browse SD card files"};
         const char *details[] = {"Games on this console", "Prepared games on a connected drive",
-            ext->pc_address[0] ? ext->pc_address : "Discover a server on the local network", "Open the SD card file browser"};
+            ext->pc_address[0] ? ext->pc_address : "Find BreRun PC Server on the local network", "Open the SD card file browser"};
         const IzMenuIcon icons[] = {MENU_ICON_GAMEPAD_2, MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, MENU_ICON_FOLDER_OPEN};
         for (unsigned i = 0; i < LIBRARY_SOURCE_COUNT; i++)
             game_menu_icon_row(GAME_MENU_BODY_Y + i * GAME_MENU_ROW_STEP, labels[i], details[i],
