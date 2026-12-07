@@ -57,7 +57,7 @@ enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_X = 4, HidNpadBut
     grid_up = 16, grid_down = 32 };
 typedef unsigned IzMenuIcon, Scan, SwkbdConfig;
 typedef struct { uint64_t title_id, bytes; char title[128]; bool layered_only, switch1, switch2_edition; } Entry;
-typedef struct { char name[128]; struct { int kind; } metadata; uint64_t host_candidate; struct { bool usable; } support; } Layered;
+typedef struct { char name[128]; IzPathHost paths_grant; struct { int kind; } metadata; uint64_t host_candidate; struct { bool usable; } support; } Layered;
 typedef struct {
     ExternalLibrary external;
     unsigned dialog, layered_parent, host_platform;
@@ -86,7 +86,14 @@ static void ignore_arguments(int unused, ...) { (void)unused; }
 static atomic_bool wait_for_cancel, entered;
 static char server[22] = "192.0.2.1:38700", last_prepare[22], last_launch[22];
 static IzExternalGame chosen;
-static unsigned launches, begins;
+static unsigned launches, begins, prepare_calls;
+static uint64_t host_pid = 81;
+static int probe_error;
+int iz_external_image_probe(IzPathHost *host) {
+    assert(!pthread_equal(pthread_self(), main_thread));
+    *host = (IzPathHost){host_pid,14};
+    return probe_error;
+}
 static int browse_error, prepare_error, begin_error;
 static bool empty_address, empty_folder;
 static IzExternalSpeed sample = {.measured=true,.mib_per_sec=50,.link=IZ_EXT_LINK_WIRED};
@@ -119,6 +126,7 @@ int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)
 int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint,const IzExternalGame *game,
                         bool (*cancel)(void *),void *ctx,char *local,size_t cap,IzExternalSpeed *speed) {
     *speed = sample;
+    prepare_calls++;
     assert(!pthread_equal(pthread_self(),main_thread));
     if (kind == IZ_EXTERNAL_PC) assert(net_refs && endpoint[0]);
     strcpy(last_prepare,endpoint);
@@ -128,7 +136,8 @@ int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint,const
     return prepare_error;
 }
 static int iz_layered_external_begin(Layered *l,const char *self,const IzExternalGame *game,
-                                     const char *local,IzExternalKind kind,const char *endpoint) {
+                                     const char *local,IzExternalKind kind,const char *endpoint,IzPathHost grant) {
+    assert(grant.pid == host_pid && grant.protocol == 14);
     assert(pthread_equal(pthread_self(),main_thread) && self);
     assert(!net_refs && !strcmp(local,"sdmc:/cache/exefs"));
     assert(game->title==chosen.title && !strcmp(game->folder,chosen.folder));
@@ -165,6 +174,7 @@ int main(void) {
     Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES, .host_platform=IZ_HOST_SWITCH1, .host_program_id=title+42};
     Scan scan = 0;
     ExternalLibrary *ext = &b.external;
+    b.layered.paths_grant = (IzPathHost){host_pid,14};
     assert(ext->source_row==LIBRARY_SOURCE_SD);
     draw_external_library(&b);
     update_external_library(&b,&scan,"self",HidNpadButton_A);
@@ -246,6 +256,34 @@ int main(void) {
     assert(!strcmp(ext->resolved,ext->pc_address));
     empty_folder=false;
     begin_error=0;
+    unsigned before = prepare_calls;
+    probe_error=ENOTSUP;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(!ext->review && prepare_calls==before && strstr(ext->message,"protocol 14"));
+    probe_error=0;
+    b.layered.paths_grant=(IzPathHost){0};
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(ext->review && ext->review->needs_grant && prepare_calls==before);
+    draw_external_library(&b);
+    update_external_library(&b,&scan,"self",HidNpadButton_B);
+    assert(!ext->review && !b.layered.paths_grant.pid && prepare_calls==before);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    host_pid++;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(!ext->review && !b.layered.paths_grant.pid && prepare_calls==before && strstr(ext->message,"changed"));
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(ext->review && ext->review->needs_grant);
+    prepare_error=ECANCELED;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(!ext->review && !b.layered.paths_grant.pid && prepare_calls==before+1);
+    prepare_error=0;
+    b.layered.paths_grant=(IzPathHost){host_pid,14};
     sample=(IzExternalSpeed){.measured=true,.mib_per_sec=9.6,.link=IZ_EXT_LINK_UNKNOWN};
     assert(!external_slow(&sample,1) && external_slow(&sample,3));
     sample.mib_per_sec=9.0;

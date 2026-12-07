@@ -102,11 +102,17 @@ int main(int argc, char **argv) {
     layout_and_keys();
     IzPathHost grant = {99,14};
     live = (LfsSupport){.answered=1,.protocol=14,.phase=10,.usable=1,.ready_host_pid=99};
+    IzPathHost observed = {123,14};
     if (!strcmp(argv[1],"unknown")) {
+        assert(iz_external_image_probe(&observed) == ENOTSUP && !observed.pid);
         assert(iz_external_image_check(&grant) == ENOTSUP);
         return 0;
     }
     assert(!strcmp(argv[1],"known"));
+    assert(!iz_external_image_probe(&observed) && iz_path_same_host(observed,grant));
+    expire = queries + 2;
+    assert(iz_external_image_probe(&observed) == ESTALE && !observed.pid);
+    expire = 0;
     assert(!iz_external_image_check(&grant));
     live.protocol = 15; grant.protocol = 15;
     assert(iz_external_image_check(&grant) == ENOTSUP);

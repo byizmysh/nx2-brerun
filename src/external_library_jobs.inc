@@ -34,9 +34,17 @@ static int external_game_order(const void *left, const void *right) {
 static void external_worker(void *ctx) {
     ExternalLibraryJob *job = ctx;
     if (job->preparing) {
-        job->result = iz_external_prepare_measured(job->kind, job->endpoint, &job->chosen, external_cancelled,
+        job->result = iz_external_image_probe(&job->observed);
+        if (!job->result && !iz_path_same_host(job->grant, job->observed)) {
+            if (job->grant_confirmed) job->result = ESTALE;
+            else job->needs_grant = true;
+        }
+        if (!job->result && !job->needs_grant && !external_cancelled(job)) {
+            job->checked_host = true;
+            job->result = iz_external_prepare_measured(job->kind, job->endpoint, &job->chosen, external_cancelled,
                                           job, job->local_folder, sizeof job->local_folder, &job->speed);
-        if (!job->result && !job->local_folder[0]) job->result = EIO;
+            if (!job->result && !job->local_folder[0]) job->result = EIO;
+        }
     } else {
         job->result = iz_external_browse(job->kind, job->endpoint, external_cancelled, external_found,
                                          job, &job->invalid, job->resolved);
@@ -48,13 +56,15 @@ static void external_worker(void *ctx) {
     atomic_store_explicit(&job->finished, true, memory_order_release);
 }
 
-static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game) {
+static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed) {
     if (ext->job) return EBUSY;
     ExternalLibraryJob *job = calloc(1, sizeof(*job));
     if (!job) return ENOMEM;
     atomic_init(&job->finished, false);
     atomic_init(&job->cancelled, false);
     job->kind = ext->kind;
+    job->grant = grant;
+    job->grant_confirmed = confirmed;
     job->preparing = game != NULL;
     if (game) job->chosen = *game;
     if (job->kind == IZ_EXTERNAL_PC) {

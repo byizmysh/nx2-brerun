@@ -34,9 +34,11 @@ static void external_speed_text(const ExternalLibraryJob *job, char *out, size_t
 
 static void open_external_prepared(Browser *b, const char *self, ExternalLibraryJob *job, bool confirmed) {
     int rc = iz_layered_external_begin(&b->layered, self, &job->chosen, job->local_folder,
-                                       job->kind, job->endpoint);
+                                       job->kind, job->endpoint, job->observed);
     if (rc) {
-        external_error(&b->external, "Open game", rc);
+        if (rc == EACCES)
+            strcpy(b->external.message, "The active host confirmation expired. Select the game again.");
+        else external_error(&b->external, "Open game", rc);
         return;
     }
     b->layered_parent = DIALOG_EXTERNAL_GAMES;
@@ -65,7 +67,7 @@ static void open_external_prepared(Browser *b, const char *self, ExternalLibrary
 static void external_begin_scan(Browser *b) {
     ExternalLibrary *ext = &b->external;
     ext->rescan = false;
-    int rc = external_start_job(ext, NULL);
+    int rc = external_start_job(ext, NULL, (IzPathHost){0}, false);
     if (rc) external_error(ext, "Start scan", rc);
     else strcpy(ext->message, "Looking for prepared games…");
 }
@@ -91,8 +93,17 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (!ext->job || !atomic_load_explicit(&ext->job->finished, memory_order_acquire)) return false;
     ExternalLibraryJob *job = external_join(ext);
     if (!external_cancelled(job) && b->dialog == DIALOG_EXTERNAL_GAMES && job->kind == ext->kind) {
+        if (job->preparing && !job->grant_confirmed && b->layered.paths_grant.pid &&
+            (job->result == ESTALE || (job->observed.pid && !iz_path_same_host(job->observed, b->layered.paths_grant))))
+            b->layered.paths_grant = (IzPathHost){0};
         if (job->result) {
-            external_error(ext, job->preparing ? "Prepare game" : "Scan", job->result);
+            if (job->preparing && !job->checked_host && job->result == ENOTSUP)
+                strcpy(ext->message, "This source requires a supported kaiHEN HEN/RO pair on SD and an active protocol 14 host.");
+            else if (job->preparing && job->result == ESTALE)
+                strcpy(ext->message, "The active host changed. Select the game again.");
+            else external_error(ext, job->preparing ? "Prepare game" : "Scan", job->result);
+        } else if (job->needs_grant) {
+            ext->review = job;
         } else if (job->preparing) {
             ext->message[0] = 0;
             open_external_prepared(b, self, job, false);
@@ -134,6 +145,20 @@ static void draw_external_library(const Browser *b) {
     const ExternalLibrary *ext = &b->external;
     if (b->dialog == DIALOG_EXTERNAL_GAMES && ext->review) {
         const ExternalLibraryJob *job = ext->review;
+        if (job->needs_grant) {
+            char host[100];
+            snprintf(host, sizeof host, "Active host PID %llu  ·  Protocol %d", (unsigned long long)job->observed.pid,
+                     job->observed.protocol);
+            game_menu_page("Allow external game files?", external_name(&job->chosen), MENU_ICON_FOLDER_OPEN);
+            text(GAME_MENU_X, GAME_MENU_BODY_Y, host, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+            wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP,
+                          "The files on SD match a supported kaiHEN build. Continue if this console is running that build.",
+                          BODY_TEXT, GAME_MENU_WIDTH);
+            wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y + 3 * GAME_MENU_ROW_STEP,
+                          "Allow this game once, or confirm the host for this session in Settings / External RomFS paths.",
+                          BODY_TEXT, GAME_MENU_WIDTH);
+            return;
+        }
         char summary[112];
         external_speed_text(job, summary, sizeof summary);
         game_menu_page("External read performance", b->layered.name, MENU_ICON_HARD_DRIVE);
@@ -191,7 +216,13 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
         ExternalLibraryJob *job = ext->review;
         ext->review = NULL;
-        if (!(keys & HidNpadButton_B)) open_external_prepared(b, self, job, true);
+        if (!(keys & HidNpadButton_B)) {
+            if (job->needs_grant) {
+                int rc = external_start_job(ext, &job->chosen, job->observed, true);
+                if (rc) external_error(ext, "Prepare game", rc);
+                else strcpy(ext->message, "Checking the host and preparing game files…");
+            } else open_external_prepared(b, self, job, true);
+        } else ext->message[0] = 0;
         external_dispose_job(job);
         return true;
     }
@@ -223,7 +254,7 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
             if (b->host_platform == IZ_HOST_SWITCH1 && iz_program_platform(game->title) == IZ_HOST_SWITCH2) {
                 show_switch2_host_required(b, external_name(game));
             } else {
-                int rc = external_start_job(ext, game);
+                int rc = external_start_job(ext, game, b->layered.paths_grant, false);
                 if (rc) external_error(ext, "Prepare game", rc);
                 else strcpy(ext->message, "Preparing game files on the SD card…");
             }

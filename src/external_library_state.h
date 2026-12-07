@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "external_browser_backend.h"
+#include "layered/external_image.h"
 
 typedef struct {
     Thread thread;
     atomic_bool cancelled, finished;
     IzExternalKind kind;
-    bool preparing;
+    bool preparing, needs_grant, grant_confirmed, checked_host;
+    IzPathHost grant, observed;
     IzExternalSpeed speed;
     char endpoint[22], resolved[22], local_folder[512];
     IzExternalGame chosen, *items;

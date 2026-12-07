@@ -378,13 +378,14 @@ static void find_launch_slots(IzLayeredSession *l) {
 }
 
 static LfsGame make_request(IzLayeredSession *l) {
-    const LfsSupport live = iz_path_observe(&l->paths_grant);
+    IzPathHost *grant = l->external.title ? &l->external_grant : &l->paths_grant;
+    const LfsSupport live = iz_path_observe(grant);
     l->support.confirmed_paths = live.confirmed_paths;
     find_launch_slots(l);
     l->mods[0] = 0;
     return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
         .content_bytes = l->metadata.bytes, .content_parts = l->metadata.romfs_parts,
-        .confirmed_paths = live.confirmed_paths, .paths_grant = &l->paths_grant,
+        .confirmed_paths = live.confirmed_paths, .paths_grant = grant,
         .external = l->external.title ? &l->external : NULL,
         .external_endpoint = l->external_endpoint[0] ? l->external_endpoint : NULL,
         .romfs_source = l->romfs_source[0] ? l->romfs_source : NULL,
@@ -467,6 +468,7 @@ bool iz_layered_import_stage(const char *imported, char target[256]) {
 
 static void reset_layered_session(IzLayeredSession *l, uint64_t id) {
     LfsSupport support = l->support;
+    if (l->external.title) support.confirmed_paths = l->paths_grant.pid != 0;
     IzPathHost grant = l->paths_grant;
     memset(l, 0, sizeof(*l));
     l->support = support;
@@ -484,7 +486,7 @@ static void load_layered_defaults(IzLayeredSession *l, const char *app) {
 }
 
 int iz_layered_external_begin(IzLayeredSession *l, const char *app, const IzExternalGame *game,
-                              const char *local_folder, IzExternalKind kind, const char *endpoint) {
+                              const char *local_folder, IzExternalKind kind, const char *endpoint, IzPathHost grant) {
     if (!l) return EINVAL;
     reset_layered_session(l, 0);
     if (!app || !game || !local_folder || !game->title || !game->folder[0] ||
@@ -495,9 +497,11 @@ int iz_layered_external_begin(IzLayeredSession *l, const char *app, const IzExte
     if (strnlen(local_folder, sizeof l->folder) >= sizeof l->folder) return ENAMETOOLONG;
     if (!iz_external_cache_path(local_folder, game->title)) return EINVAL;
     l->support = iz_path_observe(&l->paths_grant);
-    if (!l->support.confirmed_paths) return ENOTSUP;
+    if (!iz_path_same_host(iz_path_host(&l->support), grant) || grant.protocol != 14) return EACCES;
     IzLayeredMetadata metadata;
     if (!iz_layered_external_folder(local_folder, game, &metadata)) return EBADMSG;
+    l->external_grant = grant;
+    l->support.confirmed_paths = true;
     l->external = *game;
     l->metadata = metadata;
     l->id = metadata.title;
@@ -789,8 +793,9 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
 
 int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver handoff, void *context) {
     l->preview.pinned_launch_nonce = 0;
-    const bool requested_paths = l->external.title || l->paths_grant.pid != 0;
-    if (requested_paths && !iz_path_observe(&l->paths_grant).confirmed_paths) {
+    IzPathHost *grant = l->external.title ? &l->external_grant : &l->paths_grant;
+    const bool requested_paths = l->external.title || grant->pid != 0;
+    if (requested_paths && !iz_path_observe(grant).confirmed_paths) {
         l->support.confirmed_paths = false;
         snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
         return -1;
@@ -837,7 +842,7 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
         game.chosen = l->preview.donor;
     }
     int result = lfs_launch(&game, &l->preview, l->message, sizeof(l->message));
-    l->support.confirmed_paths = l->paths_grant.pid != 0;
+    l->support.confirmed_paths = grant->pid != 0;
     return result;
 }
 
