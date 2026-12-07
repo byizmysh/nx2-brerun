@@ -1,5 +1,6 @@
 #include <cstdint>
 #include "layered/prepared_romfs.h"
+#include "layered/patch_catalog.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +47,18 @@ static bool stop(void *) { return std::getenv("CANCEL") && !std::strcmp(phase, s
 extern "C" int iz_stock_harness(const char *, const char *, const char *);
 int main(int argc, char **argv) {
     if (argc != 4) return 7;
+    if (!std::strcmp(argv[1], "toggle-patch")) {
+        char message[300];
+        const char *name = std::getenv("PATCH_NAME");
+        iz_patch_catalog_scan(argv[3], argv[2]);
+        for (int i = 0; name && i < iz_patch_catalog_count(); ++i) {
+            if (std::strcmp(name, iz_patch_catalog_name(i))) continue;
+            if (iz_patch_catalog_toggle(argv[3], argv[2], i, message, sizeof message)) return 0;
+            std::fprintf(stderr, "%s\n", message);
+            break;
+        }
+        return 1;
+    }
     if (!std::strcmp(argv[1], "stage") || !std::strcmp(argv[1], "restore") || !std::strcmp(argv[1], "probe") ||
         !std::strcmp(argv[1], "report") || !std::strcmp(argv[1], "receipt"))
         return iz_stock_harness(argv[1], argv[2], argv[3]);

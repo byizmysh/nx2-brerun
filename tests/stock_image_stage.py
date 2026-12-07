@@ -1,5 +1,6 @@
 """Run stock image staging and recovery on disposable host SD trees."""
 import os
+import struct
 from pathlib import Path
 import subprocess
 from layered_stage_errors import ROOT, RUN, CORE, HARNESS, function, section
@@ -15,6 +16,9 @@ def compile_stock_harness(tmp, cc):
 #include "layered/return_snapshot.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
+#include "layered/patch_catalog.h"
+#undef PATCHES
+#define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"
 #include "external_cache.h"
 #include "layered/external_image.h"
 // Host capability is simulated; the INI writer, journal and file restoration are real.
@@ -73,6 +77,19 @@ static int fsdevCommitDevice(const char *device) {
 }
 size_t __real_fwrite(const void *data, size_t size, size_t count, FILE *file);
 size_t __wrap_fwrite(const void *data, size_t size, size_t count, FILE *file) {
+    const char *fault = getenv("PATCH_COPY_ERROR");
+    if (fault && mods_files == 1 && data == buf && size == 1 && count > 1) {
+        char fd[64], path[FS_MAX_PATH];
+        snprintf(fd, sizeof fd, "/proc/self/fd/%d", fileno(file));
+        ssize_t n = readlink(fd, path, sizeof path - 1);
+        if (n <= 0) abort();
+        path[n] = 0;
+        if (!strstr(path, "/exefs_patches/nx2-flow/") || !strstr(path, ".ips.brerun-part")) abort();
+        size_t partial = count / 2;
+        if (__real_fwrite(data, 1, partial, file) != partial) abort();
+        errno = !strcmp(fault, "full") ? ENOSPC : EIO;
+        return partial;
+    }
     if (cut_at("legacy-partial-proof") && size == 1 && count > 16 && !memcmp(data, "!BreRun ", 8)) {
         if (__real_fwrite(data, size, count - 8, file) != count - 8 || fflush(file)) abort();
         _Exit(96);
@@ -152,9 +169,6 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
 #define iz_layered_restore_game_sdk(...) (abort(),false)
 #define iz_layered_return_game_sdk(...) (abort(),false)
 #define iz_native_resource_restore(...) (abort(),false)
-#define iz_patch_prepare_selection(...) (abort(),false)
-#define remove_generated_dir(...) (abort(),false)
-#define copy_tree(...) abort()
 '''
     src += section(RUN,'enum { FLOW_ROMFS_SOURCE_CAPACITY','#define FLOW_STATE_PREVIOUS')
     for name in ('exists','is_dir','listed_in','listed_path'):
@@ -163,6 +177,9 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     src += function(CORE,'static int legacy_state_donor(')
     src += section(CORE,'static const char legacy_return_tag[]', 'static int put_back_at(')
     src += function(CORE,'static int save_directory(')
+    src += function(CORE,'static bool rm_tree(')
+    src += function(CORE,'static bool remove_generated_dir(')
+    src += function(RUN,'static void copy_tree(')
     src += section(CORE,'typedef struct {\n    size_t count, capacity;', '\n// With no destination, read the same native tree')
     src += function(CORE,'static int put_back_at(')
     src += function(CORE,'static int put_back(')
@@ -438,6 +455,83 @@ def check_running_recovery(tmp, exe, synthetic):
     print("Both SD layouts deferred public modern and legacy donor recovery while their program was live and retried once clear.")
 
 
+def check_patch_copy_errors(tmp, exe, synthetic):
+    card = tmp/'patch-copy-failure'
+    sd = Path('sdmc:')
+    data = sd/'switch/nx2-brerun/contents/0100000000010000'
+    home = sd/'guest'
+    donor = sd/'kaihen/contents/0000000000001000'
+    generated = sd/'kaihen/exefs_patches/nx2-flow'
+    journal = sd/'nx2-flow/test-state'
+    originals = {home/'romfs.bin': synthetic({'file': b'guest data'}),
+                 donor/'romfs/keep': b'donor data', data/'saves/slot-1/profile': b'saved game',
+                 generated.parent/'other-pack/ffff.ips': b'other pack'}
+    patches = {}
+    for module, name in [('main', '1234'), ('subsdk0', '5678'), ('subsdk1', '3456'), ('subsdk2', '7890')]:
+        # Inert module metadata and file contents. The normal selection reader
+        # checks the prepared module ID and the selected file's recorded digest.
+        metadata = bytearray(512)
+        metadata[:4] = b'NSO0'
+        metadata[0x40:0x42] = bytes.fromhex(name)
+        struct.pack_into('<III', metadata, 0x10, 256, 0, 256)
+        originals[home/'exefs'/module] = bytes(metadata)
+        filename = name + '.ips'
+        contents = b'PATCH' + bytes.fromhex('0001100001') + b'D' + b'EOF'
+        if module in ('main', 'subsdk0'):
+            patches[filename] = contents
+        originals[data/'exefs_patches'/filename] = contents
+    for path, contents in originals.items():
+        (card/path).parent.mkdir(parents=True, exist_ok=True)
+        (card/path).write_bytes(contents)
+    (card/journal.parent).mkdir()
+
+    def run(action, expected=0, **env):
+        result = subprocess.run([exe, action, home, data], cwd=card, capture_output=True, text=True,
+                                env={**os.environ, 'OLD':'1', **env})
+        assert result.returncode == expected, (action, expected, result.returncode, result.stderr)
+        return result.stderr
+
+    for filename in ('1234.ips', '5678.ips', '3456.ips', '7890.ips'):
+        run('toggle-patch', PATCH_NAME=filename)
+        if filename != '3456.ips':  # Leave this patch paused in the normal catalog.
+            run('toggle-patch', PATCH_NAME=filename)
+    changed = home/'exefs/subsdk2'
+    updated = bytearray(originals[changed]); updated[0x40:0x42] = bytes.fromhex('eeee')
+    originals[changed] = bytes(updated)
+    (card/changed).write_bytes(updated)  # Its previously selected patch now has a different Build ID.
+    choices = card/data/'.brerun-paused-ips'
+    markers = sorted(item.name for item in choices.iterdir())
+    assert len(markers) == 4
+
+    def restored():
+        assert not (card/journal).exists() and not (card/generated).exists()
+        assert sorted(item.name for item in choices.iterdir()) == markers
+        for path, contents in originals.items():
+            assert (card/path).read_bytes() == contents, path
+
+    for fault in ('full', 'io'):
+        extra = {'JOURNAL_IO_ERROR': str(generated)} if fault == 'io' else {}
+        message = run('stage', 1, PATCH_COPY_ERROR=fault, **extra)
+        assert 'Could not finish copying game patches' in message
+        if extra:
+            assert 'finish recovery' in message and (card/journal).is_file()
+            staged = list((card/generated).iterdir())
+            assert len(staged) == 1 and staged[0].read_bytes() == patches[staged[0].name]
+            run('restore', PUBLIC_RECOVERY='1')
+        restored()
+        run('stage')
+        assert {file.name:file.read_bytes() for file in (card/generated).iterdir()} == patches
+        run('restore', PUBLIC_RECOVERY='1')
+        restored()
+    # A pre-existing host patch directory is never taken over by this attempt.
+    (card/generated).mkdir()
+    foreign = card/generated/'existing.ips'
+    foreign.write_bytes(b'pre-existing user file')
+    run('stage'); run('restore', PUBLIC_RECOVERY='1')
+    assert list((card/generated).iterdir()) == [foreign] and foreign.read_bytes() == b'pre-existing user file'
+    print('Selected patch copies stopped on ENOSPC and EIO. Journal recovery and retry preserved originals and donor files.')
+
+
 def check_stock_launch(tmp,exe,synthetic,read_image):
     for short, install, split in [('kaihen','switch/nx2-brerun',False),('iz2s','iz2s/modules/nx2-brerun',True)]:
         card=tmp/('card-'+short); card.mkdir()
@@ -571,3 +665,4 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
     print('Standard whole-image move, real journal recovery, space, split output and refusals passed for both SD layouts.')
     print('Save exchange honored the recorded rollback intent after a failed journal update and process cuts, including when reopening from the other layout.')
     check_running_recovery(tmp, exe, synthetic)
+    check_patch_copy_errors(tmp, exe, synthetic)

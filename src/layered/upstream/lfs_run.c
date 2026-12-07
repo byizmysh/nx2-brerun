@@ -1870,6 +1870,11 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             if (iz_patch_prepare_selection(G->data, at)) copy_tree(from, PATCHES, false, 0, true);
             else say("Skipped optional game-local patches: the selection could not be read.\n");
             say("the patches: %d files copied to " PATCHES "%s\n", mods_files, mods_errors ? " WITH ERRORS" : "");
+            if (mods_errors) {
+                if (flow_put_back(true) < 0)
+                    return stage_error("Could not finish copying game patches. Reopen BreRun to finish recovery.");
+                return stage_error("Could not finish copying game patches. Check the SD card and its free space before retrying.");
+            }
         }
     }
     say("the game's code and files are in %s\n", at);
