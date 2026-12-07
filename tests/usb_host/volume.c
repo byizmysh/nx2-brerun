@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "fatfs/ff.h"
+#include "fatfs/diskio.h"
+
+static FILE *image;
+static unsigned char pattern(unsigned long i) { return (unsigned char)(i * 43 + i / 256); }
+enum { FILE_BYTES = 66037, SECTOR = 512 };
+
+#ifdef CREATE_FIXTURE
+// The writer is a separate host-only executable. It only opens the temporary
+// image just formatted by the test and never links with the production reader.
+DSTATUS disk_initialize(BYTE drive) { return drive != 0; }
+DSTATUS disk_status(BYTE drive) { return drive != 0; }
+DRESULT disk_read(BYTE drive, BYTE *out, LBA_t lba, UINT n) {
+    return drive == 0 && !fseek(image, (long)lba * SECTOR, SEEK_SET) && fread(out, SECTOR, n, image) == n ? RES_OK : RES_ERROR;
+}
+DRESULT disk_write(BYTE drive, const BYTE *in, LBA_t lba, UINT n) {
+    return drive == 0 && !fseek(image, (long)lba * SECTOR, SEEK_SET) && fwrite(in, SECTOR, n, image) == n ? RES_OK : RES_ERROR;
+}
+DRESULT disk_ioctl(BYTE drive, BYTE op, void *out) {
+    if (drive) return RES_PARERR;
+    if (op == GET_SECTOR_SIZE) { *(WORD *)out = SECTOR; return RES_OK; }
+    if (op == CTRL_SYNC) return fflush(image) ? RES_ERROR : RES_OK;
+    return RES_PARERR;
+}
+int main(int argc, char **argv) {
+    assert(argc == 2 && (image = fopen(argv[1], "r+b")));
+    FATFS fs;
+    FIL f;
+    UINT wrote = 0;
+    unsigned char data[FILE_BYTES];
+    for (size_t i = 0; i < sizeof data; ++i) data[i] = pattern(i);
+    assert(f_mount(&fs, "", 1) == FR_OK);
+    assert(f_mkdir("/Games") == FR_OK);
+    assert(f_open(&f, "/Games/Long test file.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
+    assert(f_write(&f, data, sizeof data, &wrote) == FR_OK && wrote == sizeof data);
+    assert(f_close(&f) == FR_OK && f_unmount("") == FR_OK);
+    assert(fclose(image) == 0);
+}
+#else
+#include "usb/usbms_hs.h"
+#include "usb_source.h"
+
+static u8 cbw[HS_CBW_LEN], input[HS_PAGE * HS_MAX_URB];
+static unsigned blocks, faults, attempts;
+enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE };
+Result smGetService(Service *out, const char *name) {
+    assert(strcmp(name, "usb:hs") == 0); *out = 1; return faults == NO_SERVICE;
+}
+void hs_set_log(UsbmsLog log) { (void)log; }
+void hs_logf(const char *fmt, ...) { (void)fmt; }
+int hs_open(UsbmsOpenService service, u32 wait) { Service out; assert(wait <= 2000); return service(&out) ? -1 : 0; }
+int hs_attach(u32 bytes, HsDrive *d) {
+    memset(d, 0, sizeof *d); assert(bytes == sizeof input); return faults == NO_DRIVE ? USBMS_NO_DRIVE : 0;
+}
+void hs_close(void) {}
+void hs_detach(void) {}
+const u8 *hs_in_data(void) { return input; }
+static unsigned get_be(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
+static void put_be(u8 *p, unsigned v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+int hs_send(const void *in, u32 size) {
+    assert(size == sizeof cbw);
+    memcpy(cbw, in, size);
+    assert(!memcmp(cbw, "USBC", 4));
+    assert(cbw[12] == (cbw[15] ? 0x80 : 0));  // Every data phase is IN.
+    switch (cbw[15]) {
+    case 0x00: case 0x03: case 0x12: case 0x25: case 0x28: break;
+    default: assert(!"Unexpected SCSI command");
+    }
+    return 0;
+}
+int hs_receive(u32 bytes, u32 n, u32 *got) {
+    unsigned len = bytes * n;
+    assert(len <= sizeof input && n && n <= HS_MAX_URB);
+    memset(input, 0, len);
+    if (cbw[15] == 0x25) {
+        assert(len == 8); put_be(input, blocks - 1); put_be(input + 4, SECTOR);
+    } else if (cbw[15] == 0x28) {
+        u32 lba = get_be(cbw + 17), sectors = (u32)cbw[22] << 8 | cbw[23];
+        assert(sectors && (u64)lba + sectors <= blocks && len == sectors * SECTOR);
+        if (faults == UNPLUG) return -1;
+        assert(!fseek(image, (long)lba * SECTOR, SEEK_SET) && fread(input, 1, len, image) == len);
+        if (faults == SHORT_READ) --len;
+    }
+    *got = len;
+    return 0;
+}
+int hs_receive_csw(u8 *out) {
+    memset(out, 0, HS_CSW_LEN);
+    memcpy(out, "USBS", 4);
+    memcpy(out + 4, cbw + 4, 4);
+    if (cbw[15] == 0x28) {
+        if (faults == BAD_CSW) out[4] ^= 0x24;
+        if (faults == BAD_RESIDUE) out[8] = 1;
+        if (faults == REFUSE_ONCE && !attempts++) out[12] = 1;
+    }
+    return 0;
+}
+static const char file[] = "/Games/Long test file.bin";
+typedef struct { IzExternalSource *src; unsigned dirs, files; } Probe;
+static bool check_file(const char *name, bool directory, uint64_t bytes, void *user) {
+    Probe *p = user;
+    assert(!strcmp(name, "Long test file.bin") && !directory && bytes == FILE_BYTES);
+    unsigned char out[49167];
+    assert(!p->src->read(p->src->ctx, file, bytes, 1539, out, sizeof out));
+    for (size_t i = 0; i < sizeof out; ++i) assert(out[i] == pattern(1539 + i));
+    ++p->files;
+    return true;
+}
+static bool check_dir(const char *name, bool directory, uint64_t bytes, void *user) {
+    Probe *p = user;
+    assert(!strcmp(name, "Games") && directory && bytes == 0);
+    assert(!p->src->list(p->src->ctx, "/Games", check_file, p));
+    ++p->dirs;
+    return true;
+}
+static bool reopen(const char *name, bool dir, uint64_t bytes, void *user) {
+    (void)name; (void)dir; (void)bytes;
+    IzExternalSource *src = user;
+    iz_usb_source_close(src);
+    assert(!iz_usb_source_open(src));
+    return true;
+}
+static bool cancel(const char *name, bool dir, uint64_t len, void *ctx) {
+    (void)name; (void)dir; (void)len; (void)ctx;
+    return false;
+}
+int main(int argc, char **argv) {
+    assert(argc == 2 && (image = fopen(argv[1], "rb")));
+    assert(!fseek(image, 0, SEEK_END));
+    blocks = ftell(image) / SECTOR;
+    IzExternalSource source = {0}, other = {0};
+    faults = NO_SERVICE;
+    assert(iz_usb_source_open(&source) == ENOTSUP);
+    faults = NO_DRIVE;
+    assert(iz_usb_source_open(&source) == ENODEV);
+    faults = REFUSE_ONCE;
+    assert(!iz_usb_source_open(&source) && attempts >= 2);
+    faults = 0;
+    assert(iz_usb_source_open(&other) == EBUSY);
+    Probe p = {&source, 0, 0};
+    assert(!source.list(source.ctx, "/", check_dir, &p) && p.dirs == 1 && p.files == 1);
+    assert(source.list(source.ctx, "", cancel, NULL) == ECANCELED);
+    assert(source.list(source.ctx, "/", reopen, &source) == ENODEV);
+    assert(source.list(source.ctx, "../Games", cancel, NULL) == EINVAL);
+    assert(source.list(source.ctx, "0:/Games", cancel, NULL) == EINVAL);
+    assert(source.list(source.ctx, "Games//bad", cancel, NULL) == EINVAL);
+    assert(source.list(source.ctx, "/missing", cancel, NULL) == ENOENT);
+    unsigned char out = 0;
+    assert(!source.read(source.ctx, file, FILE_BYTES, FILE_BYTES, NULL, 0));
+    assert(source.read(source.ctx, file, FILE_BYTES-1, 0, &out, 1) == EIO);
+    assert(source.read(source.ctx, file, FILE_BYTES, FILE_BYTES, &out, 1) == EINVAL);
+    assert(source.read(source.ctx, file, FILE_BYTES, UINT64_MAX, &out, 1) == EINVAL);
+    assert(source.read(source.ctx, "/missing", 1, 0, &out, 1) == ENOENT);
+    assert(disk_write(0, &out, 0, 1) == RES_WRPRT);
+    IzExternalSource stale = source;
+    iz_usb_source_close(&source);
+    for (unsigned err = SHORT_READ; err <= BAD_RESIDUE; ++err) {
+        faults = err;
+        assert(iz_usb_source_open(&source) == EIO);
+        faults = 0;
+        assert(!iz_usb_source_open(&source));
+        assert(stale.read(stale.ctx, file, FILE_BYTES, 0, &out, 1) == ENODEV);
+        IzExternalSource stale_copy = stale;
+        iz_usb_source_close(&stale_copy);
+        faults = err;
+        assert(source.read(source.ctx, file, FILE_BYTES, 32, &out, 1) != 0);
+        iz_usb_source_close(&source);
+    }
+    faults = 0;
+    assert(!iz_usb_source_open(&source));
+    assert(!source.read(source.ctx, file, FILE_BYTES, FILE_BYTES - 1, &out, 1) && out == pattern(FILE_BYTES-1));
+    iz_usb_source_close(&source);
+    assert(!fclose(image));
+}
+#endif

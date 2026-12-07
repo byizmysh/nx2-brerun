@@ -12,6 +12,7 @@ This inventory covers the NX2 BreRun 0.9 release. Individual source headers and 
 | kaiHEN configuration parser | The read-only environment view uses the official 20261201.1 parser under GPL-2.0-only. The local header uses portable integer types. [Source](https://github.com/ouncebrew/kaihen/blob/20261201.1/hen/source/config.cpp) |
 | nx2-relink | The direct-launch runtime is adapted from 0.1.12, including per-title numbered Direct save slots and read-only cross-title routing to the selected slot. MIT. [Source](https://github.com/Olmectron/nx2-relink/tree/v0.1.12) |
 | nx2-flow | Loader and shared format routines use MIT. The ported menu archive reader and LayeredFS runner have GPL-2.0-or-later headers. [Source](https://github.com/Olmectron/nx2-flow) |
+| USB mass-storage reader | Adapted from nx2-flow v0.7.3, GPL-2.0-or-later. Includes FatFs R0.16 by ChaN under the terms in `licenses/common/FatFs.txt`. |
 | kaiHEN stand-in | The original `standin.nso` from nx2-flow v0.6.4, embedded unchanged in the NRO. The source is from Olmectron/kaihen revision `b1f31b5a5b137275051c458d2bb230d4fda53cb5`, under GPL-2.0-only. The client headers use ISC. The source, license and provenance are under `standin/`. |
 | nx2-layered | Shared LayeredFS and donor helpers inherited through the port. MIT. [Source](https://github.com/Olmectron/nx2-layered) |
 | Zstandard | Statically linked decompressor. This build uses the BSD-3-Clause option. The local build headers identify version 1.6.0. [Source and license](https://github.com/facebook/zstd) |

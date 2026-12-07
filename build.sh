@@ -11,7 +11,7 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=0.9.5-21
+version=0.9.5-22
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
@@ -77,9 +77,10 @@ if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
 fi
 
 objects=()
-for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/layered/*.c "$project/src/layered/upstream/lfs_run.c"; do
+for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/layered/*.c "$project/src/layered/upstream/lfs_run.c" "$project"/src/usb/*.c "$project"/src/usb/fatfs/*.c; do
     object="$build/$(basename "$source").o"
     extra_headers=()
+    if [[ $source == */src/usb/* ]]; then extra_headers=(-I"$project/src/usb"); fi
     if [[ $source == */transfer.c ]]; then extra_headers=(-idirafter "$sdk/portlibs/switch/include"); fi
     "$compiler" "${common[@]}" "${compile[@]}" "${extra_headers[@]}" -Wa,-I"$build" -c "$source" -o "$object"
     objects+=("$object")
