@@ -1,4 +1,5 @@
 #include "external_source.h"
+#include "empty_romfs.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -59,9 +60,22 @@ int main(void) {
     IzExternalSource src = {NULL,list,read_file};
     memcpy(meta,"META",4); meta[12]=1; meta[0x70]=128; meta[0x74]=64;
     memcpy(meta+128,"ACI0",4); word(meta+144,UINT64_C(0x0400000000001000));
-    word(image,80); for (int i=8; i<80; i+=16) word(image+i,80);
+    write_empty_romfs(image);
     unsigned invalid;
     assert(!iz_external_scan(&src,cancelled,found,NULL,&invalid) && !invalid && seen==2);
+    // Both layouts are valid. An empty tree has no file payload.
+    word(image+72,80);
+    seen=0;
+    assert(!iz_external_scan(&src,cancelled,found,NULL,&invalid) && !invalid && seen==2);
+    const unsigned fields[] = {32, 40, 16, 48, 64};
+    const uint64_t invalid_values[] = {0, 84, 5, UINT64_MAX, 8};
+    for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+        write_empty_romfs(image);
+        word(image+fields[i], invalid_values[i]);
+        seen=0;
+        assert(!iz_external_scan(&src,cancelled,found,NULL,&invalid) && invalid==2 && !seen);
+    }
+    write_empty_romfs(image);
     seen=0; scenario=HOLE;
     assert(!iz_external_scan(&src,cancelled,found,NULL,&invalid) && invalid==1 && seen==1);
     seen=0; scenario=BAD_ID; meta[128]='x';

@@ -23,9 +23,9 @@ def prepare_game(share):
     image = game / "romfs.bin"
     image.mkdir()
     first_part = bytearray(b"a" * 500)
-    first_part[:80] = bytes(80)
-    for position in (0, 8, 24, 40, 56, 72):
-        struct.pack_into("<Q", first_part, position, 80)
+    struct.pack_into("<10Q", first_part, 0, 80, 80, 4, 84, 24, 108, 4, 112, 0, 112)
+    none = 0xffffffff
+    struct.pack_into("<8I", first_part, 80, 0, 0, none, none, none, none, 0, none)
     (image / "00").write_bytes(first_part)
     (image / "01").write_bytes(b"b" * 500)
     return game

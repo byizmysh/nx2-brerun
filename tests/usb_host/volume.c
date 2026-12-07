@@ -11,6 +11,7 @@ static unsigned char pattern(unsigned long i) { return (unsigned char)(i * 43 + 
 enum { FILE_BYTES = 66037, SECTOR = 512 };
 
 #ifdef CREATE_FIXTURE
+#include "../empty_romfs.h"
 // The writer is a separate host-only executable. It only opens the temporary
 // image just formatted by the test and never links with the production reader.
 DSTATUS disk_initialize(BYTE drive) { return drive != 0; }
@@ -39,8 +40,7 @@ static void write_game(const char *folder) {
     unsigned char meta[192] = {0}, romfs[256] = {0};
     memcpy(meta, "META", 4); meta[12] = 1; meta[0x70] = 128; meta[0x74] = 64;
     memcpy(meta+128, "ACI0", 4); meta[145] = 0x10; meta[151] = 0x04;
-    const unsigned offsets[] = {0, 8, 24, 40, 56, 72};
-    for (size_t i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) romfs[offsets[i]] = 80;
+    write_empty_romfs(romfs);
     char exefs[160];
     assert(snprintf(exefs, sizeof exefs, "%s/exefs", folder) < (int)sizeof exefs);
     assert(f_mkdir(folder) == FR_OK && f_mkdir(exefs) == FR_OK);

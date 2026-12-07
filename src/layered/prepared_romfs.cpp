@@ -4,6 +4,7 @@
 #include "modsets.h"
 #include "resource_io.hpp"
 #include "../romfs_layout.h"
+#include "../romfs_header.h"
 #include "save_slot.h"
 extern "C" {
 #include "../nup.h"
@@ -313,19 +314,14 @@ struct Tables {
     }
     bool load(Tree &tree, Image &image, int index, Work &w) {
         unsigned char header[80];
-        if (!image.read(0, header, sizeof header) || iz_le64(header) != 80) return false;
+        if (!image.read(0, header, sizeof header) || !romfs_image_fits(header, image.size)) return false;
         data = iz_le64(header + 72);
         total = image.size;
-        if (data < 80 || data > total) return false;
         std::array<Bytes, 4> table;
         size_t bytes = 0;
         for (size_t i = 0; i < 4; ++i) {
             auto off = iz_le64(header + 8 + 16 * i), len = iz_le64(header + 16 + 16 * i);
-            if (off < 80 || off > total || len > total - off || len > NUP_TOC_LIMIT - bytes) return false;
-            for (size_t j = 0; j < i; ++j) {
-                auto [other, n] = sections[j];
-                if (n && len && off < other + n && other < off + len) return false;
-            }
+            if (len > NUP_TOC_LIMIT - bytes) return false;
             sections[i] = {off, len};
             bytes += len;
             table[i].resize(len);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "empty_romfs.h"
 #include "external_browser_backend.h"
 #include "external_cache.h"
 #include "external_pc.h"
@@ -153,9 +154,7 @@ int main(void) {
     memcpy(npdm + 128, "ACI0", 4);
     for (unsigned i = 0; i < 8; i++)
         npdm[144 + i] = (unsigned char)(id >> (8 * i));
-    const unsigned offsets[] = {0, 8, 24, 40, 56, 72};
-    for (size_t i = 0; i < sizeof offsets / sizeof offsets[0]; ++i)
-        image[offsets[i]] = 80;
+    write_empty_romfs(image);
     assert(mkdir("sdmc:", 0700) == 0);
     char endpoint[22] = "", out[512], saved[512], path[600];
     unsigned invalid;

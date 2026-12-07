@@ -376,9 +376,20 @@ uint64_t virtual_romfs_size(const VirtualRomFs *rom) {
 bool romfs_image_fits(const unsigned char header[80], uint64_t size) {
     const uint64_t data = iz_le64(header + 72);
     if (iz_le64(header) != 80 || data < 80 || data > size) return false;
-    for (unsigned i = 8; i < 72; i += 16) {
-        const uint64_t offset = iz_le64(header + i);
-        if (offset < data || !iz_span(offset, iz_le64(header + i + 8), size)) return false;
+    // Both hash tables need a bucket and the directory table needs a root.
+    // An empty filesystem has no file records. Tables may precede the file data.
+    const uint64_t min_bytes[] = {4, 24, 4, 0};
+    uint64_t start[4], length[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        start[i] = iz_le64(header + 8 + 16 * i);
+        length[i] = iz_le64(header + 16 + 16 * i);
+        if (start[i] < 80 || !iz_span(start[i], length[i], size) ||
+            length[i] < min_bytes[i] || length[i] % 4 ||
+            (i == 3 && length[i] && length[i] < 32)) return false;
+        for (unsigned j = 0; j < i; ++j) {
+            if (length[i] && length[j] && start[i] < start[j] + length[j] &&
+                start[j] < start[i] + length[i]) return false;
+        }
     }
     return true;
 }
