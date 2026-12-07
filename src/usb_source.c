@@ -14,6 +14,7 @@ static FIL cached_file;
 static char cached_path[IZ_EXT_PATH];
 
 static int fat_error(FRESULT result) {
+    if (result != FR_OK && usbms_cancel_observed()) return ECANCELED;
     switch (result) {
     case FR_OK: return 0;
     case FR_NO_FILE: case FR_NO_PATH: return ENOENT;
@@ -142,8 +143,9 @@ void iz_usb_watch_close(void) {
     mutexUnlock(&volume_lock);
 }
 
-int iz_usb_source_open(IzExternalSource *out) {
+int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx) {
     if (!out) return EINVAL;
+    if (cancel && cancel(ctx)) return ECANCELED;
     mutexLock(&volume_lock);
     int rc = 0;
     if (active) rc = EBUSY;
@@ -151,12 +153,14 @@ int iz_usb_source_open(IzExternalSource *out) {
         stop_watching();
         if (usbms_open(open_service, NULL, 2000)) rc = ENOTSUP;
         else {
-            int attach = usbms_attach(0x1000, 4);
+            int attach = usbms_attach_cancellable(0x1000, 4, cancel, ctx);
             if (attach) rc = attach == USBMS_NO_DRIVE ? ENODEV : EIO;
             else if (usbms_mount()) rc = EIO;
         }
-        if (rc) usbms_close();
-        else {
+        if (rc) {
+            if (usbms_cancel_observed()) rc = ECANCELED;
+            usbms_close();
+        } else {
             if (!++generation) ++generation;
             active = generation;
             *out = (IzExternalSource){(void *)active, list, read_exact};
@@ -164,6 +168,10 @@ int iz_usb_source_open(IzExternalSource *out) {
     }
     mutexUnlock(&volume_lock);
     return rc;
+}
+
+int iz_usb_source_open(IzExternalSource *out) {
+    return iz_usb_source_open_cancellable(out, NULL, NULL);
 }
 
 void iz_usb_source_close(IzExternalSource *source) {

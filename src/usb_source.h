@@ -9,6 +9,7 @@ extern "C" {
 // Call from a worker. Open acquires a read-only FAT/exFAT volume through
 // the process's own usb:hs session. It returns 0 or a positive errno.
 int iz_usb_source_open(IzExternalSource *out);
+int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx);
 void iz_usb_source_close(IzExternalSource *source);
 // Idle USB source screen only. Returns 1 on a changed offer, 0 if unchanged,
 // or -1 if event monitoring is unavailable. Initial observation never waits.

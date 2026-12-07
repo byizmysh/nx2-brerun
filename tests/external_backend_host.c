@@ -107,7 +107,9 @@ int iz_pc_source_open(IzExternalSource *src, const char *endpoint, bool (*stop)(
     if (!rc) strcpy(resolved, "192.168.1.3:28380");
     return rc;
 }
-int iz_usb_source_open(IzExternalSource *src) { return acquired(src, false); }
+int iz_usb_source_open_cancellable(IzExternalSource *src, bool (*cancel)(void *), void *user) {
+    return cancel && cancel(user) ? ECANCELED : acquired(src, false);
+}
 static void released(IzExternalSource *src, bool pc) {
     assert(src->ctx && pc == pc_active);
     *src = (IzExternalSource){0};

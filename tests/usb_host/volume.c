@@ -182,6 +182,12 @@ static bool cancel(const char *name, bool dir, uint64_t len, void *ctx) {
     (void)name; (void)dir; (void)len; (void)ctx;
     return false;
 }
+typedef struct { unsigned checks, limit; } Back;
+static bool back_after_commands(void *ctx) {
+    Back *back = ctx;
+    return ++back->checks > back->limit;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2 && (image = fopen(argv[1], "rb")));
     assert(!fseek(image, 0, SEEK_END));
@@ -241,6 +247,21 @@ int main(int argc, char **argv) {
     faults = 0;
     assert(!iz_usb_source_open(&source));
     assert(!source.read(source.ctx, file, FILE_BYTES, FILE_BYTES - 1, &out, 1) && out == pattern(FILE_BYTES-1));
+    iz_usb_source_close(&source);
+    Back back = {.limit=2};
+    assert(iz_usb_source_open_cancellable(&source, back_after_commands, &back) == ECANCELED);
+    assert(!held && !source.ctx);
+    back = (Back){.limit=UINT32_MAX};
+    assert(!iz_usb_source_open_cancellable(&source, back_after_commands, &back));
+    u8 all[FILE_BYTES];
+    back.limit = back.checks + 2;
+    assert(source.read(source.ctx, file, FILE_BYTES, 0, all, sizeof all) == ECANCELED);
+    assert(back.checks == back.limit + 1);
+    iz_usb_source_close(&source);
+    assert(!held && !usbms_cancel_observed());
+    assert(!iz_usb_source_open(&source));
+    assert(!source.read(source.ctx, file, FILE_BYTES, 0, all, sizeof all));
+    for (unsigned i = 0; i < sizeof all; ++i) assert(all[i] == pattern(i));
     iz_usb_source_close(&source);
     assert(!fclose(image));
 }

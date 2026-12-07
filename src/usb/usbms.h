@@ -45,6 +45,8 @@ int usbms_open(UsbmsOpenService open_service, UsbmsLog log, u32 wait_ms);
 
 /* Takes a bulk-only mass-storage interface and reads its capacity. */
 int usbms_attach(u32 urb_size, u32 urbs);
+int usbms_attach_cancellable(u32 urb_size, u32 urbs, bool (*cancel)(void*), void* user);
+bool usbms_cancel_observed(void);
 /* -2 from usbms_attach: no drive is offered. */
 #define USBMS_NO_DRIVE (-2)
 

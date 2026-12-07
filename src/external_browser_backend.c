@@ -46,7 +46,7 @@ static int read_file(void *ctx, const char *path, uint64_t expected, uint64_t of
 static int connect_device(Connection *c, IzExternalKind kind, const char *endpoint, char resolved[22]) {
     if (stopped(c)) return ECANCELED;
     if (kind == IZ_EXTERNAL_PC) return iz_pc_source_open(&c->device, endpoint, c->cancel, c->user, resolved);
-    if (kind == IZ_EXTERNAL_USB) return iz_usb_source_open(&c->device);
+    if (kind == IZ_EXTERNAL_USB) return iz_usb_source_open_cancellable(&c->device, c->cancel, c->user);
     return EINVAL;
 }
 static void disconnect_device(Connection *c, IzExternalKind kind) {
