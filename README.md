@@ -2,16 +2,17 @@
 
 <img src="assets/icon.png" width="176" alt="NX2 BreRun app icon">
 
-Homebrew launcher for Nintendo Switch 2. Run Switch 2 backups in NUP format and Switch 1 backups in NSZ, NSP, and XCI formats from the microSD card.
+Homebrew launcher for Nintendo Switch 2. Run Switch 2 NUP and Switch 1 NSZ, NSP and XCI backups. Browse games on microSD, use a USB drive, or stream supported prepared games over the local network.
 
 The interface uses English for all console locales. Game language is configured separately.
 
-[Downloads](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.9.5) · [Usage FAQ](docs/FAQ.en.md).
+[Downloads](https://github.com/byizmysh/nx2-brerun/releases/tag/v0.99) · [Usage FAQ](docs/FAQ.en.md).
 
 ## Features
 
 - **Games:** launch Switch 2 NUPs with Direct loader and compatible Switch 1 NSZ, NSP and XCI games through LayeredFS.
-- **Mods:** upload original ZIP or 7z resource packs for the selected game, install them automatically, and manage each pack's On / Off state and priority.
+- **Mods:** install original ZIP and 7z resource packs from USB or through a browser and manage each pack's On / Off state and priority.
+- **External sources:** browse a FAT32 or exFAT USB drive, install Switch 1 games to microSD, and use the experimental USB and PC game libraries with a compatible host.
 - **Transfers:** use a four-digit code, follow the queue on the console or in the browser, and see progress, speed and estimated time remaining.
 - **Patches and updates:** inspect IPS/IPS32 module matches and conflicts, and view a game update's display version, package revision and source.
 - **Saved data:** choose from nine Direct loader slots per game on Switch 1 and Switch 2, manage LayeredFS save history, and keep game data under `contents/<TitleID>/`.
@@ -20,14 +21,14 @@ Press **Y** on a game for launch settings, mods, supported updates and saved dat
 
 ## Install on Switch 2
 
-Download the [**self-contained NRO**](https://github.com/byizmysh/nx2-brerun/releases/download/v0.9.5/nx2-brerun-v0.9.5.nro) or the [**kaiHEN ZIP**](https://github.com/byizmysh/nx2-brerun/releases/download/v0.9.5/nx2-brerun-v0.9.5.zip). The NRO embeds the exact verified nx2-flow 0.6.4 save module, fonts and icons. A separate `standin.nso` is not required; existing external module files are left untouched. The ZIP puts the program at `switch/nx2-brerun/nx2-brerun.nro` and the licence texts in the adjacent `licenses/` directory. It contains one installation layout.
+Download the [**self-contained NRO**](https://github.com/byizmysh/nx2-brerun/releases/download/v0.99/nx2-brerun-v0.99.nro) or the [**kaiHEN ZIP**](https://github.com/byizmysh/nx2-brerun/releases/download/v0.99/nx2-brerun-v0.99.zip). The NRO embeds the exact verified nx2-flow 0.6.4 save module, fonts and icons. A separate `standin.nso` is not required; existing external module files are left untouched. The ZIP puts the program at `switch/nx2-brerun/nx2-brerun.nro` and the licence texts in the adjacent `licenses/` directory. It contains one installation layout.
 
 Use [**IZ2S 0.5**](https://github.com/byizmysh/IZ2S-Platform/releases) or later, or [**kaiHEN 20261201.1**](https://github.com/ouncebrew/kaihen/releases) or later. Native Switch 1 launches need an active LayeredFS session. Writing account saves directly to microSD still requires compatible RO/HEN filesystem access; embedding the unchanged module does not change host or game compatibility.
 
 ### kaiHEN and Homebrew Menu
 
-1. Extract `nx2-brerun-v0.9.5.zip` to the SD root, preserving its folders.
-2. For an executable-only update, copy `nx2-brerun-v0.9.5.nro` to `SD:/switch/nx2-brerun/nx2-brerun.nro` instead.
+1. Extract `nx2-brerun-v0.99.zip` to the SD root, preserving its folders.
+2. For an executable-only update, copy `nx2-brerun-v0.99.nro` to `SD:/switch/nx2-brerun/nx2-brerun.nro` instead.
 3. Open **NX2 BreRun** in Homebrew Menu.
 
 ### IZ2S Launcher
@@ -40,7 +41,7 @@ On startup BreRun checks `SD:/iz2s/iz2sciv-sd-manifest.json`. A valid IZ2SCiv ma
 
 ### Updating an existing installation
 
-Close the game and reopen the current BreRun to finish any pending donor restoration before replacing its NRO. Keep a copy of the previous executable, verify the downloaded NRO against [SHA256SUMS](https://github.com/byizmysh/nx2-brerun/releases/download/v0.9.5/SHA256SUMS), replace the executable used by your menu and read it back to verify the copy. Existing games, mods, slots and backups are not part of this executable replacement. Changing back to an old NRO does not reverse a separately performed data migration.
+Close the game and reopen the current BreRun to finish any pending donor restoration before replacing its NRO. Keep a copy of the previous executable, verify the downloaded NRO against [SHA256SUMS](https://github.com/byizmysh/nx2-brerun/releases/download/v0.99/SHA256SUMS), replace the executable used by your menu and read it back to verify the copy. Existing games, mods, slots and backups are not part of this executable replacement. Changing back to an old NRO does not reverse a separately performed data migration.
 
 BreRun keeps game data in `contents/<TitleID>/` and uses numbered Direct loader slots. It does not search old game-data aliases or copy saves from another installation automatically.
 
@@ -55,6 +56,8 @@ A candidate built with `build.sh --test-nro` appears as **NX2 BreRun Test**. It 
 Highlight a game in the library and press **L Stick** to open that game’s **Mods** or **Game update**. For a NUP with bundled DLC, the shortcut opens the selected game’s content menu, which includes **Add-on content**. **B** returns to the library with the same game selected. The same content controls are available through **Y** on a game. See the [usage FAQ](docs/FAQ.en.md) for mods, patches and game updates.
 
 Settings and game-option rows use muted, coloured Lucide icons with the same controller navigation. In Mods, an explicit **On / Off** switch shows each pack's state independently of the cursor outline.
+
+To add a ZIP or 7z archive, use **Mods → Add mods → USB drive** or **Network transfer**. New packs start Off. [Import and activate a mod](docs/FAQ.en.md#2-how-do-i-add-a-mod-from-usb-or-through-the-browser)
 
 In **Mods**, the selected game's local packs and **Atmosphère** source appear together as cards. **A** enables or disables an item; **X** opens its files or source details. **L/R** changes local pack priority: higher numbers win overlapping files. **B** saves local changes before returning; a failed write keeps the selection open. Atmosphère preferences are saved when toggled. **Y → More** contains archive import, profiles, one-time clean launch, **Delete selected mod**, and advanced operations marked **!**. Folder reads stay in the background; moving between cards does not scan the SD card.
 
@@ -81,11 +84,13 @@ Before a direct Switch 2 launch, BreRun forwards the confirmed profile supplied 
 - In both Homebrew Menu and IZ2S, the library scans `SD:/Games/`, `SD:/nx2-relink/`, `SD:/iz2s/modules/nx2-brerun/`, `SD:/nx2-flow/games/`, `SD:/nx2-brerun/games/`, `SD:/nx2/`, `SD:/switch/nx2-brerun/`, and `SD:/switch/nx2-relink/`, including subfolders. `SD:/nx2-flow/games/` can hold one shared set of NUPs for both launchers.
 - Keep consecutive parts of a split dump together and use the same naming pattern for every part. Supported examples include `game.nup.001`, `game.nup.aa`, `game.nup.part1`, `game.part1.nup`, `game.001.nup`, `game.nu0`, and `00`, `01` in a game folder.
 - When the archive header is readable and data is missing, the sidebar marks the entry **Incomplete NUP** and shows a message to check the transfer and split parts.
-- Open **− · Sources → USB drive** for games and archives on a FAT32 or exFAT USB drive. For Switch 1, select a prepared ExeFS and RomFS folder and press **A · Install on SD**. For an NSP or XCI, **A · Prepare on SD** extracts the game directly to microSD using the console keys. Select the first part of a numbered archive. The game appears in the main library as **RomFS** after installation under `SD:/Games/Switch1/USB Imports/`. The USB source stays intact. A Switch 2 NUP can still be played directly from USB. **R · Browse files** opens individual folders, and **Y · Copy to SD** copies an archive as-is.
+- To browse a FAT32 or exFAT drive, open **− → Sources → Browse USB files**. **A** opens the selected folder, **Y** changes the file filter, **X** refreshes, and **L/R** pages through the list. **ZR** offers the applicable file or folder action. See [USB and PC game sources](docs/FAQ.en.md#16-how-do-i-use-usb-and-pc-game-sources) for installation and streaming.
 - A game folder can contain `romfs.bin` or `romfs.bin.00`, `romfs.bin.01`, and the remaining consecutive parts. A prepared LayeredFS folder can also hold the image as `romfs.bin/00`, `romfs.bin/01`, and so on. To launch it, the same folder needs the original executable modules and `main.npdm` inside `exefs/`.
 - The scanner finds NUPs by their headers and skips `.nro` files. The library loads artwork from NUPs and supported NSP, NSZ and XCI archives automatically, before the first launch or import. Reading encrypted archive metadata requires your own `prod.keys`. The library also checks for installed artwork with the same title ID. An image beside a dump, such as `game.nup.jpg` or `game.nsp.png`, or `cover.jpg`, `cover.png`, `icon.jpg`, or `icon.png` in an unpacked folder can supply missing artwork. Use `title.txt` in an unpacked folder to set the display name.
 - The library shows the Title ID and display version from NUP metadata. It can read titles from both legacy and compressed NACP records. If the dump provides only a numeric package version, the library shows that number as a NUP version. The game receives the display version when one is present. An update-only NUP uses the base game's save folder, and a dump with missing package IDs can get its ID from `main.npdm`.
 - Cards show the platform in the left badge and the format in the right badge. Switch 1 uses a muted red and Switch 2 uses blue. The sidebar retains the full format and status, such as **ExeFS + RomFS** or **Split NUP**. For an archive without a recognizable platform, the badge reads **Unknown**.
+
+Prepared Switch 1 ExeFS and RomFS games start with **A** from the SD library. Press **Y** and open the launch options to change the donor or other settings when needed.
 
 ### Compressed NUPs
 
@@ -163,7 +168,7 @@ Open **Y → Maintenance → Delete game image** to remove the selected dump and
 
 The library shows four cards per row. Move up or down with the D-pad or left stick to scroll, or press **L / R** to skip two rows. BreRun shows its cached games and cover thumbnails while it checks the game directories listed above. Press **X** to refresh. You can keep moving between games while BreRun checks the card. A new refresh supersedes the earlier one and keeps the selected game in view if it is still present.
 
-Press **−** in the game library to open **Files**. The file browser uses a list. Use **Y** there to toggle the game filter. Press **+** in BreRun to return to the launcher.
+Press **−** in the game library to open **Sources**. Choose **Browse SD card files** or **Browse USB files**. Use **Y** in the file browser to toggle the game filter. Press **+** in BreRun to return to the launcher.
 
 ## Transfer over the local network
 
@@ -375,7 +380,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. `./build.sh --release` writes `nx2-brerun-v0.9.5.nro` and the kaiHEN-only `nx2-brerun-v0.9.5.zip` into `dist/`; the version is set in `build.sh`. Pass a directory as the next argument to change the destination. `./build.sh --test-nro /path/to/output` builds the isolated test NRO. The default build also produces only a versioned NRO.
+Use a clean output directory. `./build.sh --release` writes `nx2-brerun-v0.99.nro` and the kaiHEN-only `nx2-brerun-v0.99.zip` into `dist/`; the version is set in `build.sh`. Pass a directory as the next argument to change the destination. `./build.sh --test-nro /path/to/output` builds the isolated test NRO. The default build also produces only a versioned NRO.
 
 The build checks the unchanged upstream save module, embeds it and prepares the external `licenses/` directory, generates the font atlas and converts `assets/icon.png` into the NRO icons. It verifies all embedded resources in the finished read-only segment. No dumps, keys or firmware files are needed. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant. The older two-layout ZIP/IZA tools are not used by this release build.
 
