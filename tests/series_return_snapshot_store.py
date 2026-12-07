@@ -7,9 +7,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 UID = '0123456789abcdef0123456789abcdef'
-SLOT = Path('sdmc:/switch/nx2-brerun-test/nsz-0100000000010000-layeredfs/save-lfs-3')
+TITLE_ROOT = Path('sdmc:/switch/nx2-brerun-test/contents/0100000000010000')
+SLOT = TITLE_ROOT / 'saves/slot-3'
+RESTORED = TITLE_ROOT / 'saves/slot-4'
 NAME = 'return-0000000000000111-0000000000000222-000'
-FOLDER = SLOT.with_name(SLOT.name + '.backups')
+FOLDER = TITLE_ROOT / 'backups/slot-3'
 TARGET = FOLDER / NAME
 STAGE = FOLDER / ('.pending-' + NAME)
 SEAL = '.brerun-return-v1'
@@ -19,6 +21,7 @@ PAYLOAD = bytes(range(251)) * 1241
 HARNESS = r'''
 #define _GNU_SOURCE
 #include "save_backup.h"
+#include "game_layout.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -81,29 +84,30 @@ int __wrap_fsync(int fd) {
     char path[2048];
     if (fd_path(fd,path)) {
         if(trigger("data") && ends(path,"/progress.sav") && strstr(path,"/.pending-return-")) _exit(84);
-        if(trigger("dir-full") && ends(path,"save-lfs-3.backups")) {errno=ENOSPC;return -1;}
+        if(trigger("dir-full") && ends(path,"/backups/slot-3")) {errno=ENOSPC;return -1;}
     }
     return __real_fsync(fd);
 }
 int main(int argc,char **argv) {
     if(argc!=4) return 2;
     const uint64_t attempt=0x111,nonce=strtoull(argv[3],NULL,16);
-    const char *slot=argv[2]; char path[512]={0};
+    const char *slot=argv[2]; char path[1024]={0}, backups[512];
+    if (!iz_game_slot_backups(slot,backups,sizeof backups)) return 2;
     if(!strcmp(argv[1],"published")) { printf("%d\n",iz_return_snapshot_published(slot,attempt,nonce)); return 0; }
     if(!strcmp(argv[1],"date")) {
         time_t t=-1; char name[64];
         snprintf(name,sizeof name,"return-0000000000000111-%016llx-000",(unsigned long long)nonce);
-        snprintf(path,sizeof path,"%s.backups/%s",slot,name);
+        snprintf(path,sizeof path,"%s/%s",backups,name);
         if (getenv("MANUAL")) {
             strcpy(name,"return-manual-001");
-            snprintf(path,sizeof path,"%s.backups/%s",slot,name);
+            snprintf(path,sizeof path,"%s/%s",backups,name);
         }
         int valid=iz_save_snapshot_publication(path,name,&t);
         printf("%d %lld\n",valid,(long long)t); return 0;
     }
     if(!strcmp(argv[1],"restore")) {
-        snprintf(path,sizeof path,"%s.backups/return-0000000000000111-%016llx-000",slot,(unsigned long long)nonce);
-        return iz_copy_save_accounts_new(path,".","restored",true,NULL)!=IZ_SAVE_BACKUP_DONE;
+        snprintf(path,sizeof path,"%s/return-0000000000000111-%016llx-000",backups,(unsigned long long)nonce);
+        return iz_copy_save_accounts_new(path,TEST_TITLE_ROOT,"slot-4",true,NULL)!=IZ_SAVE_BACKUP_DONE;
     }
     errno=ENOSPC;
     IzSaveBackupResult rc=iz_snapshot_returned_slot(slot,attempt,nonce,path,sizeof path);
@@ -118,7 +122,7 @@ def exercise(tmp):
           '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
     src, exe = tmp/'test.c', tmp/'snapshot'
     src.write_text(HARNESS)
-    subprocess.run([*cc, src, 'src/save_backup.c', '-lcrypto', '-Wl,--wrap=fsync', '-Wl,--wrap=write',
+    subprocess.run([*cc, f'-DTEST_TITLE_ROOT="{TITLE_ROOT}"', src, 'src/save_backup.c', '-lcrypto', '-Wl,--wrap=fsync', '-Wl,--wrap=write',
                     '-Wl,--wrap=mkdir', '-Wl,--wrap=renameat2', '-Wl,--wrap=mkdtemp', '-o', exe],cwd=ROOT,check=True)
     for scenario in ('ordinary','unsealed-claim','claim','partial','data','sealed','published','full','dir-full',
                      'foreign-target','foreign-stage','extra','mutated','missing','truncated-seal','altered-stage',
@@ -126,6 +130,7 @@ def exercise(tmp):
         card=tmp/scenario
         source=card/SLOT/UID/'nested/progress.sav'
         source.parent.mkdir(parents=True)
+        (card / TITLE_ROOT / 'backups').mkdir()
         if scenario!='empty': source.write_bytes(PAYLOAD)
         (card/SLOT/UID/'empty-directory').mkdir()
         (card/SLOT/'slot-local.txt').write_text('excluded')
@@ -208,9 +213,10 @@ def exercise(tmp):
                 valid,when=result.split()
                 assert valid=='1' and int(when)>0
         elif scenario=='copied':
-            other=Path('sdmc:/iz2s/modules/nx2-brerun/nsz-0100000000010000-layeredfs/save-lfs-3')
+            other_root=Path('sdmc:/iz2s/modules/nx2-brerun/contents/0100000000010000')
+            other=other_root/'saves/slot-3'
             shutil.copytree(card/SLOT,card/other)
-            shutil.copytree(card/FOLDER,card/other.with_name(other.name+'.backups'))
+            shutil.copytree(card/FOLDER,card/other_root/'backups/slot-3')
             assert run(slot=other)=='error' and run('published',slot=other)=='0'
         else:
             source.write_bytes(b'later progress')
@@ -218,8 +224,8 @@ def exercise(tmp):
             valid,when=run('date').split()
             assert valid=='1' and int(when)>0
             run('restore')
-            assert sorted(p.name for p in (card/'restored').iterdir())==[UID]
-            assert (card/'restored'/UID/'nested/progress.sav').read_bytes()==PAYLOAD
+            assert sorted(p.name for p in (card/RESTORED).iterdir())==[UID]
+            assert (card/RESTORED/UID/'nested/progress.sav').read_bytes()==PAYLOAD
     print('22 returned-slot scenarios passed, including a claim collision, 6 process cuts, ENOSPC and History restore without mkdtemp.')
 
 
