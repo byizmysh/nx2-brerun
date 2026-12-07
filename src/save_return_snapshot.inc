@@ -399,16 +399,17 @@ static IzSaveBackupResult return_snapshot(const char *slot, const ReturnPaths *p
         result = IZ_SAVE_BACKUP_EMPTY;
         goto done;
     }
+    char backup_root[PATH_SIZE];
+    if (!return_parent(p->folder, backup_root)) goto done;
     if (!folder && mkdir(p->folder, 0777) && (errno != EEXIST || !return_directory(p->folder))) {
         return_space(full);
         goto done;
     }
-    if (!folder) {
-        char parent[PATH_SIZE];
-        if (!return_parent(slot, parent) || !sync_save_directory(parent)) {
-            return_space(full);
-            goto done;
-        }
+    // A previous attempt can leave the slot backup directory visible after its
+    // parent's flush failed. Confirm the parent before creating a snapshot claim.
+    if (!pending && !sync_save_directory(backup_root)) {
+        return_space(full);
+        goto done;
     }
     if (!pending && !return_claim(p, digest, full)) goto done;
     if (!return_fill(p, slot, &list, buf, full) || !return_check_tree(p->stage, digest, buf, true)) goto done;

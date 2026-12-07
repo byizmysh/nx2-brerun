@@ -84,6 +84,7 @@ int __wrap_fsync(int fd) {
     char path[2048];
     if (fd_path(fd,path)) {
         if(trigger("data") && ends(path,"/progress.sav") && strstr(path,"/.pending-return-")) _exit(84);
+        if(trigger("parent-full") && ends(path,"/backups")) {errno=ENOSPC;return -1;}
         if(trigger("dir-full") && ends(path,"/backups/slot-3")) {errno=ENOSPC;return -1;}
     }
     return __real_fsync(fd);
@@ -124,7 +125,7 @@ def exercise(tmp):
     src.write_text(HARNESS)
     subprocess.run([*cc, f'-DTEST_TITLE_ROOT="{TITLE_ROOT}"', src, 'src/save_backup.c', '-lcrypto', '-Wl,--wrap=fsync', '-Wl,--wrap=write',
                     '-Wl,--wrap=mkdir', '-Wl,--wrap=renameat2', '-Wl,--wrap=mkdtemp', '-o', exe],cwd=ROOT,check=True)
-    for scenario in ('ordinary','unsealed-claim','claim','partial','data','sealed','published','full','dir-full',
+    for scenario in ('ordinary','unsealed-claim','claim','partial','data','sealed','published','full','dir-full','parent-full',
                      'foreign-target','foreign-stage','extra','mutated','missing','truncated-seal','altered-stage',
                      'changed-source','symlink','copied','empty','concurrent','claim-collision'):
         card=tmp/scenario
@@ -166,6 +167,13 @@ def exercise(tmp):
             partial=card/STAGE/UID/'nested/progress.sav'
             assert 0<partial.stat().st_size<len(PAYLOAD)
             assert run()==done
+        elif scenario=='parent-full':
+            for _ in range(2):
+                outcome = run(fault='parent-full')
+                assert outcome == 'full', (scenario, outcome)
+                assert not (card/TARGET).exists() and not (card/STAGE).exists()
+                assert source.read_bytes() == PAYLOAD
+            assert run() == done
         elif scenario=='changed-source':
             run(fault='partial',code=84)
             source.write_bytes(b'new state')
@@ -226,7 +234,7 @@ def exercise(tmp):
             run('restore')
             assert sorted(p.name for p in (card/RESTORED).iterdir())==[UID]
             assert (card/RESTORED/UID/'nested/progress.sav').read_bytes()==PAYLOAD
-    print('22 returned-slot scenarios passed, including a claim collision, 6 process cuts, ENOSPC and History restore without mkdtemp.')
+    print('23 returned-slot scenarios passed, including a claim collision, 6 process cuts, ENOSPC and History restore without mkdtemp.')
 
 
 if __name__=='__main__':
