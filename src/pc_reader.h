@@ -22,6 +22,7 @@ typedef struct {
 typedef bool (*IzPcEntry)(const char *name, bool directory, uint64_t size, void *context);
 // Return zero or a positive errno value. On a failed OPEN, READ cannot read
 // the previous file. Wire/transport failures invalidate the whole connection.
+int iz_pc_endpoint(const char *text, char canonical[IZ_PC_HOST_CAP]);
 int iz_pc_discover(char host[IZ_PC_HOST_CAP]);
 int iz_pc_connect(IzPcReader *, const char *host);
 void iz_pc_close(IzPcReader *);

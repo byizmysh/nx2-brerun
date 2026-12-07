@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Check external-image paths and host identity. Optionally verify upstream release ZIPs."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+REFERENCES = {
+    "4e7203ba42b0c4e3e03c02daf317cc53cca9172725c2d87538c6a47bb42bf584",
+    "8be619b6051520d9d97079581ca97e6dc09743749ca696ff3e22038cb912358a",
+}
+
+
+def main():
+    with tempfile.TemporaryDirectory() as name:
+        tmp = Path(name)
+        binary = tmp / "check"
+        subprocess.run(["cc", "-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,--wrap=iz_external_image_check",
+                        "-no-pie", "-I", ROOT / "src", ROOT / "tests/external_image.c", ROOT / "src/external_source.c",
+                        ROOT / "src/pc_reader.c", ROOT / "src/layered/romfs_paths.c", ROOT / "src/layered/external_host.c",
+                        ROOT / "src/layered/external_image.c", "-lcrypto", "-o", binary], check=True)
+
+        def check(mode):
+            subprocess.run([binary, mode], cwd=tmp, check=True, timeout=15,
+                           env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
+
+        hen = tmp / "sdmc:/kaihen/bin/hen/main"
+        ro = tmp / "sdmc:/kaihen/bin/ro/main"
+        hen.parent.mkdir(parents=True)
+        ro.parent.mkdir(parents=True)
+        check("unknown")
+        ro.write_bytes(bytes(44373))
+        hen.write_bytes(bytes(276772))
+        check("unknown")
+        for arg in sys.argv[1:]:
+            path = Path(arg)
+            assert sha256(path.read_bytes()).hexdigest() in REFERENCES
+            with ZipFile(path) as archive:
+                hen.write_bytes(archive.read("sdcard/kaihen/bin/hen/main"))
+                ro.write_bytes(archive.read("sdcard/kaihen/bin/ro/main"))
+            check("known")
+            with ro.open("r+b") as output:
+                output.seek(100)
+                old = output.read(1)[0]
+                output.seek(100)
+                output.write(bytes([old ^ 255]))
+            check("unknown")
+        print(f"PASS: external image paths, split handling, overlays, endpoints, unknown host, {len(sys.argv)-1} reference pairs")
+
+
+if __name__ == "__main__":
+    main()

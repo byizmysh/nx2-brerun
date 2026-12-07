@@ -72,6 +72,17 @@ static int parse_host(const char *text, struct sockaddr_in *address) {
     *address = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(port)};
     return inet_pton(AF_INET, host, &address->sin_addr) == 1 && local_address(address->sin_addr) ? 0 : EINVAL;
 }
+int iz_pc_endpoint(const char *text, char canonical[IZ_PC_HOST_CAP]) {
+    if (!canonical) return EINVAL;
+    struct sockaddr_in addr;
+    int rc = parse_host(text, &addr);
+    canonical[0] = 0;
+    if (rc) return rc;
+    char ip[INET_ADDRSTRLEN];
+    if (!inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof ip)) return EINVAL;
+    int n = snprintf(canonical, IZ_PC_HOST_CAP, "%s:%u", ip, (unsigned)ntohs(addr.sin_port));
+    return n > 0 && n < IZ_PC_HOST_CAP ? 0 : EINVAL;
+}
 static int nonblocking(int fd) {
     const int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return errno;
