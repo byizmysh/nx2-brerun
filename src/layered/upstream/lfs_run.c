@@ -728,8 +728,22 @@ static int flow_put_back(bool rollback) {
     return flow_recover(rollback, NULL);
 }
 
-static int launch_recorded(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_PREVIOUS) || state_left(); }
-int lfs_in_place(void) { return launch_recorded() || iz_return_pending(); }
+// A card error in any journal prevents recovery even if another journal is readable.
+static int launch_recorded(void) {
+    const char *const paths[] = {FLOW_STATE, FLOW_STATE_PREVIOUS, STATE, OLD_STATE};
+    int recorded = 0;
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        struct stat st;
+        if (lstat(paths[i], &st)) {
+            if (errno != ENOENT) return -1;
+        } else {
+            if (!S_ISREG(st.st_mode)) return -1;
+            recorded = 1;
+        }
+    }
+    return recorded;
+}
+int lfs_in_place(void) { return launch_recorded() != 0 || iz_return_pending(); }
 
 static bool restore_returned_exefs(const char *exefs, const char *home) {
     char claim[FS_MAX_PATH];
@@ -788,16 +802,22 @@ int lfs_put_back(char *msg, size_t size) {
     iz_queue_return_snapshot(NULL);
     msg[0] = 0;
     recovery_save_warning[0] = 0;
-    if (iz_return_pending()) {
-        if (launch_recorded()) {
+    int recorded = launch_recorded();
+    if (recorded >= 0 && iz_return_pending()) {
+        if (recorded) {
             snprintf(msg, size, "Game file recovery and a launch record are both present. Resolve the conflicting records before continuing.");
             FlowState state;
             if (state_read(&state) == 1) flow_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
             return -1;
         }
         if (!iz_return_resume(restore_returned_exefs, msg, size)) return -1;
+        recorded = launch_recorded();
     }
-    if (!lfs_in_place()) return iz_layered_language_restore(msg, size) ? 0 : -1;
+    if (recorded < 0) {
+        snprintf(msg, size, "Could not check the LayeredFS recovery journals on the SD card. Reopen BreRun to retry.");
+        return -1;
+    }
+    if (!recorded) return iz_layered_language_restore(msg, size) ? 0 : -1;
     mkdir("sdmc:/nx2-flow", 0777);
     log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
 #ifdef IZ_NUP_VERSION

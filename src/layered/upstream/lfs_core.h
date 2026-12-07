@@ -390,7 +390,6 @@ static int put_back(void) {
     const int b = put_back_at(OLD_STATE, OLD_ROOT);
     return a < 0 || b < 0 ? -1 : 0;
 }
-static int state_left(void) { return exists(STATE) || exists(OLD_STATE); }
 // nx2-flow (another program) starts games the same way and keeps its own state: while it has a game in a title's place, that
 // title's saves are the game's, swapped in by nx2-flow. Nothing here moves or copies anything then (a copy of them would be taken
 // as the title's own); nx2-flow puts its state back when it starts.

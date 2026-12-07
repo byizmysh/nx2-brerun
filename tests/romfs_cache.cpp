@@ -46,7 +46,7 @@ static bool stop(void *) { return std::getenv("CANCEL") && !std::strcmp(phase, s
 extern "C" int iz_stock_harness(const char *, const char *, const char *);
 int main(int argc, char **argv) {
     if (argc != 4) return 7;
-    if (!std::strcmp(argv[1], "stage") || !std::strcmp(argv[1], "restore") ||
+    if (!std::strcmp(argv[1], "stage") || !std::strcmp(argv[1], "restore") || !std::strcmp(argv[1], "probe") ||
         !std::strcmp(argv[1], "report") || !std::strcmp(argv[1], "receipt"))
         return iz_stock_harness(argv[1], argv[2], argv[3]);
     char text[1024] = {};

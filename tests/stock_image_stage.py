@@ -123,6 +123,11 @@ int __wrap_remove(const char *path) {
 #define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
 int __real_lstat(const char *path, struct stat *info);
 int __wrap_lstat(const char *path, struct stat *info) {
+    const char *card_error = getenv("JOURNAL_IO_ERROR");
+    if (card_error && !strcmp(path, card_error)) {
+        errno = EIO;
+        return -1;
+    }
     const char *unreadable = getenv("REPORT_ACCESS_ERROR");
     if (unreadable && !strcmp(path, unreadable)) {
         errno = EACCES;
@@ -161,7 +166,6 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     src += section(CORE,'typedef struct {\n    size_t count, capacity;', '\n// With no destination, read the same native tree')
     src += function(CORE,'static int put_back_at(')
     src += function(CORE,'static int put_back(')
-    src += section(CORE,'static int state_left(void)', '\n// nx2-flow')
     for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(','static bool record_swap_phase(',
                         'static int move_back(','static int flow_clear_state(','static bool flow_home_ready(',
                         'static int flow_restore_files(','static void flow_record_recovery(','static int flow_recover(','static int flow_put_back(','static int stage_error('):
@@ -174,6 +178,10 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     src += function(RUN, 'static int move_in(')
     src += r'''
 int iz_stock_harness(const char *action,const char *home,const char *data) {
+    if (!strcmp(action, "probe")) {
+        printf("busy=%d\n", lfs_in_place());
+        return 0;
+    }
     if (!strcmp(action,"restore")) {
         IzReturnSnapshot pending={0}, offer={0};
         if (getenv("PUBLIC_RECOVERY")) {
@@ -303,6 +311,26 @@ def check_running_recovery(tmp, exe, synthetic):
         assert result.returncode == expected, (action, card.name, env, result.returncode, result.stdout, result.stderr)
         return result.stdout + result.stderr
 
+    probe_card = tmp / "recovery-journal-card"
+    (probe_card / sd).mkdir(parents=True)
+    restore_log = sd / "nx2-flow/layered-restore.txt"
+    assert "busy=0" in run(probe_card, "probe", home, sd)
+    run(probe_card, "restore", home, sd)
+    put(probe_card, restore_log, b"prior recovery log")
+    journals = (state, previous, sd / "nx2/.layered", sd / "nx2-relink/.layered")
+    for journal in journals:
+        inject = {"JOURNAL_IO_ERROR": str(journal)}
+        assert "busy=1" in run(probe_card, "probe", home, sd, **inject)
+        assert "Could not check the LayeredFS recovery journals" in run(probe_card, "restore", home, sd, 1, **inject)
+        assert (probe_card / restore_log).read_bytes() == b"prior recovery log"
+    malformed = probe_card / previous
+    malformed.mkdir()
+    assert "busy=1" in run(probe_card, "probe", home, sd)
+    assert "Could not check the LayeredFS recovery journals" in run(probe_card, "restore", home, sd, 1)
+    assert (probe_card / restore_log).read_bytes() == b"prior recovery log"
+    malformed.rmdir()
+    assert "busy=0" in run(probe_card, "probe", home, sd)
+
     layouts = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
     for i, layout in enumerate(layouts):
         card = tmp / f"live-recovery-{i}"
@@ -329,6 +357,13 @@ def check_running_recovery(tmp, exe, synthetic):
         old_report = (card / report).read_bytes()
         assert b"report_v1\t" in before and f"{donor} {program}\n".encode() in before
         assert b"saves\t1\n" in before
+
+        assert "busy=1" in run(card, "probe", home, data)
+        message = run(card, "restore", home, data, 1, JOURNAL_IO_ERROR=str(journals[-1]),
+                      RECOVERY_MUST_NOT_TOUCH_SAVES="1")
+        assert "Could not check the LayeredFS recovery journals" in message
+        assert (card / journal).read_bytes() == before and (card / user_save).read_bytes() == b"recorded slot progress"
+        assert (card / held / "romfs/donor.txt").read_bytes() == b"donor original"
 
         for running in (content.name, program, donor, "0100000000001000"):
             message = run(card, "restore", home, alternate, 1, **staged, RUNNING_PROGRAM=running,
