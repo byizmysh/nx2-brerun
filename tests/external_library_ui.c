@@ -52,7 +52,7 @@ static void threadClose(Thread *t) { (void)t; closed++; }
 enum { DIALOG_NONE, DIALOG_EXTERNAL_GAMES, DIALOG_EXTERNAL_SOURCES, DIALOG_LAYERED, VIEW_FILES };
 enum { IZ_HOST_SWITCH1 = 1, IZ_HOST_SWITCH2, MENU_ICON_FOLDER_OPEN, MENU_ICON_GAMEPAD_2,
     MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, GAME_MENU_BODY_Y, GAME_MENU_ROW_STEP, GAME_MENU_X,
-    GAME_MENU_CONTEXT_Y, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH };
+    GAME_MENU_CONTEXT_Y, TEAL, PANEL, TEXT, BODY_TEXT, GAME_MENU_WIDTH };
 enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_X = 4, HidNpadButton_Y = 8,
     grid_up = 16, grid_down = 32 };
 typedef unsigned IzMenuIcon, Scan, SwkbdConfig;
