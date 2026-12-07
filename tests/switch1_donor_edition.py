@@ -81,7 +81,7 @@ int lfs_preview(const LfsGame *game, LfsPreview *preview) {
 }
 '''
 code += section(session, "static const char save_folder_error", "bool iz_layered_check_save_folder(")
-code += section(session, "void iz_layered_preview(", "void iz_layered_open(")
+code += section(session, "void iz_layered_preview(", "bool iz_layered_import_stage(")
 code += r'''
 int main(void) {
     LfsGame g = {.title=0x0100cd801ce5e000ULL, .kind=1, .mode=IZ_DONOR_AUTO}; G=&g; host=base;
