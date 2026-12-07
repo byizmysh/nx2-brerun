@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "external_browser_backend.h"
+#include "external_cache.h"
+#include "external_pc.h"
+#include "usb_source.h"
+#include "layered/external_image.h"
+#include <errno.h>
+#include <string.h>
+#include <sys/stat.h>
+
+typedef struct {
+    IzExternalSource device;
+    bool (*cancel)(void *);
+    void *user;
+} Connection;
+
+static bool stopped(const Connection *c) { return c->cancel && c->cancel(c->user); }
+
+typedef struct {
+    Connection *connection;
+    IzExternalVisit visit;
+    void *user;
+} Visitor;
+
+static bool visit_entry(const char *name, bool dir, uint64_t size, void *ctx) {
+    Visitor *v = ctx;
+    return !stopped(v->connection) && v->visit(name, dir, size, v->user);
+}
+static int list(void *ctx, const char *path, IzExternalVisit visit, void *user) {
+    Connection *c = ctx;
+    if (stopped(c)) return ECANCELED;
+    Visitor v = {c, visit, user};
+    int rc = c->device.list(c->device.ctx, path, visit_entry, &v);
+    return !rc && stopped(c) ? ECANCELED : rc;
+}
+static int read_file(void *ctx, const char *path, uint64_t expected, uint64_t offset, void *out, size_t size) {
+    Connection *c = ctx;
+    if (stopped(c)) return ECANCELED;
+    int rc = c->device.read(c->device.ctx, path, expected, offset, out, size);
+    return !rc && stopped(c) ? ECANCELED : rc;
+}
+static int connect_device(Connection *c, IzExternalKind kind, const char *endpoint, char resolved[22]) {
+    if (stopped(c)) return ECANCELED;
+    if (kind == IZ_EXTERNAL_PC) return iz_pc_source_open(&c->device, endpoint, c->cancel, c->user, resolved);
+    if (kind == IZ_EXTERNAL_USB) return iz_usb_source_open(&c->device);
+    return EINVAL;
+}
+static void disconnect_device(Connection *c, IzExternalKind kind) {
+    if (kind == IZ_EXTERNAL_PC)
+        iz_pc_source_close(&c->device);
+    else if (kind == IZ_EXTERNAL_USB)
+        iz_usb_source_close(&c->device);
+}
+int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)(void *),
+                       bool (*found)(const IzExternalGame *, void *), void *ctx, unsigned *invalid, char resolved[22]) {
+    if (!invalid || !resolved) return EINVAL;
+    *invalid = 0;
+    char address[22] = {0};
+    Connection c = {.cancel = cancel, .user = ctx};
+    int rc = found ? connect_device(&c, kind, endpoint, address) : EINVAL;
+    if (!rc) {
+        IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
+        rc = iz_external_scan(&source, cancel, found, ctx, invalid);
+        disconnect_device(&c, kind);
+    }
+    strcpy(resolved, rc ? "" : address);
+    return rc;
+}
+static int same_game(const IzExternalSource *src, const IzExternalGame *expected, bool pc) {
+    IzExternalGame actual = {0};
+    int rc = iz_external_game_at(src, expected->folder, &actual);
+    if (rc) return rc;
+    if (actual.title != expected->title || actual.kind != expected->kind || actual.npdm_bytes != expected->npdm_bytes ||
+        actual.parts != expected->parts || actual.image_bytes != expected->image_bytes)
+        return ESTALE;
+    return iz_external_image_layout(src, &actual, pc);
+}
+static int ensure_directory(const char *path) {
+    if (mkdir(path, 0700) && errno != EEXIST) return errno;
+    struct stat st;
+    if (lstat(path, &st)) return errno;
+    return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
+}
+int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExternalGame *game, bool (*cancel)(void *),
+                        void *ctx, char *out, size_t capacity) {
+    if (!out || !capacity) return EINVAL;
+    out[0] = 0;
+    if (!game || !game->title || !memchr(game->folder, 0, sizeof game->folder) ||
+        (kind == IZ_EXTERNAL_PC && (!endpoint || !*endpoint)))
+        return EINVAL;
+    if (lfs_in_place()) return EBUSY;
+    Connection c = {.cancel = cancel, .user = ctx};
+    char address[22] = {0};
+    int rc = connect_device(&c, kind, endpoint, address);
+    if (rc) return rc;
+    IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
+    rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
+    if (!rc && lfs_in_place()) rc = EBUSY;
+    if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_PARENT);
+    if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_ROOT);
+    if (!rc) rc = iz_external_cache(&source, game->folder, game->title, IZ_EXTERNAL_CACHE_ROOT, out, capacity);
+    if (!rc) rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
+    if (!rc && stopped(&c)) rc = ECANCELED;
+    if (!rc && lfs_in_place()) rc = EBUSY;
+    disconnect_device(&c, kind);
+    if (rc) out[0] = 0;
+    return rc;
+}

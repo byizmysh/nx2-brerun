@@ -170,7 +170,7 @@ static int directory(const char *p) {
     if (lstat(p, &s)) return errno;
     return S_ISDIR(s.st_mode) ? 0 : ENOTDIR;
 }
-static int verify(const char *folder, const Inventory *inv, uint64_t title) {
+static int verify(const char *folder, const Inventory *inv, uint64_t title, bool hash_contents) {
     char path[LOCAL_CAP];
     int rc = directory(folder);
     if (!rc) rc = join(path, sizeof path, folder, "exefs");
@@ -184,8 +184,8 @@ static int verify(const char *folder, const Inventory *inv, uint64_t title) {
         rc = join(path, sizeof path, folder, f->name);
         struct stat st;
         uint8_t hash[32];
-        if (!rc && (lstat(path, &st) || !S_ISREG(st.st_mode) || !hash_file(path, f->size, hash) ||
-                    memcmp(hash, f->digest, 32)))
+        if (!rc && (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size != f->size ||
+                    (hash_contents && (!hash_file(path, f->size, hash) || memcmp(hash, f->digest, 32)))))
             rc = EIO;
     }
     const IzExternalSource local = {.read = local_read};
@@ -214,7 +214,7 @@ static int prepare(const IzExternalSource *source, const char *folder, uint64_t 
     if ((rc = directory(parent))) return rc;
     rc = directory(final);
     if (!rc) {
-        rc = verify(final, &inv, title);
+        rc = verify(final, &inv, title, true);
         if (!rc && (!durable_directory(parent) || !durable_directory(root))) rc = EIO;
         if (!rc) strcpy(out, final);
         return rc;
@@ -257,7 +257,7 @@ static int prepare(const IzExternalSource *source, const char *folder, uint64_t 
     for (size_t i = 0; !rc && i < inv.count; ++i)
         if (inv.entries[i].size != fresh.entries[i].size || strcmp(inv.entries[i].name, fresh.entries[i].name))
             rc = ESTALE;
-    if (!rc) rc = verify(stage, &inv, title);
+    if (!rc) rc = verify(stage, &inv, title, true);
     if (!rc && (!durable_directory(exefs) || !durable_directory(stage))) rc = EIO;
     if (!rc && !publish(stage, final, true)) rc = errno ? errno : EIO;
     if (!rc && (!durable_directory(parent) || !durable_directory(root))) rc = EIO;
@@ -285,5 +285,89 @@ int iz_external_cache(const IzExternalSource *source, const char *folder, uint64
     if (!block) return ENOMEM;
     int rc = prepare(source, folder, title, root, block, out, capacity);
     free(block);
+    return rc;
+}
+static const char *cache_root(const char *home) {
+    static const char *const roots[] = {IZ_EXTERNAL_CACHE_PREFIX, IZ_EXTERNAL_CACHE_PREFIX "-test"};
+    for (size_t i = 0; i < sizeof roots / sizeof *roots; ++i) {
+        size_t n = strlen(roots[i]);
+        if (!strncmp(home, roots[i], n) && home[n] == '/') return roots[i];
+    }
+    return NULL;
+}
+bool iz_external_cache_path(const char *home, uint64_t title) {
+    if (!home || !title) return false;
+    const char *root = cache_root(home);
+    if (!root) return false;
+    const char *id = home + strlen(root) + 1;
+    char name[18];
+    snprintf(name, sizeof name, "%016llX/", (unsigned long long)title);
+    if (strncmp(id, name, 17)) return false;
+    const char *hash = id + 17;
+    return strnlen(hash, 65) == 64 && strspn(hash, "0123456789abcdef") == 64;
+}
+static int local_listing(void *ctx, const char *path, IzExternalVisit visit, void *user) {
+    (void)ctx;
+    int rc = directory(path);
+    if (rc) return rc;
+    DIR *d = opendir(path);
+    if (!d) return errno;
+    unsigned seen = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e) {
+            rc = errno;
+            break;
+        }
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (++seen > MAX_FILES) {
+            rc = E2BIG;
+            break;
+        }
+        char leaf[LOCAL_CAP];
+        rc = join(leaf, sizeof leaf, path, e->d_name);
+        if (rc) break;
+        struct stat st;
+        if (lstat(leaf, &st)) {
+            rc = errno;
+            break;
+        }
+        if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) {
+            rc = EINVAL;
+            break;
+        }
+        if (!visit(e->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size, user)) {
+            rc = ECANCELED;
+            break;
+        }
+    }
+    if (closedir(d) && !rc) rc = errno;
+    return rc;
+}
+int iz_external_cache_verify(const char *home, uint64_t title) {
+    if (!iz_external_cache_path(home, title)) return EINVAL;
+    const char *root = cache_root(home);
+    char parent[LOCAL_CAP];
+    size_t n = strlen(root) + 17;
+    memcpy(parent, home, n);
+    parent[n] = 0;
+    int rc = directory(IZ_EXTERNAL_CACHE_PARENT);
+    if (!rc) rc = directory(root);
+    if (!rc) rc = directory(parent);
+    if (!rc) rc = directory(home);
+    IzExternalSource src = {.list = local_listing, .read = local_read};
+    Inventory inv;
+    if (!rc) rc = inventory(&src, home, &inv);
+    if (rc) return rc;
+    char hash[65];
+    void *block = malloc(CHUNK);
+    if (!block) return ENOMEM;
+    rc = generation(&src, home, &inv, block, hash);
+    free(block);
+    if (!rc && strcmp(hash, home + n + 1)) rc = ESTALE;
+    // The generation hash covers all supported files. Also reject unexpected
+    // files/directories and confirm identity in the local program metadata.
+    if (!rc) rc = verify(home, &inv, title, false);
     return rc;
 }

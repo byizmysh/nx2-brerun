@@ -78,6 +78,7 @@ int iz_pc_source_open(IzExternalSource *source, const char *endpoint, bool (*can
     pc->user = ctx;
     int rc = host[0] ? 0 : iz_pc_discover(host);
     if (!rc && cancelled(pc)) rc = ECANCELED;
+    if (!rc) rc = iz_pc_endpoint(host, host);
     if (!rc) rc = iz_pc_connect(&pc->reader, host);
     if (!rc && cancelled(pc)) rc = ECANCELED;
     if (rc) {

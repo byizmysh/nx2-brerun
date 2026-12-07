@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include "external_source.h"
+
+typedef enum { IZ_EXTERNAL_USB = 1, IZ_EXTERNAL_PC = 2 } IzExternalKind;
+
+/* Successful PC scans return the numeric address and port actually used.
+ * Reuse that address for prepare and launch, including after auto-discovery.
+ * Functions return zero on success or a positive errno value. */
+int iz_external_browse(IzExternalKind, const char *endpoint, bool (*cancelled)(void *),
+                       bool (*found)(const IzExternalGame *, void *), void *ctx,
+                       unsigned *invalid, char resolved_endpoint[22]);
+int iz_external_prepare(IzExternalKind, const char *endpoint, const IzExternalGame *,
+                        bool (*cancelled)(void *), void *ctx, char *local_folder, size_t capacity);

@@ -58,7 +58,7 @@ static bool entry(const char *name, bool dir, uint64_t bytes, void *user) {
     if (!iz_external_component(name)) return true;
     if (!strcmp(name, "exefs")) w->exefs = dir;
     else if (!strcmp(name, "romfs.bin")) { w->image = true; w->split = dir; w->image_bytes = bytes; }
-    else if (dir && w->current->depth < MAX_DEPTH && *name != '.' && strcmp(name, "System Volume Information")) {
+    else if (w->queue && dir && w->current->depth < MAX_DEPTH && *name != '.' && strcmp(name, "System Volume Information")) {
         if (w->tail >= MAX_DIRS) { w->error = E2BIG; return false; }
         Folder *f = &w->queue[w->tail];
         if (join(f->path, w->current->path, name)) {
@@ -135,6 +135,26 @@ static int probe(const IzExternalSource *src, Walk *w, IzExternalGame *game) {
     game->image_bytes = total;
     game->npdm_bytes = code.npdm;
     return 0;
+}
+int iz_external_game_at(const IzExternalSource *src, const char *folder, IzExternalGame *game) {
+    if (!src || !src->list || !src->read || !folder || !game || folder[0] != '/') return EINVAL;
+    *game = (IzExternalGame){0};
+    const size_t n = strnlen(folder, IZ_EXT_PATH);
+    if (!n || n == IZ_EXT_PATH || (n > 1 && folder[n-1] == '/')) return EINVAL;
+    Folder selected = {0};
+    strcpy(selected.path, folder);
+    for (char *p = selected.path + 1; *p;) {
+        char *slash = strchr(p, '/');
+        if (slash) *slash = 0;
+        if (!iz_external_component(p)) return EINVAL;
+        if (!slash) break;
+        *slash = '/'; p = slash + 1;
+    }
+    Walk walk = {.current = &selected};
+    int rc = src->list(src->ctx, selected.path, entry, &walk);
+    if (walk.error || rc) return walk.error ? walk.error : rc;
+    if (!walk.exefs || !walk.image) return ENOENT;
+    return probe(src, &walk, game);
 }
 int iz_external_scan(const IzExternalSource *src, bool (*cancelled)(void *),
                      bool (*found)(const IzExternalGame *, void *), void *ctx, unsigned *invalid) {

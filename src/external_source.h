@@ -21,6 +21,7 @@ typedef struct {
 } IzExternalGame;
 bool iz_external_component(const char *name);
 int iz_external_title(const IzExternalSource *, const char *folder, uint64_t npdm_bytes, uint64_t *title, int *kind);
+int iz_external_game_at(const IzExternalSource *, const char *folder, IzExternalGame *);
 // Invalid games are skipped. Discard collected entries on any other error.
 int iz_external_scan(const IzExternalSource *, bool (*cancelled)(void *),
                      bool (*found)(const IzExternalGame *, void *), void *ctx, unsigned *invalid);
