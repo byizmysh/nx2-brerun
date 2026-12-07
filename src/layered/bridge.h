@@ -31,7 +31,7 @@ typedef struct {
 } IzSwitchCopy;
 
 typedef struct {
-    bool running, finished;
+    bool running, finished, cancelled;
     uint64_t done, total;
     char stage[128], error[384], recovery[512];
 } IzLayeredProgress;

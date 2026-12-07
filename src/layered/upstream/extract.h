@@ -24,6 +24,7 @@ namespace Extract {
 
 struct Progress {
     bool running{};
+    bool cancelled{};
     bool finished{}; // The last one ended (well or not): `error` is empty when it went well.
     std::uint64_t done{}, total{}; // Bytes written, of all there are to write.
     std::string stage;   // What it is doing, in words.

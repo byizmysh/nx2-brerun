@@ -275,9 +275,9 @@ def run():
                 ('import-fail',4096,''), ('bad',4352,''), ('exact',4352,''), ('first',4352,''),
                 ('commit-1',4352,''), ('commit-2',4352,''), ('commit-3',4352,''), ('commit-4',4352,''), ('commit-5',4352,''), ('commit-6',4352,''),
                 ('bad-readback',4352,'bad-readback'),
-                ('cancel',4352,'cancel-write'), ('cancel-ready',4352,'cancel-ready'), ('cut-new',4352,'cut-new'),
+                ('cancel',4352,'cancel-write'), ('cancel-ready',4352,'cancel-ready'), ('commit-6',4352,'cancel-ready'), ('cut-new',4352,'cut-new'),
                 ('race-empty',4352,'race-new-empty'), ('race-nonempty',4352,'race-new-nonempty')]:
-            auto(tmp, tmp/scenario, scenario, capacity, fault)
+            auto(tmp, tmp/(scenario + fault), scenario, capacity, fault)
         for index, layout in enumerate(layouts):
             recovery_case(tmp, tmp/f'recovery-scratch-{index}', layout, 'cut-copy')
             recovery_case(tmp, tmp/f'recovery-published-{index}', layout, 'cut-new')

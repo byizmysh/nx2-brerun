@@ -39,6 +39,7 @@ typedef struct {
     struct { bool active; } layered_options;
 } Browser;
 static int starts, picks, returns, cleared, reviews;
+static void notice(Browser *b, const char *s) { (void)b; (void)s; }
 static bool previous_copy;
 static const char *typed = "";
 typedef int SwkbdConfig;
@@ -98,7 +99,7 @@ int iz_modsets_count(void) { assert(0); return 0; }
 static void close_layered_options_editor(Browser *b) { (void)b; assert(0); }
 static void appletSetAutoSleepDisabled(bool disabled) { assert(!disabled); }
 bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancelled) {
-    (void)app; (void)cancelled; l->screen = unpack_result; return true;
+    (void)app; l->extraction.cancelled = cancelled; l->screen = unpack_result; return true;
 }
 '''
 code += section(session, "void iz_layered_show(", "void iz_layered_choose_archive(")

@@ -731,6 +731,7 @@ extern "C" void iz_layered_poll(IzLayeredProgress* result) {
     const Extract::Progress progress = Extract::Look();
     result->running = progress.running;
     result->finished = progress.finished;
+    result->cancelled = progress.cancelled;
     result->done = progress.done;
     result->total = progress.total;
     std::snprintf(result->stage, sizeof(result->stage), "%s", progress.stage.c_str());

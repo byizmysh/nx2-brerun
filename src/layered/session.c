@@ -670,7 +670,7 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
         }
         finish_nsz_worker(l);
         const char *step = nsz_job.measure ? "Measure import" : "Import Switch archive";
-        if (nsz_job.succeeded && !atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed)) {
+        if (nsz_job.succeeded) {
             if (nsz_job.measure) {
                 l->import_bytes = nsz_job.required_bytes;
                 l->import_exefs_bytes = nsz_job.exefs_bytes;
@@ -700,8 +700,9 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
             }
             snprintf(l->message, sizeof l->message, "The verified Switch import could not be opened.");
         } else {
+            l->extraction.cancelled = !nsz_job.error[0] && atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed);
             snprintf(l->message, sizeof l->message, "%s",
-                     atomic_load_explicit(&nsz_job.cancelled, memory_order_relaxed) ? "Import cancelled." :
+                     l->extraction.cancelled ? "Import cancelled." :
                      nsz_job.error[0] ? nsz_job.error : "The Switch game import did not complete.");
         }
         iz_layered_log_step(l, app, step, l->message);

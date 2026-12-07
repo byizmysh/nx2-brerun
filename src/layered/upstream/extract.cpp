@@ -72,6 +72,14 @@ std::atomic<u64> g_done{0};
 std::atomic<bool> g_cancel{false};
 std::thread g_thread;
 
+// The requesting thread can press Back after the worker has already failed.
+thread_local bool g_cancel_seen;
+bool StopRequested() {
+    if (!g_cancel.load(std::memory_order_relaxed)) return false;
+    g_cancel_seen = true;
+    return true;
+}
+
 void Stage(const std::string& text) {
     std::lock_guard lock{g_mutex};
     g_progress.stage = text;
@@ -174,7 +182,7 @@ public:
         while (n) {
             std::size_t step = n;
             if (!directory.empty()) {
-                if (g_cancel) return false;
+                if (StopRequested()) return false;
                 const u64 offset = written % kRomfsPartSize;
                 if (!offset) {
                     if (f && !FinishPart()) return false;
@@ -586,7 +594,7 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
     u64 got = 0;
     if (f.codec == 0) {
         for (u64 at = 0; at < f.kept; at += kBlock) {
-            if (g_cancel) {
+            if (StopRequested()) {
                 error = "stopped";
                 return false;
             }
@@ -607,7 +615,7 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
         ZSTD_initDStream(z);
         bool ok = true;
         for (u64 at = 0; at < f.kept && ok;) {
-            if (g_cancel) {
+            if (StopRequested()) {
                 error = "stopped";
                 ok = false;
                 break;
@@ -669,7 +677,7 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
             return false;
         }
         for (u32 block = 0; block < extent.blocks; ++block) {
-            if (g_cancel) {
+            if (StopRequested()) {
                 error = "stopped";
                 return false;
             }
@@ -828,12 +836,12 @@ bool CopyExact(const std::string& path, u64 length, Out& out, std::vector<u8>& b
     std::FILE* in = std::fopen(path.c_str(), "rb");
     if (!in) return false;
     bool ok = true;
-    while (ok && length && !g_cancel) {
+    while (ok && length && !StopRequested()) {
         const std::size_t count = static_cast<std::size_t>(std::min<u64>(length, buffer.size()));
         ok = std::fread(buffer.data(), 1, count, in) == count && out.Write(buffer.data(), count);
         length -= count;
     }
-    ok = ok && !length && !g_cancel && std::fgetc(in) == EOF && !std::ferror(in);
+    ok = ok && !length && !StopRequested() && std::fgetc(in) == EOF && !std::ferror(in);
     return std::fclose(in) == 0 && ok;
 }
 
@@ -902,7 +910,7 @@ bool SwitchCopyFiles(const std::string& imported, u64 romfs_size, std::vector<Nu
 
 static bool ContinueSwitchCleanup(void*, std::uint64_t checked) {
     g_done.store(checked, std::memory_order_relaxed);
-    return !g_cancel.load(std::memory_order_relaxed);
+    return !StopRequested();
 }
 
 static void SwitchCheckStage(const char *text, u64 total) {
@@ -975,7 +983,7 @@ bool KeepSwitchWork(const std::string& into, const std::string& pending,
         lstat(pending.c_str(), &status) || !S_ISDIR(status.st_mode) ||
         !IzSwitchWork::matches(pending, receipt) ||
         (pending == into && !iz_layered_incomplete_preparation(into.c_str())) ||
-        g_cancel || !PublishNew(pending, retained, true)) {
+        StopRequested() || !PublishNew(pending, retained, true)) {
         error = "Could not preserve the unfinished Switch 1 folder. Its files were kept.";
         return false;
     }
@@ -1022,13 +1030,14 @@ bool CheckSwitchPreparation(const std::string& into, const std::string& confirme
 
 void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size,
                std::string name, std::string replace, u64 /*reclaim*/, std::string confirmed) {
+    g_cancel_seen = false;
     std::vector<Nup::Part> parts, modules;
     u64 total = 0;
     std::string error;
     bool borrow = false;
     bool ok = SwitchCopyFiles(imported, romfs_size, parts, modules, total, borrow);
     if (!ok) error = "The original ExeFS or a RomFS part is missing or unreadable.";
-    if (g_cancel) ok = false;
+    if (ok && StopRequested()) ok = false;
     IzSwitchWork::Receipt receipt{};
     std::string recovery;
     if (ok && !IzSwitchWork::make(into, imported, title, romfs_size, borrow, receipt)) {
@@ -1140,8 +1149,9 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     g_progress.finished = true;
     if (ok) g_progress.stage = cleanup_pending ? "New copy ready. Previous copy cleanup pending." : "Done";
     g_progress.folder = ok ? into : std::string{};
-    g_progress.recovery = !g_cancel ? recovery : std::string{};
-    g_progress.error = ok ? std::string{} : g_cancel ? "Preparation cancelled." :
+    g_progress.recovery = recovery;
+    g_progress.cancelled = !ok && g_cancel_seen;
+    g_progress.error = ok ? std::string{} : g_progress.cancelled ? "Preparation cancelled." :
         error.empty() ? "Could not finish the LayeredFS copy. Check the SD card and free space." : error;
 }
 
@@ -1309,7 +1319,7 @@ bool PublishExtract(std::string& work, const std::string& into, std::string& err
         error = "The finished files could not be confirmed on the SD card. The source was kept.";
         return false;
     }
-    if (g_cancel || !lstat(into.c_str(), &st) || errno != ENOENT || !PublishNew(work, into, true)) {
+    if (StopRequested() || !lstat(into.c_str(), &st) || errno != ENOENT || !PublishNew(work, into, true)) {
         error = "The finished game folder could not be published. Existing files were kept.";
         return false;
     }
@@ -1348,6 +1358,7 @@ bool PublishExtract(std::string& work, const std::string& into, std::string& err
 }
 
 void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, u64 expected_title) {
+    g_cancel_seen = false;
     std::string error;
     std::string work;
     Nup::Reader r{parts};
@@ -1428,7 +1439,8 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
     g_progress.running = false;
     g_progress.finished = true;
     g_progress.done = g_done;
-    g_progress.error = ok ? std::string{} : (g_cancel ? std::string{"stopped: nothing was kept, and the container is as it was"} : error);
+    g_progress.cancelled = !ok && g_cancel_seen;
+    g_progress.error = ok ? std::string{} : (g_progress.cancelled ? std::string{"Preparation cancelled. The original NUP was kept."} : error);
     g_progress.folder = ok ? into : std::string{};
     g_progress.stage = ok ? "Done" : "Stopped";
 }
@@ -2045,7 +2057,7 @@ bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, std::string& error) {
     static std::vector<u8> block(16 << 20);
     if (!s.packed) {
         for (u64 at = 0; at < s.data_size; at += block.size()) {
-            if (g_cancel) {
+            if (StopRequested()) {
                 error = "stopped";
                 return false;
             }
@@ -2093,7 +2105,7 @@ bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, std::string& error) {
     std::vector<u8> plain, packed;
     u64 written = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (g_cancel) {
+        if (StopRequested()) {
             error = "stopped";
             return false;
         }
@@ -2204,7 +2216,7 @@ bool KeepArchiveWork(const std::string& into, const std::string& pending, const 
     if (R_FAILED(fsdevCommitDevice("sdmc")) || lstat(pending.c_str(), &status) || !S_ISDIR(status.st_mode) ||
         !IzArchiveWork::matches(pending, receipt) ||
         (pending == into && !iz_layered_incomplete_preparation(into.c_str())) ||
-        g_cancel || !PublishNew(pending, retained, true)) {
+        StopRequested() || !PublishNew(pending, retained, true)) {
         error = "Could not preserve the unfinished archive folder. Its files were kept.";
         return false;
     }
@@ -2260,6 +2272,7 @@ bool ArchiveSourcesStillMatch(const std::string& path, const std::string& update
 
 void RunNsp(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want,
             std::string confirmed) {
+    g_cancel_seen = false;
     std::string error;
     std::string work;
     Keys keys;
@@ -2396,9 +2409,10 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
     g_progress.running = false;
     g_progress.finished = true;
     g_progress.done = g_done;
-    g_progress.error = ok ? std::string{} : (g_cancel ? std::string{"Preparation stopped. Temporary files were kept."} : error);
+    g_progress.cancelled = !ok && g_cancel_seen;
+    g_progress.error = ok ? std::string{} : (g_progress.cancelled ? std::string{"Preparation stopped. Temporary files were kept."} : error);
     g_progress.folder = ok ? into : std::string{};
-    g_progress.recovery = !g_cancel ? recovery : std::string{};
+    g_progress.recovery = recovery;
     g_progress.stage = ok ? "Done" : "Stopped";
 }
 

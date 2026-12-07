@@ -25,10 +25,10 @@ source = r'''
 #define IZ_HAS_SWITCH1 1
 #define IZ_SWITCH_STAGE_ROOT IZ_SHARED_DATA "/native-switch"
 enum { IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING, IZ_LFS_ARCHIVE_RECOVERY, IZ_LFS_MESSAGE, IZ_LFS_SETTINGS,
-       IZ_LFS_CONFIRM_COPY, IZ_LFS_GAME_ERROR, HidNpadButton_B = 16 };
+       IZ_LFS_CONFIRM_COPY, IZ_LFS_GAME_ERROR, IZ_LFS_MODZIP, HidNpadButton_B = 16, HidNpadButton_Y = 32 };
 typedef unsigned IzLayeredScreen;
 typedef struct { int unused; } IzCopyEstimate;
-typedef struct { char error[384], recovery[512], stage[128]; } IzLayeredProgress;
+typedef struct { bool cancelled, finished; char error[384], recovery[512], stage[128]; } IzLayeredProgress;
 typedef struct { unsigned screen; } IzLayeredPage;
 typedef struct { char folder[64]; uint64_t bytes; } IzSwitchCopy;
 typedef struct {
@@ -46,6 +46,10 @@ typedef struct {
 typedef struct { IzLayeredSession layered; bool transfer_refresh; } Browser;
 typedef uint64_t u64;
 static unsigned starts, continues, launches, outcome, switch_starts, switch_retries;
+static bool worker_cancelled;
+static const char *notification;
+static void open_mod_upload(Browser *b) { (void)b; assert(false); }
+static void notice(Browser *b, const char *s) { (void)b; notification = s; }
 static const char expected[] = GAME_ROOT "/.unpacking-archive-fixture";
 static bool ready_folder(const char *path) { return path[0] != 0; }
 static void iz_layered_show(IzLayeredSession *l, unsigned screen) {
@@ -67,7 +71,10 @@ static void layered_request_start(Browser *b, const char *self) {
 static void appletSetAutoSleepDisabled(bool off) { assert(!off); }
 static bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancelled) {
     (void)app;
-    l->screen = cancelled ? IZ_LFS_MESSAGE : outcome;
+    l->extraction.finished = true;
+    l->extraction.cancelled = cancelled && worker_cancelled;
+    if (l->extraction.cancelled) strcpy(l->message, "Preparation cancelled.");
+    l->screen = outcome;
     return true;
 }
 static void iz_layered_log_step(const IzLayeredSession *l, const char *app, const char *step, const char *message) {
@@ -157,6 +164,20 @@ int main(void) {
 
     reopening(&b, false);
     assert(update_layered(&b, "self", HidNpadButton_B));
+    assert(b.layered.screen == IZ_LFS_GAME_ERROR && launches == 1 && !notification);
+    outcome = IZ_LFS_ARCHIVE_RECOVERY;
+    reopening(&b, false);
+    assert(update_layered(&b, "self", HidNpadButton_B));
+    assert(b.layered.screen == IZ_LFS_ARCHIVE_RECOVERY && launches == 1 && !notification);
+    outcome = IZ_LFS_SETTINGS;
+    reopening(&b, false);
+    assert(update_layered(&b, "self", HidNpadButton_B));
+    assert(b.layered.screen == IZ_LFS_EXTRACT && launches == 1 && !strcmp(notification, "The prepared copy is ready."));
+    outcome = IZ_LFS_MESSAGE;
+    worker_cancelled = true;
+    reopening(&b, false);
+    assert(update_layered(&b, "self", HidNpadButton_B));
+    assert(!strcmp(notification, "Preparation cancelled."));
     assert(b.layered.screen == IZ_LFS_EXTRACT && b.layered.history_count == 1 && launches == 1);
     puts("Archive confirmation and completion routes passed for settings, launch, failure and cancellation.");
 }
