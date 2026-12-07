@@ -177,7 +177,7 @@ static void start_layered_work(Browser *b, const char *self, int action) {
     } else {
         assert(action == LAYERED_OPEN);
         ++open_calls;
-        assert(b->layered_work.settings_only);
+        assert(b->layered_work.settings_only || (b->layered_work.entry.layered_only && b->layered_work.entry.loose));
         b->dialog = DIALOG_LAYERED_WAIT;
     }
 }
@@ -867,6 +867,17 @@ static void check_romfs_launch_routes(void) {
     open_layered(&b, app, path, &game, false);
     assert(b.layered.direct && direct_calls == 2 && b.dialog == DIALOG_LAYERED);
 
+    game.layered_only = true;
+    const unsigned before_prepared = open_calls;
+    b = (Browser){0};
+    open_layered(&b, app, path, &game, false);
+    assert(b.dialog == DIALOG_LAYERED_WAIT && !b.layered_work.settings_only && open_calls == before_prepared + 1);
+    assert(b.layered_work.entry.title_id == game.title_id && direct_calls == 2);
+    b = (Browser){.dialog = DIALOG_OPTIONS, .game_option = GAME_OPTION_LAUNCH};
+    open_layered(&b, app, path, &game, true);
+    assert(b.dialog == DIALOG_LAYERED_WAIT && b.layered_work.settings_only && open_calls == before_prepared + 2);
+
+    game.layered_only = false;
     b = (Browser){.dialog = DIALOG_OPTIONS, .game_option = GAME_OPTION_LAUNCH};
     game.switch2_edition = true;
     open_layered(&b, app, path, &game, true);

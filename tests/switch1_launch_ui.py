@@ -27,7 +27,7 @@ code = r'''
 enum { LAYERED_OPEN, IZ_HOST_SWITCH1 = 1, DIALOG_LAYERED = 2, HidNpadButton_B = 4,
        IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_EXTERNAL_CHECK, LAYERED_RETURN_FILES, LAYERED_SPACE,
        HidNpadButton_A = 1, grid_up = 8, grid_down = 16 };
-typedef struct { uint64_t title_id; } Entry;
+typedef struct { uint64_t title_id; bool switch1; } Entry;
 typedef struct { int action; bool settings_only; const char *self, *path; Entry entry; } Work;
 typedef struct {
     IzLayeredSession layered;
@@ -38,7 +38,7 @@ typedef struct {
     bool transfer_refresh;
     struct { bool active; } layered_options;
 } Browser;
-static int starts, picks, returns, cleared, reviews;
+static int starts, picks, settings_opened, returns, cleared, reviews;
 static void notice(Browser *b, const char *s) { (void)b; (void)s; }
 static bool previous_copy;
 static const char *typed = "";
@@ -65,8 +65,8 @@ static IzLayeredScreen unpack_result;
 static const char *display_name(Entry *entry) { return entry->title_id ? "Game" : "Archive"; }
 void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
                      uint64_t id, bool archive, bool direct, bool nsz) {
-    (void)app; (void)path; (void)name;
-    assert(!archive && !direct && nsz);
+    (void)app; (void)name;
+    assert(!archive && !direct && nsz == !strcmp(path, "game.nsz"));
     l->nsz = nsz;
     l->id = id;
     l->screen = IZ_LFS_SETTINGS;
@@ -84,7 +84,7 @@ static void start_layered_work(Browser *b,const char *s,int a) { (void)s;
     if (a==LAYERED_RETURN_FILES) { ++returns; return; }
     assert(a==LAYERED_PREVIEW || a==LAYERED_LAUNCH);++starts; }
 static void layered_pick_donor(Browser *b, const char *self) { (void)b; (void)self; ++picks; }
-static void open_selected_layered_section(Browser *b, const char *self) { (void)b; (void)self; }
+static void open_selected_layered_section(Browser *b, const char *self) { assert(b->layered.settings_only && self); ++settings_opened; }
 static void choose_another_donor(Browser *b,const char *self,const char *why) { assert(*why);layered_pick_donor(b,self); }
 static void layered_settings_changed(IzLayeredSession *l) { l->preview_ready=false; }
 bool iz_layered_settings_write(const char *p,const IzLayeredSettings *s) { assert(*p);saved_donor=s->donor;return true; }
@@ -129,7 +129,7 @@ int main(void) {
         IzLayeredSession *l = &b.layered;
         l->settings = (IzLayeredSettings){.mode = mode, .donor = mode == IZ_DONOR_TITLE ? 44 : 0, .ask = ask};
         l->support.usable = 1;
-        Work work = {.action = LAYERED_OPEN, .entry.title_id = 0x0100001234567000ULL, .settings_only = edit};
+        Work work = {.action = LAYERED_OPEN, .self = "app", .path = "game.nsz", .entry = {0x0100001234567000ULL, true}, .settings_only = edit};
         starts = picks = 0;
         open_game(&b, &work);
         opened(&b, &work);
@@ -168,6 +168,34 @@ int main(void) {
         iz_layered_show(l, IZ_LFS_EXTRACTING);
         assert(finish_import(&b, HidNpadButton_B) && !starts);
         assert(b.dialog == (edit ? DIALOG_LAYERED : b.layered_parent));
+    }
+    for (int edit = 0; edit <= 1; ++edit) {
+        Browser prepared = {.dialog = DIALOG_LAYERED};
+        IzLayeredSession *l = &prepared.layered;
+        l->settings = (IzLayeredSettings){.ask = true, .method = IZ_LAYERED_DIRECT, .donor = 44, .mode = IZ_DONOR_TITLE};
+        l->support.usable = true;
+        Work work = {.action = LAYERED_OPEN, .self = "app", .path = "game folder",
+                     .entry.title_id = 0x0100001234567000ULL, .settings_only = edit};
+        starts = picks = settings_opened = 0;
+        open_game(&prepared, &work);
+        assert(l->prepared_switch1 && !l->nsz && l->settings.method == IZ_LAYERED_ENABLED);
+        assert(l->settings.donor == 44 && !iz_layered_row_visible(l, IZ_LAYERED_ASK_ROW));
+        opened(&prepared, &work);
+        assert(starts == !edit && !picks && settings_opened == edit);
+        assert(l->settings_only == !!edit);
+        if (!edit) {
+            l->preview_ready = true;
+            strcpy(l->preview.why, "Configured donor is unavailable.");
+            layered_request_start(&prepared, "app");
+            assert(picks == 1 && starts == 1);
+            iz_layered_show(l, IZ_LFS_CHOOSE_DONOR);
+            layered_back(&prepared);
+            assert(prepared.dialog == prepared.layered_parent);
+            l->support.usable = false;
+            strcpy(l->support.why, "Enable LayeredFS.");
+            layered_request_start(&prepared, "app");
+            assert(l->screen == IZ_LFS_GAME_ERROR && starts == 1 && picks == 1);
+        }
     }
     Browser b={0}; IzLayeredSession *l=&b.layered;
     l->nsz=true; l->support.usable=1; l->donor_count=2; l->donors[0]=42; l->donors[1]=65;

@@ -116,7 +116,7 @@ static void open_layered_options_editor(Browser *b) {
     l->settings_only = true;
     l->history_count = 0;
     l->screen = IZ_LFS_SETTINGS;
-    l->cursor = l->nsz ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_METHOD_ROW;
+    l->cursor = l->nsz || l->prepared_switch1 ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_METHOD_ROW;
     b->dialog = DIALOG_LAYERED;
 }
 
@@ -171,7 +171,7 @@ static void layered_back(Browser *b) {
     if (back && l->screen == IZ_LFS_MODSETS && l->mods_loaded && l->cursor >= iz_modsets_count() + 2)
         l->cursor = 0;
     if (!back || l->screen == IZ_LFS_CLEAN_CONFIRM) layered_end_clean(l);
-    if (back && !((l->nsz || l->external.title) && !l->settings_only && l->screen == IZ_LFS_SETTINGS)) return;
+    if (back && !(iz_layered_launch_only(l) && l->screen == IZ_LFS_SETTINGS)) return;
     if (l->home_catalog) {
         iz_home_catalog_close();
         l->home_catalog = false;
@@ -413,9 +413,11 @@ static void run_layered_work(void *argument) {
             break;
         case LAYERED_OPEN:
             iz_layered_open(l, work->self, work->path, display_name(&work->entry),
-                            work->entry.title_id, false, false, true);
+                            work->entry.title_id, false, false, work->entry.switch1);
             l->settings_only = work->settings_only;
-            if (!l->settings_only && l->support.usable && b->host_platform == IZ_HOST_SWITCH1)
+            l->prepared_switch1 = !work->entry.switch1;
+            if (l->prepared_switch1) l->settings.method = IZ_LAYERED_ENABLED;
+            if (l->nsz && !l->settings_only && l->support.usable && b->host_platform == IZ_HOST_SWITCH1)
                 l->host_candidate = b->host_program_id;
             break;
         case LAYERED_RETURN_CHOICES:
@@ -672,7 +674,7 @@ static void layered_request_start(Browser *b, const char *self) {
         start_layered_work(b, self, LAYERED_PREVIEW);
     } else if (l->save_folder_unavailable) {
         layered_note(l, l->preview.why);
-    } else if (!l->preview.donor && (l->preview.choose_again || ((l->nsz || l->external.title) && !l->settings_only))) {
+    } else if (!l->preview.donor && (l->preview.choose_again || iz_layered_launch_only(l))) {
         l->host_candidate = 0;
         choose_another_donor(b, self, l->preview.why);
     } else if (!l->preview.donor) {
@@ -700,7 +702,9 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
     b->layered_parent = b->dialog;
     b->layered_entry = *entry;
     b->layered_options.refresh_donors = false;
-    if (entry->switch1) {
+    const bool prepared_switch1 = entry->loose && entry->layered_only &&
+        (entry->title_id >> 56) == 1 && !entry->switch2_edition;
+    if (entry->switch1 || prepared_switch1) {
         b->layered_work.entry = *entry;
         b->layered_work.settings_only = settings_only;
         snprintf(b->layered_work.path, sizeof b->layered_work.path, "%s", path);
@@ -843,7 +847,7 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     if (work->back_requested) {
         if (work->action == LAYERED_UPDATE_READ) { b->dialog = work->previous; return true; }
         if (layered_work_opens_mod_list(work->action)) return true;
-        if (work->action == LAYERED_OPEN || ((l->nsz || l->external.title) && !l->settings_only && l->screen == IZ_LFS_SETTINGS))
+        if (work->action == LAYERED_OPEN || (iz_layered_launch_only(l) && l->screen == IZ_LFS_SETTINGS))
             b->dialog = b->layered_parent;
         else if (work->action == LAYERED_DONORS && l->screen == IZ_LFS_CHOOSE_DONOR) layered_back(b);
         else if (work->action == LAYERED_ENLARGE) layered_back(b);
@@ -1214,7 +1218,7 @@ static void open_selected_layered_section(Browser *b, const char *self) {
     IzLayeredSession *l = &b->layered;
     if (!l->settings_only || l->screen != IZ_LFS_SETTINGS) return;
     if (b->game_option == GAME_OPTION_LAUNCH) {
-        l->cursor = l->nsz ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_METHOD_ROW;
+        l->cursor = l->nsz || l->prepared_switch1 ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_METHOD_ROW;
         return;
     }
     if (b->game_option != GAME_OPTION_MODS) return;
@@ -1239,7 +1243,7 @@ static void open_home_catalog(Browser *b, const char *self) {
     l->history_count = 0;
     l->screen = IZ_LFS_HOME_TITLES;
     l->cursor = 0;
-    l->nsz = false;
+    l->nsz = l->prepared_switch1 = false;
     l->settings_only = true;
     l->clean_once = false;
     l->name[0] = l->message[0] = 0;
@@ -1290,7 +1294,7 @@ static bool layered_recovery_action(Browser *b, const char *self, u64 keys) {
 
 static bool update_layered(Browser *b, const char *self, u64 keys) {
     IzLayeredSession *l = &b->layered;
-    const bool launch = (l->nsz || l->external.title) && !l->settings_only;
+    const bool launch = iz_layered_launch_only(l);
     if (l->screen == IZ_LFS_MODZIP && (keys & HidNpadButton_Y)) { open_mod_upload(b); return true; }
     if (l->screen == IZ_LFS_EXTRACTING) {
         if (keys & HidNpadButton_B) l->cancel_unpack = true;

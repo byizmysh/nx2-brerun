@@ -330,13 +330,13 @@ static void draw_layered_space(const IzLayeredSession *l, int y) {
 
 static void draw_layered(const Browser *b) {
     const IzLayeredSession *l = &b->layered;
-    const bool launch = (l->nsz || l->external.title) && !l->settings_only;
+    const bool launch = iz_layered_launch_only(l);
     const bool cards = l->screen == IZ_LFS_MODSETS;
     const int x = cards ? 106 : 524, width = cards ? 1708 : 872;
     const char *title = l->screen == IZ_LFS_SAVED_DATA ? "Saved data" :
         l->screen == IZ_LFS_MOD_UPLOAD ? "Add mods" : l->home_catalog ? "Installed game mods" :
         iz_layered_mod_screen(l->screen) ? "Mods" : launch ? "Launch with LayeredFS" :
-        (l->nsz || l->external.title) ? "LayeredFS settings" : "Launch settings";
+        (l->nsz || l->prepared_switch1 || l->external.title) ? "LayeredFS settings" : "Launch settings";
     const char *subtitle = l->screen == IZ_LFS_HOME_TITLES ? "Console library" : l->name;
     const IzMenuIcon icon = l->screen == IZ_LFS_SAVED_DATA ? MENU_ICON_SAVE :
         iz_layered_mod_screen(l->screen) || l->home_catalog ? MENU_ICON_PUZZLE : MENU_ICON_SETTINGS_2;

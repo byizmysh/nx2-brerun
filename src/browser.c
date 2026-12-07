@@ -1044,7 +1044,7 @@ static void collect_footer(const Browser *b) {
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_LAYERED) {
         const IzLayeredScreen screen = b->layered.screen;
-        const bool launch = (b->layered.nsz || b->layered.external.title) && !b->layered.settings_only;
+        const bool launch = iz_layered_launch_only(&b->layered);
         int next = shortcut(64, "B", screen == IZ_LFS_EXTRACTING ? "Cancel preparation" :
                             screen == IZ_LFS_MODSETS && b->layered.mods_loaded && iz_modsets_dirty() ? "Save & back" : "Back");
         if (screen == IZ_LFS_HOME_TITLES || screen == IZ_LFS_HOME_VERSIONS || screen == IZ_LFS_HOME_PACKS) {

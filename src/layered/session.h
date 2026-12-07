@@ -84,7 +84,7 @@ typedef struct {
     uint64_t host_candidate;  // Live Switch 1 host for this launch only.
     uint64_t fallback_donor;  // cleared on leaving the launch or editing its settings
     bool free_known, keep_previous, pick_after_measure;
-    bool archive, direct, nsz, nsz_importing, settings_only;
+    bool archive, direct, nsz, nsz_importing, prepared_switch1, settings_only;
     bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;
     bool save_folder_unavailable;
     int cursor, donor_count, archive_count, source_record;
@@ -104,6 +104,10 @@ typedef struct {
     char donor_names[IZ_LAYERED_CHOICES][80];
     IzLayeredArchiveEntry choices[IZ_LAYERED_ARCHIVE_TITLES];
 } IzLayeredSession;
+
+static inline bool iz_layered_launch_only(const IzLayeredSession *l) {
+    return (l->nsz || l->prepared_switch1 || l->external.title) && !l->settings_only;
+}
 
 static inline bool iz_layered_switch1_data(const IzLayeredSession *l) {
     return l->nsz || (l->external.title && (l->metadata.kind == 1 || l->metadata.kind == 4));
@@ -144,7 +148,8 @@ static inline bool iz_layered_row_visible(const IzLayeredSession *l, int row) {
     if (row == IZ_LAYERED_GPU_ROW)
         return l->settings_only && l->id && l->settings.method != IZ_LAYERED_DIRECT &&
                (iz_gpu_override_available(&l->support) || l->settings.gpu_mib);
-    if (!l->nsz) return row != IZ_LAYERED_KEEP_ROW;
+    if (!l->nsz && row == IZ_LAYERED_KEEP_ROW) return false;
+    if (!l->nsz && !l->prepared_switch1) return true;
     return row != IZ_LAYERED_METHOD_ROW && row != IZ_LAYERED_ASK_ROW &&
         !(row == IZ_LAYERED_START_ROW && l->settings_only);
 }
