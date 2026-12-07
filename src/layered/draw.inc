@@ -229,6 +229,7 @@ static const char *const layered_actions[] = {
     [LAYERED_SPACE] = "Measuring additional space on microSD",
     [LAYERED_ENLARGE] = "Backing up and enlarging donor saves",
     [LAYERED_LAUNCH] = "Preparing the donor for launch",
+    [LAYERED_EXTERNAL_CHECK] = "Rechecking the external game",
     [LAYERED_SAVE_SWITCH_SETTINGS] = "Saving game settings",
     [LAYERED_IMPORT_SAVE] = "Transferring the direct-loader save",
     [LAYERED_HISTORY_SAVE] = "Checking saved data",

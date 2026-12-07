@@ -125,7 +125,7 @@ typedef enum { LAYERED_RESTORE, LAYERED_OPEN, LAYERED_DONORS, LAYERED_PREVIEW, L
                LAYERED_HOME_TITLES, LAYERED_HOME_VERSIONS, LAYERED_HOME_PACKS, LAYERED_HOME_REVIEW, LAYERED_HOME_CHANGE,
                LAYERED_PATCH_CATALOG, LAYERED_PATCH_CHANGE, LAYERED_BUILD_IMAGE, LAYERED_PATCH_SOURCE,
                LAYERED_RETURN_SNAPSHOT, LAYERED_IMPORT_SAVE, LAYERED_HISTORY_SAVE, LAYERED_HISTORY_TARGETS,
-               LAYERED_ATMOSPHERE_READ, LAYERED_ATMOSPHERE_CHANGE, LAYERED_MOD_PREPARE, LAYERED_UPDATE_READ, LAYERED_UPDATE_CHANGE } LayeredAction;
+               LAYERED_ATMOSPHERE_READ, LAYERED_ATMOSPHERE_CHANGE, LAYERED_MOD_PREPARE, LAYERED_UPDATE_READ, LAYERED_UPDATE_CHANGE, LAYERED_EXTERNAL_CHECK } LayeredAction;
 typedef struct {
     Thread thread;
     UEvent wake;
@@ -185,7 +185,7 @@ typedef struct {
     bool progress_changed, compact_progress;
     char last_line[512], visible_line[512];
     int result;
-    bool active, settings_only, back_requested, restore_sleep;
+    bool active, settings_only, back_requested, restore_sleep, pc_owner, check_before_resize;
     IzLibraryFocus launch_focus;
     uint64_t focus_revision;
     Entry entry;
@@ -873,7 +873,7 @@ static int shortcut(int x, const char *key, const char *label) {
 static void collect_footer(const Browser *b) {
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_LAYERED_WAIT) {
-        if (b->layered_work.action == LAYERED_BUILD_IMAGE) shortcut(64, "B", "Cancel");
+        if (b->layered_work.action == LAYERED_BUILD_IMAGE || b->layered_work.action == LAYERED_EXTERNAL_CHECK) shortcut(64, "B", "Cancel");
         else if (layered_work_can_go_back(b->layered_work.action))
             shortcut(64, "B", b->layered_work.back_requested ? "Returning when ready" : "Back");
         return;
@@ -5058,7 +5058,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
     iz_navigation_report(&timings,self);
 #endif
     if (b.layered_work.active) {
-        if (b.layered_work.action == LAYERED_BUILD_IMAGE) atomic_store(&b.layered_work.stop_preparing,true);
+        if (b.layered_work.action == LAYERED_BUILD_IMAGE || b.layered_work.action == LAYERED_EXTERNAL_CHECK) atomic_store(&b.layered_work.stop_preparing,true);
         join_layered_work(&b.layered_work);
         if (b.layered_work.action == LAYERED_LAUNCH && b.layered_work.result == 0) b.layered_exit = true;
     }

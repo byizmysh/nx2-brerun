@@ -135,3 +135,21 @@ int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExter
                         bool (*cancel)(void *), void *ctx, char *out, size_t capacity) {
     return iz_external_prepare_measured(kind, endpoint, game, cancel, ctx, out, capacity, NULL);
 }
+int iz_external_recheck_for_launch(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+                                   const char *home, bool (*cancel)(void *), void *ctx) {
+    if (!game || !memchr(game->folder, 0, sizeof game->folder) || !iz_external_cache_path(home, game->title) ||
+        (kind == IZ_EXTERNAL_PC && (!endpoint || !*endpoint))) return EINVAL;
+    if (lfs_in_place()) return EBUSY;
+    Connection c = {.cancel = cancel, .user = ctx};
+    char address[22] = {0};
+    int rc = connect_device(&c, kind, endpoint, address);
+    if (rc) return rc;
+    IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
+    rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
+    if (!rc) rc = iz_external_cache_matches_source(&source, game->folder, home, game->title);
+    if (!rc) rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
+    if (!rc && stopped(&c)) rc = ECANCELED;
+    if (!rc && lfs_in_place()) rc = EBUSY;
+    disconnect_device(&c, kind);
+    return rc;
+}
