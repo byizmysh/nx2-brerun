@@ -1186,6 +1186,8 @@ static void collect_footer(const Browser *b) {
             toggle || (b->dialog == DIALOG_GLOBAL_SETTINGS && b->global_setting != GLOBAL_LANGUAGE && b->global_setting != GLOBAL_HOME_MODS) ? "Change" : "Open";
         int next = shortcut(64, "A", action);
         next = shortcut(next, "B", "Back");
+        if (b->dialog == DIALOG_SETTINGS && b->game_setting < GAME_SETTING_RESET)
+            shortcut(next, "X", "Reset this setting");
         if (b->dialog == DIALOG_EXEFS) shortcut(next, "L/R", "128 MiB");
         if (b->dialog == DIALOG_REPORTED_MEMORY) {
             next = shortcut(next, "L/R", "1024 MiB");
@@ -1508,6 +1510,7 @@ static void draw_game_settings(const Browser *b, const Entry *current) {
         MENU_ICON_CPU, MENU_ICON_MEMORY_STICK, MENU_ICON_MONITOR, MENU_ICON_ROTATE_CCW};
     char room[48], budget[48], language[96], reported[32] = "Auto";
     if (b->settings.reported_mib) snprintf(reported, sizeof reported, "%u MiB", b->settings.reported_mib);
+    else if (b->settings.learned.enabled) snprintf(reported, sizeof reported, "Auto  ·  Learning on");
     snprintf(room, sizeof(room), "%u MiB total reserve", b->settings.room);
     if (b->settings.exefs_budget)
         snprintf(budget, sizeof(budget), "%u MiB", b->settings.exefs_budget);
@@ -4032,6 +4035,27 @@ static void open_switch_content(Browser *b, const Entry *game) {
     start_layered_work(b, b->self, LAYERED_UPDATE_READ);
 }
 
+static void reset_game_setting(Browser *b) {
+    const IzGameSettings defaults = iz_default_game_settings(b->game_settings_title, b->options_game.switch1);
+    switch (b->game_setting) {
+        case GAME_SETTING_LANGUAGE: b->settings.language = defaults.language; break;
+        case GAME_SETTING_DLC: b->settings.dlc_enabled = defaults.dlc_enabled; break;
+        case GAME_SETTING_ROOM:
+            b->requested_room = defaults.room;
+            b->settings.room = iz_room_for_exefs(b->requested_room, b->settings.exefs_budget);
+            break;
+        case GAME_SETTING_EXEFS:
+            b->settings.exefs_budget = defaults.exefs_budget;
+            b->settings.room = iz_room_for_exefs(b->requested_room, defaults.exefs_budget);
+            break;
+        case GAME_SETTING_REPORTED:
+            b->settings.reported_mib = defaults.reported_mib;
+            b->settings.learned = defaults.learned;
+            break;
+        case GAME_SETTING_NATIVE_NVN: b->settings.native_nvn = defaults.native_nvn; break;
+    }
+}
+
 static void update_game_settings(Browser *b, const char *self, u64 keys) {
     const u64 up = HidNpadButton_Up | HidNpadButton_StickLUp;
     const u64 down = HidNpadButton_Down | HidNpadButton_StickLDown;
@@ -4056,6 +4080,9 @@ static void update_game_settings(Browser *b, const char *self, u64 keys) {
                     break;
                 }
             }
+        } else if ((keys & HidNpadButton_X) && b->game_setting < GAME_SETTING_RESET &&
+                   game_setting_visible(game, b->game_setting)) {
+            reset_game_setting(b);
         } else if ((keys & up) && b->game_setting > GAME_SETTING_LANGUAGE) {
             do { --b->game_setting; } while (!game_setting_visible(game, b->game_setting));
         } else if ((keys & down) && b->game_setting < GAME_SETTING_RESET) {
