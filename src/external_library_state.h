@@ -4,6 +4,17 @@
 #include "layered/external_image.h"
 
 typedef struct {
+    char *name;
+    uint64_t bytes;
+    bool directory;
+} UsbFileRow;
+
+typedef struct {
+    UsbFileRow *rows;
+    size_t count, capacity;
+} UsbDirectory;
+
+typedef struct {
     Thread thread;
     atomic_bool cancelled, finished;
     IzExternalKind kind;
@@ -12,6 +23,8 @@ typedef struct {
     IzExternalSpeed speed;
     IzExternalOptions options;
     char endpoint[22], resolved[22], local_folder[512];
+    char file_path[IZ_EXT_PATH];
+    UsbDirectory files;
     IzExternalGame chosen, *items;
     size_t count, capacity;
     unsigned invalid;
@@ -23,7 +36,7 @@ typedef struct {
     char folder[IZ_EXT_PATH], endpoint[22];
 } ExternalLibraryFocus;
 
-enum { LIBRARY_SOURCE_SD, LIBRARY_SOURCE_USB, LIBRARY_SOURCE_PC, LIBRARY_SOURCE_FILES, LIBRARY_SOURCE_COUNT };
+enum { LIBRARY_SOURCE_SD, LIBRARY_SOURCE_USB, LIBRARY_SOURCE_PC, LIBRARY_SOURCE_FILES, LIBRARY_SOURCE_USB_FILES, LIBRARY_SOURCE_COUNT };
 
 typedef struct {
     unsigned source_row, invalid;
@@ -31,6 +44,10 @@ typedef struct {
     bool rescan, watch_attempted, watching;
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
+    // A nonempty absolute path selects the USB file browser.
+    char file_path[IZ_EXT_PATH], file_focus[IZ_EXT_PATH];
+    UsbDirectory files;
+    size_t file_selected;
     ExternalLibraryJob *job, *review;
     IzExternalGame *items;
     size_t count, selected;

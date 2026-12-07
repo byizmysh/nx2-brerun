@@ -70,6 +70,18 @@ int main(void) {
     b.layered.metadata.kind=3;
     strcpy(b.layered.name,"A prepared game with an exceptionally long title that needs to be clipped in the subtitle area");
     render(&b,"read-performance");
+    b.external.review=NULL;
+    b.external.kind=IZ_EXTERNAL_USB;
+    strcpy(b.external.file_path, "/Games");
+    b.external.source_row=LIBRARY_SOURCE_USB_FILES;
+    UsbFileRow files[] = {{"Prepared titles",0,true},{"Zelda",0,true},{"Wonder.nup.001",4294967295ULL,false}};
+    b.external.files=(UsbDirectory){files,3,3};
+    b.external.file_selected=1;
+    b.external.message[0]=0;
+    render(&b,"usb-files");
+    b.external.files=(UsbDirectory){0};
+    strcpy(b.external.message,"This folder is empty.");
+    render(&b,"usb-empty");
     free(pixels);
     return 0;
 }

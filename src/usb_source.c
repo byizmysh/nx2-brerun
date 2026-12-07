@@ -28,27 +28,34 @@ static int fat_error(FRESULT result) {
     }
 }
 
-static bool valid_path(const char *path, bool allow_root) {
+static bool valid_path(const char *path, bool allow_root, bool browsing) {
     if (!path || strnlen(path, IZ_EXT_PATH) == IZ_EXT_PATH) return false;
     if (*path == '/') ++path;
     if (!*path) return allow_root;
     for (;;) {
-        const char *separator = strchr(path, '/');
-        size_t n = separator ? (size_t)(separator - path) : strlen(path);
-        char part[256];
-        if (!n || n >= sizeof part) return false;
-        memcpy(part, path, n);
-        part[n] = 0;
-        if (!iz_external_component(part)) return false;
-        if (!separator) return true;
-        path = separator + 1;
+        const size_t n = strcspn(path, "/");
+        if (!n || path[n-1] == '.' || path[n-1] == ' ') return false;
+        if (browsing) {
+            for (size_t i = 0; i < n; ++i) {
+                unsigned char c = (unsigned char)path[i];
+                if (c < 32 || c == 127 || strchr("\\:\"<>|*?", c)) return false;
+            }
+        } else {
+            char part[256];
+            if (n >= sizeof part) return false;
+            memcpy(part, path, n);
+            part[n] = 0;
+            if (!iz_external_component(part)) return false;
+        }
+        if (!path[n]) return true;
+        path += n + 1;
     }
 }
 
 static bool current(void *ctx) { return active && (uintptr_t)ctx == active; }
 
-static int list(void *ctx, const char *path, IzExternalVisit visit, void *user) {
-    if (!visit || !valid_path(path, true)) return EINVAL;
+static int read_directory(void *ctx, const char *path, IzExternalVisit visit, void *user, bool browsing) {
+    if (!visit || !valid_path(path, true, browsing)) return EINVAL;
     mutexLock(&volume_lock);
     DIR dir;
     int rc = current(ctx) ? fat_error(f_opendir(&dir, *path ? path : "/")) : ENODEV;
@@ -57,7 +64,8 @@ static int list(void *ctx, const char *path, IzExternalVisit visit, void *user) 
         size_t count = 0;
         while (!(rc = fat_error(f_readdir(&dir, &info))) && info.fname[0]) {
             if (++count > 100000) { rc = E2BIG; break; }
-            if (!iz_external_component(info.fname)) continue;
+            if (browsing ? !strcmp(info.fname, ".") || !strcmp(info.fname, "..") : !iz_external_component(info.fname))
+                continue;
             bool folder = (info.fattrib & AM_DIR) != 0;
             // Each iterator owns its DIR. A visitor can open files, traverse a
             // subdirectory, cancel, or close and reopen the entire volume.
@@ -76,6 +84,20 @@ static int list(void *ctx, const char *path, IzExternalVisit visit, void *user) 
     return rc;
 }
 
+static int list(void *ctx, const char *path, IzExternalVisit visit, void *user) {
+    return read_directory(ctx, path, visit, user, false);
+}
+
+int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel)(void *), void *ctx) {
+    if (!visit || !valid_path(path, true, true)) return EINVAL;
+    IzExternalSource source = {0};
+    int rc = iz_usb_source_open_cancellable(&source, cancel, ctx);
+    if (rc) return rc;
+    rc = read_directory(source.ctx, path, visit, ctx, true);
+    int close_rc = iz_usb_source_close(&source);
+    return close_rc ? close_rc : rc;
+}
+
 static int close_cached(void) {
     if (!*cached_path) return 0;
     cached_path[0] = 0;
@@ -83,7 +105,7 @@ static int close_cached(void) {
 }
 
 static int read_exact(void *ctx, const char *path, uint64_t expected, uint64_t offset, void *out, size_t size) {
-    if (!valid_path(path, false) || (size && !out) || offset > expected || size > expected - offset) return EINVAL;
+    if (!valid_path(path, false, false) || (size && !out) || offset > expected || size > expected - offset) return EINVAL;
     mutexLock(&volume_lock);
     if (!current(ctx)) {
         mutexUnlock(&volume_lock);

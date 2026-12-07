@@ -11,6 +11,8 @@ extern "C" {
 int iz_usb_source_open(IzExternalSource *out);
 int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx);
 int iz_usb_source_close(IzExternalSource *source);
+// Enumerate one FAT directory on a worker, without scanning or opening games.
+int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel)(void *), void *ctx);
 // Idle USB source screen only. Returns 1 on insertion, 2 on removal, 0 if unchanged,
 // or -1 if event monitoring is unavailable. Initial observation never waits.
 int iz_usb_watch_drive(bool first);

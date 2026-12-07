@@ -38,9 +38,51 @@ static int external_game_order(const void *left, const void *right) {
     return by_name ? by_name : strcmp(a->folder, b->folder);
 }
 
+static void usb_free_directory(UsbDirectory *dir) {
+    for (size_t i = 0; i < dir->count; ++i) free(dir->rows[i].name);
+    free(dir->rows);
+    *dir = (UsbDirectory){0};
+}
+
+static bool usb_collect_row(const char *name, bool directory, uint64_t bytes, void *ctx) {
+    ExternalLibraryJob *job = ctx;
+    if (external_cancelled(job)) return false;
+    UsbDirectory *dir = &job->files;
+    // The FAT iterator already limits a directory to 100,000 records.
+    if (dir->count == dir->capacity) {
+        size_t next = dir->capacity ? dir->capacity * 2 : 32;
+        UsbFileRow *rows = realloc(dir->rows, next * sizeof *rows);
+        if (!rows) {
+            job->collect_error = ENOMEM;
+            return false;
+        }
+        dir->rows = rows;
+        dir->capacity = next;
+    }
+    char *copy = strdup(name);
+    if (!copy) {
+        job->collect_error = ENOMEM;
+        return false;
+    }
+    dir->rows[dir->count++] = (UsbFileRow){copy, bytes, directory};
+    return true;
+}
+
+static int usb_file_order(const void *left, const void *right) {
+    const UsbFileRow *a = left, *b = right;
+    if (a->directory != b->directory) return a->directory ? -1 : 1;
+    const int cmp = strcasecmp(a->name, b->name);
+    return cmp ? cmp : strcmp(a->name, b->name);
+}
+
 static void external_worker(void *ctx) {
     ExternalLibraryJob *job = ctx;
-    if (job->options_only) {
+    if (job->file_path[0]) {
+        job->result = iz_usb_list_directory(job->file_path, usb_collect_row, external_cancelled, job);
+        if (job->collect_error && job->result == ECANCELED) job->result = job->collect_error;
+        if (!job->result && job->files.count > 1)
+            qsort(job->files.rows, job->files.count, sizeof *job->files.rows, usb_file_order);
+    } else if (job->options_only) {
         job->result = iz_external_read_options(job->kind, job->endpoint, &job->chosen, external_cancelled, job, &job->options);
     } else if (job->preparing) {
         job->result = iz_external_image_probe(&job->observed);
@@ -73,6 +115,7 @@ static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, 
     atomic_init(&job->finished, false);
     atomic_init(&job->cancelled, false);
     job->kind = ext->kind;
+    strcpy(job->file_path, ext->file_path);
     job->grant = grant;
     job->grant_confirmed = confirmed;
     job->options_only = options_only;
@@ -142,6 +185,7 @@ static ExternalLibraryJob *external_join(ExternalLibrary *ext) {
 }
 
 static void external_dispose_job(ExternalLibraryJob *job) {
+    usb_free_directory(&job->files);
     free(job->items);
     free(job);
 }
@@ -150,5 +194,6 @@ static void external_close(ExternalLibrary *ext) {
     external_cancel(ext);
     if (ext->job) external_dispose_job(external_join(ext));
     if (ext->review) external_dispose_job(ext->review);
+    usb_free_directory(&ext->files);
     free(ext->items);
 }

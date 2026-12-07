@@ -60,6 +60,8 @@ int main(int argc, char **argv) {
     unsigned char data[FILE_BYTES];
     for (size_t i = 0; i < sizeof data; ++i) data[i] = pattern(i);
     assert(f_mount(&fs, "", 1) == FR_OK);
+    assert(f_mkdir("/Папка;#=1") == FR_OK);
+    write_file("/Папка;#=1", "Дамп.nup.001", "raw", 3);
     assert(f_mkdir("/Games") == FR_OK);
     assert(f_open(&f, "/Games/Long test file.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
     assert(f_write(&f, data, sizeof data, &wrote) == FR_OK && wrote == sizeof data);
@@ -183,6 +185,11 @@ static bool found(const IzExternalGame *game, void *ctx) {
     ++*(unsigned *)ctx;
     return true;
 }
+static bool raw_entry(const char *name, bool directory, uint64_t bytes, void *ctx) {
+    assert(!directory && bytes == 3 && !strcmp(name, "Дамп.nup.001"));
+    ++*(unsigned *)ctx;
+    return true;
+}
 static bool reopen(const char *name, bool dir, uint64_t bytes, void *user) {
     (void)name; (void)dir; (void)bytes;
     IzExternalSource *src = user;
@@ -214,6 +221,13 @@ int main(int argc, char **argv) {
     assert(iz_usb_source_open(&source) == ENOTSUP && !held);
     faults = NO_DRIVE;
     assert(iz_usb_source_open(&source) == ENODEV);
+    faults = 0;
+    unsigned raw_files = 0;
+    assert(!iz_usb_list_directory("/Папка;#=1", raw_entry, NULL, &raw_files));
+    assert(raw_files == 1 && !held);
+    assert(iz_usb_list_directory("/../Games", raw_entry, NULL, &raw_files) == EINVAL);
+    assert(iz_usb_list_directory("/missing", raw_entry, NULL, &raw_files) == ENOENT && !held);
+    assert(iz_usb_list_directory("/", cancel, NULL, NULL) == ECANCELED && !held);
     faults = REFUSE_ONCE;
     assert(!iz_usb_source_open(&source) && attempts >= 2);
     faults = 0;

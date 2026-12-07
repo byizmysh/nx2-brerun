@@ -50,11 +50,11 @@ static void threadWaitForExit(Thread *t) { assert(!pthread_join(t->id, NULL)); }
 static void threadClose(Thread *t) { (void)t; closed++; }
 
 enum { DIALOG_NONE, DIALOG_EXTERNAL_GAMES, DIALOG_EXTERNAL_SOURCES, DIALOG_LAYERED, VIEW_FILES };
-enum { IZ_HOST_SWITCH1 = 1, IZ_HOST_SWITCH2, MENU_ICON_FOLDER_OPEN, MENU_ICON_GAMEPAD_2,
+enum { IZ_HOST_SWITCH1 = 1, IZ_HOST_SWITCH2, MENU_ICON_FILES, MENU_ICON_FOLDER_OPEN, MENU_ICON_GAMEPAD_2,
     MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, GAME_MENU_BODY_Y, GAME_MENU_ROW_STEP, GAME_MENU_X,
     GAME_MENU_CONTEXT_Y, TEAL, PANEL, TEXT, BODY_TEXT, GAME_MENU_WIDTH };
 enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_X = 4, HidNpadButton_Y = 8,
-    grid_up = 16, grid_down = 32 };
+    grid_up = 16, grid_down = 32, HidNpadButton_R = 64 };
 typedef unsigned IzMenuIcon, Scan, SwkbdConfig;
 typedef struct { uint64_t title_id, bytes; char title[128]; bool layered_only, switch1, switch2_edition; } Entry;
 typedef struct { char name[128]; IzPathHost paths_grant; struct { int kind; } metadata; uint64_t host_candidate; struct { bool usable; } support; } Layered;
@@ -129,6 +129,19 @@ int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)
     *invalid = 1;
     return 0;
 }
+static int directory_error;
+int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel)(void *), void *ctx) {
+    assert(!pthread_equal(pthread_self(), main_thread));
+    maybe_wait(cancel, ctx);
+    if (cancel(ctx)) return ECANCELED;
+    if (!strcmp(path, "/")) {
+        assert(visit("Wonder.nup.001", false, 1048576, ctx));
+        assert(visit("Zelda", true, 0, ctx));
+        assert(visit("mods", true, 0, ctx));
+    } else assert(!strcmp(path, "/Zelda"));
+    return directory_error;
+}
+
 static unsigned options_open, options_reads;
 static int options_error;
 int iz_external_read_options(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
@@ -253,9 +266,62 @@ static void check_hotplug(void) {
     external_close(&b.external);
     assert(!watching);
 }
+static void check_usb_files(void) {
+    Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES};
+    Scan scan = 0;
+    ExternalLibrary *ext = &b.external;
+    ext->source_row = LIBRARY_SOURCE_USB_FILES;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(ext->files.count == 3 && !ext->count && !strcmp(ext->file_path, "/"));
+    assert(!strcmp(ext->files.rows[0].name, "mods") && !strcmp(ext->files.rows[1].name, "Zelda"));
+    draw_external_library(&b);
+    update_external_library(&b, &scan, "self", grid_down);
+    update_external_library(&b, &scan, "self", HidNpadButton_A);
+    finish(&b);
+    assert(!strcmp(ext->file_path, "/Zelda") && !ext->files.count && strstr(ext->message, "empty"));
+    update_external_library(&b, &scan, "self", HidNpadButton_B);
+    finish(&b);
+    assert(ext->file_selected == 1 && ext->files.count == 3);
+    update_external_library(&b, &scan, "self", grid_down);
+    assert(!update_external_library(&b, &scan, "self", HidNpadButton_A));
+    assert(!ext->job && !launches && ext->files.rows[2].bytes == 1048576);
+    update_external_library(&b, &scan, "self", HidNpadButton_X);
+    finish(&b);
+    assert(ext->file_selected == 2);
+    directory_error = EIO;
+    update_external_library(&b, &scan, "self", HidNpadButton_X);
+    finish(&b);
+    assert(!ext->files.count && strstr(ext->message, "Read folder"));
+    directory_error = 0;
+    watch_result = 1;
+    assert(poll_external_library(&b, "self") && ext->job);
+    finish(&b);
+    assert(ext->files.count == 3 && !ext->count);
+    watch_result = 2;
+    assert(poll_external_library(&b, "self") && !ext->files.count && !ext->job);
+    assert(strstr(ext->message, "disconnected"));
+    watch_result = 0;
+    update_external_library(&b, &scan, "self", HidNpadButton_B);
+    assert(b.dialog == DIALOG_EXTERNAL_SOURCES);
+    ext->source_row = LIBRARY_SOURCE_USB;
+    hold();
+    update_external_library(&b, &scan, "self", HidNpadButton_A);
+    wait_active();
+    update_external_library(&b, &scan, "self", HidNpadButton_R);
+    finish(&b);
+    assert(!ext->count && ext->files.count == 3 && !net_refs);
+    update_external_library(&b, &scan, "self", HidNpadButton_B);
+    finish(&b);
+    assert(ext->count && !ext->file_path[0]);
+    external_close(ext);
+    assert(created == closed);
+    puts("USB file browser: folder navigation, ordinary images, focus, errors, hotplug and cancelled scan passed.");
+}
 int main(int argc, char **argv) {
     main_thread = pthread_self();
     if (argc == 2 && !strcmp(argv[1], "hotplug")) { check_hotplug(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "files")) { check_usb_files(); return 0; }
     Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES, .host_platform=IZ_HOST_SWITCH1, .host_program_id=title+42};
     Scan scan = 0;
     ExternalLibrary *ext = &b.external;

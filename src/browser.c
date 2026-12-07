@@ -891,6 +891,9 @@ static void collect_footer(const Browser *b) {
         if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
             next = shortcut(next, "A", "Open");
             if (ext->source_row == LIBRARY_SOURCE_PC) shortcut(next, "Y", "Server address");
+        } else if (ext->file_path[0]) {
+            if (ext->files.count && ext->files.rows[ext->file_selected].directory) next = shortcut(next, "A", "Open folder");
+            if (!ext->job) shortcut(next, "X", "Refresh");
         } else if (ext->review) {
             shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else {
@@ -898,7 +901,8 @@ static void collect_footer(const Browser *b) {
                 next = shortcut(next, "A", "Play");
                 next = shortcut(next, "Y", "Options");
             }
-            shortcut(next, "X", "Refresh");
+            next = shortcut(next, "X", "Refresh");
+            if (ext->kind == IZ_EXTERNAL_USB) shortcut(next, "R", "Browse files");
         }
         return;
     }
