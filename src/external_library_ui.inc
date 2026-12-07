@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "external_library_jobs.inc"
+
+static void external_error(ExternalLibrary *ext, const char *action, int error) {
+    const char *why;
+    switch (error) {
+        case ENODEV: why = ext->kind == IZ_EXTERNAL_USB ? "Check that a USB drive is connected." : strerror(error); break;
+        case EHOSTUNREACH: case ENETUNREACH: case ETIMEDOUT: case ECONNREFUSED:
+            why = ext->kind == IZ_EXTERNAL_PC ? "Check the network and PC server address." : strerror(error); break;
+        case ENOSPC: why = "The SD card needs more free space."; break;
+        case ENOTSUP: why = "Check that the active host supports this external RomFS source."; break;
+        default: why = strerror(error); break;
+    }
+    snprintf(ext->message, sizeof ext->message, "%s: %s (%d)", action, why, error);
+}
+
+static const char *external_name(const IzExternalGame *game) {
+    const char *slash = strrchr(game->folder, '/');
+    return slash && slash[1] ? slash + 1 : game->folder;
+}
+
+static void open_external_prepared(Browser *b, const char *self, const ExternalLibraryJob *job) {
+    int rc = iz_layered_external_begin(&b->layered, self, &job->chosen, job->local_folder,
+                                       job->kind, job->endpoint);
+    if (rc) {
+        external_error(&b->external, "Open game", rc);
+        return;
+    }
+    b->layered_parent = DIALOG_EXTERNAL_GAMES;
+    b->layered_options.active = false;
+    b->layered_options.refresh_donors = false;
+    b->layered_entry = (Entry){.title_id = job->chosen.title, .bytes = job->chosen.image_bytes,
+        .layered_only = true, .switch1 = b->layered.metadata.kind == 1 || b->layered.metadata.kind == 4,
+        .switch2_edition = b->layered.metadata.kind == 3};
+    if (b->layered_entry.switch2_edition && b->host_platform == IZ_HOST_SWITCH1) {
+        show_switch2_host_required(b, b->layered.name);
+        return;
+    }
+    snprintf(b->layered_entry.title, sizeof b->layered_entry.title, "%s", b->layered.name);
+    if (b->layered_entry.switch1 && b->layered.support.usable && b->host_platform == IZ_HOST_SWITCH1)
+        b->layered.host_candidate = b->host_program_id;
+    b->dialog = DIALOG_LAYERED;
+    layered_request_start(b, self);
+}
+
+static void external_begin_scan(Browser *b) {
+    ExternalLibrary *ext = &b->external;
+    ext->rescan = false;
+    int rc = external_start_job(ext, NULL);
+    if (rc) external_error(ext, "Start scan", rc);
+    else strcpy(ext->message, "Looking for prepared games…");
+}
+
+static void external_select_source(Browser *b, IzExternalKind kind) {
+    ExternalLibrary *ext = &b->external;
+    external_remember(ext);
+    external_cancel(ext);
+    free(ext->items);
+    ext->items = NULL;
+    ext->count = ext->selected = ext->invalid = 0;
+    ext->resolved[0] = 0;
+    ext->kind = kind;
+    b->dialog = DIALOG_EXTERNAL_GAMES;
+    if (ext->job) {
+        ext->rescan = true;
+        strcpy(ext->message, "Closing the previous connection…");
+    } else external_begin_scan(b);
+}
+
+static bool poll_external_library(Browser *b, const char *self) {
+    ExternalLibrary *ext = &b->external;
+    if (!ext->job || !atomic_load_explicit(&ext->job->finished, memory_order_acquire)) return false;
+    ExternalLibraryJob *job = external_join(ext);
+    if (!external_cancelled(job) && b->dialog == DIALOG_EXTERNAL_GAMES && job->kind == ext->kind) {
+        if (job->result) {
+            external_error(ext, job->preparing ? "Prepare game" : "Scan", job->result);
+        } else if (job->preparing) {
+            ext->message[0] = 0;
+            open_external_prepared(b, self, job);
+        } else {
+            external_adopt(ext, job);
+            if (ext->invalid)
+                snprintf(ext->message, sizeof ext->message, "%zu games  ·  %u incomplete or unsupported", ext->count, ext->invalid);
+            else if (!ext->count)
+                strcpy(ext->message, "No prepared games found.");
+            else ext->message[0] = 0;
+        }
+    }
+    external_dispose_job(job);
+    if (ext->rescan && b->dialog == DIALOG_EXTERNAL_GAMES) external_begin_scan(b);
+    return true;
+}
+
+static void external_pc_address(ExternalLibrary *ext) {
+    SwkbdConfig keyboard;
+    if (R_FAILED(swkbdCreate(&keyboard, 0))) {
+        strcpy(ext->message, "Could not open the address keyboard.");
+        return;
+    }
+    char input[22] = {0};
+    swkbdConfigMakePresetDefault(&keyboard);
+    swkbdConfigSetHeaderText(&keyboard, "PC server address");
+    swkbdConfigSetGuideText(&keyboard, "IPv4 address and port, or empty for automatic discovery");
+    swkbdConfigSetInitialText(&keyboard, ext->pc_address);
+    swkbdConfigSetStringLenMax(&keyboard, sizeof input - 1);
+    Result rc = swkbdShow(&keyboard, input, sizeof input);
+    swkbdClose(&keyboard);
+    if (R_SUCCEEDED(rc)) {
+        strcpy(ext->pc_address, input);
+        ext->message[0] = 0;
+    }
+}
+
+static void draw_external_library(const Browser *b) {
+    const ExternalLibrary *ext = &b->external;
+    if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
+        game_menu_page("Library sources", "Choose where to browse games", MENU_ICON_FOLDER_OPEN);
+        const char *labels[] = {"SD card library", "USB drive", "PC server", "Browse SD card files"};
+        const char *details[] = {"Games on this console", "Prepared games on a connected drive",
+            ext->pc_address[0] ? ext->pc_address : "Discover a server on the local network", "Open the SD card file browser"};
+        const IzMenuIcon icons[] = {MENU_ICON_GAMEPAD_2, MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, MENU_ICON_FOLDER_OPEN};
+        for (unsigned i = 0; i < LIBRARY_SOURCE_COUNT; i++)
+            game_menu_icon_row(GAME_MENU_BODY_Y + i * GAME_MENU_ROW_STEP, labels[i], details[i],
+                               ext->source_row == i, false, icons[i]);
+    } else {
+        const bool pc = ext->kind == IZ_EXTERNAL_PC;
+        char subtitle[80];
+        if (pc && ext->resolved[0]) snprintf(subtitle, sizeof subtitle, "PC server  ·  %s", ext->resolved);
+        else snprintf(subtitle, sizeof subtitle, "%s", pc ? "PC server" : "USB drive");
+        game_menu_page("External games", subtitle, pc ? MENU_ICON_MONITOR : MENU_ICON_HARD_DRIVE);
+        enum { PAGE = 8 };
+        size_t first = ext->selected / PAGE * PAGE;
+        for (size_t i = first; i < ext->count && i - first < PAGE; ++i) {
+            const IzExternalGame *game = &ext->items[i];
+            char detail[100];
+            snprintf(detail, sizeof detail, "%016llX  ·  %llu MiB", (unsigned long long)game->title,
+                     (unsigned long long)(game->image_bytes / 1048576));
+            game_menu_icon_row(GAME_MENU_BODY_Y + (int)(i - first) * GAME_MENU_ROW_STEP,
+                               external_name(game), detail, ext->selected == i, false, MENU_ICON_GAMEPAD_2);
+        }
+        if (ext->count > PAGE) {
+            char position[64];
+            snprintf(position, sizeof position, "%zu / %zu", ext->selected + 1, ext->count);
+            text(GAME_MENU_X, GAME_MENU_CONTEXT_Y, position, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+        }
+    }
+    if (ext->message[0])
+        wrapped_title(GAME_MENU_X, 795, ext->message, BODY_TEXT, GAME_MENU_WIDTH);
+}
+
+static bool update_external_library(Browser *b, Scan *scan, u64 keys) {
+    ExternalLibrary *ext = &b->external;
+    if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
+        if (keys & (HidNpadButton_A | HidNpadButton_B)) ext->message[0] = 0;
+        if (keys & HidNpadButton_B) b->dialog = DIALOG_NONE;
+        else if ((keys & grid_up) && ext->source_row) ext->source_row--;
+        else if ((keys & grid_down) && ext->source_row + 1 < LIBRARY_SOURCE_COUNT) ext->source_row++;
+        else if ((keys & HidNpadButton_Y) && ext->source_row == LIBRARY_SOURCE_PC) external_pc_address(ext);
+        else if (keys & HidNpadButton_A) {
+            if (ext->source_row == LIBRARY_SOURCE_SD) b->dialog = DIALOG_NONE;
+            else if (ext->source_row == LIBRARY_SOURCE_FILES) {
+                b->dialog = DIALOG_NONE;
+                switch_view(b, scan, VIEW_FILES);
+            } else external_select_source(b, ext->source_row == LIBRARY_SOURCE_USB ? IZ_EXTERNAL_USB : IZ_EXTERNAL_PC);
+        } else return false;
+    } else if (keys & HidNpadButton_B) {
+        external_remember(ext);
+        external_cancel(ext);
+        ext->message[0] = 0;
+        b->dialog = DIALOG_EXTERNAL_SOURCES;
+    } else if (keys & HidNpadButton_X) {
+        external_select_source(b, ext->kind);
+    } else if (!ext->job && ext->count) {
+        if ((keys & grid_up) && ext->selected) ext->selected--;
+        else if ((keys & grid_down) && ext->selected + 1 < ext->count) ext->selected++;
+        else if (keys & HidNpadButton_A) {
+            const IzExternalGame *game = &ext->items[ext->selected];
+            if (b->host_platform == IZ_HOST_SWITCH1 && iz_program_platform(game->title) == IZ_HOST_SWITCH2) {
+                show_switch2_host_required(b, external_name(game));
+            } else {
+                int rc = external_start_job(ext, game);
+                if (rc) external_error(ext, "Prepare game", rc);
+                else strcpy(ext->message, "Preparing game files on the SD card…");
+            }
+        } else return false;
+    } else return false;
+    return true;
+}

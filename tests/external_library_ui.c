@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include "external_browser_backend.h"
+
+typedef unsigned Result;
+typedef uint64_t u64;
+typedef struct { pthread_t id; void (*fn)(void *); void *ctx; } Thread;
+#define R_SUCCEEDED(rc) ((rc) == 0)
+#define R_FAILED(rc) ((rc) != 0)
+#include "external_library_state.h"
+static pthread_t main_thread;
+static unsigned net_refs, acquired, released, created, closed;
+static int thread_failure;
+static bool network_available = true;
+static bool iz_network_acquire(void) {
+    assert(pthread_equal(pthread_self(), main_thread));
+    if (!network_available) return false;
+    acquired++; net_refs++;
+    return true;
+}
+static void iz_network_release(void) {
+    assert(pthread_equal(pthread_self(), main_thread) && net_refs);
+    net_refs--; released++;
+}
+static Result threadCreate(Thread *t, void (*fn)(void *), void *ctx, void *stack,
+                           size_t size, int prio, int core) {
+    (void)stack; (void)size; (void)prio; (void)core;
+    if (thread_failure == 1) return 1;
+    t->fn = fn; t->ctx = ctx; created++;
+    return 0;
+}
+static void *run(void *arg) {
+    Thread *t = arg;
+    t->fn(t->ctx);
+    return NULL;
+}
+static Result threadStart(Thread *t) {
+    if (thread_failure == 2) return 1;
+    return pthread_create(&t->id, NULL, run, t);
+}
+static void threadWaitForExit(Thread *t) { assert(!pthread_join(t->id, NULL)); }
+static void threadClose(Thread *t) { (void)t; closed++; }
+
+enum { DIALOG_NONE, DIALOG_EXTERNAL_GAMES, DIALOG_EXTERNAL_SOURCES, DIALOG_LAYERED, VIEW_FILES };
+enum { IZ_HOST_SWITCH1 = 1, IZ_HOST_SWITCH2, MENU_ICON_FOLDER_OPEN, MENU_ICON_GAMEPAD_2,
+    MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, GAME_MENU_BODY_Y, GAME_MENU_ROW_STEP, GAME_MENU_X,
+    GAME_MENU_CONTEXT_Y, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH };
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_X = 4, HidNpadButton_Y = 8,
+    grid_up = 16, grid_down = 32 };
+typedef unsigned IzMenuIcon, Scan, SwkbdConfig;
+typedef struct { uint64_t title_id, bytes; char title[128]; bool layered_only, switch1, switch2_edition; } Entry;
+typedef struct { char name[128]; struct { int kind; } metadata; uint64_t host_candidate; struct { bool usable; } support; } Layered;
+typedef struct {
+    ExternalLibrary external;
+    unsigned dialog, layered_parent, host_platform;
+    uint64_t host_program_id;
+    struct { bool active, refresh_donors; } layered_options;
+    Entry layered_entry;
+    Layered layered;
+} Browser;
+static unsigned iz_program_platform(uint64_t id) { return id >> 56 == 1 ? IZ_HOST_SWITCH1 : IZ_HOST_SWITCH2; }
+static void ignore_arguments(int unused, ...) { (void)unused; }
+#define swkbdCreate(k,n) (ignore_arguments(0,k,n),1u)
+#define swkbdConfigMakePresetDefault(...) ignore_arguments(0,__VA_ARGS__)
+#define swkbdConfigSetHeaderText(...) ignore_arguments(0,__VA_ARGS__)
+#define swkbdConfigSetGuideText(...) ignore_arguments(0,__VA_ARGS__)
+#define swkbdConfigSetInitialText(...) ignore_arguments(0,__VA_ARGS__)
+#define swkbdConfigSetStringLenMax(...) ignore_arguments(0,__VA_ARGS__)
+#define swkbdShow(...) (ignore_arguments(0,__VA_ARGS__),1u)
+#define swkbdClose(...) ignore_arguments(0,__VA_ARGS__)
+#define game_menu_page(...) ignore_arguments(0,__VA_ARGS__)
+#define game_menu_icon_row(...) ignore_arguments(0,__VA_ARGS__)
+#define wrapped_title(...) ignore_arguments(0,__VA_ARGS__)
+#define text(...) ignore_arguments(0,__VA_ARGS__)
+#define show_switch2_host_required(...) ignore_arguments(0,__VA_ARGS__)
+#define switch_view(...) ignore_arguments(0,__VA_ARGS__)
+
+static atomic_bool wait_for_cancel, entered;
+static char server[22] = "192.0.2.1:38700", last_prepare[22], last_launch[22];
+static IzExternalGame chosen;
+static unsigned launches, begins;
+static int browse_error, prepare_error, begin_error;
+static bool empty_address, empty_folder;
+static const uint64_t title = UINT64_C(0x0100000000010000);
+static void maybe_wait(bool (*cancel)(void *), void *ctx) {
+    if (atomic_load(&wait_for_cancel)) {
+        atomic_store(&entered,true);
+        while (!cancel(ctx)) sched_yield();
+        atomic_store(&wait_for_cancel,false);
+    }
+}
+int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)(void *),
+                       bool (*found)(const IzExternalGame *, void *), void *ctx,
+                       unsigned *invalid, char resolved[22]) {
+    assert(!pthread_equal(pthread_self(), main_thread));
+    if (kind == IZ_EXTERNAL_PC) {
+        assert(net_refs);
+        if (!empty_address) strcpy(resolved, endpoint[0] ? endpoint : server);
+    }
+    IzExternalGame game = {.title=title, .image_bytes=4096, .kind=1};
+    strcpy(game.folder, "Beta");
+    found(&game,ctx);
+    maybe_wait(cancel,ctx);
+    if (browse_error) return browse_error;
+    strcpy(game.folder, "Alpha");
+    found(&game,ctx);
+    *invalid = 1;
+    return 0;
+}
+int iz_external_prepare(IzExternalKind kind, const char *endpoint,const IzExternalGame *game,
+                        bool (*cancel)(void *),void *ctx,char *local,size_t cap) {
+    assert(!pthread_equal(pthread_self(),main_thread));
+    if (kind == IZ_EXTERNAL_PC) assert(net_refs && endpoint[0]);
+    strcpy(last_prepare,endpoint);
+    chosen = *game;
+    maybe_wait(cancel,ctx);
+    if (!empty_folder) snprintf(local,cap,"sdmc:/cache/exefs");
+    return prepare_error;
+}
+static int iz_layered_external_begin(Layered *l,const char *self,const IzExternalGame *game,
+                                     const char *local,IzExternalKind kind,const char *endpoint) {
+    assert(pthread_equal(pthread_self(),main_thread) && self);
+    assert(!net_refs && !strcmp(local,"sdmc:/cache/exefs"));
+    assert(game->title==chosen.title && !strcmp(game->folder,chosen.folder));
+    assert(kind==IZ_EXTERNAL_PC || !endpoint[0]);
+    begins++;
+    strcpy(last_launch,endpoint);
+    snprintf(l->name,sizeof l->name,"%s", "Prepared title");
+    l->support.usable = true;
+    l->metadata.kind = game->kind;
+    return begin_error;
+}
+static void layered_request_start(Browser *b,const char *self) {
+    assert(self && b->layered_parent==DIALOG_EXTERNAL_GAMES && b->dialog==DIALOG_LAYERED);
+    assert(b->layered_entry.layered_only && b->layered_entry.title_id==chosen.title);
+    assert(b->layered.host_candidate==b->host_program_id);
+    launches++;
+}
+#include "external_library_ui.inc"
+
+static void finish(Browser *b) {
+    while (b->external.job) {
+        poll_external_library(b,"self");
+        sched_yield();
+    }
+}
+static void hold(void) {
+    atomic_store(&entered,false);
+    atomic_store(&wait_for_cancel,true);
+}
+static void wait_active(void) { while (!atomic_load(&entered)) sched_yield(); }
+
+int main(void) {
+    main_thread = pthread_self();
+    Browser b = {.dialog = DIALOG_EXTERNAL_SOURCES, .host_platform=IZ_HOST_SWITCH1, .host_program_id=title+42};
+    Scan scan = 0;
+    ExternalLibrary *ext = &b.external;
+    assert(ext->source_row==LIBRARY_SOURCE_SD);
+    draw_external_library(&b);
+    update_external_library(&b,&scan,HidNpadButton_A);
+    assert(b.dialog==DIALOG_NONE && !created && !acquired);
+
+    hold();
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    wait_active();
+    update_external_library(&b,&scan,HidNpadButton_B);
+    external_select_source(&b,IZ_EXTERNAL_USB);
+    assert(ext->rescan);
+    finish(&b);
+    assert(ext->kind==IZ_EXTERNAL_USB && !ext->resolved[0] && ext->invalid==1 && ext->count==2);
+    assert(!strcmp(ext->items[0].folder,"Alpha") && !net_refs && acquired==released);
+    draw_external_library(&b);
+
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    finish(&b);
+    assert(!strcmp(ext->resolved,server));
+    update_external_library(&b,&scan,grid_down);
+    assert(!strcmp(ext->items[ext->selected].folder,"Beta"));
+    update_external_library(&b,&scan,HidNpadButton_X);
+    finish(&b);
+    assert(ext->selected==1);
+    strcpy(server,"192.0.2.2:38700");
+    update_external_library(&b,&scan,HidNpadButton_A);
+    finish(&b);
+    assert(launches==1 && begins==1 && !strcmp(last_prepare,"192.0.2.1:38700") && !strcmp(last_prepare,last_launch));
+    assert(!strcmp(chosen.folder,"Beta"));
+    b.dialog=b.layered_parent;
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    finish(&b);
+    assert(ext->selected==0 && !strcmp(ext->resolved,server));
+
+    hold();
+    update_external_library(&b,&scan,HidNpadButton_A);
+    wait_active();
+    update_external_library(&b,&scan,HidNpadButton_B);
+    finish(&b);
+    assert(launches==1 && begins==1 && b.dialog==DIALOG_EXTERNAL_SOURCES);
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    finish(&b);
+    begin_error=ENOTSUP;
+    update_external_library(&b,&scan,HidNpadButton_A);
+    finish(&b);
+    assert(launches==1 && begins==2 && strstr(ext->message,"active host"));
+    prepare_error=EACCES;
+    update_external_library(&b,&scan,HidNpadButton_A);
+    finish(&b);
+    assert(begins==2 && strstr(ext->message,strerror(EACCES)));
+    prepare_error=0;
+    empty_folder=true;
+    update_external_library(&b,&scan,HidNpadButton_A);
+    finish(&b);
+    assert(begins==2 && strstr(ext->message,strerror(EIO)));
+
+    browse_error=EIO;
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    finish(&b);
+    assert(!ext->count && strstr(ext->message,strerror(EIO)));
+    browse_error=0;
+    empty_address=true;
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    finish(&b);
+    assert(!ext->count && !ext->resolved[0] && ext->message[0]);
+    empty_address=false;
+    for (thread_failure=1;thread_failure<=2;thread_failure++) {
+        external_select_source(&b,IZ_EXTERNAL_PC);
+        assert(!ext->job && !net_refs && acquired==released && ext->message[0]);
+    }
+    thread_failure=0;
+    network_available=false;
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    assert(!ext->job && !net_refs && acquired==released && ext->message[0]);
+    network_available=true;
+    strcpy(ext->pc_address,"192.0.2.11:33000");
+    external_select_source(&b,IZ_EXTERNAL_PC);
+    finish(&b);
+    assert(!strcmp(ext->resolved,ext->pc_address));
+    hold();
+    update_external_library(&b,&scan,HidNpadButton_X);
+    wait_active();
+    external_close(ext);
+    assert(acquired==released && !net_refs && created==closed);
+    puts("External library: selection, refresh, endpoint binding, cancellation, launch errors and network ownership passed.");
+    return 0;
+}

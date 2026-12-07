@@ -15,7 +15,7 @@ typedef IzLibraryEntry Entry;
 typedef uint64_t u64;
 enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES };
 enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES, DIALOG_LAYERED_WAIT, DIALOG_LAYERED,
-       DIALOG_GAME_LOG, DIALOG_NUP_PREPARE };
+       DIALOG_GAME_LOG, DIALOG_NUP_PREPARE, DIALOG_EXTERNAL_SOURCES };
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
        HidNpadButton_Minus=16, HidNpadButton_L=32, HidNpadButton_R=64, HidNpadButton_Left=128,
        HidNpadButton_Right=256, HidNpadButton_StickLLeft=512, HidNpadButton_StickLRight=1024,

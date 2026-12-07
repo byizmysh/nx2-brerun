@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+static bool external_cancelled(void *ctx) {
+    ExternalLibraryJob *job = ctx;
+    return atomic_load_explicit(&job->cancelled, memory_order_relaxed);
+}
+
+static bool external_found(const IzExternalGame *game, void *ctx) {
+    ExternalLibraryJob *job = ctx;
+    if (external_cancelled(job) || job->collect_error) return false;
+    if (job->count == job->capacity) {
+        size_t next = job->capacity ? job->capacity * 2 : 16;
+        if (next < job->capacity || next > SIZE_MAX / sizeof(*job->items)) {
+            job->collect_error = EOVERFLOW;
+            return false;
+        }
+        IzExternalGame *items = realloc(job->items, next * sizeof(*items));
+        if (!items) {
+            job->collect_error = ENOMEM;
+            return false;
+        }
+        job->items = items;
+        job->capacity = next;
+    }
+    job->items[job->count++] = *game;
+    return true;
+}
+
+static int external_game_order(const void *left, const void *right) {
+    const IzExternalGame *a = left, *b = right;
+    int by_name = strcasecmp(a->folder, b->folder);
+    return by_name ? by_name : strcmp(a->folder, b->folder);
+}
+
+static void external_worker(void *ctx) {
+    ExternalLibraryJob *job = ctx;
+    if (job->preparing) {
+        job->result = iz_external_prepare(job->kind, job->endpoint, &job->chosen, external_cancelled,
+                                          job, job->local_folder, sizeof job->local_folder);
+        if (!job->result && !job->local_folder[0]) job->result = EIO;
+    } else {
+        job->result = iz_external_browse(job->kind, job->endpoint, external_cancelled, external_found,
+                                         job, &job->invalid, job->resolved);
+        if (job->collect_error) job->result = job->collect_error;
+        if (!job->result && job->kind == IZ_EXTERNAL_PC && !job->resolved[0]) job->result = EHOSTUNREACH;
+        if (!job->result && !external_cancelled(job) && job->count > 1)
+            qsort(job->items, job->count, sizeof(*job->items), external_game_order);
+    }
+    atomic_store_explicit(&job->finished, true, memory_order_release);
+}
+
+static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game) {
+    if (ext->job) return EBUSY;
+    ExternalLibraryJob *job = calloc(1, sizeof(*job));
+    if (!job) return ENOMEM;
+    atomic_init(&job->finished, false);
+    atomic_init(&job->cancelled, false);
+    job->kind = ext->kind;
+    job->preparing = game != NULL;
+    if (game) job->chosen = *game;
+    if (job->kind == IZ_EXTERNAL_PC) {
+        strcpy(job->endpoint, game ? ext->resolved : ext->pc_address);
+        if (!iz_network_acquire()) {
+            free(job);
+            return ENETDOWN;
+        }
+    }
+    Result rc = threadCreate(&job->thread, external_worker, job, NULL, 0x40000, 0x32, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&job->thread);
+        if (R_FAILED(rc)) threadClose(&job->thread);
+    }
+    if (R_FAILED(rc)) {
+        if (job->kind == IZ_EXTERNAL_PC) iz_network_release();
+        free(job);
+        return EAGAIN;
+    }
+    ext->job = job;
+    return 0;
+}
+
+static void external_remember(ExternalLibrary *ext) {
+    if (ext->selected >= ext->count) return;
+    const IzExternalGame *game = &ext->items[ext->selected];
+    ExternalLibraryFocus *focus = &ext->focus[ext->kind];
+    focus->title = game->title;
+    strcpy(focus->folder, game->folder);
+    strcpy(focus->endpoint, ext->resolved);
+}
+
+static void external_adopt(ExternalLibrary *ext, ExternalLibraryJob *job) {
+    free(ext->items);
+    ext->items = job->items;
+    job->items = NULL;
+    ext->count = job->count;
+    ext->invalid = job->invalid;
+    strcpy(ext->resolved, job->resolved);
+    ext->selected = 0;
+    const ExternalLibraryFocus *focus = &ext->focus[job->kind];
+    if (strcmp(focus->endpoint, ext->resolved)) return;
+    for (size_t i = 0; i < ext->count; i++) {
+        if (ext->items[i].title == focus->title && !strcmp(ext->items[i].folder, focus->folder)) {
+            ext->selected = i;
+            break;
+        }
+    }
+}
+
+static void external_cancel(ExternalLibrary *ext) {
+    if (ext->job) atomic_store_explicit(&ext->job->cancelled, true, memory_order_relaxed);
+    ext->rescan = false;
+}
+
+static ExternalLibraryJob *external_join(ExternalLibrary *ext) {
+    ExternalLibraryJob *job = ext->job;
+    threadWaitForExit(&job->thread);
+    threadClose(&job->thread);
+    if (job->kind == IZ_EXTERNAL_PC) iz_network_release();
+    ext->job = NULL;
+    return job;
+}
+
+static void external_dispose_job(ExternalLibraryJob *job) {
+    free(job->items);
+    free(job);
+}
+
+static void external_close(ExternalLibrary *ext) {
+    external_cancel(ext);
+    if (ext->job) external_dispose_job(external_join(ext));
+    free(ext->items);
+}

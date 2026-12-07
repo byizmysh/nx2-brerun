@@ -45,6 +45,7 @@
 #include "save_history_reader.h"
 #include "layered/modfiles_reader.h"
 #include "layered/session.h"
+#include "external_library_state.h"
 #include "layered/return_snapshot.h"
 #endif
 #include "font.h"
@@ -69,7 +70,7 @@ typedef enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES } View;
 typedef enum { DIALOG_NONE, DIALOG_ARCHIVES, DIALOG_OPTIONS, DIALOG_TRANSFER, DIALOG_CANCEL_TRANSFER,
                DIALOG_SETTINGS, DIALOG_ROOM, DIALOG_EXEFS, DIALOG_REPORTED_MEMORY, DIALOG_LANGUAGE, DIALOG_CONFIRM_SETTINGS,
                DIALOG_DELETE, DIALOG_DELETE_IMAGE, DIALOG_DELETE_ALL_SAVES, DIALOG_CONFIRM_COMPATIBILITY, DIALOG_LAUNCH_ERROR,
-               DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
+               DIALOG_SAVE_BACKUP, DIALOG_DIAGNOSTICS, DIALOG_GAME_LOG, DIALOG_EXTERNAL_SOURCES, DIALOG_EXTERNAL_GAMES, DIALOG_LAYERED, DIALOG_LAYERED_WAIT,
                DIALOG_SWITCH_SAVES, DIALOG_DIRECT_SLOT, DIALOG_SAVE_HISTORY, DIALOG_STORAGE, DIALOG_SD_PARTS, DIALOG_NUP_PREPARE, DIALOG_SWITCH_CONTENT, DIALOG_GLOBAL_SETTINGS, DIALOG_GLOBAL_LANGUAGE,
                DIALOG_CONFIRM_GLOBAL, DIALOG_HOST_REQUIRED, DIALOG_RETURN_SNAPSHOT } Dialog;
 enum { GAME_OPTION_LAUNCH, GAME_OPTION_SETTINGS, GAME_OPTION_MODS, GAME_OPTION_UPDATES,
@@ -358,6 +359,7 @@ typedef struct {
     Dialog return_snapshot_parent;
     bool return_snapshot_finished, return_snapshot_automatic;
     char return_snapshot_name[192], return_snapshot_message[512];
+    ExternalLibrary external;
     CardWorker card;
     CoverWorker cover_worker;
     CachedCovers cached_covers;
@@ -380,6 +382,10 @@ typedef struct {
     size_t duplicate_count, duplicate_cursor, duplicate_marked;
 #endif
 } Browser;
+
+#ifndef IZ_PREVIEW
+static void draw_external_library(const Browser *b);
+#endif
 
 static size_t page_size(const Browser *b) {
     return b->view == VIEW_LIBRARY ? GAME_PAGE : FILE_PAGE;
@@ -876,6 +882,20 @@ static void collect_footer(const Browser *b) {
     if (b->dialog == DIALOG_SAVE_BACKUP && b->backup_queued) return;
     const int launcher = 1856 - shortcut_width("+", "Launcher");
     if (b->dialog != DIALOG_LAYERED && b->dialog < DIALOG_SWITCH_SAVES) shortcut(launcher, "+", "Launcher");
+#ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES) {
+        const ExternalLibrary *ext = &b->external;
+        int next = shortcut(64, "B", "Back");
+        if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
+            next = shortcut(next, "A", "Open");
+            if (ext->source_row == LIBRARY_SOURCE_PC) shortcut(next, "Y", "Server address");
+        } else {
+            if (ext->count && !ext->job) next = shortcut(next, "A", "Play");
+            shortcut(next, "X", "Refresh");
+        }
+        return;
+    }
+#endif
     if (b->dialog == DIALOG_SWITCH_CONTENT) {
         int next = shortcut(64, "B", "Back");
         if (b->switch_update_toggle) next = shortcut(next, "A", "Toggle update");
@@ -1184,7 +1204,7 @@ static void collect_footer(const Browser *b) {
     shortcut(next, "R Stick", "Settings");
 
     if (!saves || !b->switch_saves_active) {
-        const char *mode = library ? "Files" : "Games";
+        const char *mode = library ? "Sources" : "Games";
         shortcut(launcher - 43 - shortcut_width("−", mode), "−", mode);
     }
 }
@@ -1793,6 +1813,10 @@ static void draw_dialog(const Browser *b, const Entry *current) {
         return;
     }
 #ifndef IZ_PREVIEW
+    if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES) {
+        draw_external_library(b);
+        return;
+    }
     if (b->dialog == DIALOG_RETURN_SNAPSHOT) {
         draw_return_snapshot(b);
         return;
@@ -3215,6 +3239,7 @@ static NavigationPage navigation_page(const Browser *b) {
             p.page = b->game_options_tools;
             p.axes = vertical;
             break;
+        case DIALOG_EXTERNAL_SOURCES: case DIALOG_EXTERNAL_GAMES:
         case DIALOG_ARCHIVES: case DIALOG_SETTINGS: case DIALOG_GLOBAL_SETTINGS:
         case DIALOG_SWITCH_SAVES: case DIALOG_DIRECT_SLOT: case DIALOG_DIAGNOSTICS:
             p.axes = vertical;
@@ -4306,6 +4331,7 @@ static bool update_diagnostics(Browser *b, const char *self, u64 keys) {
 }
 
 #include "layered/input.inc"
+#include "external_library_ui.inc"
 
 static bool start_switch1(Browser *b, const char *self, const char *path) {
     IzLaunchError *error = &b->launch_error;
@@ -4483,6 +4509,8 @@ static bool poll_archives_scan(Browser *b, Scan *scan, bool first_frame, bool li
 }
 
 static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
+    if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES)
+        return update_external_library(b, scan, keys);
     if (b->dialog == DIALOG_ARCHIVES) return update_archives(b, scan, keys);
     if (b->dialog == DIALOG_RETURN_SNAPSHOT) return update_return_snapshot(b, self, keys);
     if (b->dialog == DIALOG_HOST_REQUIRED) {
@@ -4730,8 +4758,9 @@ static bool browse(Browser *b, Scan *scan, const char *self, u64 keys) {
                 switch_view(b, scan, b->save_return_view);
                 b->dialog = DIALOG_OPTIONS;
             }
-        } else
-            switch_view(b, scan, b->view == VIEW_LIBRARY ? VIEW_FILES : VIEW_LIBRARY);
+        } else if (b->view == VIEW_LIBRARY) {
+            b->dialog = DIALOG_EXTERNAL_SOURCES;
+        } else switch_view(b, scan, VIEW_LIBRARY);
     } else if (keys & HidNpadButton_Y) {
         if (library_game(b) || (b->view == VIEW_FILES && b->count && b->items[b->selected].switch1)) {
             open_game_options(b, &b->items[b->selected], false);
@@ -4924,6 +4953,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
             repeat = (NavigationRepeat){0};
         }
         if (b.exit_requested) break;
+        if (poll_external_library(&b, self)) dirty = true;
         if ((b.slot_reader || b.switch_saves_loading) && poll_save_slots(&b)) dirty = true;
         if (poll_modfiles_reader(&b.mod_files)) dirty = true;
         if (update_grid_scroll(&b, now)) dirty = true;
@@ -4976,6 +5006,7 @@ int iz_browser(const char *self, const IzLaunchError *error) {
 #ifdef IZ_BRERUN_TEST_INSTALL
     if (pending_navigation) ++timings.undrawn;
 #endif
+    external_close(&b.external);
     if (b.slot_reader) { cancel_save_slots(&b); close_save_reader(&b); }
     stop_library_scan(&b, &library_scan);
     stop_cached_covers(&b.cached_covers);
