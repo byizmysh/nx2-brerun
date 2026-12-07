@@ -80,6 +80,7 @@ int main(int argc, char **argv) {
 
 static u8 cbw[HS_CBW_LEN], input[HS_PAGE * HS_MAX_URB];
 static unsigned blocks, faults, attempts;
+static const u8 *unplug_after_first_sector;
 enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE };
 Result smGetService(Service *out, const char *name) {
     assert(strcmp(name, "usb:hs") == 0); *out = 1; return faults == NO_SERVICE;
@@ -130,6 +131,15 @@ int hs_receive(u32 bytes, u32 n, u32 *got) {
     } else if (cbw[15] == 0x28) {
         u32 lba = get_be(cbw + 17), sectors = (u32)cbw[22] << 8 | cbw[23];
         assert(sectors && (u64)lba + sectors <= blocks && len == sectors * SECTOR);
+        // Wait until actual file bytes have reached the caller's buffer.
+        if (unplug_after_first_sector) {
+            size_t i = 0;
+            while (i < SECTOR && unplug_after_first_sector[i] == pattern(i)) ++i;
+            if (i == SECTOR) {
+                unplug_after_first_sector = NULL;
+                faults = UNPLUG;
+            }
+        }
         if (faults == UNPLUG) return -1;
         assert(!fseek(image, (long)lba * SECTOR, SEEK_SET) && fread(input, 1, len, image) == len);
         if (faults == SHORT_READ) --len;
@@ -262,6 +272,14 @@ int main(int argc, char **argv) {
     iz_usb_source_close(&source);
     assert(!held && !usbms_cancel_observed());
     assert(!iz_usb_source_open(&source));
+    memset(all, 0xa5, sizeof all);
+    unplug_after_first_sector = all;
+    assert(source.read(source.ctx, file, FILE_BYTES, 0, all, sizeof all) == EIO);
+    assert(!unplug_after_first_sector && faults == UNPLUG && all[FILE_BYTES-1] == 0xa5);
+    assert(!iz_usb_source_close(&source) && !held);
+    faults = 0;
+    assert(!iz_usb_source_open(&source));
+    memset(all, 0xa5, sizeof all);
     assert(!source.read(source.ctx, file, FILE_BYTES, 0, all, sizeof all));
     for (unsigned i = 0; i < sizeof all; ++i) assert(all[i] == pattern(i));
     needs_restart = true; // Mock a teardown without the final controller report.

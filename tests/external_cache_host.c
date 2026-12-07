@@ -13,14 +13,17 @@
 static const uint64_t game_id = UINT64_C(0x0100000000021000);
 static unsigned char npdm[192], code[283456];
 static int phase, read_count, fault;
-enum { NORMAL, SPACE, DISCONNECT, FILE_CHANGED, MORE_FILES, CUT, SYNCFAIL, PORTABLE_CANCEL };
+static size_t usb_bytes_staged;
+enum { NORMAL, SPACE, DISCONNECT, USB_REMOVED, FILE_CHANGED, MORE_FILES, CUT, SYNCFAIL, PORTABLE_CANCEL };
 size_t __real_fwrite(const void *, size_t, size_t, FILE *);
 size_t __wrap_fwrite(const void *p, size_t size, size_t n, FILE *f) {
     if (fault == SPACE) {
         errno = ENOSPC;
         return 0;
     }
-    return __real_fwrite(p, size, n, f);
+    size_t written = __real_fwrite(p, size, n, f);
+    if (fault == USB_REMOVED) usb_bytes_staged += size * written;
+    return written;
 }
 int __real_fsync(int);
 int __wrap_fsync(int fd) {
@@ -63,6 +66,7 @@ static int source_read(void *ctx, const char *path, uint64_t expected, uint64_t 
     } else
         abort();
     assert(n == expected && at <= n && bytes <= n - at);
+    if (fault == USB_REMOVED && usb_bytes_staged && p == code && at) return EIO;
     ++read_count;
     if (read_count == 6) {
         if (fault == DISCONNECT) return ECONNRESET;
@@ -130,6 +134,7 @@ int main(void) {
             assert(rc);
             if (fault == SPACE) assert(rc == ENOSPC);
             if (fault == DISCONNECT) assert(rc == ECONNRESET);
+            if (fault == USB_REMOVED) assert(rc == EIO && usb_bytes_staged > 0 && usb_bytes_staged < sizeof code);
             if (fault == PORTABLE_CANCEL) assert(rc == ECANCELED);
         }
         content(orig, 49);
