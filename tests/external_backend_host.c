@@ -131,7 +131,7 @@ static bool found(const IzExternalGame *game, void *ctx) {
     selected = *game;
     return true;
 }
-static int prepare(IzExternalKind kind, const char *host, const IzExternalGame *game, char out[512]) {
+static int prepare(IzExternalKind kind, const char *host, IzExternalGame *game, char out[512]) {
     journal_checks = layout_checks = outside_folder = 0;
     int rc = iz_external_prepare(kind, host, game, stopping, NULL, out, 512);
     assert(opened == closed && !outside_folder && (rc == 0) == (out[0] != 0));
@@ -226,6 +226,12 @@ int main(void) {
     cancelled = false;
     strcpy(out, saved);
     assert(!iz_external_recheck_for_launch(IZ_EXTERNAL_PC, endpoint, &selected, saved, stopping, NULL));
+    assert(selected.sampled);
+    image[sizeof image - 1] ^= 1;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_PC, endpoint, &selected, saved, stopping, NULL) == ESTALE);
+    image[sizeof image - 1] ^= 1;
+    old = selected; old.sampled = false;
+    assert(iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &old, saved, stopping, NULL) == EINVAL);
     code[sizeof code - 1] ^= 1;
     assert(iz_external_recheck_for_launch(IZ_EXTERNAL_USB, NULL, &selected, saved, stopping, NULL) == ESTALE);
     assert(!iz_external_cache_verify(saved, id));

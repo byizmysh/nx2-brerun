@@ -12,9 +12,9 @@ int iz_external_browse(IzExternalKind, const char *endpoint, bool (*cancelled)(v
                        unsigned *invalid, char resolved_endpoint[22]);
 int iz_external_read_options(IzExternalKind, const char *endpoint, const IzExternalGame *,
                              bool (*cancelled)(void *), void *ctx, IzExternalOptions *options);
-int iz_external_prepare(IzExternalKind, const char *endpoint, const IzExternalGame *,
+int iz_external_prepare(IzExternalKind, const char *endpoint, IzExternalGame *,
                         bool (*cancelled)(void *), void *ctx, char *local_folder, size_t capacity);
-int iz_external_prepare_measured(IzExternalKind, const char *endpoint, const IzExternalGame *,
+int iz_external_prepare_measured(IzExternalKind, const char *endpoint, IzExternalGame *,
                                  bool (*cancelled)(void *), void *ctx, char *local_folder, size_t capacity,
                                  IzExternalSpeed *speed);
 // Final read-only source check on a worker before starting a launch.

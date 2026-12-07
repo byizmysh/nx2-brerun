@@ -46,7 +46,11 @@ static void write_game(const char *folder) {
     assert(f_mkdir(folder) == FR_OK && f_mkdir(exefs) == FR_OK);
     write_file(exefs, "main", "test", 4);
     write_file(exefs, "main.npdm", meta, sizeof meta);
-    write_file(folder, "romfs.bin", romfs, sizeof romfs);
+    if (!strcmp(folder, "/Split")) {
+        assert(f_mkdir("/Split/romfs.bin") == FR_OK);
+        write_file("/Split/romfs.bin", "00", romfs, 37);
+        write_file("/Split/romfs.bin", "01", romfs+37, sizeof romfs-37);
+    } else write_file(folder, "romfs.bin", romfs, sizeof romfs);
 }
 int main(int argc, char **argv) {
     assert(argc == 2 && (image = fopen(argv[1], "r+b")));
@@ -61,6 +65,7 @@ int main(int argc, char **argv) {
     assert(f_write(&f, data, sizeof data, &wrote) == FR_OK && wrote == sizeof data);
     assert(f_close(&f) == FR_OK);
     write_game("/Prepared");
+    write_game("/Split");
     assert(f_mkdir("/$Recycle.Bin") == FR_OK && f_mkdir("/$Recycle.Bin/S-1-5-21") == FR_OK);
     write_game("/$Recycle.Bin/S-1-5-21/$R12345");
     assert(f_mkdir("/.hidden") == FR_OK && f_mkdir("/System Volume Information") == FR_OK);
@@ -161,8 +166,8 @@ static bool check_dir(const char *name, bool directory, uint64_t bytes, void *us
     return true;
 }
 static bool found(const IzExternalGame *game, void *ctx) {
-    if (strcmp(game->folder, "/Prepared")) fprintf(stderr, "Unexpected game in system folder: %s\n", game->folder);
-    assert(!strcmp(game->folder, "/Prepared"));
+    if (strcmp(game->folder, "/Prepared") && strcmp(game->folder, "/Split")) fprintf(stderr, "Unexpected game in system folder: %s\n", game->folder);
+    assert(!strcmp(game->folder, "/Prepared") || !strcmp(game->folder, "/Split"));
     ++*(unsigned *)ctx;
     return true;
 }
@@ -199,7 +204,13 @@ int main(int argc, char **argv) {
     assert(!source.list(source.ctx, "/", check_dir, &p) && p.dirs == 1 && p.files == 1);
     unsigned visible_games = 0, invalid = 0;
     assert(!iz_external_scan(&source, NULL, found, &visible_games, &invalid));
-    assert(!invalid && visible_games == 1);
+    assert(!invalid && visible_games == 2);
+    IzExternalGame regular = {0}, multipart = {0};
+    uint8_t sample[32], other_sample[32];
+    assert(!iz_external_game_at(&source, "/Prepared", &regular) && !regular.parts);
+    assert(!iz_external_game_at(&source, "/Split", &multipart) && multipart.parts==2);
+    assert(!iz_external_sample(&source, &regular, false, sample));
+    assert(!iz_external_sample(&source, &multipart, false, other_sample) && !memcmp(sample, other_sample, 32));
     assert(source.list(source.ctx, "", cancel, NULL) == ECANCELED);
     assert(source.list(source.ctx, "/", reopen, &source) == ENODEV);
     assert(source.list(source.ctx, "../Games", cancel, NULL) == EINVAL);

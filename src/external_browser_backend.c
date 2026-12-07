@@ -112,7 +112,7 @@ static IzExternalLink active_pc_link(void) {
 #endif
     return IZ_EXT_LINK_UNKNOWN;
 }
-int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint, IzExternalGame *game,
                                  bool (*cancel)(void *), void *ctx, char *out, size_t capacity,
                                  IzExternalSpeed *speed) {
     if (speed) *speed = (IzExternalSpeed){0};
@@ -137,22 +137,27 @@ int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint, cons
     if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_ROOT);
     if (!rc) rc = iz_external_cache_cancellable(&source, game->folder, game->title, IZ_EXTERNAL_CACHE_ROOT, out, capacity, cancel, ctx);
     if (!rc) rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
+    uint8_t sample[32];
+    if (!rc) rc = iz_external_sample(&source, game, kind == IZ_EXTERNAL_PC, sample);
     if (!rc && stopped(&c)) rc = ECANCELED;
     if (!rc && lfs_in_place()) rc = EBUSY;
     disconnect_device(&c, kind);
     if (rc) {
         out[0] = 0;
         if (speed) *speed = (IzExternalSpeed){0};
+    } else {
+        memcpy(game->sample, sample, sizeof sample);
+        game->sampled = true;
     }
     return rc;
 }
-int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+int iz_external_prepare(IzExternalKind kind, const char *endpoint, IzExternalGame *game,
                         bool (*cancel)(void *), void *ctx, char *out, size_t capacity) {
     return iz_external_prepare_measured(kind, endpoint, game, cancel, ctx, out, capacity, NULL);
 }
 int iz_external_recheck_for_launch(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
                                    const char *home, bool (*cancel)(void *), void *ctx) {
-    if (!game || !memchr(game->folder, 0, sizeof game->folder) || !iz_external_cache_path(home, game->title) ||
+    if (!game || !game->sampled || !memchr(game->folder, 0, sizeof game->folder) || !iz_external_cache_path(home, game->title) ||
         (kind == IZ_EXTERNAL_PC && (!endpoint || !*endpoint))) return EINVAL;
     if (lfs_in_place()) return EBUSY;
     Connection c = {.cancel = cancel, .user = ctx};
@@ -163,6 +168,9 @@ int iz_external_recheck_for_launch(IzExternalKind kind, const char *endpoint, co
     rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
     if (!rc) rc = iz_external_cache_matches_source(&source, game->folder, home, game->title);
     if (!rc) rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
+    uint8_t sample[32];
+    if (!rc) rc = iz_external_sample(&source, game, kind == IZ_EXTERNAL_PC, sample);
+    if (!rc && memcmp(game->sample, sample, sizeof sample)) rc = ESTALE;
     if (!rc && stopped(&c)) rc = ECANCELED;
     if (!rc && lfs_in_place()) rc = EBUSY;
     disconnect_device(&c, kind);

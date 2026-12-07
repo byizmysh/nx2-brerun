@@ -21,7 +21,7 @@ series_direct_log_writer_wait.py series_direct_profile_handoff.py series_direct_
 series_direct_slots.py series_donor_save_identity.py series_enlarge_backup.py
 series_environment.sh series_external_backend.py series_external_cache.py
 series_external_image.py series_external_library_ui.py series_external_session.py
-series_external_source.sh series_external_speed.sh series_focus_handoff.py
+series_external_sample.sh series_external_source.sh series_external_speed.sh series_focus_handoff.py
 series_footer_selection.py series_frame_present.py series_game_card.py series_game_layout.py
 series_game_options.py series_game_stack.py series_grid_navigation.py series_grid_scene.py
 series_launch_recheck.py series_library_resume.py series_library_scan.py

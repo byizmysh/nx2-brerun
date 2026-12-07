@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "external_source.h"
+#include "checked_file_io.h"
 #include "romfs_header.h"
 #include "nup.h"
 #include <errno.h>
@@ -120,25 +121,75 @@ static uint64_t monotonic_ns(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec < 0) return 0;
     return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (unsigned long)now.tv_nsec;
 }
+static int image_files(const IzExternalSource *src, const IzExternalGame *game, bool pc,
+                       char image[IZ_EXT_PATH], Parts *parts) {
+    if (!src || !src->read || !src->list || !game || !game->image_bytes || game->image_bytes > INT64_MAX ||
+        game->parts > MAX_PARTS || !memchr(game->folder, 0, sizeof game->folder)) return EINVAL;
+    if (!join(image, game->folder, "romfs.bin")) return ENAMETOOLONG;
+    *parts = (Parts){.count = 1, .bytes = {game->image_bytes}};
+    if (!pc && game->parts) {
+        uint64_t total = 0;
+        int rc = image_parts(src, image, parts, &total);
+        if (rc) return rc;
+        if (parts->count != game->parts || total != game->image_bytes) return ESTALE;
+    }
+    return 0;
+}
+static int read_window(const IzExternalSource *src, const char *image, const Parts *parts, bool split,
+                       uint64_t offset, uint8_t *buffer, size_t count) {
+    for (unsigned i = 0; i < parts->count && count; ++i) {
+        uint64_t length = parts->bytes[i];
+        if (offset >= length) { offset -= length; continue; }
+        char part[IZ_EXT_PATH];
+        if (split && !part_path(part, image, i)) return ENAMETOOLONG;
+        size_t bytes = length - offset < count ? (size_t)(length - offset) : count;
+        int rc = src->read(src->ctx, split ? part : image, length, offset, buffer, bytes);
+        if (rc) return rc;
+        buffer += bytes;
+        count -= bytes;
+        offset = 0;
+    }
+    return count ? ESTALE : 0;
+}
+int iz_external_sample(const IzExternalSource *src, const IzExternalGame *game, bool pc, uint8_t sample[32]) {
+    enum { BLOCK = 4096, WINDOWS = 4 };
+    if (!sample) return EINVAL;
+    char image[IZ_EXT_PATH];
+    Parts parts;
+    int rc = image_files(src, game, pc, image, &parts);
+    if (rc) return rc;
+    Digest digest = {0};
+    if (!digest_begin(&digest)) { digest_discard(&digest); return ENOMEM; }
+    uint8_t block[BLOCK];
+    uint64_t size = game->image_bytes;
+    for (unsigned i = 0; i < WINDOWS; ++i) {
+        uint64_t offset = i * BLOCK;
+        if (size > WINDOWS * BLOCK) {
+            const uint64_t span = size - BLOCK;
+            // Floor(i * span / 3), including both ends, without overflow.
+            offset = (span / (WINDOWS - 1)) * i + (span % (WINDOWS - 1)) * i / (WINDOWS - 1);
+        }
+        if (offset >= size) break;
+        size_t count = size - offset < BLOCK ? (size_t)(size - offset) : BLOCK;
+        rc = read_window(src, image, &parts, !pc && game->parts, offset, block, count);
+        if (rc) break;
+        if (!digest_add(&digest, block, count)) { rc = EIO; break; }
+    }
+    if (rc) digest_discard(&digest);
+    else if (!digest_end(&digest, sample)) rc = EIO;
+    return rc;
+}
 int iz_external_measure(const IzExternalSource *src, const IzExternalGame *game, bool pc, IzExternalSpeed *speed) {
     enum { CHUNK = 256 * 1024, MAX_READ = 8 * 1024 * 1024 };
     if (!speed) return EINVAL;
     *speed = (IzExternalSpeed){0};
-    if (!src || !src->read || !src->list || !game || !game->image_bytes || game->image_bytes > INT64_MAX ||
-        game->parts > MAX_PARTS || !memchr(game->folder, 0, sizeof game->folder)) return EINVAL;
     char image[IZ_EXT_PATH];
-    if (!join(image, game->folder, "romfs.bin")) return ENAMETOOLONG;
+    Parts parts;
+    int rc = image_files(src, game, pc, image, &parts);
+    if (rc) return rc;
     const bool split = !pc && game->parts;
-    Parts parts = {.count = 1, .bytes = {game->image_bytes}};
-    if (split) {
-        uint64_t total = 0;
-        int rc = image_parts(src, image, &parts, &total);
-        if (rc) return rc;
-        if (parts.count != game->parts || total != game->image_bytes) return ESTALE;
-    }
     void *block = malloc(CHUNK);
     if (!block) return ENOMEM;
-    int rc = 0;
     const uint64_t start = monotonic_ns();
     uint64_t elapsed = 0, read = 0;
     // Finish an outstanding read, then stop after two seconds or 8 MiB.

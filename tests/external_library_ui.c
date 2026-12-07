@@ -143,7 +143,7 @@ static int iz_layered_external_options_begin(Layered *l, const char *app, const 
     ++options_open;
     return 0;
 }
-int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint,const IzExternalGame *game,
+int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint,IzExternalGame *game,
                         bool (*cancel)(void *),void *ctx,char *local,size_t cap,IzExternalSpeed *speed) {
     *speed = sample;
     prepare_calls++;

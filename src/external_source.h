@@ -18,6 +18,9 @@ typedef struct {
     uint64_t title, image_bytes, npdm_bytes;
     unsigned parts;
     int kind;
+    // In-memory fingerprint of at most 16 KiB, set only after preparation.
+    bool sampled;
+    uint8_t sample[32];
 } IzExternalGame;
 typedef struct { int kind, aspace; char name[128]; } IzExternalOptions;
 typedef enum { IZ_EXT_LINK_UNKNOWN, IZ_EXT_LINK_WIFI, IZ_EXT_LINK_WIRED } IzExternalLink;
@@ -27,6 +30,7 @@ typedef struct {
     bool measured;
     IzExternalLink link;
 } IzExternalSpeed;
+int iz_external_sample(const IzExternalSource *, const IzExternalGame *, bool pc, uint8_t sample[32]);
 int iz_external_measure(const IzExternalSource *, const IzExternalGame *, bool pc, IzExternalSpeed *);
 bool iz_external_component(const char *name);
 int iz_external_title(const IzExternalSource *, const char *folder, uint64_t npdm_bytes, uint64_t *title, int *kind, int *flags);

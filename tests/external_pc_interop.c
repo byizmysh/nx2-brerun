@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
+#include <openssl/evp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,11 @@ int main(int argc, char **argv) {
     IzExternalSpeed speed;
     assert(!iz_external_measure(&src, &selected, true, &speed));
     assert(speed.measured && speed.bytes == selected.image_bytes && speed.mib_per_sec > 0);
+    uint8_t combined[1000], sample[32], expected_sample[32];
+    unsigned digest_length = 0;
+    assert(!src.read(src.ctx, "/set/prepared/romfs.bin", sizeof combined, 0, combined, sizeof combined));
+    assert(EVP_Digest(combined,sizeof combined,expected_sample,&digest_length,EVP_sha256(),NULL)==1 && digest_length==32);
+    assert(!iz_external_sample(&src, &selected, true, sample) && !memcmp(sample,expected_sample,32));
     // The reference server presents the image's two physical parts as one file.
     unsigned char edge[16];
     assert(!src.read(src.ctx, "/set/prepared/romfs.bin", 1000, 492, edge, sizeof edge));
