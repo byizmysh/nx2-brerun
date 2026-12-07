@@ -19,6 +19,7 @@ source = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "external_source.h"
 
 #define IZ_SHARED_DATA "sdmc:/nx2"
 #define GAME_ROOT IZ_SHARED_DATA "/games"
@@ -35,6 +36,7 @@ typedef struct {
     bool cancel_unpack, nsz, nsz_importing, replace_confirmed, replace_previous, settings_only, pick_after_measure;
     unsigned screen, history_count;
     IzLayeredPage history[8];
+    IzExternalGame external;
     uint64_t id, archive_title, import_bytes;
     char data[256], path[512], keys[512], folder[256], message[640], archive_unfinished[512];
     char nsz_cache[512], nsz_target[256], name[128];
@@ -188,5 +190,5 @@ with tempfile.TemporaryDirectory(prefix="brerun-archive-recovery-ui-") as direct
     script = temp / "test.c"
     script.write_text(source)
     runner = temp / "runner"
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(script), "-o", str(runner)], check=True)
+    subprocess.run(["cc", "-I", str(root / "src"), "-std=c11", "-Wall", "-Wextra", "-Werror", str(script), "-o", str(runner)], check=True)
     subprocess.run([str(runner)], check=True)
