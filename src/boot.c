@@ -15,6 +15,7 @@
 #include "library_cache.h"
 #include "nso.h"
 #include "nup_parts.h"
+#include "nup_check.h"
 #include "rom_io.h"
 #include "settings.h"
 #include "switch_archive.h"

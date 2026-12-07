@@ -1,5 +1,5 @@
 #define _FILE_OFFSET_BITS 64
-#include "nup.h"
+#include "nup_check.h"
 #include "nup_parts.h"
 #include "nso.h"
 #include "settings.h"

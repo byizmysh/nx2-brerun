@@ -1,4 +1,4 @@
-#include "nup.h"
+#include "nup_check.h"
 #include "nup_toc_layout.h"
 #include "game_account.h"
 #include "nup_lz4b.h"
