@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
-stb = repo.parents[1] / "modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor"
+stb = Path(os.environ.get("IZ2S_STB_INCLUDE", repo.parents[1] /
+                          "modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor"))
 TITLE = 0x0400000000010000
 
 

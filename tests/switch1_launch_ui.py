@@ -230,7 +230,7 @@ int main(void) {
     assert(finish_import(&b,HidNpadButton_A) && l->screen==IZ_LFS_RETURN_CONFIRM && l->return_new);
     assert(!strcmp(l->return_home,"sdmc:/nx2-brerun/games/Recovered"));
     assert(finish_import(&b,HidNpadButton_A) && returns==1);
-    puts("Switch 1 browser: first donor chosen manually, saved donor reused, A reselects after launch failure; settings and cancel verified.");
+    puts("Switch 1 browser: archive donor flow, prepared RomFS launch without settings, manual settings, donor fallback and cancel passed.");
 }
 '''
 

@@ -82,7 +82,7 @@ typedef struct {
     int cursor;
     IzLayeredPage history[8];
     unsigned history_count;
-    bool nsz, settings_only, home_catalog, mods_loaded;
+    bool nsz, prepared_switch1, settings_only, home_catalog, mods_loaded;
     uint64_t fallback_donor;
     struct { uint64_t title; } external;
     char name[64], data[512];
@@ -199,7 +199,9 @@ with tempfile.TemporaryDirectory() as work:
     (directory/'test.c').write_text(test)
     (directory/'pages.inc').write_text(section(session, 'void iz_layered_show(', 'void iz_layered_choose_archive('))
     (directory/'save.inc').write_text(section(ui, 'static bool save_mod_edits(', 'static void layered_end_clean('))
-    (directory/'back.inc').write_text(section(ui, 'static void layered_back(', 'static void read_layered_donors('))
+    header = (repo/'src/layered/session.h').read_text()
+    launch_only = section(header, 'static inline bool iz_layered_launch_only(', 'static inline bool iz_layered_switch1_data(')
+    (directory/'back.inc').write_text(launch_only + section(ui, 'static void layered_back(', 'static void read_layered_donors('))
     (directory/'close.inc').write_text(section(ui, '    if ((keys & HidNpadButton_B) || ((l->screen == IZ_LFS_MESSAGE',
                                                 '    if (layered_recovery_action('))
     (directory/'open.inc').write_text(section(ui, '    if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_X))',

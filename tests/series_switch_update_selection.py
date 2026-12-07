@@ -1,8 +1,9 @@
 """Exercise the archive selector and the actual adapted Switch 1 cache code."""
 from pathlib import Path
+import os
 import shutil, subprocess, tempfile
 repo=Path(__file__).resolve().parents[1]
-source=repo.parent/'nx-brerun-baseline-0.1.92/candidate-r129/source'
+source = Path(os.environ.get("IZ_SWITCH1_SOURCE", repo.parent / "nx-brerun-baseline-0.1.92/candidate-r129/source"))
 with tempfile.TemporaryDirectory(prefix='brerun-update-selection-') as name:
     work=Path(name); snapshot=work/'r129'
     for leaf in ['src/nsz_import.c','src/nsz_import.h','src/nsz_cache.c','vendor/seedswap-dump/dump_sections.c',

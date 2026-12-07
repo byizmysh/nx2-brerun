@@ -10,7 +10,8 @@ import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
-stb = repo.parents[1] / 'modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor'
+stb = Path(os.environ.get("IZ2S_STB_INCLUDE", repo.parents[1] /
+                          "modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor"))
 source = ast.parse((repo / 'tests/series_prepare_nup_extract.py').read_text())
 switch = next(ast.literal_eval(n.value) for n in source.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'switch' for t in n.targets))
 switch = switch.replace('static inline void aes128XtsDecrypt(Aes128XtsContext*, void*, const void*, size_t) {}',

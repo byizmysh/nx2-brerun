@@ -4,12 +4,13 @@ Package selection, patch/base provenance, preview copying and update preferences
 are production code. Only NCA decryption is replaced with decoded test records.
 """
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
-source = repo.parent / 'nx-brerun-baseline-0.1.92/candidate-r129/source'
+source = Path(os.environ.get("IZ_SWITCH1_SOURCE", repo.parent / "nx-brerun-baseline-0.1.92/candidate-r129/source"))
 
 
 def section(text, start, end):

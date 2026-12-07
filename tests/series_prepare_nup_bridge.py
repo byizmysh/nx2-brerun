@@ -1,10 +1,12 @@
 """Run the production NUP preparation bridge against safe and failed preflights."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
-stb = repo.parents[1] / "modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor"
+stb = Path(os.environ.get("IZ2S_STB_INCLUDE", repo.parents[1] /
+                          "modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor"))
 test = r'''
 #include <cassert>
 #include <cstdint>

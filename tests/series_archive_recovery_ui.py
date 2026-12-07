@@ -10,6 +10,9 @@ input_code = (root / "src/layered/input.inc").read_text()
 assert "if (result == IZ_LFS_ARCHIVE_RECOVERY) iz_layered_show(l, IZ_LFS_ARCHIVE_RECOVERY);" in input_code
 confirmation = input_code.split("case IZ_LFS_ARCHIVE_RECOVERY:", 1)[1].split("case ", 1)[0]
 assert "if (accept)" in confirmation and "iz_layered_begin_unpack(l, self);" in confirmation
+session_header = (root / "src/layered/session.h").read_text()
+launch_only = session_header.split("static inline bool iz_layered_launch_only(", 1)[1].split("\n}\n", 1)[0]
+launch_only = "static inline bool iz_layered_launch_only(" + launch_only + "\n}\n"
 handler = input_code.split("static bool update_layered(", 1)[1]
 handler = "static bool update_layered(" + handler.split("    if (l->screen == IZ_LFS_RETURN_SELECT", 1)[0]
 
@@ -33,7 +36,7 @@ typedef struct { bool cancelled, finished; char error[384], recovery[512], stage
 typedef struct { unsigned screen; } IzLayeredPage;
 typedef struct { char folder[64]; uint64_t bytes; } IzSwitchCopy;
 typedef struct {
-    bool cancel_unpack, nsz, nsz_importing, replace_confirmed, replace_previous, settings_only, pick_after_measure;
+    bool cancel_unpack, nsz, nsz_importing, prepared_switch1, replace_confirmed, replace_previous, settings_only, pick_after_measure;
     unsigned screen, history_count;
     IzLayeredPage history[8];
     IzExternalGame external;
@@ -114,7 +117,7 @@ static bool iz_layered_recover_switch(const char *imported, const char *destinat
 static void read_extraction(IzLayeredSession *l, const char *app) { (void)l; (void)app; }
 static void read_nsz(IzLayeredSession *l, const char *app) { (void)l; (void)app; }
 static void iz_layered_preview(IzLayeredSession *l) { (void)l; }
-''' + "void iz_layered_begin_unpack(" + unpack + handler + r'''
+''' + "void iz_layered_begin_unpack(" + unpack + launch_only + handler + r'''
     (void)launch;
     return false;
 }
