@@ -121,7 +121,8 @@ static inline bool publish(const char *pending, const char *target, bool directo
 #endif
 }
 
-static inline bool hash_file(const char *path, uint64_t expected, unsigned char output[32]) {
+static inline bool hash_file_interruptible(const char *path, uint64_t expected, unsigned char output[32],
+                                          bool (*cancelled)(void *), void *ctx) {
     const int fd = open(path, O_RDONLY | O_NOFOLLOW);
     FILE *file = fd >= 0 ? fdopen(fd, "rb") : NULL;
     if (!file && fd >= 0) close(fd);
@@ -136,6 +137,10 @@ static inline bool hash_file(const char *path, uint64_t expected, unsigned char 
     ok = ok && block;
     uint64_t done = 0;
     while (ok && done < expected) {
+        if (cancelled && cancelled(ctx)) {
+            ok = false;
+            break;
+        }
         const size_t want = expected - done < block_size ? (size_t)(expected - done) : block_size;
         ok = fread(block, 1, want, file) == want && digest_add(&hash, block, want);
         done += want;
@@ -146,4 +151,8 @@ static inline bool hash_file(const char *path, uint64_t expected, unsigned char 
     free(block);
     if (fclose(file)) ok = false;
     return ok;
+}
+
+static inline bool hash_file(const char *path, uint64_t expected, unsigned char output[32]) {
+    return hash_file_interruptible(path, expected, output, NULL, NULL);
 }

@@ -15,7 +15,7 @@ for test_install in (False, True):
                         "-ffunction-sections", "-fdata-sections", "-Isrc", *flags,
                         "tests/external_backend_host.c", "src/external_browser_backend.c",
                         "src/external_source.c", "src/external_cache.c", "src/virtual_romfs.c", "src/nup.c",
-                        "-Wl,--gc-sections", "-lcrypto", "-lzstd", "-o", exe], cwd=repo, check=True)
+                        "-Wl,--gc-sections,--wrap=fread", "-lcrypto", "-lzstd", "-o", exe], cwd=repo, check=True)
         subprocess.run([exe], cwd=work, check=True,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
                             "UBSAN_OPTIONS": "halt_on_error=1"})

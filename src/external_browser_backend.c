@@ -98,7 +98,7 @@ int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExter
     if (!rc && lfs_in_place()) rc = EBUSY;
     if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_PARENT);
     if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_ROOT);
-    if (!rc) rc = iz_external_cache(&source, game->folder, game->title, IZ_EXTERNAL_CACHE_ROOT, out, capacity);
+    if (!rc) rc = iz_external_cache_cancellable(&source, game->folder, game->title, IZ_EXTERNAL_CACHE_ROOT, out, capacity, cancel, ctx);
     if (!rc) rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
     if (!rc && stopped(&c)) rc = ECANCELED;
     if (!rc && lfs_in_place()) rc = EBUSY;

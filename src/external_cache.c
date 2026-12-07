@@ -106,7 +106,14 @@ static int generation(const IzExternalSource *source, const char *folder, Invent
     int rc = 0;
     for (size_t i = 0; !rc && i < inv->count; ++i) {
         File *f = &inv->entries[i];
-        rc = stream(source, folder, f, block, NULL, f->digest);
+        if (source) {
+            rc = stream(source, folder, f, block, NULL, f->digest);
+        } else {
+            // Keep each local file open across sequential blocks during recovery.
+            char path[LOCAL_CAP];
+            rc = join(path, sizeof path, folder, f->name);
+            if (!rc && !hash_file(path, f->size, f->digest)) rc = EIO;
+        }
         if (!rc && (!digest_add(&ctx, f->name, strlen(f->name) + 1) || !digest_add(&ctx, f->digest, 32))) rc = EIO;
     }
     if (rc) {
@@ -170,7 +177,8 @@ static int directory(const char *p) {
     if (lstat(p, &s)) return errno;
     return S_ISDIR(s.st_mode) ? 0 : ENOTDIR;
 }
-static int verify(const char *folder, const Inventory *inv, uint64_t title, bool hash_contents) {
+static int verify(const char *folder, const Inventory *inv, uint64_t title, bool hash_contents,
+                  bool (*cancelled)(void *), void *ctx) {
     char path[LOCAL_CAP];
     int rc = directory(folder);
     if (!rc) rc = join(path, sizeof path, folder, "exefs");
@@ -185,8 +193,8 @@ static int verify(const char *folder, const Inventory *inv, uint64_t title, bool
         struct stat st;
         uint8_t hash[32];
         if (!rc && (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || (uint64_t)st.st_size != f->size ||
-                    (hash_contents && (!hash_file(path, f->size, hash) || memcmp(hash, f->digest, 32)))))
-            rc = EIO;
+                    (hash_contents && (!hash_file_interruptible(path, f->size, hash, cancelled, ctx) || memcmp(hash, f->digest, 32)))))
+            rc = cancelled && cancelled(ctx) ? ECANCELED : EIO;
     }
     const IzExternalSource local = {.read = local_read};
     uint64_t actual = 0;
@@ -196,7 +204,7 @@ static int verify(const char *folder, const Inventory *inv, uint64_t title, bool
     return rc;
 }
 static int prepare(const IzExternalSource *source, const char *folder, uint64_t title, const char *root, void *block,
-                   char *out, size_t capacity) {
+                   char *out, size_t capacity, bool (*cancelled)(void *), void *ctx) {
     Inventory inv;
     int rc = inventory(source, folder, &inv);
     if (rc) return rc;
@@ -214,7 +222,7 @@ static int prepare(const IzExternalSource *source, const char *folder, uint64_t 
     if ((rc = directory(parent))) return rc;
     rc = directory(final);
     if (!rc) {
-        rc = verify(final, &inv, title, true);
+        rc = verify(final, &inv, title, true, cancelled, ctx);
         if (!rc && (!durable_directory(parent) || !durable_directory(root))) rc = EIO;
         if (!rc) strcpy(out, final);
         return rc;
@@ -257,7 +265,7 @@ static int prepare(const IzExternalSource *source, const char *folder, uint64_t 
     for (size_t i = 0; !rc && i < inv.count; ++i)
         if (inv.entries[i].size != fresh.entries[i].size || strcmp(inv.entries[i].name, fresh.entries[i].name))
             rc = ESTALE;
-    if (!rc) rc = verify(stage, &inv, title, true);
+    if (!rc) rc = verify(stage, &inv, title, true, cancelled, ctx);
     if (!rc && (!durable_directory(exefs) || !durable_directory(stage))) rc = EIO;
     if (!rc && !publish(stage, final, true)) rc = errno ? errno : EIO;
     if (!rc && (!durable_directory(parent) || !durable_directory(root))) rc = EIO;
@@ -275,17 +283,21 @@ static int prepare(const IzExternalSource *source, const char *folder, uint64_t 
     rmdir(stage);
     return rc;
 }
-int iz_external_cache(const IzExternalSource *source, const char *folder, uint64_t title, const char *root, char *out,
-                      size_t capacity) {
+int iz_external_cache_cancellable(const IzExternalSource *source, const char *folder, uint64_t title, const char *root,
+                                  char *out, size_t capacity, bool (*cancelled)(void *), void *ctx) {
     if (!out || !capacity) return EINVAL;
     out[0] = 0;
     if (!source || !source->list || !source->read || !folder || *folder != '/' || !title || !root || !*root)
         return EINVAL;
     void *block = malloc(CHUNK);
     if (!block) return ENOMEM;
-    int rc = prepare(source, folder, title, root, block, out, capacity);
+    int rc = prepare(source, folder, title, root, block, out, capacity, cancelled, ctx);
     free(block);
     return rc;
+}
+int iz_external_cache(const IzExternalSource *source, const char *folder, uint64_t title, const char *root,
+                      char *out, size_t capacity) {
+    return iz_external_cache_cancellable(source, folder, title, root, out, capacity, NULL, NULL);
 }
 static const char *cache_root(const char *home) {
     static const char *const roots[] = {IZ_EXTERNAL_CACHE_PREFIX, IZ_EXTERNAL_CACHE_PREFIX "-test"};
@@ -361,13 +373,10 @@ int iz_external_cache_verify(const char *home, uint64_t title) {
     if (!rc) rc = inventory(&src, home, &inv);
     if (rc) return rc;
     char hash[65];
-    void *block = malloc(CHUNK);
-    if (!block) return ENOMEM;
-    rc = generation(&src, home, &inv, block, hash);
-    free(block);
+    rc = generation(NULL, home, &inv, NULL, hash);
     if (!rc && strcmp(hash, home + n + 1)) rc = ESTALE;
     // The generation hash covers all supported files. Also reject unexpected
     // files/directories and confirm identity in the local program metadata.
-    if (!rc) rc = verify(home, &inv, title, false);
+    if (!rc) rc = verify(home, &inv, title, false, NULL, NULL);
     return rc;
 }

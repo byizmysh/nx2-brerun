@@ -20,6 +20,8 @@ int iz_external_cache_verify(const char *home, uint64_t title);
 // source.read run serially on the calling worker. Returns zero or errno.
 // Output is a verified local game folder. It is empty on every error. Finish
 // the existing launch/recovery journal before preparing another generation.
+int iz_external_cache_cancellable(const IzExternalSource *source, const char *remote_folder, uint64_t title,
+                                  const char *cache_root, char *out, size_t capacity, bool (*cancelled)(void *), void *ctx);
 int iz_external_cache(const IzExternalSource *source, const char *remote_folder, uint64_t title, const char *cache_root,
                       char *out, size_t capacity);
 #ifdef __cplusplus

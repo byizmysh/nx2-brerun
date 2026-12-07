@@ -13,7 +13,7 @@
 #include <unistd.h>
 
 static const uint64_t id = UINT64_C(0x040000000000a000);
-static unsigned char image[256], npdm[192], code[280000];
+static unsigned char image[256], npdm[192], code[1350000];
 static IzExternalGame selected;
 static int opened, closed, outside_folder, layout_checks, journal_checks, visited;
 static bool cancelled, pc_active;
@@ -26,8 +26,18 @@ enum Fault {
     CHANGED_LAYOUT,
     CANCEL_IN_READ,
     LOST_DEVICE,
-    FAIL_OPEN
+    FAIL_OPEN,
+    LOCAL_CANCEL
 } fault;
+static unsigned local_reads_after_cancel;
+size_t __real_fread(void *, size_t, size_t, FILE *);
+size_t __wrap_fread(void *p, size_t size, size_t n, FILE *f) {
+    if (fault == LOCAL_CANCEL && n * size >= 16384) {
+        if (cancelled) ++local_reads_after_cancel;
+        cancelled = true;
+    }
+    return __real_fread(p, size, n, f);
+}
 static bool stopping(void *ctx) {
     (void)ctx;
     return cancelled;
@@ -199,6 +209,12 @@ int main(void) {
     assert(prepare(IZ_EXTERNAL_USB, NULL, &selected, out) == 0 && layout_checks == 2);
     strcpy(saved, out);
     assert(prepare(IZ_EXTERNAL_PC, endpoint, &selected, out) == 0 && !strcmp(saved, out));
+    fault = LOCAL_CANCEL;
+    assert(prepare(IZ_EXTERNAL_USB, NULL, &selected, out) == ECANCELED && cancelled);
+    assert(!local_reads_after_cancel);
+    cancelled = false;
+    fault = OK;
+    strcpy(out, saved);
     assert(iz_external_cache_path(out, id) && iz_external_cache_verify(out, id) == 0);
     assert(!iz_external_cache_path(out, id + 1) && iz_external_cache_verify(out, id + 1) == EINVAL);
     snprintf(path, sizeof path, "%s/", out);
