@@ -23,6 +23,8 @@ static int fat_error(FRESULT result) {
     case FR_NO_FILESYSTEM: return ENOTSUP;
     case FR_TIMEOUT: return ETIMEDOUT;
     case FR_DENIED: return EACCES;
+    case FR_EXIST: return EEXIST;
+    case FR_WRITE_PROTECTED: return EROFS;
     case FR_NOT_ENOUGH_CORE: return ENOMEM;
     default: return EIO;
     }
@@ -47,7 +49,7 @@ static bool valid_path(const char *path, bool allow_root, bool browsing) {
             part[n] = 0;
             if (!iz_external_component(part)) return false;
         }
-        if (!path[n]) return true;
+        if (!path[n] || (browsing && !path[n+1])) return true;
         path += n + 1;
     }
 }
@@ -165,7 +167,7 @@ void iz_usb_watch_close(void) {
     mutexUnlock(&volume_lock);
 }
 
-int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx) {
+static int open_volume(IzExternalSource *out, bool (*cancel)(void *), void *ctx, bool writable) {
     if (!out) return EINVAL;
     if (cancel && cancel(ctx)) return ECANCELED;
     mutexLock(&volume_lock);
@@ -178,7 +180,7 @@ int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *)
         else {
             int attach = usbms_attach_cancellable(0x1000, 4, cancel, ctx);
             if (attach) rc = attach == USBMS_NO_DRIVE ? ENODEV : EIO;
-            else if (usbms_mount()) rc = EIO;
+            else if (usbms_mount_mode(writable)) rc = EIO;
         }
         if (rc) {
             if (usbms_cancel_observed()) rc = ECANCELED;
@@ -192,6 +194,10 @@ int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *)
     }
     mutexUnlock(&volume_lock);
     return rc;
+}
+
+int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx) {
+    return open_volume(out, cancel, ctx, false);
 }
 
 int iz_usb_source_open(IzExternalSource *out) {
@@ -212,3 +218,7 @@ int iz_usb_source_close(IzExternalSource *source) {
     mutexUnlock(&volume_lock);
     return rc;
 }
+
+#if defined(__SWITCH__) || defined(IZ_USB_DEVICE_HOST_TEST)
+#include "usb_prepared_device.inc"
+#endif

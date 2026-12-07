@@ -11,6 +11,13 @@ extern "C" {
 int iz_usb_source_open(IzExternalSource *out);
 int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx);
 int iz_usb_source_close(IzExternalSource *source);
+#define IZ_USB_PREPARED_DEVICE "brusb"
+#define IZ_USB_PREPARED_PREFIX IZ_USB_PREPARED_DEVICE ":/"
+// Exclusive writable mount for preparation. The worker must close every
+// file and join the extractor before releasing the mount.
+int iz_usb_preparation_open(IzExternalSource *source);
+int iz_usb_preparation_close(IzExternalSource *source);
+bool iz_usb_preparation_commit(void);
 // Enumerate one FAT directory on a worker, without scanning or opening games.
 int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel)(void *), void *ctx);
 // Idle USB source screen only. Returns 1 on insertion, 2 on removal, 0 if unchanged,

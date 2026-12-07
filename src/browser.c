@@ -47,6 +47,7 @@
 #include "layered/session.h"
 #include "external_library_state.h"
 #include "usb_import.h"
+#include "usb_prepare.h"
 #include "layered/return_snapshot.h"
 #endif
 #include "font.h"
@@ -889,7 +890,8 @@ static void collect_footer(const Browser *b) {
     if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES) {
         const ExternalLibrary *ext = &b->external;
         if (ext->job && ext->job->copy_name[0]) {
-            shortcut(64, "B", ext->job->play_nup ? "Cancel launch" : "Cancel copy");
+            shortcut(64, "B", ext->job->file_action == USB_FILE_PLAY_NUP ? "Cancel launch" :
+                     ext->job->file_action == USB_FILE_PREPARE_SWITCH ? "Cancel preparation" : "Cancel copy");
             return;
         }
         int next = shortcut(64, "B", "Back");
@@ -901,11 +903,13 @@ static void collect_footer(const Browser *b) {
                 const UsbFileRow *row = &ext->files.rows[ext->file_selected];
                 const bool folder = row->directory;
                 next = shortcut(next, "A", folder ? "Open folder" : iz_usb_nup_candidate(row->name) ?
-                                "Play from USB" : "File info");
+                                "Play from USB" : iz_usb_prepare_candidate(row->name) ?
+                                (ext->prep_confirmation[0] ? "Keep and retry" : "Prepare on USB") : "File info");
                 if (!folder && iz_usb_dump_candidate(ext->files.rows[ext->file_selected].name))
                     next = shortcut(next, "Y", "Copy to SD");
             }
-            if (!ext->job) shortcut(next, "X", "Refresh");
+            if (!ext->job) next = shortcut(next, "X", "Refresh");
+            shortcut(next, "R", "USB games");
         } else if (ext->review) {
             shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else {

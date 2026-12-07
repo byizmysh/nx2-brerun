@@ -30,13 +30,22 @@ def pfs0(files):
     return b'PFS0' + struct.pack('<III', len(files), len(names), 0) + table + names + payload
 
 
-def nca_fixture(romfs_size=1 << 20):
+def nca_fixture(romfs_size=1 << 20, usb=False):
     main = bytearray(0x104)
     main[:4] = b'NSO0'
     struct.pack_into('<I', main, 0x10, 0x100)
     struct.pack_into('<I', main, 0x60, 4)
     struct.pack_into('<I', main, 0x100, 1)
-    inner = pfs0([('main', main)])
+    entries = [('main', main)]
+    if usb:
+        npdm = bytearray(192)
+        npdm[:4] = b'META'
+        npdm[12] = 1
+        struct.pack_into('<II', npdm, 0x70, 128, 64)
+        npdm[128:132] = b'ACI0'
+        struct.pack_into('<Q', npdm, 144, TITLE)
+        entries.append(('main.npdm', npdm))
+    inner = pfs0(entries)
     first = 0xC00
     second = (first + len(inner) + 0x1FF) & ~0x1FF
     end = (second + romfs_size + 0x1FF) & ~0x1FF
@@ -54,6 +63,9 @@ def nca_fixture(romfs_size=1 << 20):
         struct.pack_into('<QQ', nca, offset + 0x40, 0, content_size)
     nca[first:first + len(inner)] = inner
     nca[second:second + romfs_size] = b'ROMFS' + b'R' * (romfs_size - 5)
+    if usb:
+        struct.pack_into('<10Q', nca, second, 80, 80, 4, 84, 24, 108, 4, 112, 0, 112)
+        nca[second + 80:second + 112] = bytes(8) + b'\xff' * 16 + bytes(4) + b'\xff' * 4
     return bytes(nca)
 
 
@@ -160,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     (root / 'runner.cpp').write_text(runner)
     exe = root / 'runner'
     objects = []
-    for source in ('src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c', 'src/nup_lz4b.c', 'src/layered/direct_metadata.c'):
+    for source in ('src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c', 'src/nup_lz4b.c', 'src/layered/direct_metadata.c', 'src/external_source.c'):
         obj = root / (Path(source).stem + '.o')
         subprocess.run(['cc', '-std=gnu11', '-O1', '-ffunction-sections', '-fdata-sections', '-Isrc', '-c', source, '-o', str(obj)], check=True, cwd=repo)
         objects.append(str(obj))
@@ -296,4 +308,25 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     r = run(dest=retain_target, mode='recover', confirmed=retain_confirmed)
     assert r.returncode == 0 and (card / retain_target / '.brerun-ready-v2').exists(), (r.returncode, r.stdout, r.stderr)
     assert foreign_marker.read_bytes() == b'FOREIGN'
+    usb = card / 'brusb:'
+    (usb / 'Games/Switch1').mkdir(parents=True)
+    usb_source = 'brusb:/Switch1.nsp'
+    usb_target = 'brusb:/Games/Switch1/Prepared'
+    original_usb = pfs0([('program.nca', nca_fixture(usb=True))])
+    (card / usb_source).write_bytes(original_usb)
+    fault = {**os.environ, 'BRERUN_TEST_CUT_ROMFS': '1'}
+    first = run(source=usb_source, dest=usb_target, env=fault)
+    assert first.returncode == 77 and not (card / usb_target).exists()
+    retry = run(source=usb_source, dest=usb_target)
+    assert retry.returncode == 3 and retry.stdout.startswith('recovery:brusb:/Games/Switch1/')
+    scratch = retry.stdout.split(':', 1)[1].strip()
+    done = run(source=usb_source, dest=usb_target, mode='recover', confirmed=scratch)
+    assert done.returncode == 0, (done.returncode, done.stdout, done.stderr)
+    assert (card / usb_target / 'exefs/main.npdm').read_bytes()[:4] == b'META'
+    assert (card / usb_target / 'romfs.bin').read_bytes()[:8] == struct.pack('<Q', 80)
+    after_publish = 'brusb:/Games/Switch1/PublishCut'
+    cut = run(source=usb_source, dest=after_publish, env={**os.environ, 'BRERUN_TEST_CUT_PUBLISH': after_publish})
+    assert cut.returncode == 78 and (card / after_publish / '.brerun-ready-v2').exists()
+    assert (card / usb_source).read_bytes() == original_usb
+    print('USB destination: ExeFS and RomFS published together, interrupted preparation preserved, archive unchanged')
     print('NSP/XCI/split, scratch/published recovery, base/update source change and FTP collisions passed')

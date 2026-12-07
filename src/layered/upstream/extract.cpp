@@ -15,6 +15,7 @@
 #include "../switch_work.h"
 #include "../prepared_state.h"
 #include "switch_archive.h"
+#include "usb_source.h"
 
 #include <algorithm>
 #include <atomic>
@@ -93,11 +94,25 @@ std::string Parent(const std::string& path) {
     return path.substr(0, path.rfind('/'));
 }
 
+bool IsUsbPath(const std::string& path) {
+    return path.starts_with(IZ_USB_PREPARED_PREFIX);
+}
+
+bool CommitStorage(const std::string& path) {
+#ifdef __SWITCH__
+    if (IsUsbPath(path)) return iz_usb_preparation_commit();
+#else
+    (void)path;
+#endif
+    return R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+}
+
 // Checking a target with lstat before rename does not protect it from a
 // concurrent FTP upload. The SD service refuses occupied destinations on
 // Switch; use the corresponding no-replace operation in host fault tests.
 bool PublishNew(const std::string& from, const std::string& to, bool directory) {
 #ifdef __SWITCH__
+    if (IsUsbPath(from) && IsUsbPath(to)) return std::rename(from.c_str(), to.c_str()) == 0;
     if (from.compare(0, 6, "sdmc:/") || to.compare(0, 6, "sdmc:/")) {
         errno = EINVAL;
         return false;
@@ -159,8 +174,8 @@ public:
     bool OpenImage(const std::string& path, u64 size) {
         image_size = size;
         if (size <= kFat32FileLimit) return Create(path);
-        if (size > INT64_MAX || path.compare(0, 6, "sdmc:/") != 0) return false;
-        FsFileSystem* sd = fsdevGetDeviceFileSystem("sdmc");
+        if (size > INT64_MAX || (!IsUsbPath(path) && !path.starts_with("sdmc:/"))) return false;
+        FsFileSystem* sd = IsUsbPath(path) ? nullptr : fsdevGetDeviceFileSystem("sdmc");
         if (sd) {
             Result rc = fsFsCreateFile(sd, path.c_str() + 5, static_cast<s64>(size), 0);
             if (R_FAILED(rc)) rc = fsFsCreateFile(sd, path.c_str() + 5, static_cast<s64>(size), FsCreateOption_BigFile);
@@ -1265,7 +1280,7 @@ bool CreateExtractWork(const std::string& into, std::string& work, std::string& 
     }
     const bool synced = !left && !fsync(fd);
     const bool closed = !close(fd);
-    if (synced && closed && R_SUCCEEDED(fsdevCommitDevice("sdmc"))) return true;
+    if (synced && closed && CommitStorage(work)) return true;
     error = "Could not confirm the game preparation record on the SD card.";
     return false;
 }
@@ -1283,13 +1298,12 @@ bool SaveWorkReceipt(const std::string& path, const void* receipt, size_t left) 
     }
     const bool synced = !left && !fsync(fd);
     const bool closed = !close(fd);
-    return synced && closed && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+    return synced && closed && CommitStorage(path);
 }
 
 bool PublishWorkReceipt(const std::string& path, const void* receipt, size_t size) {
     const std::string pending = path + ".pending";
-    return SaveWorkReceipt(pending, receipt, size) && PublishNew(pending, path, false) &&
-        R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+    return SaveWorkReceipt(pending, receipt, size) && PublishNew(pending, path, false) && CommitStorage(path);
 }
 
 bool WriteNupIntent(const std::string& work, const std::string& source, const std::string& into,
@@ -1314,6 +1328,20 @@ bool PublishExtract(std::string& work, const std::string& into, std::string& err
     if (!iz_layered_inventory_publish(work.c_str(), inventory_error, sizeof inventory_error)) {
         error = inventory_error;
         return false;
+    }
+    if (IsUsbPath(into)) {
+        const std::string ready = work + "/" IZ_PREPARE_READY_NAME;
+        if (StopRequested() || !PublishWorkReceipt(ready, IZ_PREPARE_RECORD, sizeof(IZ_PREPARE_RECORD) - 1) ||
+            StopRequested() || !PublishNew(work, into, true)) {
+            error = "Could not publish the prepared game on USB. Existing files were kept.";
+            return false;
+        }
+        work.clear();
+        if (!CommitStorage(into)) {
+            error = "The game folder was published, but the USB drive did not confirm the write. Inspect its files.";
+            return false;
+        }
+        return true;
     }
     if (R_FAILED(fsdevCommitDevice("sdmc"))) {
         error = "The finished files could not be confirmed on the SD card. The source was kept.";
@@ -2213,14 +2241,14 @@ bool KeepArchiveWork(const std::string& into, const std::string& pending, const 
         error = "An archive or update is inside the unfinished folder. Its files were kept.";
         return false;
     }
-    if (R_FAILED(fsdevCommitDevice("sdmc")) || lstat(pending.c_str(), &status) || !S_ISDIR(status.st_mode) ||
+    if (!CommitStorage(pending) || lstat(pending.c_str(), &status) || !S_ISDIR(status.st_mode) ||
         !IzArchiveWork::matches(pending, receipt) ||
         (pending == into && !iz_layered_incomplete_preparation(into.c_str())) ||
         StopRequested() || !PublishNew(pending, retained, true)) {
         error = "Could not preserve the unfinished archive folder. Its files were kept.";
         return false;
     }
-    if (R_FAILED(fsdevCommitDevice("sdmc")) || !IzArchiveWork::matches(retained, receipt) ||
+    if (!CommitStorage(pending) || !IzArchiveWork::matches(retained, receipt) ||
         !lstat(pending.c_str(), &status) || errno != ENOENT) {
         error = "Could not confirm the preserved archive folder. Inspect: " + retained;
         return false;
@@ -2329,6 +2357,19 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             ok = false;
         }
     }
+    if (ok && IsUsbPath(into) && (program->program_id >> 56 != 1 || !romfs || !modules.count("main.npdm"))) {
+        error = "USB preparation requires a Switch 1 base game with main.npdm and a complete RomFS image.";
+        ok = false;
+    }
+    if (ok) {
+        for (const auto& [name, entry] : modules) {
+            if (!iz_external_component(name.c_str())) {
+                error = "The game's ExeFS contains an invalid file entry.";
+                ok = false;
+                break;
+            }
+        }
+    }
     IzArchiveWork::Receipt receipt{};
     std::string recovery;
     if (ok && !IzArchiveWork::make(into, path, update_path, want ? want : program->program_id,
@@ -2368,10 +2409,16 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             break;
         }
         Stage("The game's program: " + name);
-        std::vector<u8> bytes(static_cast<std::size_t>(e.size));
+        std::vector<u8> bytes(static_cast<std::size_t>(std::min<u64>(e.size, kBlock)));
         Out out;
-        ok = program->Read(*exefs, e.offset, bytes.data(), bytes.size()) && out.Open(work + "/exefs/" + name) &&
-             out.Write(bytes.data(), bytes.size()) && out.Sync() && out.Close();
+        ok = out.Open(work + "/exefs/" + name);
+        for (u64 offset = 0; ok && offset < e.size;) {
+            const size_t count = static_cast<size_t>(std::min<u64>(bytes.size(), e.size - offset));
+            ok = !StopRequested() && e.offset <= UINT64_MAX - offset &&
+                 program->Read(*exefs, e.offset + offset, bytes.data(), count) && out.Write(bytes.data(), count);
+            offset += count;
+        }
+        ok = ok && out.Sync() && out.Close();
         if (!ok) {
             error = "exefs/" + name + " couldn't be read or written";
         }

@@ -79,6 +79,21 @@ int main(int argc, char **argv) {
 #else
 #include "usb/usbms_hs.h"
 #include "usb_source.h"
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/iosupport.h>
+
+static const devoptab_t *device;
+int AddDevice(const devoptab_t *current) {
+    assert(!device && !strcmp(current->name, IZ_USB_PREPARED_DEVICE));
+    device = current;
+    return 3;
+}
+int RemoveDevice(const char *name) {
+    assert(device && !strcmp(name, IZ_USB_PREPARED_DEVICE ":"));
+    device = NULL;
+    return 0;
+}
 
 static u8 cbw[HS_CBW_LEN], input[HS_PAGE * HS_MAX_URB];
 static unsigned blocks, faults, attempts, writes, syncs;
@@ -220,8 +235,6 @@ static bool back_after_commands(void *ctx) {
     return ++back->checks > back->limit;
 }
 
-static Result test_open_service(Service *out) { return smGetService(out, "usb:hs"); }
-
 static void check_writes(const char *path) {
     assert((image = fopen(path, "r+b")));
     assert(!fseek(image, 0, SEEK_END));
@@ -232,28 +245,38 @@ static void check_writes(const char *path) {
     u8 block[SECTOR] = {0};
     assert(disk_write(0, block, 0, 1) == RES_WRPRT && !writes);
     iz_usb_source_close(&unused);
-    assert(!usbms_open(test_open_service, NULL, 0) && !usbms_attach(0x1000, 4));
-    assert(!usbms_mount_mode(true));
+    assert(!iz_usb_preparation_open(&unused) && device);
     LBA_t volume = 0;
     assert(disk_ioctl(0,GET_SECTOR_COUNT,&volume) == RES_OK && volume);
     assert(disk_write(0,block,volume,1) == RES_PARERR && !writes);
-    assert(f_mkdir("/Prepared on USB") == FR_OK);
-    FIL f;
-    UINT wrote = 0;
+    struct _reent reent = {0};
+    struct statvfs capacity;
+    assert(!device->statvfs_r(&reent, "brusb:/Games/", &capacity) && capacity.f_bavail > 0);
+    void *handle = calloc(1, device->structSize);
+    assert(handle);
+    assert(device->open_r(&reent,handle,"brusb:/Games/Long test file.bin",O_TRUNC|O_WRONLY,0) < 0);
+    assert(reent._errno == EROFS);
+    assert(device->mkdir_r(&reent,"brusb:/Games/Switch1",0) == 0);
+    assert(device->mkdir_r(&reent,"brusb:/Games/Switch1/.scratch",0) == 0);
+    assert(device->open_r(&reent,handle,"brusb:/Games/Switch1/.scratch/payload.bin",O_CREAT|O_EXCL|O_WRONLY,0) == 0);
     u8 data[8192];
     for (unsigned i = 0; i < sizeof data; ++i) data[i] = pattern(i);
-    assert(f_open(&f, "/Prepared on USB/payload.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
-    assert(f_write(&f,data,sizeof data,&wrote) == FR_OK && wrote == sizeof data);
-    assert(f_sync(&f) == FR_OK && f_close(&f) == FR_OK && writes && syncs);
+    assert(device->write_r(&reent,handle,(char *)data,sizeof data) == sizeof data);
+    assert(device->fsync_r(&reent,handle) == 0 && device->close_r(&reent,handle) == 0);
+    free(handle);
+    assert(device->rename_r(&reent,"brusb:/Games/Switch1/.scratch","brusb:/Games/Switch1/Prepared") == 0);
+    assert(device->mkdir_r(&reent,"brusb:/Games/Switch1/.foreign",0) == 0);
+    assert(device->rename_r(&reent,"brusb:/Games/Switch1/Prepared","brusb:/Games/Switch1/.foreign") < 0);
+    assert(reent._errno == EEXIST && iz_usb_preparation_commit() && writes && syncs);
     faults = WRITE_DISCONNECT;
     assert(disk_write(0,block,0,1) == RES_ERROR);
     assert(disk_write(0,block,0,1) == RES_NOTRDY);
     faults = 0;
-    usbms_close();
+    assert(!iz_usb_preparation_close(&unused) && !device);
     unsigned previous_writes = writes;
     assert(!iz_usb_source_open(&unused));
     u8 verified[8192];
-    assert(!unused.read(unused.ctx,"/Prepared on USB/payload.bin",sizeof verified,0,verified,sizeof verified));
+    assert(!unused.read(unused.ctx,"/Games/Switch1/Prepared/payload.bin",sizeof verified,0,verified,sizeof verified));
     assert(!memcmp(data,verified,sizeof data) && writes == previous_writes);
     assert(!iz_usb_source_close(&unused));
     assert(!fclose(image));

@@ -2,6 +2,7 @@
 #include "usb_source.h"
 #include "usb_import.h"
 #include "game_account.h"
+#include "usb_prepare.h"
 static void external_stop_watch(ExternalLibrary *ext) {
     if (ext->watching) iz_usb_watch_close();
     ext->watching = ext->watch_attempted = false;
@@ -127,9 +128,16 @@ static int usb_check_game(ExternalLibraryJob *job) {
     return close_result ? close_result : result;
 }
 
+static void usb_prepare_progress(void *ctx, const IzLayeredProgress *progress) {
+    usb_copy_progress(ctx, progress->done, progress->total);
+}
+
 static void external_worker(void *ctx) {
     ExternalLibraryJob *job = ctx;
-    if (job->play_nup) {
+    if (job->file_action == USB_FILE_PREPARE_SWITCH) {
+        job->result = iz_usb_prepare_switch(job->file_path, job->copy_name, job->prep_app, job->prep_confirmation,
+                                           external_cancelled, usb_prepare_progress, job, &job->prep_result);
+    } else if (job->file_action == USB_FILE_PLAY_NUP) {
         job->result = usb_check_game(job);
     } else if (job->copy_name[0]) {
         job->result = usb_copy_dump(job);
@@ -164,7 +172,7 @@ static void external_worker(void *ctx) {
 }
 
 static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed,
-                          bool options_only, const UsbFileRow *file, bool play_nup) {
+                          bool options_only, const UsbFileRow *file, UsbFileAction file_action, const char *self) {
     if (ext->job) return EBUSY;
     external_stop_watch(ext);
     ExternalLibraryJob *job = calloc(1, sizeof(*job));
@@ -176,7 +184,11 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
     if (file) {
         snprintf(job->copy_name, sizeof job->copy_name, "%s", file->name);
         job->copy_bytes = file->bytes;
-        job->play_nup = play_nup;
+        job->file_action = file_action;
+        if (file_action == USB_FILE_PREPARE_SWITCH) {
+            snprintf(job->prep_app, sizeof job->prep_app, "%s", self);
+            strcpy(job->prep_confirmation, ext->prep_confirmation);
+        }
     }
     job->kind = ext->kind;
     strcpy(job->file_path, ext->file_path);
@@ -207,7 +219,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
 }
 
 static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed, bool options_only) {
-    return external_start(ext, game, grant, confirmed, options_only, NULL, false);
+    return external_start(ext, game, grant, confirmed, options_only, NULL, USB_FILE_COPY, NULL);
 }
 
 static void external_remember(ExternalLibrary *ext) {

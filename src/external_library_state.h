@@ -2,6 +2,7 @@
 #pragma once
 #include "external_browser_backend.h"
 #include "layered/external_image.h"
+#include "layered/bridge.h"
 
 typedef struct {
     char *name;
@@ -14,11 +15,16 @@ typedef struct {
     size_t count, capacity;
 } UsbDirectory;
 
+typedef enum { USB_FILE_COPY, USB_FILE_PLAY_NUP, USB_FILE_PREPARE_SWITCH } UsbFileAction;
+
 typedef struct {
     Thread thread;
     atomic_bool cancelled, finished;
     IzExternalKind kind;
-    bool preparing, options_only, needs_grant, grant_confirmed, checked_host, play_nup;
+    bool preparing, options_only, needs_grant, grant_confirmed, checked_host;
+    UsbFileAction file_action;
+    char prep_app[512], prep_confirmation[512];
+    IzLayeredProgress prep_result;
     int startup_account;
     IzPathHost grant, observed;
     IzExternalSpeed speed;
@@ -48,7 +54,7 @@ typedef struct {
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
     // A nonempty absolute path selects the USB file browser.
-    char file_path[IZ_EXT_PATH], file_focus[IZ_EXT_PATH];
+    char file_path[IZ_EXT_PATH], file_focus[IZ_EXT_PATH], prep_confirmation[512];
     UsbDirectory files;
     size_t file_selected;
     ExternalLibraryJob *job, *review;

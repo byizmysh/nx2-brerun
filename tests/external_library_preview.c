@@ -8,11 +8,14 @@
 typedef unsigned Thread;
 #include "external_library_state.h"
 #include "usb_import.h"
+#include "usb_prepare.h"
 #include "layered/session.h"
 typedef struct { ExternalLibrary external; IzLayeredSession layered; Dialog dialog; } Preview;
 #define Browser Preview
 #include "external_preview_functions.inc"
 #undef Browser
+
+bool iz_usb_prepare_candidate(const char *name) { return !strcmp(name, "Mario.nsp"); }
 
 static void render(Preview *b, const char *name) {
     draw_external_library(b);
@@ -75,14 +78,20 @@ int main(void) {
     b.external.kind=IZ_EXTERNAL_USB;
     strcpy(b.external.file_path, "/Games");
     b.external.source_row=LIBRARY_SOURCE_USB_FILES;
-    UsbFileRow files[] = {{"Prepared titles",0,true},{"Zelda",0,true},{"Wonder.nup.001",4294967295ULL,false}};
-    b.external.files=(UsbDirectory){files,3,3};
+    UsbFileRow files[] = {{"Prepared titles",0,true},{"Zelda",0,true},
+                          {"Mario.nsp",4294967295ULL,false},{"Wonder.nup.001",4294967295ULL,false}};
+    b.external.files=(UsbDirectory){files,4,4};
     b.external.file_selected=1;
     b.external.message[0]=0;
     render(&b,"usb-files");
     b.external.file_selected=2;
-    strcpy(b.external.message,"Press Y to copy this game archive to the SD card library.");
     render(&b,"usb-archive");
+    ExternalLibraryJob preparing = {.file_action=USB_FILE_PREPARE_SWITCH,.copy_name="Mario.nsp"};
+    atomic_store(&preparing.copied, 134217728);
+    atomic_store(&preparing.copy_total, 268435456);
+    b.external.job=&preparing;
+    render(&b,"usb-preparation");
+    b.external.job=NULL;
     b.external.files=(UsbDirectory){0};
     strcpy(b.external.message,"This folder is empty.");
     render(&b,"usb-empty");

@@ -201,6 +201,26 @@ int iz_usb_import_dump(const IzExternalSource *src, const char *path, const char
     strcpy(destination,"sdmc:/Games/Switch2/Wonder");
     return copy_error;
 }
+#include "usb_prepare.h"
+static unsigned prep_attempts;
+bool iz_usb_prepare_candidate(const char *name) { return !strcmp(name, "Mario.nsp"); }
+int iz_usb_prepare_switch(const char *folder, const char *name, const char *self, const char *confirmed,
+                          bool (*cancel)(void *), void (*progress)(void *, const IzLayeredProgress *), void *ctx,
+                          IzLayeredProgress *result) {
+    assert(!pthread_equal(pthread_self(), main_thread));
+    assert(!strcmp(folder,"/") && !strcmp(self,"self") && iz_usb_prepare_candidate(name));
+    *result = (IzLayeredProgress){.done = 25, .total = 50};
+    progress(ctx,result);
+    maybe_wait(cancel,ctx);
+    if (cancel(ctx)) return ECANCELED;
+    if (!prep_attempts++) {
+        assert(!confirmed[0]);
+        strcpy(result->recovery,"brusb:/Games/Switch1/.archive-abc");
+        return EEXIST;
+    }
+    assert(!strcmp(confirmed,"brusb:/Games/Switch1/.archive-abc"));
+    return 0;
+}
 static unsigned options_open, options_reads;
 static int options_error;
 int iz_external_read_options(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
@@ -343,8 +363,19 @@ static void check_usb_files(void) {
     finish(&b);
     assert(ext->file_selected == 1 && ext->files.count == 4);
     update_external_library(&b, &scan, "self", grid_down);
+    hold();
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
-    assert(strstr(ext->message, "Press Y"));
+    wait_active();
+    assert(ext->job->file_action == USB_FILE_PREPARE_SWITCH);
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
+    finish(&b);
+    assert(strstr(ext->message,"Preparation cancelled"));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(strstr(ext->message,"keep it and retry") && ext->prep_confirmation[0]);
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
+    finish(&b);
+    assert(strstr(ext->message,"Ready on the USB drive") && !ext->prep_confirmation[0] && prep_attempts == 2);
     assert(!ext->job && !launches && ext->files.rows[2].bytes == 1048576);
     update_external_library(&b, &scan, "self", grid_up);
     assert(!ext->message[0]);

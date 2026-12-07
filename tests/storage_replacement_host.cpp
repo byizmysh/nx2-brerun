@@ -48,6 +48,7 @@ extern "C" bool iz_layered_incomplete_preparation(const char *path) {
     return !lstat(intent.c_str(), &status) && lstat(ready.c_str(), &status) && errno == ENOENT;
 }
 namespace Extract {
+#include "usb_source.h"
 #include "prepared_copy.inc"
 
 bool QueryFreeSpace(const std::string &, uint64_t &space) {
