@@ -50,7 +50,7 @@ def main():
         run("cc", *flags, "-DCREATE_FIXTURE", "-include", tmp / "writer.h", HOST / "volume.c",
             *FATFS, "-o", tmp / "writer")
         run("cc", *flags, "-pthread", HOST / "volume.c", ROOT / "src/usb_source.c", ROOT / "src/external_source.c",
-            USB / "usbms.c", *FATFS, "-o", tmp / "reader")
+            USB / "usbms.c", ROOT / "src/nup.c", ROOT / "src/virtual_romfs.c", *FATFS, "-lzstd", "-o", tmp / "reader")
         for fmt, command in [("FAT32", ["mkfs.fat", "-F", "32"]), ("exFAT", ["mkfs.exfat"])]:
             volume = tmp / fmt
             with volume.open("wb") as file:

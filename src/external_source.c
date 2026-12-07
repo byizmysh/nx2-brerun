@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 enum { MAX_DIRS = 2048, MAX_ENTRIES = 100000, MAX_DEPTH = 4, MAX_PARTS = 64 };
@@ -52,6 +53,11 @@ int iz_external_title(const IzExternalSource *src, const char *dir, uint64_t byt
     *kind = !(meta[0x0c] & 1) ? 4 : id >> 56 == 4 ? 2 : 1;
     return 0;
 }
+static bool browse_folder(const char *name, unsigned depth) {
+    if (*name == '.' || !strcasecmp(name, "System Volume Information")) return false;
+    // Windows preserves complete deleted directories in the volume's recycle bin.
+    return depth != 0 || (strcasecmp(name, "$Recycle.Bin") && strcasecmp(name, "RECYCLER"));
+}
 static bool entry(const char *name, bool dir, uint64_t bytes, void *user) {
     Walk *w = user;
     if (++w->entries > MAX_ENTRIES) { w->error = E2BIG; return false; }
@@ -59,7 +65,7 @@ static bool entry(const char *name, bool dir, uint64_t bytes, void *user) {
     if (!iz_external_component(name)) return true;
     if (!strcmp(name, "exefs")) w->exefs = dir;
     else if (!strcmp(name, "romfs.bin")) { w->image = true; w->split = dir; w->image_bytes = bytes; }
-    else if (w->queue && dir && w->current->depth < MAX_DEPTH && *name != '.' && strcmp(name, "System Volume Information")) {
+    else if (w->queue && dir && w->current->depth < MAX_DEPTH && browse_folder(name, w->current->depth)) {
         if (w->tail >= MAX_DIRS) { w->error = E2BIG; return false; }
         Folder *f = &w->queue[w->tail];
         if (join(f->path, w->current->path, name)) {

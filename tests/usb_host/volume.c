@@ -27,6 +27,27 @@ DRESULT disk_ioctl(BYTE drive, BYTE op, void *out) {
     if (op == CTRL_SYNC) return fflush(image) ? RES_ERROR : RES_OK;
     return RES_PARERR;
 }
+static void write_file(const char *dir, const char *leaf, const void *data, size_t size) {
+    char path[256];
+    assert(snprintf(path, sizeof path, "%s/%s", dir, leaf) < (int)sizeof path);
+    FIL f;
+    UINT wrote = 0;
+    assert(f_open(&f, path, FA_WRITE | FA_CREATE_NEW) == FR_OK);
+    assert(f_write(&f, data, size, &wrote) == FR_OK && wrote == size && f_close(&f) == FR_OK);
+}
+static void write_game(const char *folder) {
+    unsigned char meta[192] = {0}, romfs[256] = {0};
+    memcpy(meta, "META", 4); meta[12] = 1; meta[0x70] = 128; meta[0x74] = 64;
+    memcpy(meta+128, "ACI0", 4); meta[145] = 0x10; meta[151] = 0x04;
+    const unsigned offsets[] = {0, 8, 24, 40, 56, 72};
+    for (size_t i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) romfs[offsets[i]] = 80;
+    char exefs[160];
+    assert(snprintf(exefs, sizeof exefs, "%s/exefs", folder) < (int)sizeof exefs);
+    assert(f_mkdir(folder) == FR_OK && f_mkdir(exefs) == FR_OK);
+    write_file(exefs, "main", "test", 4);
+    write_file(exefs, "main.npdm", meta, sizeof meta);
+    write_file(folder, "romfs.bin", romfs, sizeof romfs);
+}
 int main(int argc, char **argv) {
     assert(argc == 2 && (image = fopen(argv[1], "r+b")));
     FATFS fs;
@@ -38,7 +59,14 @@ int main(int argc, char **argv) {
     assert(f_mkdir("/Games") == FR_OK);
     assert(f_open(&f, "/Games/Long test file.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
     assert(f_write(&f, data, sizeof data, &wrote) == FR_OK && wrote == sizeof data);
-    assert(f_close(&f) == FR_OK && f_unmount("") == FR_OK);
+    assert(f_close(&f) == FR_OK);
+    write_game("/Prepared");
+    assert(f_mkdir("/$Recycle.Bin") == FR_OK && f_mkdir("/$Recycle.Bin/S-1-5-21") == FR_OK);
+    write_game("/$Recycle.Bin/S-1-5-21/$R12345");
+    assert(f_mkdir("/.hidden") == FR_OK && f_mkdir("/System Volume Information") == FR_OK);
+    write_game("/.hidden/Other");
+    write_game("/System Volume Information/Other");
+    assert(f_unmount("") == FR_OK);
     assert(fclose(image) == 0);
 }
 #else
@@ -113,9 +141,16 @@ static bool check_file(const char *name, bool directory, uint64_t bytes, void *u
 }
 static bool check_dir(const char *name, bool directory, uint64_t bytes, void *user) {
     Probe *p = user;
-    assert(!strcmp(name, "Games") && directory && bytes == 0);
+    if (strcmp(name, "Games")) return true;
+    assert(directory && bytes == 0);
     assert(!p->src->list(p->src->ctx, "/Games", check_file, p));
     ++p->dirs;
+    return true;
+}
+static bool found(const IzExternalGame *game, void *ctx) {
+    if (strcmp(game->folder, "/Prepared")) fprintf(stderr, "Unexpected game in system folder: %s\n", game->folder);
+    assert(!strcmp(game->folder, "/Prepared"));
+    ++*(unsigned *)ctx;
     return true;
 }
 static bool reopen(const char *name, bool dir, uint64_t bytes, void *user) {
@@ -144,6 +179,9 @@ int main(int argc, char **argv) {
     assert(iz_usb_source_open(&other) == EBUSY);
     Probe p = {&source, 0, 0};
     assert(!source.list(source.ctx, "/", check_dir, &p) && p.dirs == 1 && p.files == 1);
+    unsigned visible_games = 0, invalid = 0;
+    assert(!iz_external_scan(&source, NULL, found, &visible_games, &invalid));
+    assert(!invalid && visible_games == 1);
     assert(source.list(source.ctx, "", cancel, NULL) == ECANCELED);
     assert(source.list(source.ctx, "/", reopen, &source) == ENODEV);
     assert(source.list(source.ctx, "../Games", cancel, NULL) == EINVAL);
