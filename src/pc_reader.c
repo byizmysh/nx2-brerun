@@ -21,6 +21,9 @@
 #ifndef IZ_PC_TIMEOUT_MS
 #define IZ_PC_TIMEOUT_MS 5000
 #endif
+// A validated reply body may take longer than a silent peer. Bound each
+// READ or LIST response from the start of its request, even with progress.
+#define PC_RESPONSE_TIMEOUT_MS (6 * IZ_PC_TIMEOUT_MS)
 enum { PC_PORT = 28380, PC_OPEN = 1, PC_READ = 2, PC_LIST = 3, PIECE = 256 * 1024, LIST_CAP = 4 * 1024 * 1024 };
 static uint64_t little(const unsigned char *p, size_t bytes) {
     uint64_t n = 0;
@@ -166,8 +169,12 @@ int iz_pc_discover(char host[IZ_PC_HOST_CAP]) {
 static int exact(const IzPcReader *reader, const void *input, void *output, size_t n, int64_t deadline) {
     const unsigned char *send_at = input;
     unsigned char *receive_at = output;
+    int64_t last_progress = now_ms();
     while (n) {
-        int rc = readiness(reader, reader->fd, send_at ? POLLOUT : POLLIN, deadline);
+        if (last_progress < 0) return EIO;
+        const int64_t idle_deadline = last_progress + IZ_PC_TIMEOUT_MS;
+        const int64_t until = idle_deadline < deadline ? idle_deadline : deadline;
+        int rc = readiness(reader, reader->fd, send_at ? POLLOUT : POLLIN, until);
         if (rc) return rc;
         ssize_t moved = send_at ? send(reader->fd, send_at, n, MSG_NOSIGNAL) : recv(reader->fd, receive_at, n, 0);
         if (moved < 0) {
@@ -180,6 +187,7 @@ static int exact(const IzPcReader *reader, const void *input, void *output, size
         else
             receive_at += moved;
         n -= (size_t)moved;
+        if (n) last_progress = now_ms();
     }
     return 0;
 }
@@ -244,12 +252,12 @@ int iz_pc_read(IzPcReader *reader, uint64_t offset, void *out, size_t size) {
     unsigned char *at = out;
     while (size) {
         uint32_t n = size > PIECE ? PIECE : (uint32_t)size;
-        int64_t deadline = now_ms() + IZ_PC_TIMEOUT_MS;
+        const int64_t start = now_ms();
         uint64_t received;
-        int rc = request(reader, PC_READ, offset, n, NULL, &received, deadline);
+        int rc = request(reader, PC_READ, offset, n, NULL, &received, start + IZ_PC_TIMEOUT_MS);
         if (rc) return rc;
         if (received != n) return drop(reader, EPROTO);
-        rc = exact(reader, NULL, at, n, deadline);
+        rc = exact(reader, NULL, at, n, start + PC_RESPONSE_TIMEOUT_MS);
         if (rc) return drop(reader, rc);
         size -= n;
         at += n;
@@ -289,15 +297,15 @@ static int parse_listing(char *text, size_t size, IzPcEntry visit, void *context
 int iz_pc_list(IzPcReader *reader, const char *path, IzPcEntry visit, void *context) {
     size_t n = path_size(path);
     if (!n || !visit) return EINVAL;
-    int64_t deadline = now_ms() + IZ_PC_TIMEOUT_MS;
+    const int64_t start = now_ms();
     uint64_t bytes;
-    int rc = request(reader, PC_LIST, 0, (uint32_t)n, path, &bytes, deadline);
+    int rc = request(reader, PC_LIST, 0, (uint32_t)n, path, &bytes, start + IZ_PC_TIMEOUT_MS);
     if (rc) return rc;
     if (bytes > LIST_CAP) return drop(reader, EFBIG);
     if (!bytes) return 0;
     char *text = malloc((size_t)bytes + 1);
     if (!text) return drop(reader, ENOMEM);
-    rc = exact(reader, NULL, text, (size_t)bytes, deadline);
+    rc = exact(reader, NULL, text, (size_t)bytes, start + PC_RESPONSE_TIMEOUT_MS);
     if (!rc) rc = parse_listing(text, (size_t)bytes, NULL, NULL);
     if (rc)
         drop(reader, rc);

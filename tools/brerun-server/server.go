@@ -44,12 +44,49 @@ func respond(c net.Conn, code uint32, size uint64, body []byte) error {
 	copy(header[:], "NXN1")
 	binary.LittleEndian.PutUint32(header[4:], code)
 	binary.LittleEndian.PutUint64(header[8:], size)
-	if err := c.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	return writeResponse(c, header[:], body, time.Now)
+}
+
+// A write can return queued bytes together with a deadline error. Sample it
+// regularly so a busy connection can finish, and a stalled one releases its slot.
+func writeResponse(c net.Conn, header, body []byte, now func() time.Time) error {
+	bufs := net.Buffers{header, body}
+	start := now()
+	idle := start.Add(10 * time.Second)
+	if len(body) <= 16<<10 {
+		if err := c.SetWriteDeadline(idle); err != nil {
+			return err
+		}
+		_, err := bufs.WriteTo(c)
 		return err
 	}
-	bufs := net.Buffers{header[:], body}
-	_, err := bufs.WriteTo(c)
-	return err
+	stop := start.Add(30 * time.Second)
+	for len(bufs) > 0 {
+		at := now()
+		if !at.Before(idle) || !at.Before(stop) {
+			return os.ErrDeadlineExceeded
+		}
+		next := at.Add(time.Second)
+		if idle.Before(next) {
+			next = idle
+		}
+		if stop.Before(next) {
+			next = stop
+		}
+		if err := c.SetWriteDeadline(next); err != nil {
+			return err
+		}
+		n, err := bufs.WriteTo(c) // consumes exactly the bytes reported written
+		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			return err
+		}
+		if n > 0 {
+			idle = now().Add(10 * time.Second)
+		} else if err == nil {
+			return io.ErrNoProgress
+		}
+	}
+	return nil
 }
 
 func (l *library) session(c net.Conn) {
