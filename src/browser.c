@@ -46,6 +46,7 @@
 #include "layered/modfiles_reader.h"
 #include "layered/session.h"
 #include "external_library_state.h"
+#include "usb_import.h"
 #include "layered/return_snapshot.h"
 #endif
 #include "font.h"
@@ -887,6 +888,10 @@ static void collect_footer(const Browser *b) {
 #ifndef IZ_PREVIEW
     if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES) {
         const ExternalLibrary *ext = &b->external;
+        if (ext->job && ext->job->copy_name[0]) {
+            shortcut(64, "B", "Cancel copy");
+            return;
+        }
         int next = shortcut(64, "B", "Back");
         if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
             next = shortcut(next, "A", "Open");
@@ -895,6 +900,8 @@ static void collect_footer(const Browser *b) {
             if (ext->files.count) {
                 const bool folder = ext->files.rows[ext->file_selected].directory;
                 next = shortcut(next, "A", folder ? "Open folder" : "File info");
+                if (!folder && iz_usb_dump_candidate(ext->files.rows[ext->file_selected].name))
+                    next = shortcut(next, "Y", "Copy to SD");
             }
             if (!ext->job) shortcut(next, "X", "Refresh");
         } else if (ext->review) {

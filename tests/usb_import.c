@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "usb_import.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+typedef struct {
+    const char *names[4];
+    uint64_t sizes[4];
+    unsigned count;
+    unsigned char *data;
+    uint64_t size, fail_at, copied;
+    bool cancelled;
+} Fixture;
+
+static int list(void *ctx, const char *path, IzExternalVisit visit, void *user) {
+    Fixture *f = ctx;
+    assert(!strcmp(path,"/"));
+    for (unsigned i = 0; i < f->count; ++i)
+        if (!visit(f->names[i], false, f->sizes[i], user)) return ECANCELED;
+    return 0;
+}
+
+static int read_file(void *ctx, const char *path, uint64_t size, uint64_t offset, void *out, size_t count) {
+    Fixture *f = ctx;
+    uint64_t base = 0;
+    for (unsigned i = 0; i < f->count; ++i) {
+        if (!strcmp(f->names[i], path + 1)) {
+            if (size != f->sizes[i] || offset > size || count > size - offset) return EIO;
+            assert(base + offset + count <= f->size);
+            if (base + offset + count > f->fail_at) return EIO;
+            memcpy(out, f->data + base + offset, count);
+            return 0;
+        }
+        base += f->sizes[i];
+    }
+    return ENOENT;
+}
+
+static bool stop(void *ctx) { return ((Fixture *)ctx)->cancelled; }
+static void progress(void *ctx, uint64_t copied, uint64_t total) {
+    Fixture *f = ctx;
+    assert(copied > f->copied && copied <= total && total == f->size);
+    f->copied = copied;
+}
+
+static void check_file(const char *path, const Fixture *fixture) {
+    FILE *file = fopen(path, "rb");
+    assert(file);
+    for (uint64_t i = 0; i < fixture->size; ++i) assert(fgetc(file) == fixture->data[i]);
+    assert(fgetc(file) == EOF && !ferror(file) && !fclose(file));
+}
+
+static int import(Fixture *f, char destination[512]) {
+    IzExternalSource src = {f, list, read_file};
+    f->copied = 0;
+    return iz_usb_import_dump(&src, "/", f->names[0], f->sizes[0], "Games", stop, progress, f, destination);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    unsigned char pfs[512] = "PFS0\1";
+    pfs[8] = 9;
+    pfs[24] = 4;
+    memcpy(pfs + 40, "main.nca\0NCA0", 13);
+    Fixture f = {.names = {"Game.nsp.001", "Game.nsp.002"}, .sizes = {23, sizeof pfs - 23},
+                 .count = 2, .data = pfs, .size = sizeof pfs, .fail_at = UINT64_MAX};
+    char destination[512];
+    assert(iz_usb_dump_candidate(f.names[0]) && !iz_usb_dump_candidate(f.names[1]));
+    assert(!iz_usb_dump_candidate("../Game.nsp") && !iz_usb_dump_candidate("mods.zip"));
+    assert(import(&f,destination) == 0 && !strcmp(destination, "Games/Switch1/Game") && f.copied == f.size);
+    check_file("Games/Switch1/Game/Game.nsp",&f);
+    assert(import(&f,destination) == EEXIST && !destination[0]);
+    f.names[0] = "New.nsp.001"; f.names[1] = "New.nsp.003";
+    assert(import(&f,destination) == EBADMSG && access("Games/Switch1/New",F_OK));
+    f.names[1] = "New.nsp.002";
+    f.fail_at = 100;
+    assert(import(&f,destination) == EIO && access("Games/Switch1/New",F_OK));
+    f.fail_at = UINT64_MAX;
+    f.cancelled = true;
+    assert(import(&f,destination) == ECANCELED && access("Games/Switch1/New",F_OK));
+    f.cancelled = false;
+    f.data[0] = 'X';
+    assert(import(&f,destination) == EBADMSG && access("Games/Switch1/New",F_OK));
+    f.data[0] = 'P';
+    assert(import(&f,destination) == 0);
+    check_file("Games/Switch1/New/New.nsp",&f);
+
+    FILE *nup = fopen(argv[1], "rb");
+    assert(nup && !fseek(nup,0,SEEK_END));
+    const long length = ftell(nup);
+    assert(length > 200 && !fseek(nup,0,SEEK_SET));
+    unsigned char *data = malloc((size_t)length);
+    assert(data && fread(data,1,(size_t)length,nup) == (size_t)length && !fclose(nup));
+    f = (Fixture){.names = {"Native.nup.00", "Native.nup.01"}, .sizes = {123, (uint64_t)length - 123},
+                  .count = 2, .data = data, .size = (uint64_t)length, .fail_at = UINT64_MAX};
+    assert(import(&f,destination) == 0 && !strcmp(destination, "Games/Switch2/Native"));
+    check_file("Games/Switch2/Native/Native.nup", &f);
+    --f.sizes[1];
+    f.names[0] = "Short.nup.00"; f.names[1] = "Short.nup.01";
+    assert(import(&f,destination) == EBADMSG && access("Games/Switch2/Short",F_OK));
+    free(data);
+    puts("USB dump import: platform routing, split assembly, integrity, corruption, disconnect, cancel, collision and retry passed.");
+}

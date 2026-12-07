@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "usb_source.h"
+#include "usb_import.h"
 static void external_stop_watch(ExternalLibrary *ext) {
     if (ext->watching) iz_usb_watch_close();
     ext->watching = ext->watch_attempted = false;
@@ -75,9 +76,27 @@ static int usb_file_order(const void *left, const void *right) {
     return cmp ? cmp : strcmp(a->name, b->name);
 }
 
+static void usb_copy_progress(void *ctx, uint64_t copied, uint64_t total) {
+    ExternalLibraryJob *job = ctx;
+    atomic_store(&job->copy_total, total);
+    atomic_store(&job->copied, copied);
+}
+
+static int usb_copy_dump(ExternalLibraryJob *job) {
+    IzExternalSource source = {0};
+    int result = iz_usb_source_open_cancellable(&source, external_cancelled, job);
+    if (result) return result;
+    result = iz_usb_import_dump(&source, job->file_path, job->copy_name, job->copy_bytes, "sdmc:/Games",
+                                external_cancelled, usb_copy_progress, job, job->local_folder);
+    const int close_result = iz_usb_source_close(&source);
+    return result ? (close_result ? close_result : result) : 0;
+}
+
 static void external_worker(void *ctx) {
     ExternalLibraryJob *job = ctx;
-    if (job->file_path[0]) {
+    if (job->copy_name[0]) {
+        job->result = usb_copy_dump(job);
+    } else if (job->file_path[0]) {
         job->result = iz_usb_list_directory(job->file_path, usb_collect_row, external_cancelled, job);
         if (job->collect_error && job->result == ECANCELED) job->result = job->collect_error;
         if (!job->result && job->files.count > 1)
@@ -107,13 +126,20 @@ static void external_worker(void *ctx) {
     atomic_store_explicit(&job->finished, true, memory_order_release);
 }
 
-static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed, bool options_only) {
+static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed,
+                          bool options_only, const UsbFileRow *copy) {
     if (ext->job) return EBUSY;
     external_stop_watch(ext);
     ExternalLibraryJob *job = calloc(1, sizeof(*job));
     if (!job) return ENOMEM;
     atomic_init(&job->finished, false);
     atomic_init(&job->cancelled, false);
+    atomic_init(&job->copied, 0);
+    atomic_init(&job->copy_total, 0);
+    if (copy) {
+        snprintf(job->copy_name, sizeof job->copy_name, "%s", copy->name);
+        job->copy_bytes = copy->bytes;
+    }
     job->kind = ext->kind;
     strcpy(job->file_path, ext->file_path);
     job->grant = grant;
@@ -140,6 +166,10 @@ static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, 
     }
     ext->job = job;
     return 0;
+}
+
+static int external_start_job(ExternalLibrary *ext, const IzExternalGame *game, IzPathHost grant, bool confirmed, bool options_only) {
+    return external_start(ext, game, grant, confirmed, options_only, NULL);
 }
 
 static void external_remember(ExternalLibrary *ext) {

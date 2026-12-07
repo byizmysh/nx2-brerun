@@ -528,51 +528,8 @@ static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
     return true;
 }
 
-/* A card dump contains a root HFS0 and a secure HFS0. Check their complete
-   tables against the received file before making a transfer visible. */
-static bool check_hfs0(const Output *out, uint64_t base, uint64_t span,
-                       const char *wanted, uint64_t *found_at, uint64_t *found_size) {
-    unsigned char head[16];
-    if (!iz_span(base, span, out->saved.size) || span < sizeof head ||
-        !output_read((void *)out, base, head, sizeof head) || memcmp(head, "HFS0", 4)) return false;
-    const uint32_t count = iz_le32(head + 4), strings = iz_le32(head + 8);
-    if (!count || count > 4096 || !strings || strings > (1u << 20)) return false;
-    const size_t entries = (size_t)count * 0x40, table_size = entries + strings;
-    if (!iz_span(sizeof head, table_size, span)) return false;
-    const uint64_t data = base + sizeof head + table_size;
-    unsigned char *table = malloc(table_size);
-    if (!table) return false;
-    bool ok = output_read((void *)out, base + sizeof head, table, table_size);
-    bool found = false;
-    for (uint32_t i = 0; ok && i < count; ++i) {
-        const unsigned char *entry = table + (size_t)i * 0x40;
-        const uint32_t name_offset = iz_le32(entry + 16);
-        const uint64_t offset = iz_le64(entry), length = iz_le64(entry + 8);
-        ok = name_offset < strings && table[entries + name_offset] &&
-            memchr(table + entries + name_offset, 0, strings - name_offset) &&
-            iz_span(offset, length, span - sizeof head - table_size);
-        if (ok && wanted && !strcmp((const char *)table + entries + name_offset, wanted)) {
-            if (found) ok = false;
-            else {
-                *found_at = data + offset;
-                *found_size = length;
-                found = true;
-            }
-        }
-    }
-    free(table);
-    return ok && (!wanted || found);
-}
-
 static bool check_xci(const Output *out) {
-    unsigned char head[0x38];
-    if (out->saved.size < 0x138 || !output_read((void *)out, 0x100, head, sizeof head) ||
-        memcmp(head, "HEAD", 4)) return false;
-    const uint64_t root = iz_le64(head + 0x30);
-    uint64_t secure, length;
-    return root < out->saved.size &&
-        check_hfs0(out, root, out->saved.size - root, "secure", &secure, &length) &&
-        check_hfs0(out, secure, length, NULL, NULL, NULL);
+    return iz_archive_check_xci(output_read, (void *)out, out->saved.size);
 }
 
 // Transport checks the ZIP envelope; the existing mod importer checks entries/CRC before installation.

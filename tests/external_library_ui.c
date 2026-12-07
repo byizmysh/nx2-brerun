@@ -49,7 +49,7 @@ static Result threadStart(Thread *t) {
 static void threadWaitForExit(Thread *t) { assert(!pthread_join(t->id, NULL)); }
 static void threadClose(Thread *t) { (void)t; closed++; }
 
-enum { DIALOG_NONE, DIALOG_EXTERNAL_GAMES, DIALOG_EXTERNAL_SOURCES, DIALOG_LAYERED, VIEW_FILES };
+enum { DIALOG_NONE, DIALOG_EXTERNAL_GAMES, DIALOG_EXTERNAL_SOURCES, DIALOG_LAYERED, VIEW_FILES, VIEW_LIBRARY };
 enum { IZ_HOST_SWITCH1 = 1, IZ_HOST_SWITCH2, MENU_ICON_FILES, MENU_ICON_FOLDER_OPEN, MENU_ICON_GAMEPAD_2,
     MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, GAME_MENU_BODY_Y, GAME_MENU_ROW_STEP, GAME_MENU_X,
     GAME_MENU_CONTEXT_Y, TEAL, PANEL, TEXT, BODY_TEXT, GAME_MENU_WIDTH };
@@ -143,6 +143,26 @@ int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel
     return directory_error;
 }
 
+static int copy_error;
+bool iz_usb_dump_candidate(const char *name) { return !strcmp(name, "Wonder.nup.001"); }
+int iz_usb_source_open_cancellable(IzExternalSource *src, bool (*cancel)(void *), void *ctx) {
+    (void)src;
+    return cancel(ctx) ? ECANCELED : 0;
+}
+int iz_usb_source_close(IzExternalSource *src) { (void)src; return 0; }
+#include "usb_import.h"
+int iz_usb_import_dump(const IzExternalSource *src, const char *path, const char *name, uint64_t bytes,
+                       const char *games_dir, bool (*cancel)(void *), IzUsbImportProgress progress,
+                       void *ctx, char destination[512]) {
+    (void)src;
+    assert(!pthread_equal(pthread_self(), main_thread));
+    assert(!strcmp(path,"/") && !strcmp(games_dir,"sdmc:/Games") && iz_usb_dump_candidate(name));
+    progress(ctx, bytes, bytes);
+    maybe_wait(cancel,ctx);
+    if (cancel(ctx)) return ECANCELED;
+    strcpy(destination,"sdmc:/Games/Switch2/Wonder");
+    return copy_error;
+}
 static unsigned options_open, options_reads;
 static int options_error;
 int iz_external_read_options(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
@@ -286,7 +306,7 @@ static void check_usb_files(void) {
     assert(ext->file_selected == 1 && ext->files.count == 3);
     update_external_library(&b, &scan, "self", grid_down);
     assert(update_external_library(&b, &scan, "self", HidNpadButton_A));
-    assert(strstr(ext->message, "copy it to the SD card library"));
+    assert(strstr(ext->message, "Press Y"));
     assert(!ext->job && !launches && ext->files.rows[2].bytes == 1048576);
     update_external_library(&b, &scan, "self", grid_up);
     assert(!ext->message[0]);
@@ -294,6 +314,22 @@ static void check_usb_files(void) {
     update_external_library(&b, &scan, "self", HidNpadButton_X);
     finish(&b);
     assert(ext->file_selected == 2);
+    hold();
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
+    wait_active();
+    assert(ext->job && !strcmp(ext->job->copy_name, "Wonder.nup.001"));
+    draw_external_library(&b);
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_B));
+    finish(&b);
+    assert(!ext->sd_changed && strstr(ext->message, "cancelled") && b.dialog == DIALOG_EXTERNAL_GAMES);
+    copy_error = EEXIST;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
+    finish(&b);
+    assert(!ext->sd_changed && strstr(ext->message, "already exists"));
+    copy_error = 0;
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
+    finish(&b);
+    assert(ext->sd_changed && strstr(ext->message, "Games/Switch2/Wonder") && ext->files.count == 3);
     directory_error = EIO;
     update_external_library(&b, &scan, "self", HidNpadButton_X);
     finish(&b);

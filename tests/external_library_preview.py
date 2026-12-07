@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-O2", "-DIZ_PREVIEW", '-DIZ_NUP_TITLE="NX2 BreRun"',
                     '-DIZ_NUP_VERSION=""', "-I"+str(src), "-I"+str(assets), "-I"+work,
                     "-ffunction-sections", "-fdata-sections", repo / "tests/external_library_preview.c",
-                    src / "font_atlas.s", "-Wa,-I"+str(assets), "-Wl,--gc-sections", "-lm",
+                    src / "font_atlas.s", src / "usb_import.c", src / "external_source.c",
+                    src / "nup_parts.c", src / "switch_archive.c", "-Wa,-I"+str(assets), "-Wl,--gc-sections", "-lm",
                     "-o", build / "preview"], check=True)
     subprocess.run([build / "preview"], check=True, cwd=build)
     for raw in sorted(build.glob("*.rgba")):

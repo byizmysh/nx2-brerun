@@ -23,7 +23,9 @@ typedef struct {
     IzExternalSpeed speed;
     IzExternalOptions options;
     char endpoint[22], resolved[22], local_folder[512];
-    char file_path[IZ_EXT_PATH];
+    char file_path[IZ_EXT_PATH], copy_name[256];
+    uint64_t copy_bytes;
+    _Atomic uint64_t copied, copy_total;
     UsbDirectory files;
     IzExternalGame chosen, *items;
     size_t count, capacity;
@@ -41,7 +43,7 @@ enum { LIBRARY_SOURCE_SD, LIBRARY_SOURCE_USB, LIBRARY_SOURCE_PC, LIBRARY_SOURCE_
 typedef struct {
     unsigned source_row, invalid;
     IzExternalKind kind;
-    bool rescan, watch_attempted, watching;
+    bool rescan, watch_attempted, watching, sd_changed;
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
     // A nonempty absolute path selects the USB file browser.

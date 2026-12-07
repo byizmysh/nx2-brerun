@@ -36,7 +36,7 @@ series_runtime_binding.py series_runtime_lookup.py series_runtime_path_confirmat
 series_save_selector.py series_save_settings_ui.py series_save_slot_routes.py series_sd_parts.py
 series_setting_row_reset.py series_startup_account.py series_switch_update_metadata.py
 series_switch_update_selection.py series_transfer_lifecycle.py series_transfer_xci.py
-series_ui_labels.py series_usb_source.py switch1_donor_edition.py switch1_launch_ui.py
+series_ui_labels.py series_usb_source.py series_usb_import.py switch1_donor_edition.py switch1_launch_ui.py
 series_sd_parts_large.py series_sd_parts_large_ui.py series_pc_server_files.py
 sd_save_runtime_report.py check_storage.sh check_save_history.sh
 series_import_save_route.py series_modfiles_reader.py series_patch_catalog.py series_patch_sources.py

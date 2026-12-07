@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 typedef unsigned Thread;
 #include "external_library_state.h"
+#include "usb_import.h"
 #include "layered/session.h"
 typedef struct { ExternalLibrary external; IzLayeredSession layered; Dialog dialog; } Preview;
 #define Browser Preview
@@ -80,7 +81,7 @@ int main(void) {
     b.external.message[0]=0;
     render(&b,"usb-files");
     b.external.file_selected=2;
-    strcpy(b.external.message,"USB files can be viewed here. To play a game archive, copy it to the SD card library.");
+    strcpy(b.external.message,"Press Y to copy this game archive to the SD card library.");
     render(&b,"usb-archive");
     b.external.files=(UsbDirectory){0};
     strcpy(b.external.message,"This folder is empty.");
