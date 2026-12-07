@@ -63,9 +63,9 @@ static void threadClose(Thread *t) { (void)t; closed++; }
 enum { DIALOG_NONE, DIALOG_EXTERNAL_GAMES, DIALOG_EXTERNAL_SOURCES, DIALOG_LAYERED, VIEW_FILES, VIEW_LIBRARY };
 enum { IZ_HOST_SWITCH1 = 1, IZ_HOST_SWITCH2, MENU_ICON_FILES, MENU_ICON_FOLDER_OPEN, MENU_ICON_GAMEPAD_2,
     MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, GAME_MENU_BODY_Y, GAME_MENU_ROW_STEP, GAME_MENU_X,
-    GAME_MENU_CONTEXT_Y, TEAL, PANEL, TEXT, MUTED, BODY_TEXT, GAME_MENU_WIDTH };
+    GAME_MENU_CONTEXT_Y, TEAL, PANEL, TEXT, MUTED, BODY_TEXT, GAME_MENU_WIDTH, BG, FOOTER_TEXT, TITLE_TEXT, FILE_PAGE=10 };
 enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_X = 4, HidNpadButton_Y = 8,
-    grid_up = 16, grid_down = 32, HidNpadButton_R = 64 };
+    grid_up = 16, grid_down = 32, HidNpadButton_R = 64, HidNpadButton_L = 128, HidNpadButton_ZR = 256 };
 typedef unsigned IzMenuIcon, Scan, SwkbdConfig;
 typedef struct { uint64_t title_id, bytes; char title[128]; bool layered_only, switch1, switch2_edition; } Entry;
 typedef struct { char name[128]; IzPathHost paths_grant; struct { int kind; } metadata; uint64_t host_candidate; struct { bool usable; } support; } Layered;
@@ -96,6 +96,12 @@ static void wrapped_title(int x, int y, const char *note, int scale, int width) 
     (void)x; (void)y; (void)scale; (void)width;
     if (drawn_note_count < sizeof drawn_notes / sizeof drawn_notes[0])
         drawn_notes[drawn_note_count++] = note;
+}
+static void draw_background(bool panels) { (void)panels; }
+static void draw_file_columns(void) {}
+static void draw_file_row(unsigned row, const char *name, const char *type, uint64_t bytes,
+                          bool directory, bool active, unsigned type_ink, unsigned icon_ink) {
+    ignore_arguments(0, row, name, type, bytes, directory, active, type_ink, icon_ink);
 }
 static bool displayed_pause;
 static void text(int x, int y, const char *label, int color, int background, int size, int width) {
@@ -168,6 +174,7 @@ int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)
     return 0;
 }
 static int directory_error;
+static bool prepared_folder;
 int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel)(void *), void *ctx) {
     assert(!pthread_equal(pthread_self(), main_thread));
     maybe_wait(cancel, ctx);
@@ -177,7 +184,14 @@ int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel
         assert(visit("Wonder.nup.001", false, 2097152, ctx));
         assert(visit("Zelda", true, 0, ctx));
         assert(visit("mods", true, 0, ctx));
-    } else assert(!strcmp(path, "/Zelda"));
+        assert(visit("notes.txt", false, 10, ctx));
+    } else {
+        assert(!strcmp(path, "/Zelda"));
+        if (prepared_folder) {
+            assert(visit("exefs", true, 0, ctx));
+            assert(visit("romfs.bin", false, 4096, ctx));
+        }
+    }
     return directory_error;
 }
 
@@ -270,7 +284,7 @@ static unsigned romfs_installs;
 int iz_usb_install_romfs(const IzExternalGame *game, bool (*cancel)(void *),
                          void (*progress)(void *, const IzLayeredProgress *), void *ctx,
                          IzLayeredProgress *result, char installed[512]) {
-    assert(!pthread_equal(pthread_self(), main_thread) && game->title == title);
+    assert(!pthread_equal(pthread_self(), main_thread) && (game->title == title || !strcmp(game->folder, "/Zelda")));
     ++romfs_installs;
     *result = (IzLayeredProgress){.done = 25, .total = 50, .stage = IZ_USB_STAGE_SD_WRITE};
     progress(ctx,result);
@@ -422,11 +436,19 @@ static void check_usb_files(void) {
     finish(&b);
     assert(ext->files.count == 4 && !ext->count && !strcmp(ext->file_path, "/"));
     assert(!strcmp(ext->files.rows[0].name, "mods") && !strcmp(ext->files.rows[1].name, "Zelda"));
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_Y));
+    finish(&b);
+    assert(ext->show_all_files && ext->files.count == 5);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_R) && ext->file_selected == 4);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_L) && !ext->file_selected);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_Y));
+    finish(&b);
+    assert(!ext->show_all_files && ext->files.count == 4);
     draw_external_library(&b);
     update_external_library(&b, &scan, "self", grid_down);
     update_external_library(&b, &scan, "self", HidNpadButton_A);
     finish(&b);
-    assert(!strcmp(ext->file_path, "/Zelda") && !ext->files.count && strstr(ext->message, "empty"));
+    assert(!strcmp(ext->file_path, "/Zelda") && !ext->files.count && strstr(ext->message, "No matching files"));
     update_external_library(&b, &scan, "self", HidNpadButton_B);
     finish(&b);
     assert(ext->file_selected == 1 && ext->files.count == 4);
@@ -470,7 +492,7 @@ static void check_usb_files(void) {
     finish(&b);
     assert(ext->file_selected == 2);
     hold();
-    assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_ZR));
     wait_active();
     assert(ext->job && !strcmp(ext->job->copy_name, "Mario.nsp"));
     draw_external_library(&b);
@@ -478,11 +500,11 @@ static void check_usb_files(void) {
     finish(&b);
     assert(!ext->sd_changed && strstr(ext->message, "cancelled") && b.dialog == DIALOG_EXTERNAL_GAMES);
     copy_error = EEXIST;
-    assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_ZR));
     finish(&b);
     assert(!ext->sd_changed && strstr(ext->message, "already exists"));
     copy_error = 0;
-    assert(update_external_library(&b, &scan, "self", HidNpadButton_Y));
+    assert(update_external_library(&b, &scan, "self", HidNpadButton_ZR));
     finish(&b);
     assert(ext->sd_changed && strstr(ext->message, "Games/Switch2/Wonder") && ext->files.count == 4);
     update_external_library(&b, &scan, "self", grid_down);
@@ -523,8 +545,7 @@ static void check_usb_files(void) {
     finish(&b);
     assert(!ext->count && ext->files.count == 4 && !net_refs);
     update_external_library(&b, &scan, "self", HidNpadButton_B);
-    finish(&b);
-    assert(ext->count && !ext->file_path[0]);
+    assert(b.dialog == DIALOG_EXTERNAL_SOURCES && !ext->file_path[0]);
     external_close(ext);
     assert(created == closed);
     puts("USB file browser: folder navigation, ordinary images, focus, errors, hotplug and cancelled scan passed.");
@@ -540,15 +561,15 @@ static void check_usb_cleanup(void) {
     ext->files.count = ext->files.capacity = 2;
     ext->files.rows[0] = (UsbFileRow){strdup(".unpacking-archive-1234567890abcdef-1"),0,true};
     ext->files.rows[1] = (UsbFileRow){strdup("Finished game"),0,true};
-    assert(update_external_library(&b,&scan,"self",HidNpadButton_Y) && ext->delete_confirmation && !ext->job && !removals);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_ZR) && ext->delete_confirmation && !ext->job && !removals);
     draw_external_library(&b);
     assert(update_external_library(&b,&scan,"self",HidNpadButton_B) && !ext->delete_confirmation && !removals);
-    assert(update_external_library(&b,&scan,"self",HidNpadButton_Y) && ext->delete_confirmation);
+    assert(update_external_library(&b,&scan,"self",HidNpadButton_ZR) && ext->delete_confirmation);
     assert(update_external_library(&b,&scan,"self",HidNpadButton_A) && ext->job);
     finish(&b);
     assert(removals == 1 && ext->files.count == 1 && !ext->delete_confirmation);
     assert(!strcmp(ext->files.rows[0].name,"Finished game") && strstr(ext->message,"removed"));
-    assert(!update_external_library(&b,&scan,"self",HidNpadButton_Y));
+    assert(!update_external_library(&b,&scan,"self",HidNpadButton_ZR));
     external_close(ext);
 }
 static void check_usb_archives(void) {
@@ -613,6 +634,14 @@ int main(int argc, char **argv) {
         assert(update_external_library(&b,&scan,"self",HidNpadButton_A));
         finish(&b);
         assert(b.external.files.count && b.external.file_path[0]);
+        prepared_folder = true;
+        update_external_library(&b,&scan,"self",grid_down);
+        update_external_library(&b,&scan,"self",HidNpadButton_A);
+        finish(&b);
+        assert(b.external.has_usb_game && !strcmp(b.external.file_path, "/Zelda"));
+        assert(update_external_library(&b,&scan,"self",HidNpadButton_ZR));
+        finish(&b);
+        assert(romfs_installs == 1 && b.external.installed_game[0] && !prepare_calls && !net_refs);
         external_close(&b.external);
         return 0;
     }

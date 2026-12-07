@@ -120,7 +120,7 @@ int iz_usb_install_romfs(const IzExternalGame *game, bool (*cancel)(void *),
                          IzLayeredProgress *result, char installed[512]) {
     *result = (IzLayeredProgress){0};
     installed[0] = 0;
-    if (!game || game->title >> 56 != 1 || (game->kind != 1 && game->kind != 4) ||
+    if (!game || (game->title && (game->title >> 56 != 1 || (game->kind != 1 && game->kind != 4))) ||
         !memchr(game->folder, 0, sizeof game->folder) || game->folder[0] != '/') return EINVAL;
     if (lfs_in_place()) return EBUSY;
     char source[512], target[512];
@@ -140,7 +140,12 @@ int iz_usb_install_romfs(const IzExternalGame *game, bool (*cancel)(void *),
     if (error) return error;
     IzExternalGame actual = {0};
     error = iz_external_game_at(&usb, game->folder, &actual);
-    if (!error && (actual.title != game->title || actual.kind != game->kind || actual.image_bytes != game->image_bytes ||
+    if (!error && (actual.title >> 56 != 1 || (actual.kind != 1 && actual.kind != 4))) {
+        strcpy(result->error, "Select a prepared Switch 1 folder to install it on microSD.");
+        error = ENOTSUP;
+    }
+    if (!error && game->title &&
+        (actual.title != game->title || actual.kind != game->kind || actual.image_bytes != game->image_bytes ||
                    actual.parts != game->parts || actual.npdm_bytes != game->npdm_bytes)) error = ESTALE;
     if (!error) {
         error = iz_external_image_layout(&usb, &actual, false);

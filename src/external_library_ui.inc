@@ -112,6 +112,7 @@ static void external_open_list(Browser *b, IzExternalKind kind, const char *path
         snprintf(ext->file_path, sizeof ext->file_path, "%s", path ? path : "");
     usb_free_directory(&ext->files);
     usb_free_directory(&ext->archives);
+    ext->has_usb_game = false;
     ext->file_selected = 0;
     ext->prep_confirmation[0] = 0;
     ext->delete_confirmation = false;
@@ -146,6 +147,7 @@ static bool poll_external_library(Browser *b, const char *self) {
                 ext->count = ext->selected = ext->invalid = 0;
                 usb_free_directory(&ext->files);
                 usb_free_directory(&ext->archives);
+                ext->has_usb_game = false;
                 ext->file_selected = 0;
                 ext->prep_confirmation[0] = 0;
                 ext->delete_confirmation = false;
@@ -236,8 +238,9 @@ static bool poll_external_library(Browser *b, const char *self) {
         } else if (job->file_path[0]) {
             ext->files = job->files;
             job->files = (UsbDirectory){0};
+            ext->has_usb_game = job->has_usb_romfs && job->has_usb_exefs;
             ext->message[0] = 0;
-            if (!ext->files.count) strcpy(ext->message, "This folder is empty.");
+            if (!ext->files.count) strcpy(ext->message, "No matching files.");
             for (size_t i = 0; ext->file_focus[0] && i < ext->files.count; ++i) {
                 if (!strcmp(ext->file_focus, ext->files.rows[i].name)) {
                     ext->file_selected = i;
@@ -283,6 +286,37 @@ static void external_pc_address(ExternalLibrary *ext) {
         strcpy(ext->pc_address, input);
         ext->message[0] = 0;
     }
+}
+
+static void draw_usb_files(const ExternalLibrary *ext) {
+    draw_background(true);
+    char path[IZ_EXT_PATH + 5], count[50];
+    snprintf(path, sizeof path, "USB:%s", ext->file_path);
+    snprintf(count, sizeof count, ext->job ? "Reading folder…" : "%zu entries", ext->files.count);
+    text(89, 64, "USB FILES", TEAL, BG, BODY_TEXT, 610);
+    text(88, 166, path, TEXT, PANEL, BODY_TEXT, 875);
+    text(1010, 166, count, MUTED, PANEL, FOOTER_TEXT, 190);
+    draw_file_columns();
+    const size_t first = ext->file_selected / FILE_PAGE * FILE_PAGE;
+    for (size_t i = first; i < ext->files.count && i - first < FILE_PAGE; ++i) {
+        const UsbFileRow *row = &ext->files.rows[i];
+        const char *type = row->directory ? "Folder" : iz_usb_nup_candidate(row->name) ? "NUP" :
+            iz_usb_dump_candidate(row->name) ? "Game archive" : !strcmp(row->name, "romfs.bin") ? "RomFS" : "File";
+        draw_file_row(i - first, row->name, type, row->bytes, row->directory, ext->file_selected == i, MUTED, MUTED);
+    }
+    if (ext->files.count) {
+        char position[64];
+        snprintf(position, sizeof position, "%zu / %zu", first / FILE_PAGE + 1,
+                 (ext->files.count + FILE_PAGE - 1) / FILE_PAGE);
+        text(1112, 884, position, MUTED, PANEL, FOOTER_TEXT, 85);
+        const UsbFileRow *row = &ext->files.rows[ext->file_selected];
+        wrapped_title(1290, 213, row->name, TITLE_TEXT, 530);
+    }
+    text(1290, 342, ext->show_all_files ? "All files" : "Game files", TEAL, PANEL, BODY_TEXT, 530);
+    if (ext->has_usb_game)
+        wrapped_title(1290, 439, "This folder contains ExeFS and RomFS. Press ZR to install it on microSD.",
+                      BODY_TEXT, 530);
+    if (ext->message[0]) wrapped_title(1290, 705, ext->message, BODY_TEXT, 530);
 }
 
 static void draw_external_library(const Browser *b) {
@@ -413,28 +447,8 @@ static void draw_external_library(const Browser *b) {
                 BODY_TEXT, GAME_MENU_WIDTH);
         }
     } else if (ext->file_path[0]) {
-        game_menu_page("USB files", ext->file_path, MENU_ICON_FOLDER_OPEN);
-        if (!ext->files.count) {
-            wrapped_title(GAME_MENU_X, GAME_MENU_BODY_Y, ext->message, BODY_TEXT, GAME_MENU_WIDTH);
-            return;
-        }
-        const size_t page = 8, first = ext->file_selected / page * page;
-        for (size_t i = first; i < ext->files.count && i - first < page; ++i) {
-            const UsbFileRow *row = &ext->files.rows[i];
-            char detail[64] = "Folder";
-            if (!row->directory) {
-                if (row->bytes < 1024) snprintf(detail, sizeof detail, "%llu bytes", (unsigned long long)row->bytes);
-                else if (row->bytes < 1048576) snprintf(detail, sizeof detail, "%.1f KiB", row->bytes / 1024.0);
-                else snprintf(detail, sizeof detail, "%.1f MiB", row->bytes / 1048576.0);
-            }
-            game_menu_icon_row_with_action(GAME_MENU_BODY_Y + (int)(i-first) * GAME_MENU_ROW_STEP,
-                                          row->name, detail, ext->file_selected == i, false,
-                                          row->directory ? MENU_ICON_FOLDER_OPEN : MENU_ICON_FILES,
-                                          row->directory || iz_usb_nup_candidate(row->name) || iz_usb_prepare_candidate(row->name));
-        }
-        char position[64];
-        snprintf(position, sizeof position, "%zu / %zu", ext->file_selected + 1, ext->files.count);
-        text(GAME_MENU_X, GAME_MENU_CONTEXT_Y, position, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+        draw_usb_files(ext);
+        return;
     } else {
         const bool pc = ext->kind == IZ_EXTERNAL_PC;
         char subtitle[80];
@@ -506,6 +520,14 @@ static void usb_file_action(Browser *b, const char *self, const char *folder,
                                action == USB_FILE_COPY ? "Copy to SD" : "Open USB game", result);
 }
 
+static void external_install_usb(ExternalLibrary *ext, const IzExternalGame *game) {
+    char label[256];
+    snprintf(label, sizeof label, "%.255s", external_name(game));
+    const UsbFileRow row = {.name = label};
+    int rc = external_start(ext, game, (IzPathHost){0}, false, false, &row, NULL, USB_FILE_INSTALL_ROMFS, NULL);
+    if (rc) external_error(ext, "Import to microSD", rc);
+}
+
 static bool update_external_library(Browser *b, Scan *scan, const char *self, u64 keys) {
     ExternalLibrary *ext = &b->external;
     if (ext->job && ext->job->copy_name[0]) {
@@ -570,8 +592,6 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         if (slash == parent) parent[1] = 0;
         else *slash = 0;
         external_open_list(b, IZ_EXTERNAL_USB, parent, child);
-    } else if ((keys & HidNpadButton_B) && ext->file_path[0] && ext->source_row == LIBRARY_SOURCE_USB) {
-        external_select_source(b, IZ_EXTERNAL_USB);
     } else if (keys & HidNpadButton_B) {
         external_remember(ext);
         external_cancel(ext);
@@ -583,21 +603,26 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
     } else if (ext->file_path[0]) {
         const size_t count = ext->files.count;
         const UsbFileRow *row = count ? &ext->files.rows[ext->file_selected] : NULL;
-        if (keys & HidNpadButton_R) {
-            ext->source_row = LIBRARY_SOURCE_USB;
-            external_select_source(b, IZ_EXTERNAL_USB);
-        } else if ((keys & HidNpadButton_X) && !ext->job)
+        if ((keys & (HidNpadButton_X | HidNpadButton_Y)) && !ext->job) {
+            if (keys & HidNpadButton_Y) ext->show_all_files = !ext->show_all_files;
             external_open_list(b, IZ_EXTERNAL_USB, ext->file_path, row ? row->name : NULL);
-        else if ((keys & grid_up) && ext->file_selected) {
-            ext->file_selected--;
-            ext->message[0] = ext->prep_confirmation[0] = 0;
-        } else if ((keys & grid_down) && ext->file_selected + 1 < count) {
-            ext->file_selected++;
-            ext->message[0] = ext->prep_confirmation[0] = 0;
-        } else if ((keys & HidNpadButton_Y) && row && row->directory && iz_usb_unfinished_name(ext->file_path, row->name)) {
-            ext->delete_confirmation = true;
-        } else if ((keys & HidNpadButton_Y) && row && !row->directory && iz_usb_dump_candidate(row->name)) {
-            usb_file_action(b, self, ext->file_path, row, true);
+        } else if (count && (keys & (grid_up | grid_down | HidNpadButton_L | HidNpadButton_R))) {
+            const size_t before = ext->file_selected;
+            const size_t step = keys & (HidNpadButton_L | HidNpadButton_R) ? FILE_PAGE : 1;
+            if (keys & (grid_up | HidNpadButton_L))
+                ext->file_selected = before > step ? before - step : 0;
+            else ext->file_selected = step < count - before ? before + step : count - 1;
+            if (before != ext->file_selected) ext->message[0] = ext->prep_confirmation[0] = 0;
+        } else if ((keys & HidNpadButton_ZR) && !ext->job) {
+            if (ext->has_usb_game) {
+                IzExternalGame folder = {0};
+                strcpy(folder.folder, ext->file_path);
+                external_install_usb(ext, &folder);
+            } else if (row && row->directory && iz_usb_unfinished_name(ext->file_path, row->name)) {
+                ext->delete_confirmation = true;
+            } else if (row && !row->directory && iz_usb_dump_candidate(row->name)) {
+                usb_file_action(b, self, ext->file_path, row, true);
+            } else return false;
         } else if ((keys & HidNpadButton_A) && row) {
             if (!row->directory) {
                 usb_file_action(b, self, ext->file_path, row, false);
@@ -634,11 +659,7 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         } else if (keys & HidNpadButton_A) {
             const IzExternalGame *game = &ext->items[ext->selected];
             if (ext->kind == IZ_EXTERNAL_USB && game->title >> 56 == 1 && (game->kind == 1 || game->kind == 4)) {
-                char label[256];
-                snprintf(label, sizeof label, "%.255s", external_name(game));
-                const UsbFileRow row = {.name = label};
-                int rc = external_start(ext, game, (IzPathHost){0}, false, false, &row, NULL, USB_FILE_INSTALL_ROMFS, NULL);
-                if (rc) external_error(ext, "Import to microSD", rc);
+                external_install_usb(ext, game);
             } else if (b->host_platform == IZ_HOST_SWITCH1 && iz_program_platform(game->title) == IZ_HOST_SWITCH2) {
                 show_switch2_host_required(b, external_name(game));
             } else {

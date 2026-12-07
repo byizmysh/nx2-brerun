@@ -71,6 +71,14 @@ static bool usb_collect_row(const char *name, bool directory, uint64_t bytes, vo
     return true;
 }
 
+static bool usb_browse_row(const char *name, bool directory, uint64_t bytes, void *ctx) {
+    ExternalLibraryJob *job = ctx;
+    if (directory && !strcmp(name, "exefs")) job->has_usb_exefs = true;
+    if (!strcmp(name, "romfs.bin")) job->has_usb_romfs = true;
+    if (!job->show_all_files && !directory && !iz_usb_dump_candidate(name)) return true;
+    return usb_collect_row(name, directory, bytes, ctx);
+}
+
 static bool usb_collect_archive(const char *folder, const char *name, uint64_t bytes, void *ctx) {
     if (!iz_usb_dump_candidate(name)) return true;
     char path[IZ_EXT_PATH];
@@ -184,7 +192,7 @@ static void external_worker(void *ctx) {
     } else if (job->copy_name[0]) {
         job->result = usb_copy_dump(job);
     } else if (job->file_path[0]) {
-        job->result = iz_usb_list_directory(job->file_path, usb_collect_row, external_cancelled, job);
+        job->result = iz_usb_list_directory(job->file_path, usb_browse_row, external_cancelled, job);
         if (job->collect_error && job->result == ECANCELED) job->result = job->collect_error;
         if (!job->result && job->files.count > 1)
             qsort(job->files.rows, job->files.count, sizeof *job->files.rows, usb_file_order);
@@ -240,6 +248,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
         }
     }
     job->kind = ext->kind;
+    job->show_all_files = ext->show_all_files;
     if (!game) strcpy(job->file_path, folder ? folder : ext->file_path);
     job->grant = grant;
     job->grant_confirmed = confirmed;

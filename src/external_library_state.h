@@ -36,6 +36,7 @@ typedef struct {
     IzExternalKind kind;
     bool preparing, options_only, needs_grant, grant_confirmed, checked_host, restore_sleep;
     bool iz2s_fast7_on_sd;
+    bool show_all_files, has_usb_exefs, has_usb_romfs;
     UsbFileAction file_action;
     char prep_app[512], prep_confirmation[512];
     IzLayeredProgress prep_result;
@@ -67,6 +68,7 @@ typedef struct {
     unsigned source_row, invalid;
     IzExternalKind kind;
     bool rescan, watch_attempted, watching, sd_changed, delete_confirmation;
+    bool show_all_files, has_usb_game;
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
     char installed_game[512];

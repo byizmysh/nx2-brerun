@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as work:
                      "    if (b->dialog == DIALOG_SWITCH_CONTENT)")
     footer = footer.replace("#ifndef IZ_PREVIEW", "").replace("#endif", "")
     helpers = (section(ui, "static const char *external_name", "static void open_external_prepared")
-               + section(ui, "static void draw_external_library", "static void usb_file_action")
+               + section(ui, "static void draw_usb_files", "static void usb_file_action")
                + "static void collect_external_footer(const Browser *b) {\n" + footer + "}\n")
     (build / "external_preview_functions.inc").write_text(helpers)
     subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-O2", "-DIZ_PREVIEW", '-DIZ_NUP_TITLE="NX2 BreRun"',

@@ -907,19 +907,24 @@ static void collect_footer(const Browser *b) {
         } else if (ext->review) {
             shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else if (ext->file_path[0]) {
+            const char *context = ext->has_usb_game ? "Install on SD" : NULL;
             if (ext->files.count) {
                 const UsbFileRow *row = &ext->files.rows[ext->file_selected];
                 const bool folder = row->directory;
                 next = shortcut(next, "A", folder ? "Open folder" : iz_usb_nup_candidate(row->name) ?
                                 "Play from USB" : iz_usb_prepare_candidate(row->name) ?
                                 (ext->prep_confirmation[0] ? "Keep and retry" : "Prepare on SD") : "File info");
-                if (folder && iz_usb_unfinished_name(ext->file_path, row->name))
-                    next = shortcut(next, "Y", "Remove unfinished");
-                else if (!folder && iz_usb_dump_candidate(row->name))
-                    next = shortcut(next, "Y", "Copy to SD");
+                if (!context && folder && iz_usb_unfinished_name(ext->file_path, row->name))
+                    context = "Remove unfinished";
+                else if (!context && !folder && iz_usb_dump_candidate(row->name))
+                    context = "Copy to SD";
             }
-            if (!ext->job) next = shortcut(next, "X", "Refresh");
-            shortcut(next, "R", "USB games");
+            if (!ext->job) {
+                next = shortcut(next, "X", "Refresh");
+                next = shortcut(next, "Y", "Filter");
+                if (context) next = shortcut(next, "ZR", context);
+                if (ext->files.count > FILE_PAGE) shortcut(next, "L/R", "Page");
+            }
         } else {
             if (!ext->job && external_total(ext)) {
                 if (ext->selected < ext->count) {
@@ -2309,29 +2314,38 @@ static void draw_game_grid(Browser *b) {
     rounded_panel(1220, GRID_Y + top, 6, thumb, 3, TEAL, TEAL);
 }
 
-static void draw_file_list(const Browser *b, size_t end) {
+static void draw_file_columns(void) {
     text(99, 220, "Name", MUTED, PANEL, FOOTER_TEXT, 250);
     text(876, 220, "Type", MUTED, PANEL, FOOTER_TEXT, 155);
     text(1138, 220, "Size", MUTED, PANEL, FOOTER_TEXT, 70);
     rect(87, 257, 1124, 1, OUTLINE);
+}
+
+static void draw_file_row(unsigned row, const char *name, const char *type, uint64_t bytes,
+                          bool directory, bool active, unsigned type_ink, unsigned icon_ink) {
+    const int y = 263 + GAME_MENU_ROW_STEP * (int)row;
+    const unsigned background = active ? ACTIVE_CARD : row % 2 ? 0x172136 : 0x131d30;
+    rounded_panel(87, y, 1124, GAME_MENU_ROW_HEIGHT, 10, background, background);
+    if (active) rect(87, y + 8, 4, 40, TEAL);
+    if (directory) folder(105, y + 12, GOLD);
+    else package_icon(107, y + 10, icon_ink, background);
+    text(157, y + 15, name, TEXT, background, BODY_TEXT, 690);
+    text(876, y + 16, type, type_ink, background, DETAIL_TEXT, 165);
+    if (!directory) {
+        char size[40];
+        bytes_label(size, sizeof size, bytes);
+        const int width = text_width(size, DETAIL_TEXT);
+        text(1190 - width, y + 16, size, active ? TEAL : MUTED, background, DETAIL_TEXT, width + 2);
+    }
+}
+
+static void draw_file_list(const Browser *b, size_t end) {
+    draw_file_columns();
     for (size_t i = b->first; i < end; ++i) {
         const Entry *entry = &b->items[i];
-        const int y = 263 + GAME_MENU_ROW_STEP * (int)(i - b->first);
-        const bool active = i == b->selected;
-        const unsigned background = active ? ACTIVE_CARD : (i - b->first) % 2 ? 0x172136 : 0x131d30;
-        rounded_panel(87, y, 1124, GAME_MENU_ROW_HEIGHT, 10, background, background);
-        if (active) rect(87, y + 8, 4, 40, TEAL);
-        if (entry->directory) folder(105, y + 12, GOLD);
-        else package_icon(107, y + 10, entry->nup ? TEAL : MUTED, background);
-        text(157, y + 15, entry->name, TEXT, background, BODY_TEXT, 690);
         const bool blocked = b->view == VIEW_FILES && host_blocks_game(b, entry);
-        text(876, y + 16, entry_type(entry), blocked || entry->incomplete ? GOLD : MUTED, background, DETAIL_TEXT, 165);
-        if (!entry->directory) {
-            char size[40];
-            bytes_label(size, sizeof(size), entry->bytes);
-            const int width = text_width(size, DETAIL_TEXT);
-            text(1190 - width, y + 16, size, active ? TEAL : MUTED, background, DETAIL_TEXT, width + 2);
-        }
+        draw_file_row(i - b->first, entry->name, entry_type(entry), entry->bytes, entry->directory, i == b->selected,
+                      blocked || entry->incomplete ? GOLD : MUTED, entry->nup ? TEAL : MUTED);
     }
 }
 
@@ -2375,6 +2389,12 @@ static void draw_background(bool panels) {
 
 // Return the logo for the compact framebuffer only when this scene shows it.
 static const Cover *draw(Browser *b) {
+#ifndef IZ_PREVIEW
+    const bool usb_files = b->dialog == DIALOG_EXTERNAL_GAMES && b->external.file_path[0] &&
+        !b->external.review && !b->external.delete_confirmation &&
+        (!b->external.job || !b->external.job->copy_name[0]);
+    if (!usb_files)
+#endif
     draw_background(b->dialog == DIALOG_NONE);
     const Entry *current = b->count ? &b->items[b->selected] : NULL;
     if (b->options_game.name[0] &&
