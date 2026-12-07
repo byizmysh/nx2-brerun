@@ -81,9 +81,10 @@ int main(int argc, char **argv) {
 #include "usb_source.h"
 
 static u8 cbw[HS_CBW_LEN], input[HS_PAGE * HS_MAX_URB];
-static unsigned blocks, faults, attempts;
+static unsigned blocks, faults, attempts, writes, syncs;
+static bool write_test, awaiting_output;
 static const u8 *unplug_after_first_sector;
-enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE };
+enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE, WRITE_DISCONNECT };
 Result smGetService(Service *out, const char *name) {
     assert(strcmp(name, "usb:hs") == 0); *out = 1; return faults == NO_SERVICE;
 }
@@ -115,12 +116,23 @@ const u8 *hs_in_data(void) { return input; }
 static unsigned get_be(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
 static void put_be(u8 *p, unsigned v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 int hs_send(const void *in, u32 size) {
+    if (awaiting_output) {
+        awaiting_output = false;
+        const u32 lba = get_be(cbw + 17), sectors = (u32)cbw[22] << 8 | cbw[23];
+        assert(write_test && sectors && (u64)lba + sectors <= blocks && size == sectors * SECTOR);
+        if (faults == WRITE_DISCONNECT) return -1;
+        assert(!fseek(image, (long)lba * SECTOR, SEEK_SET) && fwrite(in, 1, size, image) == size);
+        ++writes;
+        return 0;
+    }
     assert(size == sizeof cbw);
     memcpy(cbw, in, size);
     assert(!memcmp(cbw, "USBC", 4));
-    assert(cbw[12] == (cbw[15] ? 0x80 : 0));  // Every data phase is IN.
     switch (cbw[15]) {
-    case 0x00: case 0x03: case 0x12: case 0x25: case 0x28: break;
+    case 0x2a: assert(write_test && cbw[12] == 0); awaiting_output = true; break;
+    case 0x35: assert(write_test && cbw[12] == 0); assert(!fflush(image)); ++syncs; break;
+    case 0x00: assert(cbw[12] == 0); break;
+    case 0x03: case 0x12: case 0x25: case 0x28: assert(cbw[12] == 0x80); break;
     default: assert(!"Unexpected SCSI command");
     }
     return 0;
@@ -208,7 +220,50 @@ static bool back_after_commands(void *ctx) {
     return ++back->checks > back->limit;
 }
 
+static Result test_open_service(Service *out) { return smGetService(out, "usb:hs"); }
+
+static void check_writes(const char *path) {
+    assert((image = fopen(path, "r+b")));
+    assert(!fseek(image, 0, SEEK_END));
+    blocks = ftell(image) / SECTOR;
+    write_test = true;
+    IzExternalSource unused = {0};
+    assert(!iz_usb_source_open(&unused) && !writes && !syncs);
+    u8 block[SECTOR] = {0};
+    assert(disk_write(0, block, 0, 1) == RES_WRPRT && !writes);
+    iz_usb_source_close(&unused);
+    assert(!usbms_open(test_open_service, NULL, 0) && !usbms_attach(0x1000, 4));
+    assert(!usbms_mount_mode(true));
+    LBA_t volume = 0;
+    assert(disk_ioctl(0,GET_SECTOR_COUNT,&volume) == RES_OK && volume);
+    assert(disk_write(0,block,volume,1) == RES_PARERR && !writes);
+    assert(f_mkdir("/Prepared on USB") == FR_OK);
+    FIL f;
+    UINT wrote = 0;
+    u8 data[8192];
+    for (unsigned i = 0; i < sizeof data; ++i) data[i] = pattern(i);
+    assert(f_open(&f, "/Prepared on USB/payload.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
+    assert(f_write(&f,data,sizeof data,&wrote) == FR_OK && wrote == sizeof data);
+    assert(f_sync(&f) == FR_OK && f_close(&f) == FR_OK && writes && syncs);
+    faults = WRITE_DISCONNECT;
+    assert(disk_write(0,block,0,1) == RES_ERROR);
+    assert(disk_write(0,block,0,1) == RES_NOTRDY);
+    faults = 0;
+    usbms_close();
+    unsigned previous_writes = writes;
+    assert(!iz_usb_source_open(&unused));
+    u8 verified[8192];
+    assert(!unused.read(unused.ctx,"/Prepared on USB/payload.bin",sizeof verified,0,verified,sizeof verified));
+    assert(!memcmp(data,verified,sizeof data) && writes == previous_writes);
+    assert(!iz_usb_source_close(&unused));
+    assert(!fclose(image));
+}
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "write")) {
+        check_writes(argv[2]);
+        return 0;
+    }
     assert(argc == 2 && (image = fopen(argv[1], "rb")));
     assert(!fseek(image, 0, SEEK_END));
     blocks = ftell(image) / SECTOR;

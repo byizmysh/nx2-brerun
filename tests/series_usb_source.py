@@ -173,6 +173,12 @@ def main():
                 run(tmp / "reader", path)
                 assert digest(path) == before
                 print(f"{fmt} {layout}: listing, nested read, EOF, cancellation, SCSI errors, reconnect, SHA-256 OK")
+                writable = tmp / "writable"
+                shutil.copyfile(path, writable)
+                run(tmp / "reader", "write", writable)
+                assert digest(path) == before and digest(writable) != before
+                print(f"{fmt} {layout}: protected read mount, explicit write, sync, unplug, and read-back OK")
+
 
 
 if __name__ == "__main__":

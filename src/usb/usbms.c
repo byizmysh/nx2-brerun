@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * usbms: SCSI over Bulk-Only Transport, the
- * partition, FatFs (read-only) and the file API. See usbms.h. */
+ * partition and FatFs. Writes require an explicit writable mount. See usbms.h. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +18,8 @@ static UsbmsInfo g_info;
 static char g_error[160];
 static u32 g_bound_data;    /* the IN data bytes bound at attach */
 static u32 g_tag = 1;
-static bool g_ready;
+static bool g_ready, g_writable;
+static u32 g_volume_blocks;
 static FATFS g_fs;
 static bool (*g_cancel)(void*);
 static void* g_cancel_user;
@@ -46,7 +47,7 @@ static u64 rd64le(const u8* p) { return rd32le(p) | (u64)rd32le(p + 4) << 32; }
  * (what a command reads beyond them stays in the endpoint's buffer).
  * Returns the CSW status (0 good, 1 failed), or -1 for a transport
  * failure. */
-static int command_part(const u8* cdb, u8 cdb_len, u32 len, u32 skip, u32 take, void* out) {
+static int command_data(const u8* cdb, u8 cdb_len, u32 len, u32 skip, u32 take, void* out, const u8* send) {
     // FatFs seeks and directory traversal may read many disk sectors inside
     // one call. Stop at a command boundary, with no transfer in flight.
     if (operation_cancelled()) return -1;
@@ -55,12 +56,14 @@ static int command_part(const u8* cdb, u8 cdb_len, u32 len, u32 skip, u32 take, 
     cbw[0] = 0x55, cbw[1] = 0x53, cbw[2] = 0x42, cbw[3] = 0x43;
     memcpy(cbw + 4, &tag, 4);
     memcpy(cbw + 8, &len, 4);
-    cbw[12] = len ? 0x80 : 0;   /* data in, or none: this library never sends data */
+    cbw[12] = len && !send ? 0x80 : 0;
     cbw[13] = 0;
     cbw[14] = cdb_len;
     memcpy(cbw + 15, cdb, cdb_len);
     if (hs_send(cbw, sizeof(cbw))) return -1;
-    if (len) {
+    if (send) {
+        if (hs_send(send, len)) return -1;
+    } else if (len) {
         u32 got = 0;
         const u32 urb = g_info.urb_size;
         int rc;
@@ -79,6 +82,10 @@ static int command_part(const u8* cdb, u8 cdb_len, u32 len, u32 skip, u32 take, 
     }
     g_info.commands++;
     return csw[12];
+}
+
+static int command_part(const u8* cdb, u8 cdb_len, u32 len, u32 skip, u32 take, void* out) {
+    return command_data(cdb, cdb_len, len, skip, take, out, NULL);
 }
 
 static int command(const u8* cdb, u8 cdb_len, u32 len, void* out) {
@@ -162,27 +169,59 @@ static int read_blocks(u32 lba, u32 count, u8* out) {
 
 /* ---- FatFs's disk ---- */
 
-DSTATUS disk_initialize(BYTE pdrv) { return pdrv == 0 && g_ready ? 0 : STA_NOINIT; }
-DSTATUS disk_status(BYTE pdrv) { return pdrv == 0 && g_ready ? STA_PROTECT : STA_NOINIT; }
+DSTATUS disk_status(BYTE pdrv) {
+    if (pdrv || !g_ready) return STA_NOINIT;
+    return g_writable ? 0 : STA_PROTECT;
+}
+
+DSTATUS disk_initialize(BYTE pdrv) { return disk_status(pdrv); }
 
 DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count) {
     if (pdrv || !g_ready) return RES_NOTRDY;
-    const u64 lba = (u64)sector + g_info.partition_lba;
-    if (lba + count > g_info.block_count) return RES_PARERR;
-    return read_blocks((u32)lba, count, buff) ? RES_ERROR : RES_OK;
+    if (!count || (u64)sector + count > g_volume_blocks) return RES_PARERR;
+    return read_blocks(sector + g_info.partition_lba, count, buff) ? RES_ERROR : RES_OK;
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
-    (void)pdrv, (void)buff, (void)sector, (void)count;
-    return RES_WRPRT;
+    if (pdrv || !g_ready) return RES_NOTRDY;
+    if (!g_writable) return RES_WRPRT;
+    if (!buff || !count || (u64)sector + count > g_volume_blocks) return RES_PARERR;
+    const u32 block_size = g_info.block_size;
+    const u32 max_blocks = HS_PAGE / block_size;
+    u32 lba = g_info.partition_lba + sector;
+    while (count) {
+        const u32 blocks = count < max_blocks ? count : max_blocks;
+        u8 cdb[10] = {0x2a, 0};
+        wr32be(cdb + 2, lba);
+        cdb[8] = (u8)blocks;
+        const u32 size = blocks * block_size;
+        if (command_data(cdb, sizeof cdb, size, 0, 0, NULL, buff)) {
+            // A failed command may have written some sectors. Do not retry
+            // it, or let FatFs continue updating allocation metadata.
+            g_ready = false;
+            return RES_ERROR;
+        }
+        lba += blocks;
+        count -= blocks;
+        buff += size;
+    }
+    return RES_OK;
 }
 
 DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void* buff) {
     if (pdrv || !g_ready) return RES_NOTRDY;
     switch (cmd) {
-    case CTRL_SYNC: return RES_OK;
+    case CTRL_SYNC:
+        if (g_writable) {
+            const u8 sync[10] = {0x35, 0};
+            if (command(sync, sizeof sync, 0, NULL)) {
+                g_ready = false;
+                return RES_ERROR;
+            }
+        }
+        return RES_OK;
     case GET_SECTOR_SIZE: *(WORD*)buff = (WORD)g_info.block_size; return RES_OK;
-    case GET_SECTOR_COUNT: *(LBA_t*)buff = g_info.block_count - g_info.partition_lba; return RES_OK;
+    case GET_SECTOR_COUNT: *(LBA_t*)buff = g_volume_blocks; return RES_OK;
     case GET_BLOCK_SIZE: *(DWORD*)buff = 1; return RES_OK;
     default: return RES_PARERR;
     }
@@ -284,14 +323,14 @@ static bool is_boot_sector(const u8* b) {
 
 /* The volume's first block: the disk itself, the first FAT/exFAT partition
  * of an MBR, or the first partition of a GPT. */
-static int find_partition(u32* lba) {
+static int find_partition(u32* lba, u32* blocks) {
     const u32 bs = g_info.block_size;
     u8* b = malloc(bs * 2 > 0x2000 ? bs * 2 : 0x2000);
     if (!b) return -1;
     int rc = -1;
     if (read_blocks(0, 1, b)) goto out;
     if (is_boot_sector(b)) {
-        *lba = 0, rc = 0;
+        *lba = 0, *blocks = g_info.block_count, rc = 0;
         goto out;
     }
     if (b[510] != 0x55 || b[511] != 0xaa) goto out;
@@ -312,15 +351,18 @@ static int find_partition(u32* lba) {
                 static const u8 zero[16];
                 if (!memcmp(g, zero, 16)) continue;
                 const u64 first = rd64le(g + 32);
-                if (!first || first >= g_info.block_count) goto out;
-                *lba = (u32)first, rc = 0;
+                const u64 last = rd64le(g + 40);
+                if (!first || last < first || last >= g_info.block_count) goto out;
+                *lba = (u32)first, *blocks = (u32)(last - first + 1), rc = 0;
                 goto out;
             }
             goto out;
         }
         if (start && start < g_info.block_count && (type == 0x07 || type == 0x0b || type == 0x0c || type == 0x0e ||
                       type == 0x06 || type == 0x04 || type == 0x01)) {
-            *lba = start, rc = 0;
+            const u32 count = rd32le(e + 12);
+            if (!count || (u64)start + count > g_info.block_count) goto out;
+            *lba = start, *blocks = count, rc = 0;
             goto out;
         }
     }
@@ -329,16 +371,17 @@ out:
     return rc;
 }
 
-int usbms_mount(void) {
+int usbms_mount_mode(bool writable) {
     mutexLock(&g_lock);
     int result = -1;
-    u32 lba = 0;
+    u32 lba = 0, blocks = 0;
     if (!g_ready) {
         fail("no drive attached");
-    } else if (find_partition(&lba)) {
+    } else if (find_partition(&lba, &blocks)) {
         fail("no FAT32 or exFAT partition found");
     } else {
         g_info.partition_lba = lba;
+        g_volume_blocks = blocks;
         const FRESULT fr = f_mount(&g_fs, "", 1);
         if (fr != FR_OK) {
             char text[64];
@@ -346,6 +389,7 @@ int usbms_mount(void) {
             fail(text);
         } else {
             g_info.fs_type = g_fs.fs_type;
+            g_writable = writable;
             result = 0;
             hs_logf("usbms: mounted at block %u, type %u", lba, g_fs.fs_type);
         }
@@ -354,10 +398,13 @@ int usbms_mount(void) {
     return result;
 }
 
+int usbms_mount(void) { return usbms_mount_mode(false); }
+
 void usbms_close(void) {
     mutexLock(&g_lock);
     f_unmount("");
-    g_ready = false;
+    g_ready = g_writable = false;
+    g_volume_blocks = 0;
     hs_close();
     g_cancel = NULL;
     g_cancel_user = NULL;

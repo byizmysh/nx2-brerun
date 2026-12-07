@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * usbms: read-only access to a USB drive from a
+ * usbms: access to a USB drive from a
  * Switch 2 homebrew process (an NRO, or HEN itself), through usb:hs.
  *
  * Layers: usbms_hs.c talks to usb:hs (the Switch 2 form of the service:
@@ -7,9 +7,9 @@
  * endpoints whose data buffer is bound once and whose completions come
  * back in a report ring in transfer memory); usbms.c speaks SCSI over
  * Bulk-Only Transport (INQUIRY, TEST UNIT READY, REQUEST SENSE,
- * READ CAPACITY(10), READ(10) -- never a write command), finds the
- * partition (whole disk, MBR or GPT) and mounts FAT/exFAT with FatFs,
- * read-only.
+ * READ CAPACITY(10), READ(10), and WRITE(10) only for an explicitly
+ * writable mount), finds the partition (whole disk, MBR or GPT) and mounts
+ * FAT/exFAT with FatFs.
  *
  * Every function takes one lock: callers may use it from several threads.
  */
@@ -52,6 +52,7 @@ bool usbms_cancel_observed(void);
 
 /* Finds the partition and mounts it, read-only. */
 int usbms_mount(void);
+int usbms_mount_mode(bool writable);
 
 /* Releases everything (interface, session). */
 void usbms_close(void);

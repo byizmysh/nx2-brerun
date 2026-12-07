@@ -1,9 +1,8 @@
-/* FatFs R0.16 configuration for usbms: READ-ONLY.
- * Nothing is ever written to the drive (no f_write, no f_mkfs, no FSINFO
- * update), so a bug here cannot damage what the drive holds. */
+/* FatFs R0.16 for usbms. Normal browsing uses a read-only mount, enforced
+ * by diskio. Formatting and discard operations are disabled. */
 #define FFCONF_DEF	80386
 
-#define FF_FS_READONLY	1
+#define FF_FS_READONLY	0
 #define FF_FS_MINIMIZE	0
 #define FF_USE_FIND		0
 #define FF_USE_MKFS		0
