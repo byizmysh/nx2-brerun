@@ -47,8 +47,9 @@ uint64_t iz_layered_slot_size(const char *slot) { assert(*slot); return 0; }
 int main(void) {
     IzLayeredSession l={.paths_grant={81,14},.preview_ready=true,.nsz=true,.archive=true,.direct=true};
     IzExternalGame game={.folder="/Games/Prepared",.title=UINT64_C(0x0100000000010000),.image_bytes=100,.parts=2,.kind=1};
+    IzPathHost consent = {81,14};
     char endpoint[]="192.0.2.1:1234";
-    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_PC,endpoint));
+    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_PC,endpoint,consent));
     assert(!l.nsz && !l.archive && !l.direct && !l.preview_ready && !l.path[0] && l.support.confirmed_paths);
     assert(!folder_reads && !archive_reads && l.settings.method==IZ_LAYERED_DIRECT);
     assert(!strcmp(l.data,"switch1") && !strcmp(l.name,"Prepared") && l.profile_slot==3 && iz_layered_effective_slot(&l)==3);
@@ -56,32 +57,34 @@ int main(void) {
     LfsGame request=make_request(&l);
     assert(request.external && request.external!=&game && request.external->title==game.title && request.content_parts==2);
     assert(!strcmp(request.external_endpoint,"192.0.2.1:1234") && !request.romfs_source && request.confirmed_paths);
+    l.paths_grant = (IzPathHost){0};
     game.kind=kind=4;
     saved=false;
-    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL));
+    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL,consent));
     request=make_request(&l);
     assert(request.require_known_bits && !request.external_endpoint && l.settings.slot==2 && !l.settings.self &&
            l.settings.mode==IZ_DONOR_AUTO && !l.settings.donor);
     kind=3; game.kind=1;
-    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,""));
+    assert(!iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,"",consent));
     assert(!strcmp(l.data,"native") && !iz_layered_switch1_data(&l));
     iz_layered_open(&l,"self","sdmc:/ordinary","SD game",game.title,false,true,false);
     request=make_request(&l);
     assert(!request.external && !request.external_endpoint && l.direct && folder_reads==1 && !archive_reads);
+    assert(!l.paths_grant.pid && !l.external_grant.pid && !request.confirmed_paths);
     broken=true;
-    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL)==EBADMSG);
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL,consent)==EBADMSG);
     assert(!l.external.title && !l.folder[0] && !l.direct);
     broken=false;
     binding=-1;
-    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL)==EIO && !l.external.title);
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL,consent)==EIO && !l.external.title);
     binding=0;
-    assert(iz_layered_external_begin(&l,"self",&game,"outside",IZ_EXTERNAL_USB,NULL)==EINVAL);
+    assert(iz_layered_external_begin(&l,"self",&game,"outside",IZ_EXTERNAL_USB,NULL,consent)==EINVAL);
     char path[300]; memset(path,'x',sizeof path); path[sizeof path-1]=0;
-    assert(iz_layered_external_begin(&l,"self",&game,path,IZ_EXTERNAL_USB,NULL)==ENAMETOOLONG);
-    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_PC,NULL)==EINVAL);
-    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,"192.0.2.1")==EINVAL);
+    assert(iz_layered_external_begin(&l,"self",&game,path,IZ_EXTERNAL_USB,NULL,consent)==ENAMETOOLONG);
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_PC,NULL,consent)==EINVAL);
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,"192.0.2.1",consent)==EINVAL);
     host_pid++;
-    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL)==ENOTSUP);
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL,consent)==EACCES);
     assert(!l.paths_grant.pid && !l.external.title);
     puts("External session preserved SD settings, checked the live grant and cleared prior launch state.");
 }

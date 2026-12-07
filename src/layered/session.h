@@ -58,6 +58,7 @@ typedef struct {
 typedef struct {
     LfsSupport support;
     IzPathHost paths_grant;
+    IzPathHost external_grant;  // Bound to this external game only.
     LfsPreview preview;
     IzLayeredSettings settings, defaults;
     IzLayeredMetadata metadata;
@@ -154,7 +155,7 @@ static inline bool iz_layered_uses_host(const IzLayeredSession *l) {
 }
 
 int iz_layered_external_begin(IzLayeredSession *, const char *app, const IzExternalGame *,
-                              const char *local_folder, IzExternalKind, const char *endpoint);
+                              const char *local_folder, IzExternalKind, const char *endpoint, IzPathHost grant);
 void iz_layered_open(IzLayeredSession *, const char *app, const char *path, const char *name,
                      uint64_t id, bool archive, bool direct, bool nsz);
 void iz_layered_preview(IzLayeredSession *);

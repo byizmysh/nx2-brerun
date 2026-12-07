@@ -19,10 +19,7 @@ static const unsigned char common_ro[32] = {
     0xc5, 0xbe, 0xcd, 0x3e, 0x55, 0x27, 0x22, 0x46, 0x9d, 0x75, 0xf4, 0x23, 0x65, 0xd6, 0xdc, 0xc8,
 };
 
-int iz_external_image_check(IzPathHost *grant) {
-    LfsSupport live = iz_path_observe(grant);
-    if (!live.confirmed_paths) return EACCES;
-    if (live.protocol != 14) return ENOTSUP;
+static int check_pair_files(void) {
     const char *hen = "sdmc:/kaihen/bin/hen/main", *ro = "sdmc:/kaihen/bin/ro/main";
     struct stat st;
     unsigned char hash[32];
@@ -31,5 +28,28 @@ int iz_external_image_check(IzPathHost *grant) {
     if (!expected || !hash_file(hen, st.st_size, hash) || memcmp(hash, expected, sizeof hash)) return ENOTSUP;
     if (lstat(ro, &st) || !S_ISREG(st.st_mode) || st.st_size != 44373 ||
         !hash_file(ro, st.st_size, hash) || memcmp(hash, common_ro, sizeof hash)) return ENOTSUP;
-    return iz_path_observe(grant).confirmed_paths ? 0 : EACCES;
+    return 0;
+}
+
+static int observe_pair(IzPathHost *grant, IzPathHost *observed) {
+    *observed = (IzPathHost){0};
+    LfsSupport live = iz_path_observe(grant);
+    if (grant && !live.confirmed_paths) return EACCES;
+    const IzPathHost before = iz_path_host(&live);
+    if (!before.pid || before.protocol != 14) return ENOTSUP;
+    int rc = check_pair_files();
+    live = iz_path_observe(grant);
+    if (grant && !live.confirmed_paths) return EACCES;
+    if (!iz_path_same_host(before, iz_path_host(&live))) return ESTALE;
+    if (!rc) *observed = before;
+    return rc;
+}
+
+int iz_external_image_probe(IzPathHost *observed) {
+    return observed ? observe_pair(NULL, observed) : EINVAL;
+}
+
+int iz_external_image_check(IzPathHost *grant) {
+    IzPathHost observed;
+    return grant ? observe_pair(grant, &observed) : EACCES;
 }

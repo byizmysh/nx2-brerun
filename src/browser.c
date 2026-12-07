@@ -890,7 +890,7 @@ static void collect_footer(const Browser *b) {
             next = shortcut(next, "A", "Open");
             if (ext->source_row == LIBRARY_SOURCE_PC) shortcut(next, "Y", "Server address");
         } else if (ext->review) {
-            shortcut(next, "A", "Continue");
+            shortcut(next, "A", ext->review->needs_grant ? "Allow once" : "Continue");
         } else {
             if (ext->count && !ext->job) next = shortcut(next, "A", "Play");
             shortcut(next, "X", "Refresh");

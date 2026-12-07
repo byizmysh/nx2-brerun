@@ -10,6 +10,8 @@ extern "C" {
 
 // Run when preparing or handing off a launch. The check reads the installed
 // files and queries the live host. Do not call it from a frame drawing loop.
+// Observe a stable, known pair on SD. The observation grants no permission.
+int iz_external_image_probe(IzPathHost *observed);
 int iz_external_image_check(IzPathHost *grant);
 // Check the selected source while its reader is still open. External game
 // folders with additional content that would be lost at handoff are refused.

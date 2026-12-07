@@ -1145,6 +1145,12 @@ static void open_home_catalog(Browser *b, const char *self) {
     IzLayeredSession *l = &b->layered;
     b->layered_parent = b->dialog;
     b->layered_options.active = false;
+    if (l->external.title) {
+        l->external = (IzExternalGame){0};
+        l->external_grant = (IzPathHost){0};
+        l->external_endpoint[0] = 0;
+        l->support.confirmed_paths = l->paths_grant.pid != 0;
+    }
     l->home_catalog = true;
     l->history_count = 0;
     l->screen = IZ_LFS_HOME_TITLES;
