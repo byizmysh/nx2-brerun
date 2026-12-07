@@ -23,6 +23,11 @@ static bool write_path(const char *path) {
     return !strncmp(path, "/Games/Switch1/", 15) && path[15];
 }
 
+typedef struct {
+    FIL file;
+    WORD date, time;
+} UsbDevFile;
+
 static int device_open(struct _reent *reent, void *handle, const char *path, int flags, int mode) {
     (void)mode;
     path = device_path(path);
@@ -33,44 +38,57 @@ static int device_open(struct _reent *reent, void *handle, const char *path, int
     if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) access |= FA_CREATE_NEW;
     else if (flags & O_TRUNC) access |= FA_CREATE_ALWAYS;
     else if (flags & O_CREAT) access |= FA_OPEN_ALWAYS;
+    UsbDevFile *file = handle;
     mutexLock(&volume_lock);
-    FRESULT result = f_open(handle, path, access);
-    if (result == FR_OK && (flags & O_APPEND)) {
-        result = f_lseek(handle, f_size((FIL *)handle));
-        if (result != FR_OK) f_close(handle);
+    FRESULT result = f_open(&file->file, path, access);
+    if (result == FR_OK) {
+        FILINFO info;
+        // FatFs stores timestamps in the directory entry, outside FIL.
+        // ExeFS verification compares lstat with fstat before and after hashing.
+        result = f_stat(path, &info);
+        if (result == FR_OK) {
+            file->date = info.fdate;
+            file->time = info.ftime;
+            if (flags & O_APPEND) result = f_lseek(&file->file, f_size(&file->file));
+        }
+        if (result != FR_OK) f_close(&file->file);
     }
     mutexUnlock(&volume_lock);
     return result == FR_OK ? 0 : device_errno(reent, fat_error(result));
 }
 
 static int device_close(struct _reent *reent, void *handle) {
+    UsbDevFile *file = handle;
     mutexLock(&volume_lock);
-    FRESULT result = f_close(handle);
+    FRESULT result = f_close(&file->file);
     mutexUnlock(&volume_lock);
     return result == FR_OK ? 0 : device_errno(reent, fat_error(result));
 }
 
 static ssize_t device_read(struct _reent *reent, void *handle, char *out, size_t count) {
+    UsbDevFile *file = handle;
     const UINT ask = count > INT_MAX ? INT_MAX : (UINT)count;
     UINT bytes = 0;
     mutexLock(&volume_lock);
-    FRESULT result = f_read(handle, out, ask, &bytes);
+    FRESULT result = f_read(&file->file, out, ask, &bytes);
     mutexUnlock(&volume_lock);
     return result == FR_OK ? (ssize_t)bytes : device_errno(reent, fat_error(result));
 }
 
 static ssize_t device_write(struct _reent *reent, void *handle, const char *data, size_t count) {
+    UsbDevFile *file = handle;
     const UINT ask = count > INT_MAX ? INT_MAX : (UINT)count;
     UINT bytes = 0;
     mutexLock(&volume_lock);
-    FRESULT result = f_write(handle, data, ask, &bytes);
+    FRESULT result = f_write(&file->file, data, ask, &bytes);
     mutexUnlock(&volume_lock);
     if (result != FR_OK) return device_errno(reent, fat_error(result));
     return bytes || !ask ? (ssize_t)bytes : device_errno(reent, ENOSPC);
 }
 
 static off_t device_seek(struct _reent *reent, void *handle, off_t offset, int mode) {
-    FIL *file = handle;
+    UsbDevFile *opened = handle;
+    FIL *file = &opened->file;
     mutexLock(&volume_lock);
     const uint64_t base = mode == SEEK_CUR ? f_tell(file) : mode == SEEK_END ? f_size(file) : 0;
     int error = EINVAL;
@@ -100,9 +118,11 @@ static void device_fill_stat(struct stat *st, bool directory, uint64_t bytes, WO
 
 static int device_fstat(struct _reent *reent, void *handle, struct stat *st) {
     (void)reent;
+    UsbDevFile *file = handle;
     mutexLock(&volume_lock);
-    device_fill_stat(st, false, f_size((FIL *)handle), 0, 0);
+    const uint64_t size = f_size(&file->file);
     mutexUnlock(&volume_lock);
+    device_fill_stat(st, false, size, file->date, file->time);
     return 0;
 }
 
@@ -123,8 +143,9 @@ static int device_stat(struct _reent *reent, const char *path, struct stat *st) 
 }
 
 static int device_sync(struct _reent *reent, void *handle) {
+    UsbDevFile *file = handle;
     mutexLock(&volume_lock);
-    FRESULT result = f_sync(handle);
+    FRESULT result = f_sync(&file->file);
     mutexUnlock(&volume_lock);
     return result == FR_OK ? 0 : device_errno(reent, fat_error(result));
 }
@@ -217,7 +238,7 @@ static int device_statvfs(struct _reent *reent, const char *path, struct statvfs
 }
 
 static const devoptab_t usb_device = {
-    .name = IZ_USB_PREPARED_DEVICE, .structSize = sizeof(FIL), .dirStateSize = sizeof(UsbDevDirectory),
+    .name = IZ_USB_PREPARED_DEVICE, .structSize = sizeof(UsbDevFile), .dirStateSize = sizeof(UsbDevDirectory),
     .open_r = device_open, .close_r = device_close, .read_r = device_read, .write_r = device_write,
     .seek_r = device_seek, .fstat_r = device_fstat, .stat_r = device_stat, .lstat_r = device_stat,
     .unlink_r = device_unlink, .rmdir_r = device_unlink, .mkdir_r = device_mkdir, .rename_r = device_rename,

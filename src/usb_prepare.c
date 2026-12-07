@@ -51,15 +51,29 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
     IzExternalSource usb = {0};
     int error = iz_usb_preparation_open(&usb);
     if (error) return error;
+    const char *ready = target + sizeof(IZ_USB_PREPARED_DEVICE);
     if (!confirmed || !*confirmed) {
+        struct stat status;
         IzExternalGame existing = {0};
-        const char *ready = target + sizeof(IZ_USB_PREPARED_DEVICE);
-        if (!iz_external_game_at(&usb, ready, &existing) && iz_layered_usb_archive_ready(archive, target, existing.title)) {
+        if (!lstat(target, &status)) {
+            error = S_ISDIR(status.st_mode) ? iz_external_game_at(&usb, ready, &existing) : ENOTDIR;
+            if (!error && !iz_layered_usb_archive_ready(archive, target, existing.title)) {
+                strcpy(result->error, "A USB game already uses this folder. The archive or update could not be matched. Open the game from USB drive.");
+                error = EEXIST;
+            } else if (error == ENOENT || error == EBADMSG || error == ENOTDIR) {
+                strcpy(result->error, "The destination already exists and is not a playable USB game. Inspect it in USB files.");
+            }
             const int close_error = iz_usb_preparation_close(&usb);
             if (close_error) return close_error;
             if (cancel && cancel(ctx)) return ECANCELED;
+            if (error) return error;
             *ready_game = existing;
             return 0;
+        }
+        if (errno != ENOENT) {
+            error = errno;
+            const int close_error = iz_usb_preparation_close(&usb);
+            return close_error ? close_error : error;
         }
     }
     char keys[512];
@@ -89,7 +103,6 @@ int iz_usb_prepare_switch(const char *folder, const char *name, const char *self
     }
     if (!error) {
         IzExternalGame game = {0};
-        const char *ready = target + sizeof(IZ_USB_PREPARED_DEVICE);
         error = iz_external_game_at(&usb, ready, &game);
         if (error) strcpy(result->error, "Could not read the finished ExeFS and RomFS as a USB game.");
         else snprintf(result->stage, sizeof result->stage, "Ready in USB games");

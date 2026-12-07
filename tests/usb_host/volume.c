@@ -254,6 +254,13 @@ static void check_writes(const char *path) {
     struct statvfs capacity;
     assert(!device->statvfs_r(&reent, "brusb:/Games/", &capacity) && capacity.f_bavail > 0);
     void *handle = calloc(1, device->structSize);
+    const char *existing = "brusb:/Games/Long test file.bin";
+    struct stat by_path, by_handle;
+    assert(!device->lstat_r(&reent, existing, &by_path));
+    assert(!device->open_r(&reent, handle, existing, O_RDONLY, 0));
+    assert(!device->fstat_r(&reent, handle, &by_handle));
+    assert(by_path.st_size == by_handle.st_size && by_path.st_mtime == by_handle.st_mtime);
+    assert(!device->close_r(&reent, handle));
     assert(handle);
     assert(device->open_r(&reent,handle,"brusb:/Games/Long test file.bin",O_TRUNC|O_WRONLY,0) < 0);
     assert(reent._errno == EROFS);
