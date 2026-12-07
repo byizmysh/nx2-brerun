@@ -225,6 +225,24 @@ static int reap(Endpoint* e, u32* bad, u64* moved) {
     return found;
 }
 
+// A batch can signal once per URB, or all at once. One deadline covers the
+// complete batch, including events that do not yet have a readable report.
+static bool finish_reports(Endpoint* e, u64 timeout_ns, u32* bad, u64* moved) {
+    const u64 start = armGetSystemTick();
+    while (e->pending_reports) {
+        const unsigned n = (unsigned)reap(e, bad, moved);
+        if (n > e->pending_reports) return false;
+        e->pending_reports -= n;
+        if (!e->pending_reports) break;
+        const u64 elapsed = armTicksToNs(armGetSystemTick() - start);
+        if (elapsed >= timeout_ns ||
+            R_FAILED(svcWaitSynchronizationSingle(e->event, timeout_ns - elapsed))) return false;
+        svcResetSignal(e->event);
+    }
+    e->outstanding = false;
+    return true;
+}
+
 /* urbs URBs of size bytes each from offset; waits for all of their reports. */
 static int transfer(Endpoint* e, u32 offset, u32 size, u32 urbs, u32* got) {
     *got = 0;
@@ -256,26 +274,15 @@ static int transfer(Endpoint* e, u32 offset, u32 size, u32 urbs, u32* got) {
     e->outstanding = true;
     e->pending_reports = urbs;
     e->xfer_id = id;
-    int reports = 0;
-    while (reports < (int)urbs) {
-        rc = svcWaitSynchronizationSingle(e->event, WAIT_XFER_NS);
-        if (R_FAILED(rc)) {
-            hs_logf("usb:hs 0x%02x: %d of %u URBs came back (wait 0x%x)",
-                    e->addr, reports, urbs, rc);
-            g_broken = true;   /* left outstanding: detach cancels it */
-            return -1;
-        }
-        svcResetSignal(e->event);
-        int received = reap(e, &bad, &moved);
-        if (!received) { g_broken = true; return -1; }
-        reports += received;
-        e->pending_reports = reports < (int)urbs ? urbs - reports : 0;
+    if (!finish_reports(e, WAIT_XFER_NS, &bad, &moved)) {
+        hs_logf("usb:hs 0x%02x: %u of %u reports still pending", e->addr, e->pending_reports, urbs);
+        g_broken = true;
+        return -1;  /* detach cancels and drains outstanding URBs */
     }
-    e->outstanding = false;
     if (e == &g_in) armDCacheFlush(e->data + offset, size * urbs);
-    if (reports != (int)urbs || bad || moved > (u64)size * urbs) {
-        hs_logf("usb:hs 0x%02x: reports=%d result=0x%x moved=%llu", e->addr,
-                reports, bad, (unsigned long long)moved);
+    if (bad || moved > (u64)size * urbs) {
+        hs_logf("usb:hs 0x%02x: reports=%u result=0x%x moved=%llu", e->addr,
+                urbs, bad, (unsigned long long)moved);
         g_broken = true;
         return -1;
     }
@@ -363,12 +370,12 @@ const u8* hs_in_data(void) { return g_in.data; }
 static void ep_release(Endpoint* e) {
     if (e->outstanding && serviceIsActive(&e->s)) {
         u32 id = e->xfer_id;
-        if (R_SUCCEEDED(serviceDispatchIn(&e->s, 3, id)) &&
-            R_SUCCEEDED(svcWaitSynchronizationSingle(e->event, WAIT_CANCEL_NS))) {
-            u32 bad = 0;
-            u64 moved = 0;
-            if ((unsigned)reap(e, &bad, &moved) >= e->pending_reports) e->outstanding = false;
-        }
+        const Result rc = serviceDispatchIn(&e->s, 3, id);
+        u32 bad = 0;
+        u64 moved = 0;
+        // A completed or disconnected request can reject Cancel even though
+        // all of its reports have already arrived. Reap those before closing.
+        finish_reports(e, R_SUCCEEDED(rc) ? WAIT_CANCEL_NS : 0, &bad, &moved);
     }
     if (serviceIsActive(&e->s)) serviceClose(&e->s);
     if (e->tm_made) tmemClose(&e->tm);

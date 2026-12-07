@@ -39,6 +39,18 @@ def partitioned(target, volume, gpt):
         shutil.copyfileobj(src, disk)
 
 
+def check_report_wait(work):
+    hs = (USB / "usbms_hs.c").read_text()
+    report = hs[hs.index("static int reap("):hs.index("/* urbs URBs")]
+    release = hs[hs.index("static void ep_release("):hs.index("void hs_detach(void) {")]
+    (work / "usb_report_functions.inc").write_text(report + release)
+    run("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fno-pie", "-no-pie",
+        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", work,
+        HOST / "report_wait.c", "-o", work / "report_wait")
+    run(work / "report_wait")
+    print("USB report waits: shared deadlines, partial cancellation, completed and outstanding buffers passed.")
+
+
 def check_events(work):
     hs = (USB / "usbms_hs.c").read_text()
     function = hs[hs.index("int hs_watch_drive(bool first)"):hs.index("int hs_attach(")]
@@ -75,6 +87,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         check_events(tmp)
+        check_report_wait(tmp)
         cfg = (USB / "ffconf.h").read_text().replace("FF_FS_READONLY\t1", "FF_FS_READONLY\t0")
         (tmp / "writer.h").write_text(cfg)
         flags = ["-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
