@@ -115,7 +115,15 @@ static bool poll_external_library(Browser *b, const char *self) {
             ext->watch_attempted = true;
             ext->watching = changed >= 0;
             ext->next_watch = armGetSystemTick() + armNsToTicks(500000000);
-            if (changed > 0) {
+            if (changed == 2) {
+                external_remember(ext);
+                free(ext->items);
+                ext->items = NULL;
+                ext->count = ext->selected = ext->invalid = 0;
+                strcpy(ext->message, "USB drive disconnected.");
+                return true;
+            }
+            if (changed == 1) {
                 external_select_source(b, IZ_EXTERNAL_USB);
                 return true;
             }

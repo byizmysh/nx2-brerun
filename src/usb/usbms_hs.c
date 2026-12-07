@@ -298,17 +298,29 @@ static Result query_offered(void) {
         .buffers = {{g_profile, sizeof(g_profile)}});
 }
 
-// The profile from the finished scan survives its close. On opening a fresh
-// event-only session, compare it with the current offer to cover that gap.
+// Opening a new client or releasing an acquired interface can produce an
+// empty offer followed by the same drive under a different interface ID.
 int hs_watch_drive(bool first) {
+    static bool present;
+    static unsigned pending;
     if (!g_open || g_attached || g_state == INVALID_HANDLE) return -1;
-    if (!first && !hs_changed()) return 0;
-    u32 before = rd32(g_profile);
-    // A client with no offered drive can receive an empty profile or a query
-    // error. Keep its change event armed in both cases. Interface numbers
-    // are compared only within one client session.
-    const u32 after = R_SUCCEEDED(query_offered()) ? rd32(g_profile) : 0;
-    return first ? (before != 0) != (after != 0) : before != after;
+    if (first) {
+        if (rd32(g_profile)) present = true;
+        pending = 0;
+    }
+    const bool signalled = hs_changed();
+    if (!first && !signalled && !pending) return 0;
+    const bool offered = R_SUCCEEDED(query_offered()) && rd32(g_profile) != 0;
+    if (offered == present) {
+        pending = 0;
+        return 0;
+    }
+    // The idle browser samples at 500 ms intervals. Require a consistent
+    // change for one second, including when only one event was delivered.
+    if (++pending < 3) return 0;
+    pending = 0;
+    present = offered;
+    return offered ? 1 : 2;
 }
 
 int hs_attach(u32 in_data, HsDrive* drive) {

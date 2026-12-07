@@ -11,7 +11,7 @@ extern "C" {
 int iz_usb_source_open(IzExternalSource *out);
 int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx);
 int iz_usb_source_close(IzExternalSource *source);
-// Idle USB source screen only. Returns 1 on a changed offer, 0 if unchanged,
+// Idle USB source screen only. Returns 1 on insertion, 2 on removal, 0 if unchanged,
 // or -1 if event monitoring is unavailable. Initial observation never waits.
 int iz_usb_watch_drive(bool first);
 void iz_usb_watch_close(void);

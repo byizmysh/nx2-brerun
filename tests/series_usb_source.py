@@ -68,14 +68,39 @@ static u32 rd32(const u32 *p) { return *p; }
 static int query_offered(void) { ++queries; *g_profile=error?0:offered; return error; }
 """ + function + """
 int main(void) {
-    error=1; assert(hs_watch_drive(true)==0 && queries==1);
-    assert(hs_watch_drive(false)==0 && queries==1);
-    error=0; change=true; offered=13; assert(hs_watch_drive(false)==1);
-    change=true; assert(hs_watch_drive(false)==0);
-    change=true; offered=17; assert(hs_watch_drive(false)==1);
-    offered=21; assert(hs_watch_drive(true)==0);
-    change=true; error=1; assert(hs_watch_drive(false)==1);
-    change=true; assert(hs_watch_drive(false)==0);
+    /* The scan has just read this drive. A fresh client initially reports
+       no offer, then receives the same physical drive with a new ID. */
+    g_profile[0]=7; error=1;
+    assert(hs_watch_drive(true)==0);
+    error=0; offered=13; change=true;
+    assert(hs_watch_drive(false)==0);
+    for (unsigned i=0; i<20; ++i) {
+        ++offered; change=true;
+        assert(hs_watch_drive(false)==0);
+    }
+    int previous_queries=queries;
+    assert(hs_watch_drive(false)==0 && queries==previous_queries);
+    /* A transient empty offer does not interrupt the list. */
+    change=true; error=1; assert(hs_watch_drive(false)==0);
+    error=0; assert(hs_watch_drive(false)==0);
+    /* Confirm removal, then insertion, even when each has just one event. */
+    error=1; change=true;
+    assert(hs_watch_drive(false)==0);
+    assert(hs_watch_drive(false)==0);
+    assert(hs_watch_drive(false)==2);
+    assert(hs_watch_drive(false)==0);
+    error=0; offered=21; change=true;
+    assert(hs_watch_drive(false)==0);
+    assert(hs_watch_drive(false)==0);
+    assert(hs_watch_drive(false)==1);
+    /* Even if the scan cannot acquire the reinserted drive, rearming
+       the observer must not start a self-sustaining rescan. */
+    g_profile[0]=0;
+    for (unsigned i=0; i<20; ++i) {
+        assert(hs_watch_drive(true)==0);
+        change=true;
+        assert(hs_watch_drive(false)==0);
+    }
     g_state=INVALID_HANDLE; assert(hs_watch_drive(true)<0);
 }
 """)

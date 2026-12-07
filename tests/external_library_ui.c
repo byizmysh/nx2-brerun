@@ -230,6 +230,12 @@ static void check_hotplug(void) {
     assert(watch_calls==calls && b.external.count);
     watch_result=0;
     assert(!poll_external_library(&b,"self") && watching);
+    watch_result=2;
+    ticks+=500000000;
+    assert(poll_external_library(&b,"self") && watching && !b.external.job);
+    assert(!b.external.count && strstr(b.external.message,"disconnected"));
+    watch_result=0;
+    calls++;
     update_external_library(&b,&scan,"self",HidNpadButton_B);
     assert(!watching && b.dialog==DIALOG_EXTERNAL_SOURCES);
     ticks+=1000000000;

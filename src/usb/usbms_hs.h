@@ -41,5 +41,5 @@ bool hs_needs_restart(void);
 /* 1 when the state event fired since the last look (never waits). */
 int hs_changed(void);
 
-/* Compare the offered interface ID after an event. Never acquires an interface. */
+/* Report a settled insertion (1) or removal (2). Never acquires an interface. */
 int hs_watch_drive(bool first);
