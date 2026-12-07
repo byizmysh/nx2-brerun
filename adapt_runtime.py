@@ -21,6 +21,21 @@ def replace(name, old, new):
 # Keep the resolved address in our own table without writing into the game.
 replace("loader.c", "plt[i].target != (void *)unresolved && !nx2_tracein_count",
         "plt[i].target != (void *)unresolved && !nx2_noplt && !nx2_tracein_count")
+# nx2-flow 0.7.1, 6648fe5be0: SDK 20 adds a caller argument to manual lookup.
+replace("loader.c", "static void *manual_lookup;",
+        "static void *manual_lookup;\nstatic int manual_lookup_two_args;")
+replace("loader.c", "        if (!v && manual_lookup) v = (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);",
+        """        if (!v && manual_lookup) {
+            v = manual_lookup_two_args
+                ? (void *)((u64 (*)(const void *, const char *))manual_lookup)(NULL, plt[i].name)
+                : (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);
+        }""")
+replace("loader.c", "    if (p) *p = &manual_lookup;",
+        """    if (p) *p = &manual_lookup;
+    manual_lookup_two_args =
+        nx2_symbol("_ZN2nn2ro6detail18LookupGlobalManualEPKNS1_8RoModuleEPKc") != NULL ||
+        (nx2_module_count > 0 && *(const u32 *)nx2_host(&nx2_modules[0], 0) == 1 &&
+         nx2_symbol("_ZN2nn2ro6detail18LookupGlobalManualEPKc") == NULL);""")
 
 replace("nx2.h", "#include <stdint.h>", '#include <stdint.h>\n#include "boot.h"')
 replace("nx2.h", '#ifdef __SWITCH2__\n#define NX2_TOOL "nx2-relink"\n#else\n#define NX2_TOOL "nx-relink"\n#endif\n'

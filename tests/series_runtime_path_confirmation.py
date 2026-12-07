@@ -137,7 +137,7 @@ static void check(bool candidate) {
     LfsGame route = make_request(&b.layered);
     assert(route.confirmed_paths && !route.standard_whole && route.whole);
     char expected_slot[192];
-    snprintf(expected_slot, sizeof expected_slot, "%s/game/save-lfs-3", root);
+    snprintf(expected_slot, sizeof expected_slot, "%s/game/saves/slot-3", root);
     assert(!strcmp(route.saves, expected_slot));
     protocol = 14;
     route = make_request(&b.layered);
