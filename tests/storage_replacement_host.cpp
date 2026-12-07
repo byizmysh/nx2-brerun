@@ -88,4 +88,5 @@ int main(int argc, char **argv) {
                        UINT64_C(10000000), confirmed ? confirmed : "");
     std::printf("staging folder=%s error=%s recovery=%s\n", Extract::g_progress.folder.c_str(),
                 Extract::g_progress.error.c_str(), Extract::g_progress.recovery.c_str());
+    std::printf("final stage=%s\n", Extract::g_progress.stage.c_str());
 }

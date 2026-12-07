@@ -162,6 +162,7 @@ int __wrap_renameat2(int from_dir, const char *from, int to_dir, const char *to,
         }
     }
     int rc = __real_renameat2(from_dir, from, to_dir, to, flags);
+    if (!rc && strstr(to, "/.brerun-ready-v2") && mode("cancel-ready")) cancel_file_copy();
     if (!rc && strstr(to, "0100000000002000-") && mode("cut-new")) _exit(86);
     return rc;
 }

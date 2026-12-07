@@ -1128,7 +1128,7 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
     // PublishExtract has committed the verified directory and ready record before any old allocation is reclaimed.
     bool cleanup_pending = false;
     if (ok && !replace.empty()) {
-        if (g_cancel) ok = false;
+        if (g_cancel) cleanup_pending = true;
         else {
             SwitchCheckStage("Checking the previous copy before cleanup", 0);
             cleanup_pending = lfs_in_place() ||

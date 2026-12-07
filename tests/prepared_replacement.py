@@ -158,7 +158,7 @@ def auto(tmp, path, scenario, capacity, fault=''):
                     'first' if scenario == 'first' else 'stage',
                     86 if fault == 'cut-new' else 0, **arguments)
     old_expected = scenario != 'exact'
-    new_expected = scenario in ('exact', 'first', 'commit-5', 'commit-6', 'cut-new',
+    new_expected = scenario in ('exact', 'first', 'cancel-ready', 'commit-5', 'commit-6', 'cut-new',
                                 'race-empty', 'race-nonempty')
     assert (path/old).exists() == old_expected and (path/new).exists() == new_expected, (scenario, output)
     if old_expected:
@@ -183,6 +183,9 @@ def auto(tmp, path, scenario, capacity, fault=''):
     if scenario in ('import-low', 'stage-low'):
         delta = (4096 if scenario == 'import-low' else 4352) - capacity
         assert f'{delta} more bytes' in output
+    if scenario == 'cancel-ready':
+        assert 'staging folder=' + str(new) + ' error= recovery=' in output, output
+        assert 'New copy ready. Previous copy cleanup pending.' in output, output
     if scenario == 'import-fail':
         assert 'calls=1' in output
     if scenario.startswith('commit-'):
@@ -272,7 +275,7 @@ def run():
                 ('import-fail',4096,''), ('bad',4352,''), ('exact',4352,''), ('first',4352,''),
                 ('commit-1',4352,''), ('commit-2',4352,''), ('commit-3',4352,''), ('commit-4',4352,''), ('commit-5',4352,''), ('commit-6',4352,''),
                 ('bad-readback',4352,'bad-readback'),
-                ('cancel',4352,'cancel-write'), ('cut-new',4352,'cut-new'),
+                ('cancel',4352,'cancel-write'), ('cancel-ready',4352,'cancel-ready'), ('cut-new',4352,'cut-new'),
                 ('race-empty',4352,'race-new-empty'), ('race-nonempty',4352,'race-new-nonempty')]:
             auto(tmp, tmp/scenario, scenario, capacity, fault)
         for index, layout in enumerate(layouts):
