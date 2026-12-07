@@ -7,6 +7,7 @@ typedef struct {
     atomic_bool cancelled, finished;
     IzExternalKind kind;
     bool preparing;
+    IzExternalSpeed speed;
     char endpoint[22], resolved[22], local_folder[512];
     IzExternalGame chosen, *items;
     size_t count, capacity;
@@ -26,7 +27,7 @@ typedef struct {
     IzExternalKind kind;
     bool rescan;
     char pc_address[22], resolved[22], message[256];
-    ExternalLibraryJob *job;
+    ExternalLibraryJob *job, *review;
     IzExternalGame *items;
     size_t count, selected;
     ExternalLibraryFocus focus[3];

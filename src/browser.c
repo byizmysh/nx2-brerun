@@ -889,6 +889,8 @@ static void collect_footer(const Browser *b) {
         if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
             next = shortcut(next, "A", "Open");
             if (ext->source_row == LIBRARY_SOURCE_PC) shortcut(next, "Y", "Server address");
+        } else if (ext->review) {
+            shortcut(next, "A", "Continue");
         } else {
             if (ext->count && !ext->job) next = shortcut(next, "A", "Play");
             shortcut(next, "X", "Refresh");
@@ -4520,7 +4522,7 @@ static bool poll_archives_scan(Browser *b, Scan *scan, bool first_frame, bool li
 
 static bool update_dialog(Browser *b, Scan *scan, NetworkTransfer *network, const char *self, u64 keys) {
     if (b->dialog == DIALOG_EXTERNAL_SOURCES || b->dialog == DIALOG_EXTERNAL_GAMES)
-        return update_external_library(b, scan, keys);
+        return update_external_library(b, scan, self, keys);
     if (b->dialog == DIALOG_ARCHIVES) return update_archives(b, scan, keys);
     if (b->dialog == DIALOG_RETURN_SNAPSHOT) return update_return_snapshot(b, self, keys);
     if (b->dialog == DIALOG_HOST_REQUIRED) {

@@ -89,6 +89,7 @@ static IzExternalGame chosen;
 static unsigned launches, begins;
 static int browse_error, prepare_error, begin_error;
 static bool empty_address, empty_folder;
+static IzExternalSpeed sample = {.measured=true,.mib_per_sec=50,.link=IZ_EXT_LINK_WIRED};
 static const uint64_t title = UINT64_C(0x0100000000010000);
 static void maybe_wait(bool (*cancel)(void *), void *ctx) {
     if (atomic_load(&wait_for_cancel)) {
@@ -115,8 +116,9 @@ int iz_external_browse(IzExternalKind kind, const char *endpoint, bool (*cancel)
     *invalid = 1;
     return 0;
 }
-int iz_external_prepare(IzExternalKind kind, const char *endpoint,const IzExternalGame *game,
-                        bool (*cancel)(void *),void *ctx,char *local,size_t cap) {
+int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint,const IzExternalGame *game,
+                        bool (*cancel)(void *),void *ctx,char *local,size_t cap,IzExternalSpeed *speed) {
+    *speed = sample;
     assert(!pthread_equal(pthread_self(),main_thread));
     if (kind == IZ_EXTERNAL_PC) assert(net_refs && endpoint[0]);
     strcpy(last_prepare,endpoint);
@@ -165,13 +167,13 @@ int main(void) {
     ExternalLibrary *ext = &b.external;
     assert(ext->source_row==LIBRARY_SOURCE_SD);
     draw_external_library(&b);
-    update_external_library(&b,&scan,HidNpadButton_A);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
     assert(b.dialog==DIALOG_NONE && !created && !acquired);
 
     hold();
     external_select_source(&b,IZ_EXTERNAL_PC);
     wait_active();
-    update_external_library(&b,&scan,HidNpadButton_B);
+    update_external_library(&b,&scan,"self",HidNpadButton_B);
     external_select_source(&b,IZ_EXTERNAL_USB);
     assert(ext->rescan);
     finish(&b);
@@ -182,13 +184,13 @@ int main(void) {
     external_select_source(&b,IZ_EXTERNAL_PC);
     finish(&b);
     assert(!strcmp(ext->resolved,server));
-    update_external_library(&b,&scan,grid_down);
+    update_external_library(&b,&scan,"self",grid_down);
     assert(!strcmp(ext->items[ext->selected].folder,"Beta"));
-    update_external_library(&b,&scan,HidNpadButton_X);
+    update_external_library(&b,&scan,"self",HidNpadButton_X);
     finish(&b);
     assert(ext->selected==1);
     strcpy(server,"192.0.2.2:38700");
-    update_external_library(&b,&scan,HidNpadButton_A);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
     assert(launches==1 && begins==1 && !strcmp(last_prepare,"192.0.2.1:38700") && !strcmp(last_prepare,last_launch));
     assert(!strcmp(chosen.folder,"Beta"));
@@ -198,24 +200,24 @@ int main(void) {
     assert(ext->selected==0 && !strcmp(ext->resolved,server));
 
     hold();
-    update_external_library(&b,&scan,HidNpadButton_A);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
     wait_active();
-    update_external_library(&b,&scan,HidNpadButton_B);
+    update_external_library(&b,&scan,"self",HidNpadButton_B);
     finish(&b);
     assert(launches==1 && begins==1 && b.dialog==DIALOG_EXTERNAL_SOURCES);
     external_select_source(&b,IZ_EXTERNAL_PC);
     finish(&b);
     begin_error=ENOTSUP;
-    update_external_library(&b,&scan,HidNpadButton_A);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
     assert(launches==1 && begins==2 && strstr(ext->message,"active host"));
     prepare_error=EACCES;
-    update_external_library(&b,&scan,HidNpadButton_A);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
     assert(begins==2 && strstr(ext->message,strerror(EACCES)));
     prepare_error=0;
     empty_folder=true;
-    update_external_library(&b,&scan,HidNpadButton_A);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
     assert(begins==2 && strstr(ext->message,strerror(EIO)));
 
@@ -242,8 +244,33 @@ int main(void) {
     external_select_source(&b,IZ_EXTERNAL_PC);
     finish(&b);
     assert(!strcmp(ext->resolved,ext->pc_address));
+    empty_folder=false;
+    begin_error=0;
+    sample=(IzExternalSpeed){.measured=true,.mib_per_sec=9.6,.link=IZ_EXT_LINK_UNKNOWN};
+    assert(!external_slow(&sample,1) && external_slow(&sample,3));
+    sample.mib_per_sec=9.0;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(ext->review && launches==1 && strstr(ext->message,"unknown") && strstr(ext->message,"9.0 MiB/s"));
+    draw_external_library(&b);
+    assert(!update_external_library(&b,&scan,"self",HidNpadButton_X));
+    update_external_library(&b,&scan,"self",HidNpadButton_B);
+    assert(!ext->review && launches==1 && b.dialog==DIALOG_EXTERNAL_GAMES);
+    sample=(IzExternalSpeed){.measured=false,.link=IZ_EXT_LINK_WIFI};
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(ext->review && launches==1 && strstr(ext->message,"Wi-Fi"));
+    begin_error=ENOTSUP;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    assert(!ext->review && launches==1 && strstr(ext->message,"active host"));
+    begin_error=0;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    assert(!ext->review && launches==2 && b.dialog==DIALOG_LAYERED);
+    b.dialog=DIALOG_EXTERNAL_GAMES;
     hold();
-    update_external_library(&b,&scan,HidNpadButton_X);
+    update_external_library(&b,&scan,"self",HidNpadButton_X);
     wait_active();
     external_close(ext);
     assert(acquired==released && !net_refs && created==closed);

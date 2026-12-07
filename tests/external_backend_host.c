@@ -215,6 +215,14 @@ int main(void) {
     cancelled = false;
     fault = OK;
     strcpy(out, saved);
+    IzExternalSpeed speed = {0};
+    assert(!iz_external_prepare_measured(IZ_EXTERNAL_USB, NULL, &selected, stopping, NULL, out, sizeof out, &speed));
+    assert(!strcmp(out, saved) && speed.measured && speed.bytes == selected.image_bytes && speed.mib_per_sec > 0);
+    cancelled = true;
+    assert(iz_external_prepare_measured(IZ_EXTERNAL_PC, endpoint, &selected, stopping, NULL, out, sizeof out, &speed) ==
+           ECANCELED && !speed.measured && !speed.bytes && !*out);
+    cancelled = false;
+    strcpy(out, saved);
     assert(iz_external_cache_path(out, id) && iz_external_cache_verify(out, id) == 0);
     assert(!iz_external_cache_path(out, id + 1) && iz_external_cache_verify(out, id + 1) == EINVAL);
     snprintf(path, sizeof path, "%s/", out);

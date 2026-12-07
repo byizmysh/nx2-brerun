@@ -7,6 +7,9 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 typedef struct {
     IzExternalSource device;
@@ -81,8 +84,23 @@ static int ensure_directory(const char *path) {
     if (lstat(path, &st)) return errno;
     return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
 }
-int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExternalGame *game, bool (*cancel)(void *),
-                        void *ctx, char *out, size_t capacity) {
+static IzExternalLink active_pc_link(void) {
+#ifdef __SWITCH__
+    if (R_FAILED(nifmInitialize(NifmServiceType_User))) return IZ_EXT_LINK_UNKNOWN;
+    NifmInternetConnectionType type = 0;
+    u32 strength = 0;
+    NifmInternetConnectionStatus status = 0;
+    Result rc = nifmGetInternetConnectionStatus(&type, &strength, &status);
+    nifmExit();
+    if (R_SUCCEEDED(rc) && type == NifmInternetConnectionType_WiFi) return IZ_EXT_LINK_WIFI;
+    if (R_SUCCEEDED(rc) && type == NifmInternetConnectionType_Ethernet) return IZ_EXT_LINK_WIRED;
+#endif
+    return IZ_EXT_LINK_UNKNOWN;
+}
+int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+                                 bool (*cancel)(void *), void *ctx, char *out, size_t capacity,
+                                 IzExternalSpeed *speed) {
+    if (speed) *speed = (IzExternalSpeed){0};
     if (!out || !capacity) return EINVAL;
     out[0] = 0;
     if (!game || !game->title || !memchr(game->folder, 0, sizeof game->folder) ||
@@ -96,6 +114,10 @@ int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExter
     IzExternalSource source = {.ctx = &c, .list = list, .read = read_file};
     rc = same_game(&source, game, kind == IZ_EXTERNAL_PC);
     if (!rc && lfs_in_place()) rc = EBUSY;
+    if (!rc && speed) {
+        rc = iz_external_measure(&source, game, kind == IZ_EXTERNAL_PC, speed);
+        if (!rc && kind == IZ_EXTERNAL_PC) speed->link = active_pc_link();
+    }
     if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_PARENT);
     if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_ROOT);
     if (!rc) rc = iz_external_cache_cancellable(&source, game->folder, game->title, IZ_EXTERNAL_CACHE_ROOT, out, capacity, cancel, ctx);
@@ -103,6 +125,13 @@ int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExter
     if (!rc && stopped(&c)) rc = ECANCELED;
     if (!rc && lfs_in_place()) rc = EBUSY;
     disconnect_device(&c, kind);
-    if (rc) out[0] = 0;
+    if (rc) {
+        out[0] = 0;
+        if (speed) *speed = (IzExternalSpeed){0};
+    }
     return rc;
+}
+int iz_external_prepare(IzExternalKind kind, const char *endpoint, const IzExternalGame *game,
+                        bool (*cancel)(void *), void *ctx, char *out, size_t capacity) {
+    return iz_external_prepare_measured(kind, endpoint, game, cancel, ctx, out, capacity, NULL);
 }

@@ -39,6 +39,9 @@ int main(int argc, char **argv) {
     assert(!iz_external_scan(&src, NULL, choose, &count, &invalid));
     assert(count == 1 && !invalid && selected.title == UINT64_C(0x0400000000001000));
     assert(!strcmp(selected.folder, "/set/prepared") && selected.image_bytes == 1000);
+    IzExternalSpeed speed;
+    assert(!iz_external_measure(&src, &selected, true, &speed));
+    assert(speed.measured && speed.bytes == selected.image_bytes && speed.mib_per_sec > 0);
     // The reference server presents the image's two physical parts as one file.
     unsigned char edge[16];
     assert(!src.read(src.ctx, "/set/prepared/romfs.bin", 1000, 492, edge, sizeof edge));

@@ -19,7 +19,20 @@ static const char *external_name(const IzExternalGame *game) {
     return slash && slash[1] ? slash + 1 : game->folder;
 }
 
-static void open_external_prepared(Browser *b, const char *self, const ExternalLibraryJob *job) {
+static bool external_slow(const IzExternalSpeed *speed, int game_kind) {
+    // Upstream's thresholds use decimal MB/s; the read sample reports binary MiB/s.
+    const double threshold = game_kind == 2 || game_kind == 3 ? 25.0 : 10.0;
+    return speed->measured && speed->mib_per_sec * 1.048576 < threshold;
+}
+
+static void external_speed_text(const ExternalLibraryJob *job, char *out, size_t room) {
+    const char *link = job->kind == IZ_EXTERNAL_USB ? "USB" : job->speed.link == IZ_EXT_LINK_WIFI ? "Wi-Fi" :
+        job->speed.link == IZ_EXT_LINK_WIRED ? "Wired network" : "Network connection type unknown";
+    if (job->speed.measured) snprintf(out, room, "%s  ·  %.1f MiB/s", link, job->speed.mib_per_sec);
+    else snprintf(out, room, "%s  ·  Read speed unavailable", link);
+}
+
+static void open_external_prepared(Browser *b, const char *self, ExternalLibraryJob *job, bool confirmed) {
     int rc = iz_layered_external_begin(&b->layered, self, &job->chosen, job->local_folder,
                                        job->kind, job->endpoint);
     if (rc) {
@@ -34,6 +47,12 @@ static void open_external_prepared(Browser *b, const char *self, const ExternalL
         .switch2_edition = b->layered.metadata.kind == 3};
     if (b->layered_entry.switch2_edition && b->host_platform == IZ_HOST_SWITCH1) {
         show_switch2_host_required(b, b->layered.name);
+        return;
+    }
+    external_speed_text(job, b->external.message, sizeof b->external.message);
+    const bool wifi = job->kind == IZ_EXTERNAL_PC && job->speed.link == IZ_EXT_LINK_WIFI;
+    if (!confirmed && (wifi || external_slow(&job->speed, b->layered.metadata.kind))) {
+        b->external.review = job;
         return;
     }
     snprintf(b->layered_entry.title, sizeof b->layered_entry.title, "%s", b->layered.name);
@@ -76,7 +95,7 @@ static bool poll_external_library(Browser *b, const char *self) {
             external_error(ext, job->preparing ? "Prepare game" : "Scan", job->result);
         } else if (job->preparing) {
             ext->message[0] = 0;
-            open_external_prepared(b, self, job);
+            open_external_prepared(b, self, job, false);
         } else {
             external_adopt(ext, job);
             if (ext->invalid)
@@ -86,7 +105,7 @@ static bool poll_external_library(Browser *b, const char *self) {
             else ext->message[0] = 0;
         }
     }
-    external_dispose_job(job);
+    if (ext->review != job) external_dispose_job(job);
     if (ext->rescan && b->dialog == DIALOG_EXTERNAL_GAMES) external_begin_scan(b);
     return true;
 }
@@ -113,6 +132,24 @@ static void external_pc_address(ExternalLibrary *ext) {
 
 static void draw_external_library(const Browser *b) {
     const ExternalLibrary *ext = &b->external;
+    if (b->dialog == DIALOG_EXTERNAL_GAMES && ext->review) {
+        const ExternalLibraryJob *job = ext->review;
+        char summary[112];
+        external_speed_text(job, summary, sizeof summary);
+        game_menu_page("External read performance", b->layered.name, MENU_ICON_HARD_DRIVE);
+        text(GAME_MENU_X, GAME_MENU_BODY_Y, summary, TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
+        int y = GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP;
+        if (external_slow(&job->speed, b->layered.metadata.kind)) {
+            const bool native = b->layered.metadata.kind == 2 || b->layered.metadata.kind == 3;
+            wrapped_title(GAME_MENU_X, y, native ? "This game may pause while loading below 25 MB/s." :
+                "This game may pause while loading below 10 MB/s.", BODY_TEXT, GAME_MENU_WIDTH);
+            y += 2 * GAME_MENU_ROW_STEP;
+        }
+        if (job->kind == IZ_EXTERNAL_PC && job->speed.link == IZ_EXT_LINK_WIFI)
+            wrapped_title(GAME_MENU_X, y, "Wi-Fi read speeds can change during play. A wired connection is more consistent.",
+                          BODY_TEXT, GAME_MENU_WIDTH);
+        return;
+    }
     if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
         game_menu_page("Library sources", "Choose where to browse games", MENU_ICON_FOLDER_OPEN);
         const char *labels[] = {"SD card library", "USB drive", "PC server", "Browse SD card files"};
@@ -148,8 +185,16 @@ static void draw_external_library(const Browser *b) {
         wrapped_title(GAME_MENU_X, 795, ext->message, BODY_TEXT, GAME_MENU_WIDTH);
 }
 
-static bool update_external_library(Browser *b, Scan *scan, u64 keys) {
+static bool update_external_library(Browser *b, Scan *scan, const char *self, u64 keys) {
     ExternalLibrary *ext = &b->external;
+    if (ext->review) {
+        if (!(keys & (HidNpadButton_A | HidNpadButton_B))) return false;
+        ExternalLibraryJob *job = ext->review;
+        ext->review = NULL;
+        if (!(keys & HidNpadButton_B)) open_external_prepared(b, self, job, true);
+        external_dispose_job(job);
+        return true;
+    }
     if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
         if (keys & (HidNpadButton_A | HidNpadButton_B)) ext->message[0] = 0;
         if (keys & HidNpadButton_B) b->dialog = DIALOG_NONE;

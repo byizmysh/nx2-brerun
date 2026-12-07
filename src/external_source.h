@@ -19,6 +19,14 @@ typedef struct {
     unsigned parts;
     int kind;
 } IzExternalGame;
+typedef enum { IZ_EXT_LINK_UNKNOWN, IZ_EXT_LINK_WIFI, IZ_EXT_LINK_WIRED } IzExternalLink;
+typedef struct {
+    uint64_t bytes, elapsed_ns;
+    double mib_per_sec;
+    bool measured;
+    IzExternalLink link;
+} IzExternalSpeed;
+int iz_external_measure(const IzExternalSource *, const IzExternalGame *, bool pc, IzExternalSpeed *);
 bool iz_external_component(const char *name);
 int iz_external_title(const IzExternalSource *, const char *folder, uint64_t npdm_bytes, uint64_t *title, int *kind);
 int iz_external_game_at(const IzExternalSource *, const char *folder, IzExternalGame *);

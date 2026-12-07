@@ -34,8 +34,8 @@ static int external_game_order(const void *left, const void *right) {
 static void external_worker(void *ctx) {
     ExternalLibraryJob *job = ctx;
     if (job->preparing) {
-        job->result = iz_external_prepare(job->kind, job->endpoint, &job->chosen, external_cancelled,
-                                          job, job->local_folder, sizeof job->local_folder);
+        job->result = iz_external_prepare_measured(job->kind, job->endpoint, &job->chosen, external_cancelled,
+                                          job, job->local_folder, sizeof job->local_folder, &job->speed);
         if (!job->result && !job->local_folder[0]) job->result = EIO;
     } else {
         job->result = iz_external_browse(job->kind, job->endpoint, external_cancelled, external_found,
@@ -127,5 +127,6 @@ static void external_dispose_job(ExternalLibraryJob *job) {
 static void external_close(ExternalLibrary *ext) {
     external_cancel(ext);
     if (ext->job) external_dispose_job(external_join(ext));
+    if (ext->review) external_dispose_job(ext->review);
     free(ext->items);
 }

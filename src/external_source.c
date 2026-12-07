@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { MAX_DIRS = 2048, MAX_ENTRIES = 100000, MAX_DEPTH = 4, MAX_PARTS = 64 };
 typedef struct { char path[IZ_EXT_PATH]; unsigned depth; } Folder;
@@ -88,6 +89,82 @@ static bool part_entry(const char *name, bool dir, uint64_t bytes, void *user) {
     ++p->count;
     return true;
 }
+static int image_parts(const IzExternalSource *src, const char *path, Parts *parts, uint64_t *total) {
+    *parts = (Parts){0};
+    *total = 0;
+    int rc = src->list(src->ctx, path, part_entry, parts);
+    if (parts->bad) return EBADMSG;
+    if (rc) return rc;
+    for (unsigned i = 0; i < parts->count; ++i) {
+        uint64_t n = parts->bytes[i];
+        if (!n || n > INT64_MAX - *total) return EBADMSG;
+        *total += n;
+    }
+    return parts->count ? 0 : EBADMSG;
+}
+static bool part_path(char out[IZ_EXT_PATH], const char *image, unsigned index) {
+    char leaf[4];
+    if (index >= MAX_PARTS) return false;
+    snprintf(leaf, sizeof leaf, "%02u", index);
+    return join(out, image, leaf);
+}
+static uint64_t monotonic_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec < 0) return 0;
+    return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (unsigned long)now.tv_nsec;
+}
+int iz_external_measure(const IzExternalSource *src, const IzExternalGame *game, bool pc, IzExternalSpeed *speed) {
+    enum { CHUNK = 256 * 1024, MAX_READ = 8 * 1024 * 1024 };
+    if (!speed) return EINVAL;
+    *speed = (IzExternalSpeed){0};
+    if (!src || !src->read || !src->list || !game || !game->image_bytes || game->image_bytes > INT64_MAX ||
+        game->parts > MAX_PARTS || !memchr(game->folder, 0, sizeof game->folder)) return EINVAL;
+    char image[IZ_EXT_PATH];
+    if (!join(image, game->folder, "romfs.bin")) return ENAMETOOLONG;
+    const bool split = !pc && game->parts;
+    Parts parts = {.count = 1, .bytes = {game->image_bytes}};
+    if (split) {
+        uint64_t total = 0;
+        int rc = image_parts(src, image, &parts, &total);
+        if (rc) return rc;
+        if (parts.count != game->parts || total != game->image_bytes) return ESTALE;
+    }
+    void *block = malloc(CHUNK);
+    if (!block) return ENOMEM;
+    int rc = 0;
+    const uint64_t start = monotonic_ns();
+    uint64_t elapsed = 0, read = 0;
+    // Finish an outstanding read, then stop after two seconds or 8 MiB.
+    // Preparation wraps each read to check the Back button and disconnects.
+    for (unsigned i = 0; i < parts.count && !rc && read < MAX_READ && elapsed < 2000000000; ++i) {
+        char part[IZ_EXT_PATH];
+        const char *path = image;
+        if (split) {
+            if (!part_path(part, image, i)) { rc = ENAMETOOLONG; break; }
+            path = part;
+        }
+        for (uint64_t at = 0; at < parts.bytes[i] && read < MAX_READ && elapsed < 2000000000;) {
+            size_t bytes = parts.bytes[i] - at < CHUNK ? (size_t)(parts.bytes[i] - at) : CHUNK;
+            if (bytes > MAX_READ - read) bytes = MAX_READ - read;
+            rc = src->read(src->ctx, path, parts.bytes[i], at, block, bytes);
+            if (rc) break;
+            at += bytes;
+            read += bytes;
+            uint64_t now = monotonic_ns();
+            if (!start || now <= start) { elapsed=0; goto finish; }
+            elapsed = now - start;
+        }
+    }
+finish:
+    free(block);
+    if (!rc && elapsed) {
+        speed->bytes = read;
+        speed->elapsed_ns = elapsed;
+        speed->mib_per_sec = (double)read / (1024.0 * 1024.0) * (1e9 / (double)elapsed);
+        speed->measured = true;
+    }
+    return rc;
+}
 static int probe(const IzExternalSource *src, Walk *w, IzExternalGame *game) {
     const char *dir = w->current->path;
     char path[IZ_EXT_PATH];
@@ -103,19 +180,14 @@ static int probe(const IzExternalSource *src, Walk *w, IzExternalGame *game) {
     uint64_t total = w->image_bytes;
     if (w->split) {
         Parts parts = {0};
-        rc = src->list(src->ctx, path, part_entry, &parts);
-        if (parts.bad) return EBADMSG;
+        rc = image_parts(src, path, &parts, &total);
         if (rc) return rc;
-        total = 0;
         size_t used = 0;
         for (unsigned i = 0; i < parts.count; ++i) {
             uint64_t size = parts.bytes[i];
-            if (!size || size > INT64_MAX - total) return EBADMSG;
-            total += size;
             if (used < sizeof head) {
-                char part[IZ_EXT_PATH], leaf[4];
-                snprintf(leaf, sizeof leaf, "%02u", i % MAX_PARTS);
-                if (!join(part, path, leaf)) return EBADMSG;
+                char part[IZ_EXT_PATH];
+                if (!part_path(part, path, i)) return EBADMSG;
                 size_t n = sizeof head - used;
                 if (size < n) n = (size_t)size;
                 rc = src->read(src->ctx, part, size, 0, head + used, n);
