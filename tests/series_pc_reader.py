@@ -36,6 +36,8 @@ def serve(conn, mode):
             path = take(conn, n) if op != 2 else None
             if mode != 'ok':
                 assert op == 3 and path == b'/'
+                if mode == 'cancel':
+                    assert not conn.recv(1); return
                 if mode == 'timeout': time.sleep(0.65); return
                 if mode == 'long': conn.sendall(reply.pack(magic, 0, (4 << 20) + 1)); return
                 if mode == 'short': conn.sendall(reply.pack(magic, 0, 3)[:10]); return
@@ -61,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-nxn1-') as temporary:
     work = Path(temporary)
     exe = work / 'client'
     subprocess.run(['cc','-std=gnu11','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-                    '-no-pie','-DIZ_PC_TIMEOUT_MS=400','-Isrc','tests/pc_reader_client.c','src/pc_reader.c','-o',exe],cwd=repo,check=True)
+                    '-no-pie','-Wl,--wrap=poll','-DIZ_PC_TIMEOUT_MS=400','-Isrc','tests/pc_reader_client.c','src/pc_reader.c','-o',exe],cwd=repo,check=True)
     def run(handler, mode):
         left, right = socket.socketpair()
         left.settimeout(4)
@@ -76,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-nxn1-') as temporary:
         finally:
             right.close(); thread.join(5); left.close()
         assert not thread.is_alive() and not failures, failures
-    for mode in ('ok','short','body','bad','long','baderror','size','timeout','ok'):
+    for mode in ('ok','short','body','bad','long','baderror','size','timeout','cancel','ok'):
         run(lambda stream: serve(stream,mode),mode)
     if len(sys.argv)>1:
         server_file = Path(sys.argv[1]).resolve()

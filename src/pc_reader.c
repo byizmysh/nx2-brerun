@@ -37,14 +37,17 @@ static int64_t now_ms(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &time)) return -1;
     return (int64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
 }
-static int readiness(int fd, short events, int64_t deadline) {
+static int readiness(const IzPcReader *reader, int fd, short events, int64_t deadline) {
     struct pollfd descriptor = {.fd = fd, .events = events};
     for (;;) {
+        if (reader->cancel && reader->cancel(reader->user)) return ECANCELED;
         int64_t now = now_ms();
         if (now < 0) return EIO;
         if (now >= deadline) return ETIMEDOUT;
-        int rc = poll(&descriptor, 1, (int)(deadline - now));
-        if (!rc) return ETIMEDOUT;
+        int wait = (int)(deadline - now);
+        if (reader->cancel && wait > 50) wait = 50;
+        int rc = poll(&descriptor, 1, wait);
+        if (!rc) continue;
         if (rc > 0) return (descriptor.revents & events) ? 0 : ECONNRESET;
         if (errno != EINTR) return errno;
     }
@@ -90,7 +93,9 @@ static int nonblocking(int fd) {
 }
 void iz_pc_close(IzPcReader *reader) {
     if (reader->fd >= 0) close(reader->fd);
-    *reader = (IzPcReader)IZ_PC_READER_INIT;
+    reader->fd = -1;
+    reader->file_open = false;
+    reader->size = 0;
 }
 static int drop(IzPcReader *reader, int error) {
     iz_pc_close(reader);
@@ -107,13 +112,13 @@ int iz_pc_connect(IzPcReader *reader, const char *host) {
     if (rc) return drop(reader, rc);
     if (!connect(reader->fd, (struct sockaddr *)&to, sizeof to)) return 0;
     if (errno != EINPROGRESS && errno != EINTR) return drop(reader, errno);
-    rc = readiness(reader->fd, POLLOUT, now_ms() + IZ_PC_TIMEOUT_MS);
+    rc = readiness(reader, reader->fd, POLLOUT, now_ms() + IZ_PC_TIMEOUT_MS);
     if (rc) return drop(reader, rc);
     socklen_t len = sizeof rc;
     if (getsockopt(reader->fd, SOL_SOCKET, SO_ERROR, &rc, &len)) return drop(reader, errno);
     return rc ? drop(reader, rc) : 0;
 }
-int iz_pc_discover(char host[IZ_PC_HOST_CAP]) {
+int iz_pc_discover_for_reader(const IzPcReader *reader, char host[IZ_PC_HOST_CAP]) {
     host[0] = 0;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return errno;
@@ -129,7 +134,7 @@ int iz_pc_discover(char host[IZ_PC_HOST_CAP]) {
             break;
         }
         for (;;) {
-            rc = readiness(fd, POLLIN, deadline);
+            rc = readiness(reader, fd, POLLIN, deadline);
             if (rc) break;
             unsigned char answer[8];
             struct sockaddr_in peer;
@@ -154,13 +159,17 @@ int iz_pc_discover(char host[IZ_PC_HOST_CAP]) {
     close(fd);
     return rc;
 }
-static int exact(int fd, const void *input, void *output, size_t n, int64_t deadline) {
+int iz_pc_discover(char host[IZ_PC_HOST_CAP]) {
+    const IzPcReader reader = IZ_PC_READER_INIT;
+    return iz_pc_discover_for_reader(&reader, host);
+}
+static int exact(const IzPcReader *reader, const void *input, void *output, size_t n, int64_t deadline) {
     const unsigned char *send_at = input;
     unsigned char *receive_at = output;
     while (n) {
-        int rc = readiness(fd, send_at ? POLLOUT : POLLIN, deadline);
+        int rc = readiness(reader, reader->fd, send_at ? POLLOUT : POLLIN, deadline);
         if (rc) return rc;
-        ssize_t moved = send_at ? send(fd, send_at, n, MSG_NOSIGNAL) : recv(fd, receive_at, n, 0);
+        ssize_t moved = send_at ? send(reader->fd, send_at, n, MSG_NOSIGNAL) : recv(reader->fd, receive_at, n, 0);
         if (moved < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
             return errno;
@@ -181,9 +190,9 @@ static int request(IzPcReader *reader, unsigned op, uint64_t offset, uint32_t si
     pack(head + 4, op, 4);
     pack(head + 8, offset, 8);
     pack(head + 16, size, 4);
-    int rc = exact(reader->fd, head, NULL, sizeof head, deadline);
-    if (!rc && path) rc = exact(reader->fd, path, NULL, size, deadline);
-    if (!rc) rc = exact(reader->fd, NULL, reply, sizeof reply, deadline);
+    int rc = exact(reader, head, NULL, sizeof head, deadline);
+    if (!rc && path) rc = exact(reader, path, NULL, size, deadline);
+    if (!rc) rc = exact(reader, NULL, reply, sizeof reply, deadline);
     if (rc) return drop(reader, rc);
     if (memcmp(reply, "NXN1", 4)) return drop(reader, EPROTO);
     uint32_t status = (uint32_t)little(reply + 4, 4);
@@ -240,7 +249,7 @@ int iz_pc_read(IzPcReader *reader, uint64_t offset, void *out, size_t size) {
         int rc = request(reader, PC_READ, offset, n, NULL, &received, deadline);
         if (rc) return rc;
         if (received != n) return drop(reader, EPROTO);
-        rc = exact(reader->fd, NULL, at, n, deadline);
+        rc = exact(reader, NULL, at, n, deadline);
         if (rc) return drop(reader, rc);
         size -= n;
         at += n;
@@ -288,7 +297,7 @@ int iz_pc_list(IzPcReader *reader, const char *path, IzPcEntry visit, void *cont
     if (!bytes) return 0;
     char *text = malloc((size_t)bytes + 1);
     if (!text) return drop(reader, ENOMEM);
-    rc = exact(reader->fd, NULL, text, (size_t)bytes, deadline);
+    rc = exact(reader, NULL, text, (size_t)bytes, deadline);
     if (!rc) rc = parse_listing(text, (size_t)bytes, NULL, NULL);
     if (rc)
         drop(reader, rc);

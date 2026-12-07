@@ -7,10 +7,8 @@
 typedef struct {
     IzPcReader reader;
     char file[IZ_EXT_PATH];
-    bool (*cancel)(void *);
-    void *user;
 } PcSource;
-static bool cancelled(PcSource *pc) { return pc->cancel && pc->cancel(pc->user); }
+static bool cancelled(PcSource *pc) { return pc->reader.cancel && pc->reader.cancel(pc->reader.user); }
 
 typedef struct {
     PcSource *pc;
@@ -74,9 +72,9 @@ int iz_pc_source_open(IzExternalSource *source, const char *endpoint, bool (*can
     PcSource *pc = calloc(1, sizeof *pc);
     if (!pc) return ENOMEM;
     pc->reader = (IzPcReader)IZ_PC_READER_INIT;
-    pc->cancel = cancel;
-    pc->user = ctx;
-    int rc = host[0] ? 0 : iz_pc_discover(host);
+    pc->reader.cancel = cancel;
+    pc->reader.user = ctx;
+    int rc = host[0] ? 0 : iz_pc_discover_for_reader(&pc->reader, host);
     if (!rc && cancelled(pc)) rc = ECANCELED;
     if (!rc) rc = iz_pc_endpoint(host, host);
     if (!rc) rc = iz_pc_connect(&pc->reader, host);

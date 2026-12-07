@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 static unsigned count;
 static bool visit(const char *name, bool directory, uint64_t size, void *ctx) {
     (void)ctx;
@@ -19,6 +20,18 @@ static bool visit(const char *name, bool directory, uint64_t size, void *ctx) {
     ++count;
     return true;
 }
+// Arm Back after one idle poll. A stalled peer must yield to the worker before
+// the full network deadline. No sleeps or test-only time source are required.
+static unsigned idle_polls;
+static bool checking_cancel;
+static bool user_back(void *ctx) { return *(unsigned *)ctx != 0; }
+int __real_poll(struct pollfd *, nfds_t, int);
+int __wrap_poll(struct pollfd *fds, nfds_t n, int wait_ms) {
+    if (checking_cancel) assert(wait_ms > 0 && wait_ms < IZ_PC_TIMEOUT_MS);
+    int rc = __real_poll(fds, n, wait_ms);
+    if (checking_cancel && !rc) ++idle_polls;
+    return rc;
+}
 int main(int argc, char **argv) {
     assert(argc == 3);
     IzPcReader pc = IZ_PC_READER_INIT;
@@ -28,6 +41,11 @@ int main(int argc, char **argv) {
         assert(iz_pc_connect(&pc, invalid[i]) == EINVAL && pc.fd == -1);
     pc.fd = atoi(argv[1]);
     const char *mode = argv[2];
+    if (!strcmp(mode, "cancel")) {
+        pc.cancel = user_back;
+        pc.user = &idle_polls;
+        checking_cancel = true;
+    }
     const char *paths[] = {"", "hello", "/..", "/foo/../x", "/a//b", "/x/", "/a:\\b", "/foo\nbar"};
     for (unsigned i = 0; i < sizeof paths / sizeof *paths; ++i)
         assert(iz_pc_list(&pc, paths[i], visit, NULL) == EINVAL);
@@ -52,6 +70,7 @@ int main(int argc, char **argv) {
     } else {
         int rc = iz_pc_list(&pc, "/", visit, NULL);
         assert(rc && !count && pc.fd == -1 && !pc.file_open);
+        if (!strcmp(mode, "cancel")) assert(rc == ECANCELED && idle_polls == 1);
         if (!strcmp(mode, "timeout")) assert(rc == ETIMEDOUT);
         if (!strcmp(mode, "long")) assert(rc == EFBIG);
         if (!strcmp(mode, "bad")) assert(rc == EPROTO);
