@@ -84,6 +84,7 @@ typedef struct {
     unsigned history_count;
     bool nsz, settings_only, home_catalog, mods_loaded;
     uint64_t fallback_donor;
+    struct { uint64_t title; } external;
     char name[64], data[512];
 } IzLayeredSession;
 typedef struct {

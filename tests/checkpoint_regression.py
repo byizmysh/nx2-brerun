@@ -39,6 +39,8 @@ series_switch_update_selection.py series_transfer_lifecycle.py series_transfer_x
 series_ui_labels.py series_usb_source.py switch1_donor_edition.py switch1_launch_ui.py
 series_sd_parts_large.py series_sd_parts_large_ui.py series_pc_server_files.py
 sd_save_runtime_report.py check_storage.sh check_save_history.sh
+series_import_save_route.py series_modfiles_reader.py series_patch_catalog.py series_patch_sources.py
+series_attempt_report.py series_home_catalog.py series_orphan_return_ui.py
 """.split()
 NETWORK = [
     "series_mod_7z.py", "series_mod_auto_install.py", "series_mod_ftp.py",
