@@ -3,6 +3,8 @@
 
 #include "nup.h"
 
+enum { IZ_GAME_STACK_MAX = 16u << 20 };
+
 typedef struct {
     unsigned heap_mib, apart_mib, slack_mib, remote_mib, system_kib, stack_bytes;
 } IzGameMemory;
@@ -11,7 +13,10 @@ static inline unsigned iz_npdm_stack_bytes(const void *header, size_t size) {
     const unsigned char *p = header;
     if (!p || size < 0x20 || p[0] != 'M' || p[1] != 'E' || p[2] != 'T' || p[3] != 'A') return 0;
     const uint32_t bytes = iz_le32(p + 0x1c);
-    return bytes >= 0x4000 && bytes <= (16u << 20) ? (bytes + 0xfff) & ~0xfffu : 0;
+    // Keep an oversized request intact for the launch diagnostic; rounding it
+    // here could turn it into zero, which means no requirement was provided.
+    if (bytes > IZ_GAME_STACK_MAX) return bytes;
+    return bytes >= 0x4000 ? (bytes + 0xfff) & ~0xfffu : 0;
 }
 
 /* Guest-visible heap allowance. The host allocation and its real upper bound stay independent. */

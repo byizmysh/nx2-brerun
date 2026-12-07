@@ -21,7 +21,7 @@ static bool iz_runtime_stack_release(IzRuntimeStack *stack) {
 static bool iz_runtime_stack_prepare(unsigned requested, u64 current_sp, IzRuntimeStack *stack) {
     *stack = (IzRuntimeStack){0};
     if (!requested) return true;
-    if (requested < 0x4000 || requested > (16u << 20)) {
+    if (requested < 0x4000 || requested > IZ_GAME_STACK_MAX) {
         stack->error = "The game requests an unsupported main-thread stack size.";
         return false;
     }

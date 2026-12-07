@@ -83,7 +83,7 @@ int main(void) {
     assert(!iz_npdm_stack_bytes(NULL, 0) && !iz_npdm_stack_bytes(header, sizeof header));
     memcpy(header, "META", 4);
     const uint32_t values[] = {0, 0x3fff, 0x4000, 0x4001, 2u << 20, 16u << 20, (16u << 20) + 1, UINT32_MAX};
-    const unsigned expected[] = {0, 0, 0x4000, 0x5000, 2u << 20, 16u << 20, 0, 0};
+    const unsigned expected[] = {0, 0, 0x4000, 0x5000, 2u << 20, 16u << 20, (16u << 20) + 1, UINT32_MAX};
     for (unsigned i = 0; i < sizeof values / sizeof *values; ++i) {
         memcpy(header + 0x1c, &values[i], 4);
         assert(iz_npdm_stack_bytes(header, sizeof header) == expected[i]);
@@ -91,7 +91,13 @@ int main(void) {
     }
     IzRuntimeStack stack;
     assert(iz_runtime_stack_prepare(0, current_sp, &stack) && !queries && !stack.address);
-    assert(!iz_runtime_stack_prepare(UINT32_MAX, current_sp, &stack) && stack.error && !queries);
+    // Explicit, unsupported metadata must reach the launch error before any mappings.
+    const uint32_t oversized[] = {(16u << 20) + 1, UINT32_MAX};
+    for (unsigned i = 0; i < sizeof oversized / sizeof *oversized; ++i) {
+        memcpy(header + 0x1c, &oversized[i], 4);
+        assert(!iz_runtime_stack_prepare(iz_npdm_stack_bytes(header, sizeof header), current_sp, &stack));
+        assert(stack.error && !queries && !stack.backing && !stack.address);
+    }
     host_size = 4u << 20;
     const u64 needed = (2u << 20) + 0x10000;
     current_sp = host_base + needed;
