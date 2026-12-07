@@ -7,6 +7,7 @@
 #include "extract.h"
 #include "../bridge.h"
 #include "../../storage_cleanup.h"
+#include "../../nup_toc_layout.h"
 #include "lfs_run.h"
 #include "nup_lz4b.h"
 #include "../nup_work.h"
@@ -526,7 +527,11 @@ bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error) {
         return false;
     }
     const u64 toc_at = Rd64(head + 8), toc_size = Rd64(head + 16);
-    if (toc_size < 0x30 || toc_size > (512u << 20)) {
+    const u64 data_at = Rd64(head + 56), declared = Rd64(head + 64);
+    const u32 packages = Rd32(head + 72);
+    if (toc_at < sizeof head || toc_size < 0x30 || toc_size > NUP_TOC_LIMIT ||
+        toc_at > data_at || toc_size > data_at - toc_at || data_at > declared ||
+        !packages || packages > NUP_PACKAGE_LIMIT) {
         error = "its table of contents isn't one this reads";
         return false;
     }
@@ -535,21 +540,39 @@ bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error) {
         error = "its table of contents can't be read";
         return false;
     }
+    Sha256Context sha;
+    u8 digest[32];
+    sha256ContextCreate(&sha);
+    sha256ContextUpdate(&sha, t.toc.data(), t.toc.size());
+    sha256ContextGetHash(&sha, digest);
+    if (std::memcmp(digest, head + 24, sizeof digest)) {
+        error = "its table of contents checksum does not match";
+        return false;
+    }
     const u8* p = t.toc.data();
     const u32 n = Rd32(p + 4);
     t.ndirs = Rd64(p + 8);
     t.nfiles = Rd64(p + 16);
     t.pool_at = static_cast<std::size_t>(Rd64(p + 24));
     t.pool_size = static_cast<std::size_t>(Rd64(p + 32));
-    t.dirs_at = 0x30 + 0x40 * static_cast<std::size_t>(n);
-    t.files_at = t.dirs_at + 0x18 * t.ndirs;
-    t.children_at = t.files_at + 0x50 * t.nfiles;
-    if (n == 0 || n > 64 || t.children_at > t.toc.size() || t.pool_at + t.pool_size > t.toc.size()) {
+    IzNupTocLayout layout{};
+    if (n != packages || !iz_nup_toc_layout(t.toc.size(), n, t.ndirs, t.nfiles,
+                                          t.pool_at, t.pool_size, &layout)) {
         error = "its table of contents isn't one this reads";
         return false;
     }
+    t.dirs_at = layout.dirs_at;
+    t.files_at = layout.files_at;
+    t.children_at = layout.children_at;
+    t.packages.clear();
     for (u32 k = 0; k < n; ++k) {
         const u8* q = p + 0x30 + 0x40 * k;
+        if (Rd32(q + 8) >= t.ndirs ||
+            (Rd32(q + 12) != UINT32_MAX && Rd32(q + 12) >= t.ndirs) ||
+            (Rd32(q + 16) != UINT32_MAX && Rd32(q + 16) >= t.ndirs)) {
+            error = "a package refers to an invalid directory";
+            return false;
+        }
         t.packages.push_back({Rd64(q), Rd32(q + 8), Rd32(q + 12), Rd32(q + 16), Rd32(q + 20), q[0x18]});
     }
     return true;

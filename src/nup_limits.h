@@ -1,0 +1,6 @@
+#ifndef IZ_NUP_LIMITS_H
+#define IZ_NUP_LIMITS_H
+#define NUP_TOC_LIMIT (48u << 20)
+#define NUP_NODE_LIMIT 500000
+#define NUP_PACKAGE_LIMIT 128
+#endif

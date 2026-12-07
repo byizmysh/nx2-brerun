@@ -247,6 +247,16 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     payload = fixture()
     original = work / "Games/game.nup"
     original.write_bytes(payload)
+    # A checksum mismatch must fail during planning, before a destination exists.
+    checksum_bad = bytearray(payload)
+    checksum_bad[24] ^= 1
+    damaged_index = work / "Games/index-checksum.nup"
+    damaged_index.write_bytes(checksum_bad)
+    rejected = subprocess.run([str(executable), "Games/index-checksum.nup", "prepared/rejected-index", "normal"],
+                              cwd=work, capture_output=True, text=True)
+    assert rejected.returncode == 2 and "checksum" in rejected.stderr, rejected.stderr
+    assert not (work / "prepared/rejected-index").exists()
+    assert damaged_index.read_bytes() == checksum_bad
     split = work / "Games/split"
     split.mkdir()
     (split / "00").write_bytes(payload[:145])

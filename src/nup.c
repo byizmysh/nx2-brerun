@@ -1,4 +1,5 @@
 #include "nup.h"
+#include "nup_toc_layout.h"
 #include "nup_lz4b.h"
 
 #include <stdlib.h>
@@ -251,20 +252,16 @@ bool nup_open(Nup *nup, NupSource source, const char **error) {
 
     const uint64_t dir_count = iz_le64(nup->table + 8), file_count = iz_le64(nup->table + 16);
     const uint64_t names_at = iz_le64(nup->table + 24), names_size = iz_le64(nup->table + 32);
-    const uint64_t files_at = 48 + 64 * packages + 24 * dir_count;
-    const uint64_t children_at = files_at + 80 * file_count;
+    IzNupTocLayout layout;
     reason = "NUP directory or file index exceeds supported bounds.";
-    if (!dir_count || dir_count > NUP_NODE_LIMIT || file_count > NUP_NODE_LIMIT ||
-        children_at > names_at || (names_at - children_at) % 4 ||
-        (names_at - children_at) / 4 > 2 * NUP_NODE_LIMIT ||
-        !iz_span(names_at, names_size, toc_size)) goto fail;
+    if (!iz_nup_toc_layout(toc_size, packages, dir_count, file_count, names_at, names_size, &layout)) goto fail;
 
     nup->package_count = packages;
     nup->dir_count = (uint32_t)dir_count;
     nup->file_count = (uint32_t)file_count;
-    nup->files_at = (size_t)files_at;
-    nup->children_at = (size_t)children_at;
-    nup->children_count = (size_t)((names_at - children_at) / 4);
+    nup->files_at = (size_t)layout.files_at;
+    nup->children_at = (size_t)layout.children_at;
+    nup->children_count = (size_t)layout.children_count;
     nup->names = (const char *)nup->table + names_at;
     nup->names_size = (size_t)names_size;
     reason = "A package in the NUP refers to an invalid directory.";
