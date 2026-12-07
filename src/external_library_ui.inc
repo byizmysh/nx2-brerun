@@ -9,7 +9,9 @@ static void external_error(ExternalLibrary *ext, const char *action, int error) 
             why = ext->kind == IZ_EXTERNAL_PC ? "Check the network and PC server address." : strerror(error); break;
         case ENOTRECOVERABLE: why = ext->kind == IZ_EXTERNAL_USB ? IZ_EXTERNAL_USB_RESTART : strerror(error); break;
         case ENOSPC: why = "The SD card needs more free space."; break;
-        case ENOTSUP: why = "Check that the active host supports this external RomFS source."; break;
+        case ENOTSUP: why = ext->kind == IZ_EXTERNAL_USB ?
+            "Check USB support, the FAT32 or exFAT drive and the prepared game folder." :
+            "Check the prepared game folder. Some layouts require the SD card library."; break;
         default: why = strerror(error); break;
     }
     snprintf(ext->message, sizeof ext->message, "%s: %s (%d)", action, why, error);
@@ -124,14 +126,17 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (!ext->job || !atomic_load_explicit(&ext->job->finished, memory_order_acquire)) return false;
     ExternalLibraryJob *job = external_join(ext);
     if (!external_cancelled(job) && b->dialog == DIALOG_EXTERNAL_GAMES && job->kind == ext->kind) {
+        const bool host_changed = job->preparing && !job->checked_host && job->result == ESTALE;
         if (job->preparing && !job->grant_confirmed && b->layered.paths_grant.pid &&
-            (job->result == ESTALE || (job->observed.pid && !iz_path_same_host(job->observed, b->layered.paths_grant))))
+            (host_changed || (job->observed.pid && !iz_path_same_host(job->observed, b->layered.paths_grant))))
             b->layered.paths_grant = (IzPathHost){0};
         if (job->result) {
             if (job->preparing && !job->checked_host && job->result == ENOTSUP)
                 strcpy(ext->message, "This source requires a supported kaiHEN HEN/RO pair on SD and an active protocol 14 host.");
-            else if (job->preparing && job->result == ESTALE)
+            else if (host_changed)
                 strcpy(ext->message, "The active host changed. Select the game again.");
+            else if (job->checked_host && job->result == ESTALE)
+                strcpy(ext->message, "The game files changed during preparation. Refresh the list and select the game again.");
             else external_error(ext, job->options_only ? "Open options" : job->preparing ? "Prepare game" : "Scan", job->result);
         } else if (job->options_only) {
             open_external_options(b, self, job);

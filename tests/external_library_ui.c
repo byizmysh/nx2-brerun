@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
     begin_error=ENOTSUP;
     update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
-    assert(launches==1 && begins==2 && strstr(ext->message,"active host"));
+    assert(launches==1 && begins==2 && strstr(ext->message,"prepared game folder"));
     prepare_error=EACCES;
     update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
@@ -397,8 +397,18 @@ int main(int argc, char **argv) {
     update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
     assert(!ext->review && !b.layered.paths_grant.pid && prepare_calls==before+1);
-    prepare_error=0;
     b.layered.paths_grant=(IzPathHost){host_pid,14};
+    prepare_error=ESTALE;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(!ext->review && launches==1 && b.layered.paths_grant.pid==host_pid);
+    assert(strstr(ext->message,"game files changed"));
+    prepare_error=ENOTSUP;
+    update_external_library(&b,&scan,"self",HidNpadButton_A);
+    finish(&b);
+    assert(!ext->review && launches==1 && b.layered.paths_grant.pid==host_pid);
+    assert(strstr(ext->message,"prepared game folder"));
+    prepare_error=0;
     sample=(IzExternalSpeed){.measured=true,.mib_per_sec=9.6,.link=IZ_EXT_LINK_UNKNOWN};
     assert(!external_slow(&sample,1) && external_slow(&sample,3));
     sample.mib_per_sec=9.0;
@@ -415,7 +425,7 @@ int main(int argc, char **argv) {
     assert(ext->review && launches==1 && strstr(ext->message,"Wi-Fi"));
     begin_error=ENOTSUP;
     update_external_library(&b,&scan,"self",HidNpadButton_A);
-    assert(!ext->review && launches==1 && strstr(ext->message,"active host"));
+    assert(!ext->review && launches==1 && strstr(ext->message,"prepared game folder"));
     begin_error=0;
     update_external_library(&b,&scan,"self",HidNpadButton_A);
     finish(&b);
