@@ -1,4 +1,5 @@
 """Start the shipped server on loopback and exercise it with BreRun's production reader."""
+import argparse
 from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ def process_line(process, timeout):
 
 @contextmanager
 def serve(binary, share, port):
-    log = binary.parent / "server.log"
+    log = share.parent / "server.log"
     with log.open("ab") as errors, subprocess.Popen(
         [binary, "--bind", LOOPBACK, "--port", str(port), share],
         cwd=share.parent, stdout=subprocess.PIPE, stderr=errors,
@@ -79,6 +80,9 @@ def check_io_errors(share, port):
     probe.unlink()
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--binary", type=Path, help="Test the packaged native executable instead of building it")
+args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix="brerun-pc-server-") as name:
     work = Path(name)
     share = work / "share"
@@ -86,11 +90,15 @@ with tempfile.TemporaryDirectory(prefix="brerun-pc-server-") as name:
     cache = work / "cache"
     cache.mkdir()
     client = build_client(work)
-    binary = work / "brerun-server"
-    env = dict(os.environ, GOPROXY="off", GOWORK="off", GOTOOLCHAIN="local")
-    env.setdefault("GOCACHE", str(work / "go-cache"))
-    subprocess.run(["go", "build", "-o", binary, "."], cwd=ROOT / "tools/brerun-server",
-                   env=env, timeout=180, check=True)
+    if args.binary:
+        binary = args.binary.resolve(strict=True)
+    else:
+        binary = work / "brerun-server"
+        env = dict(os.environ, GOPROXY="off", GOWORK="off", GOTOOLCHAIN="local")
+        env.setdefault("GOCACHE", str(work / "go-cache"))
+        subprocess.run(["go", "build", "-o", binary, "."], cwd=ROOT / "tools/brerun-server",
+                       env=env, timeout=180, check=True)
+
 
     with ExitStack() as cleanup:
         with serve(binary, share, 0) as port:

@@ -31,3 +31,5 @@ go build -trimpath -o brerun-server .
 ```
 
 On Windows use `brerun-server.exe` as the output name. The program uses the Go standard library.
+
+From the repository root, `python3 tools/package_pc_server.py /path/to/new-output` creates executables for Windows x64, Linux x64 and macOS (Intel and Apple Silicon), licence texts and SHA-256 checksums. To run the console client integration checks against a packaged native executable, use `python3 tests/series_brerun_server.py --binary /path/to/brerun-server`.
