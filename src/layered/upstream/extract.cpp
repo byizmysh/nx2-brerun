@@ -29,7 +29,8 @@
 #include <memory>
 #include <mutex>
 #include <string_view>
-#include <thread>
+#include <new>
+#include <pthread.h>
 
 #include <fcntl.h>
 #include <dirent.h>
@@ -74,7 +75,9 @@ std::mutex g_mutex;
 Progress g_progress;
 std::atomic<u64> g_done{0};
 std::atomic<bool> g_cancel{false};
-std::thread g_thread;
+std::mutex g_thread_mutex;
+pthread_t g_thread;
+bool g_thread_started;
 
 // The requesting thread can press Back after the worker has already failed.
 thread_local bool g_cancel_seen;
@@ -296,6 +299,7 @@ struct RomFile {
 struct RomDir {
     std::string name;
     int parent{};
+    u32 sibling{UINT32_MAX};
     std::vector<int> subs;
     std::vector<RomFile> files;
 };
@@ -342,13 +346,21 @@ u32 Buckets(u32 n) {
 }
 
 /// files: path ("a/b/c.bin") -> (size, source). False when a file and a folder have one name.
-bool LayOut(const std::map<std::string, std::pair<u64, u32>>& files, RomLayout& out, std::string& error) {
+struct NupStop {
+    IzNupCancel cancelled;
+    void* context;
+    bool operator()() const { return cancelled && cancelled(context); }
+};
+
+bool LayOut(const std::map<std::string, std::pair<u64, u32>>& files, RomLayout& out, std::string& error,
+            const NupStop& stop) {
     struct Node {
         std::map<std::string, std::unique_ptr<Node>> dirs;
         std::map<std::string, std::pair<u64, u32>> files;
     };
     Node root;
     for (const auto& [path, entry] : files) {
+        if (stop()) return false;
         Node* d = &root;
         std::size_t at = 0;
         for (;;) {
@@ -379,11 +391,14 @@ bool LayOut(const std::map<std::string, std::pair<u64, u32>>& files, RomLayout& 
     std::vector<RomDir> dirs(1);
     std::vector<const Node*> nodes{&root};
     for (std::size_t k = 0; k < nodes.size(); ++k) {
+        if (stop()) return false;
         const Node* n = nodes[k];
         for (const auto& [name, child] : n->dirs) {
+            if (stop()) return false;
             RomDir d;
             d.name = name;
             d.parent = static_cast<int>(k);
+            if (!dirs[k].subs.empty()) dirs[dirs[k].subs.back()].sibling = static_cast<u32>(dirs.size());
             dirs.push_back(std::move(d));
             dirs[k].subs.push_back(static_cast<int>(dirs.size()) - 1);
             nodes.push_back(child.get());
@@ -396,6 +411,7 @@ bool LayOut(const std::map<std::string, std::pair<u64, u32>>& files, RomLayout& 
     std::vector<u32> dir_at(dirs.size());
     u32 at = 0;
     for (std::size_t k = 0; k < dirs.size(); ++k) {
+        if (stop()) return false;
         dir_at[k] = at;
         at += static_cast<u32>(0x18 + pad4(dirs[k].name.size()));
     }
@@ -407,6 +423,7 @@ bool LayOut(const std::map<std::string, std::pair<u64, u32>>& files, RomLayout& 
     std::size_t nfiles = 0;
     for (std::size_t k = 0; k < dirs.size(); ++k) {
         for (const RomFile& f : dirs[k].files) {
+            if (stop()) return false;
             data = (data + 15) & ~u64{15};
             file_at[k].push_back(at);
             file_off[k].push_back(data);
@@ -421,15 +438,9 @@ bool LayOut(const std::map<std::string, std::pair<u64, u32>>& files, RomLayout& 
     std::vector<u32> dir_hash(Buckets(static_cast<u32>(dirs.size())), kNone), file_hash(Buckets(static_cast<u32>(nfiles)), kNone);
     std::vector<u8> dir_table(dirs_size), file_table(files_size);
     for (std::size_t k = 0; k < dirs.size(); ++k) {
+        if (stop()) return false;
         const RomDir& d = dirs[k];
-        u32 sibling = kNone;
-        if (k) {
-            const auto& sibs = dirs[static_cast<std::size_t>(d.parent)].subs;
-            const auto it = std::find(sibs.begin(), sibs.end(), static_cast<int>(k));
-            if (it + 1 != sibs.end()) {
-                sibling = dir_at[static_cast<std::size_t>(*(it + 1))];
-            }
-        }
+        const u32 sibling = d.sibling == kNone ? kNone : dir_at[d.sibling];
         const u32 parent_at = dir_at[static_cast<std::size_t>(d.parent)];
         const u32 h = NameHash(parent_at, d.name) % static_cast<u32>(dir_hash.size());
         u8* e = dir_table.data() + dir_at[k];
@@ -442,6 +453,7 @@ bool LayOut(const std::map<std::string, std::pair<u64, u32>>& files, RomLayout& 
         std::memcpy(e + 0x18, d.name.data(), d.name.size());
         dir_hash[h] = dir_at[k];
         for (std::size_t j = 0; j < d.files.size(); ++j) {
+            if (stop()) return false;
             const RomFile& f = d.files[j];
             const u32 fh = NameHash(dir_at[k], f.name) % static_cast<u32>(file_hash.size());
             u8* fe = file_table.data() + file_at[k][j];
@@ -503,11 +515,12 @@ struct NupPackage {
 struct NupToc {
     std::vector<NupPackage> packages;
     std::vector<u8> toc;
-    u64 ndirs{}, nfiles{};
-    std::size_t dirs_at{}, files_at{}, children_at{}, pool_at{}, pool_size{};
+    std::string index_digest;
+    u64 ndirs{}, nfiles{}, data_at{}, declared{};
+    std::size_t dirs_at{}, files_at{}, children_at{}, children_count{}, pool_at{}, pool_size{};
 
     std::string Name(u32 off, u32 len) const {
-        if (off + static_cast<u64>(len) > pool_size) {
+        if (len > 255 || off + static_cast<u64>(len) > pool_size) {
             return {};
         }
         return std::string{reinterpret_cast<const char*>(toc.data() + pool_at + off), len};
@@ -524,26 +537,49 @@ struct NupToc {
         f.codec = p[0x40];
         return f;
     }
+    static bool NameValid(const std::string& name) {
+        return name.find_first_not_of(". ") != std::string::npos &&
+            name.find_first_of("/\\:") == std::string::npos &&
+            std::none_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 32 || ch == 127; });
+    }
     /// Every file under a folder: its path from there, its number.
-    bool Walk(u32 dir, const std::string& prefix, std::vector<std::pair<std::string, u64>>& out, int depth = 0) const {
-        if (dir >= ndirs || depth > 64) {
+    bool Walk(u32 dir, std::vector<std::pair<std::string, u64>>& out, const NupStop& stop) const {
+        std::vector<u8> visited(ndirs);
+        std::size_t edges = children_count;
+        return WalkTree(dir, "", out, visited, edges, 0, stop);
+    }
+    bool WalkTree(u32 dir, const std::string& prefix, std::vector<std::pair<std::string, u64>>& out,
+                  std::vector<u8>& visited, std::size_t& edges, int depth, const NupStop& stop) const {
+        if (dir >= ndirs || depth > 64 || visited[dir] || prefix.size() >= 0x300) {
             return false;
         }
+        visited[dir] = 1;
         const u8* d = toc.data() + dirs_at + 0x18 * dir;
         const u32 first = Rd32(d + 8), count = Rd32(d + 12);
-        if (children_at + 4 * (static_cast<u64>(first) + count) > toc.size()) {
+        if (static_cast<u64>(first) + count > children_count || count > edges) {
             return false;
         }
+        edges -= count;
         for (u32 k = 0; k < count; ++k) {
+            if (stop()) return false;
             const u32 node = Rd32(toc.data() + children_at + 4 * (first + k));
             if (node < ndirs) {
                 const u8* sub = toc.data() + dirs_at + 0x18 * node;
-                if (!Walk(node, prefix + Name(Rd32(sub), Rd32(sub + 4)) + "/", out, depth + 1)) {
+                const std::string name = Name(Rd32(sub), Rd32(sub + 4));
+                if (!NameValid(name) || !WalkTree(node, prefix + name + "/", out, visited, edges, depth + 1, stop)) {
                     return false;
                 }
             } else if (node - ndirs < nfiles) {
                 const NupFile f = File(node - ndirs);
-                out.emplace_back(prefix + Name(f.name_off, f.name_len), node - ndirs);
+                const std::string name = Name(f.name_off, f.name_len);
+                const bool valid_payload = f.codec == 0 ? f.kept == f.size :
+                    f.size && ((f.codec == 1 && f.kept) ||
+                              (f.codec == NUP_LZ4B && f.kept >= NUP_LZ4B_MIN_EXTENT));
+                const bool valid_offset = f.at >= data_at || (!f.at && !f.kept && !f.size);
+                if (!NameValid(name) || prefix.size() + name.size() >= 0x300 ||
+                    !valid_payload || !valid_offset || f.at > declared || f.kept > declared - f.at ||
+                    f.size > INT64_MAX) return false;
+                out.emplace_back(prefix + name, node - ndirs);
             } else {
                 return false;
             }
@@ -552,7 +588,8 @@ struct NupToc {
     }
 };
 
-bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error) {
+bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error, const NupStop& stop) {
+    if (stop()) return false;
     u8 head[0x80];
     if (!r.ReadAt(0, head, sizeof head) || std::memcmp(head, "NUP\x01", 4) != 0) {
         error = "it isn't a NUP container";
@@ -562,25 +599,35 @@ bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error) {
     const u64 data_at = Rd64(head + 56), declared = Rd64(head + 64);
     const u32 packages = Rd32(head + 72);
     if (toc_at < sizeof head || toc_size < 0x30 || toc_size > NUP_TOC_LIMIT ||
-        toc_at > data_at || toc_size > data_at - toc_at || data_at > declared ||
+        toc_at > data_at || toc_size > data_at - toc_at || data_at > declared || declared > r.Size() ||
         !packages || packages > NUP_PACKAGE_LIMIT) {
         error = "its table of contents isn't one this reads";
         return false;
     }
     t.toc.resize(toc_size);
-    if (!r.ReadAt(toc_at, t.toc.data(), t.toc.size()) || std::memcmp(t.toc.data(), "TOC\x01", 4) != 0) {
+    Sha256Context sha;
+    sha256ContextCreate(&sha);
+    for (size_t at = 0; at < t.toc.size();) {
+        if (stop()) return false;
+        const size_t size = std::min(kBlock, t.toc.size() - at);
+        if (!r.ReadAt(toc_at + at, t.toc.data() + at, size)) {
+            error = "Its table of contents can't be read.";
+            return false;
+        }
+        sha256ContextUpdate(&sha, t.toc.data() + at, size);
+        at += size;
+    }
+    if (std::memcmp(t.toc.data(), "TOC\x01", 4) != 0) {
         error = "its table of contents can't be read";
         return false;
     }
-    Sha256Context sha;
     u8 digest[32];
-    sha256ContextCreate(&sha);
-    sha256ContextUpdate(&sha, t.toc.data(), t.toc.size());
     sha256ContextGetHash(&sha, digest);
     if (std::memcmp(digest, head + 24, sizeof digest)) {
         error = "its table of contents checksum does not match";
         return false;
     }
+    t.index_digest = Nup::DigestHex(digest);
     const u8* p = t.toc.data();
     const u32 n = Rd32(p + 4);
     t.ndirs = Rd64(p + 8);
@@ -596,6 +643,9 @@ bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error) {
     t.dirs_at = layout.dirs_at;
     t.files_at = layout.files_at;
     t.children_at = layout.children_at;
+    t.children_count = layout.children_count;
+    t.data_at = data_at;
+    t.declared = declared;
     t.packages.clear();
     for (u32 k = 0; k < n; ++k) {
         const u8* q = p + 0x30 + 0x40 * k;
@@ -611,7 +661,8 @@ bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error) {
 }
 
 /// A NUP file's bytes written out, unpacked, and checked against its sum.
-bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error, const std::string& name) {
+template <typename Output>
+bool CopyNupFile(Nup::Reader& r, const NupFile& f, Output& out, std::string& error, const std::string& name) {
     Sha256Context sha;
     sha256ContextCreate(&sha);
     static std::vector<u8> in(kBlock), plain(kBlock);
@@ -636,8 +687,13 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
         }
     } else if (f.codec == 1) {
         ZSTD_DStream* z = ZSTD_createDStream();
-        ZSTD_initDStream(z);
-        bool ok = true;
+        if (!z) {
+            error = "Not enough memory to unpack " + name;
+            return false;
+        }
+        std::size_t status = ZSTD_initDStream(z);
+        bool ok = !ZSTD_isError(status);
+        if (!ok) error = "Could not initialize the decompressor for " + name;
         for (u64 at = 0; at < f.kept && ok;) {
             if (StopRequested()) {
                 error = "stopped";
@@ -652,10 +708,18 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
             }
             at += take;
             ZSTD_inBuffer zin{in.data(), take, 0};
-            while (zin.pos < zin.size) {
-                ZSTD_outBuffer zout{plain.data(), plain.size(), 0};
-                const std::size_t rc = ZSTD_decompressStream(z, &zout, &zin);
-                if (ZSTD_isError(rc)) {
+            ZSTD_outBuffer zout;
+            do {
+                if (StopRequested()) {
+                    error = "stopped";
+                    ok = false;
+                    break;
+                }
+                const std::size_t before = zin.pos;
+                zout = {plain.data(), plain.size(), 0};
+                status = ZSTD_decompressStream(z, &zout, &zin);
+                if (ZSTD_isError(status) || zout.pos > f.size - got ||
+                    (!zout.pos && zin.pos == before && zin.pos < zin.size)) {
                     error = name + " can't be unpacked: the container is damaged";
                     ok = false;
                     break;
@@ -667,28 +731,14 @@ bool CopyNupFile(Nup::Reader& r, const NupFile& f, Out& out, std::string& error,
                     break;
                 }
                 got += zout.pos;
-            }
-        }
-        // (what is left in the stream's window: a frame's last bytes)
-        for (int guard = 0; ok && guard < 1 << 16; ++guard) {
-            ZSTD_inBuffer zin{nullptr, 0, 0};
-            ZSTD_outBuffer zout{plain.data(), plain.size(), 0};
-            const std::size_t rc = ZSTD_decompressStream(z, &zout, &zin);
-            if (ZSTD_isError(rc)) {
-                break;
-            }
-            sha256ContextUpdate(&sha, plain.data(), zout.pos);
-            if (zout.pos && !out.Write(plain.data(), zout.pos)) {
-                error = name + " couldn't be written (is the card full?)";
-                ok = false;
-            }
-            got += zout.pos;
-            if (zout.pos == 0) {
-                break;
-            }
+            } while (zin.pos < zin.size || (status && zout.pos == plain.size()));
         }
         ZSTD_freeDStream(z);
         if (!ok) {
+            return false;
+        }
+        if (status) {
+            error = name + ": the compressed stream ended early";
             return false;
         }
     } else if (f.codec == NUP_LZ4B) {
@@ -780,7 +830,7 @@ std::vector<u8> ReadAll(const std::string& path, long limit = (256l << 20) - 1) 
 
 struct Facts {
     u64 title_id{};
-    std::string title, publisher, version;
+    std::string title, publisher, version, nup_index;
     std::vector<u8> icon, nacp;
 };
 
@@ -824,6 +874,7 @@ bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error
                  static_cast<unsigned long long>(title), kind, flat(facts.title).c_str(), flat(facts.publisher).c_str(),
                  flat(facts.version).c_str(), static_cast<unsigned long long>(save), static_cast<unsigned long long>(journal));
     if (image_size) std::fprintf(f, "romfs_size=%llu\n", static_cast<unsigned long long>(image_size));
+    if (!facts.nup_index.empty()) std::fprintf(f, "nup_index=%s\n", facts.nup_index.c_str());
     if (bits32) {
         std::fprintf(f, "aspace=%d\n", aspace);
     }
@@ -1224,8 +1275,8 @@ struct NupPlan {
     u64 total{};                                           // bytes to write
 };
 
-bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
-    if (!ReadToc(r, t, error)) {
+bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const NupStop& stop) {
+    if (!ReadToc(r, t, error, stop)) {
         return false;
     }
     // the game first, then its updates by version (tools/game2.py's Dump)
@@ -1246,12 +1297,13 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
     for (const NupPackage* p : layers) {
         if (p->exefs != 0xFFFFFFFF) {
             std::vector<std::pair<std::string, u64>> list;
-            if (!t.Walk(p->exefs, "", list)) {
-                error = "its table of contents is damaged";
+            if (!t.Walk(p->exefs, list, stop)) {
+                error = "The NUP contains an invalid ExeFS tree or file entry.";
                 return false;
             }
             std::map<std::string, u64> mods;
             for (auto& [name, k] : list) {
+                if (stop()) return false;
                 mods[name] = k;
             }
             if (mods.count("main")) {
@@ -1260,11 +1312,12 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
         }
         if (p->romfs != 0xFFFFFFFF) {
             std::vector<std::pair<std::string, u64>> list;
-            if (!t.Walk(p->romfs, "", list)) {
-                error = "its table of contents is damaged";
+            if (!t.Walk(p->romfs, list, stop)) {
+                error = "The NUP contains an invalid RomFS tree or file entry.";
                 return false;
             }
             for (auto& [path, k] : list) {
+                if (stop()) return false;
                 files_of_path[path] = k;
             }
         }
@@ -1273,18 +1326,53 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
         error = "it has no program (an exefs folder with \"main\" in it)";
         return false;
     }
+    u64 image_data = 0;
     for (const auto& [path, k] : files_of_path) {
-        plan.files[path] = {t.File(k).size, static_cast<u32>(plan.numbers.size())};
+        if (stop()) return false;
+        const u64 size = t.File(k).size;
+        if (size > INT64_MAX - 15 || image_data > INT64_MAX - 15 - size) {
+            error = "The NUP's unpacked RomFS size is out of range.";
+            return false;
+        }
+        image_data += size + 15;
+        plan.files[path] = {size, static_cast<u32>(plan.numbers.size())};
         plan.numbers.push_back(k);
     }
-    if (!plan.files.empty() && !LayOut(plan.files, plan.layout, error)) {
+    if (!plan.files.empty() && !LayOut(plan.files, plan.layout, error, stop)) {
         return false;
     }
     for (const auto& [name, k] : plan.modules) {
-        plan.total += t.File(k).size;
+        const u64 size = t.File(k).size;
+        if (size > INT64_MAX - plan.total) {
+            error = "The NUP's unpacked ExeFS size is out of range.";
+            return false;
+        }
+        plan.total += size;
+    }
+    if (plan.layout.size > INT64_MAX - plan.total) {
+        error = "The NUP's unpacked size is out of range.";
+        return false;
     }
     plan.total += plan.layout.size;
     return true;
+}
+
+template <typename Output>
+bool WriteNupRomfs(Nup::Reader& r, const NupToc& toc, const NupPlan& plan, Output& out, std::string& error) {
+    if (!out.Write(plan.layout.head.data(), plan.layout.head.size())) return false;
+    static const u8 zeros[0x1000]{};
+    u64 at = 0;
+    for (const RomLayout::Piece& piece : plan.layout.order) {
+        while (at < piece.offset) {
+            const size_t count = std::min<u64>(piece.offset - at, sizeof zeros);
+            if (StopRequested() || !out.Write(zeros, count)) return false;
+            at += count;
+        }
+        const NupFile file = toc.File(plan.numbers[piece.source]);
+        if (StopRequested() || !CopyNupFile(r, file, out, error, toc.Name(file.name_off, file.name_len))) return false;
+        at += piece.size;
+    }
+    return out.Write(plan.layout.tail.data(), plan.layout.tail.size());
 }
 
 // Only clean up a directory created by this attempt. Older or externally created
@@ -1545,24 +1633,32 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
     Facts facts;
     Nup::Info info;
     std::string ignored;
-    bool ok = PlanNup(r, toc, plan, error);
+    const NupStop stop{[](void*) { return StopRequested(); }, nullptr};
+    bool ok = PlanNup(r, toc, plan, error, stop);
+    u64 free = 0;
+    if (ok && (!QueryFreeSpace(Parent(into), free) || plan.total > free || free - plan.total < (UINT64_C(16) << 20))) {
+        error = "The available space on microSD could not be confirmed or is insufficient.";
+        ok = false;
+    }
     if (ok) {
         {
             std::lock_guard lock{g_mutex};
             g_progress.total = plan.total;
         }
-        if (Nup::Read(parts, info, ignored) && info.title_id == expected_title) {
+        if (Nup::Read(parts, info, ignored) && info.title_id == expected_title && info.index_digest == toc.index_digest &&
+            IzNupWork::version_name_matches(into, expected_title, toc.index_digest)) {
             facts.title_id = info.title_id;
             facts.title = info.title;
             facts.publisher = info.publisher;
             facts.version = info.display_version;
+            facts.nup_index = info.index_digest;
             facts.icon = info.icon;
             facts.nacp = info.nacp;
         } else {
             ok = false;
-            error = "The NUP title ID changed since this game was selected.";
+            error = "The NUP title ID or index changed during preparation.";
         }
-        if (ok) ok = CreateExtractWork(into, work, error, IzNupWork::prefix(into));
+        if (ok) ok = !StopRequested() && CreateExtractWork(into, work, error, IzNupWork::prefix(into));
         if (ok) ok = WriteNupIntent(work, source, into, expected_title, plan.total, error);
     }
     for (const auto& [name, k] : plan.modules) {
@@ -1586,19 +1682,8 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
     if (ok && !plan.files.empty()) {
         Stage("The game's files (" + std::to_string(plan.files.size()) + ")");
         Out out;
-        ok = out.OpenImage(work + "/romfs.bin", plan.layout.size) && out.Write(plan.layout.head.data(), plan.layout.head.size());
-        u64 at = 0;
-        for (const RomLayout::Piece& piece : plan.layout.order) {
-            if (!ok) {
-                break;
-            }
-            ok = out.Zeros(piece.offset - at);
-            const u64 k = plan.numbers[piece.source];
-            const NupFile f = toc.File(k);
-            ok = ok && CopyNupFile(r, f, out, error, toc.Name(f.name_off, f.name_len));
-            at = piece.offset + piece.size;
-        }
-        ok = ok && out.Write(plan.layout.tail.data(), plan.layout.tail.size()) && out.Sync() && out.Close();
+        ok = out.OpenImage(work + "/romfs.bin", plan.layout.size) &&
+            WriteNupRomfs(r, toc, plan, out, error) && out.Sync() && out.Close();
         if (ok && out.written != plan.layout.size) {
             error = "romfs.bin came out " + std::to_string(out.written) + " bytes for " + std::to_string(plan.layout.size);
             ok = false;
@@ -1620,6 +1705,79 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
     g_progress.cancelled = !ok && g_cancel_seen;
     g_progress.error = ok ? std::string{} : (g_progress.cancelled ? std::string{"Preparation cancelled. The original NUP was kept."} : error);
     g_progress.folder = ok ? into : std::string{};
+    g_progress.stage = ok ? "Done" : "Stopped";
+}
+
+class CompareRomfs {
+public:
+    explicit CompareRomfs(std::vector<Nup::Part> parts) : image(std::move(parts)) {}
+
+    bool Write(const void* data, size_t size) {
+        if (!buffer) return false;
+        const auto* expected = static_cast<const u8*>(data);
+        while (size) {
+            if (StopRequested()) return false;
+            const size_t count = std::min(size, block_size);
+            if (!image.ReadAt(written, buffer.get(), count)) { unreadable = true; return false; }
+            differs |= std::memcmp(buffer.get(), expected, count) != 0;
+            written += count;
+            g_done += count;
+            expected += count;
+            size -= count;
+        }
+        return true;
+    }
+
+    u64 written{};
+    bool differs{}, unreadable{};
+
+private:
+    static constexpr size_t block_size = 256 * 1024;
+    Nup::Reader image;
+    std::unique_ptr<u8[]> buffer{new (std::nothrow) u8[block_size]};
+};
+
+void RunNupVerify(std::vector<Nup::Part> parts, std::string folder) {
+    g_cancel_seen = false;
+    bool mismatch = false;
+    std::string error;
+    Nup::Reader source{std::move(parts)};
+    NupToc toc;
+    NupPlan plan;
+    const NupStop stop{[](void*) { return StopRequested(); }, nullptr};
+    bool ok = PlanNup(source, toc, plan, error, stop);
+    std::vector<Nup::Part> image;
+    if (ok && !ImageParts(folder + "/romfs.bin", plan.layout.size, image)) {
+        error = "The prepared RomFS size or files changed.";
+        ok = false;
+    }
+    if (ok) {
+        {
+            std::lock_guard lock{g_mutex};
+            g_progress.total = plan.layout.size;
+        }
+        Stage("Comparing the prepared RomFS with the NUP");
+        CompareRomfs output(std::move(image));
+        ok = WriteNupRomfs(source, toc, plan, output, error) && output.written == plan.layout.size;
+        if (ok && output.differs) {
+            mismatch = true;
+            const std::string marker = folder + "/" IZ_PREPARE_DAMAGED_NAME;
+            const bool recorded = SaveWorkReceipt(marker, IZ_PREPARE_DAMAGED_RECORD,
+                                                  sizeof(IZ_PREPARE_DAMAGED_RECORD) - 1);
+            if (!recorded) iz_layered_remember_nup_damage(folder.c_str());
+            error = recorded ? "The prepared RomFS differs from the original NUP. Rebuild the prepared copy." :
+                "The prepared RomFS differs from the original NUP. Could not record the damage on microSD.";
+            ok = false;
+        } else if (output.unreadable) error = "Could not read the prepared RomFS. Reconnect storage and retry.";
+    }
+    std::lock_guard lock{g_mutex};
+    g_progress.running = false;
+    g_progress.finished = true;
+    g_progress.done = g_done;
+    g_progress.cancelled = !ok && g_cancel_seen;
+    g_progress.romfs_mismatch = mismatch;
+    g_progress.error = ok ? "" : g_progress.cancelled ? "RomFS verification cancelled." :
+        error.empty() ? "Could not verify the prepared RomFS." : error;
     g_progress.stage = ok ? "Done" : "Stopped";
 }
 
@@ -2035,32 +2193,6 @@ struct Nsp {
     std::map<u64, u64> programs;
 };
 
-/// The files of an HFS0 (a game card's partitions), offsets from the dump's start (tools/nsp.py's hfs0).
-bool Hfs0(File& f, u64 base, std::map<std::string, Pfs0Entry>& out) {
-    u8 head[16];
-    if (!f.ReadAt(base, head, 16) || std::memcmp(head, "HFS0", 4) != 0) {
-        return false;
-    }
-    const u32 n = Rd32(head + 4), strsize = Rd32(head + 8);
-    if (n > 4096 || strsize > (1u << 20)) {
-        return false;
-    }
-    std::vector<u8> table(n * 0x40ull + strsize + 1, 0);
-    if (!f.ReadAt(base + 16, table.data(), table.size() - 1)) {
-        return false;
-    }
-    const u64 data = base + 16 + n * 0x40ull + strsize;
-    for (u32 k = 0; k < n; ++k) {
-        const u8* e = table.data() + k * 0x40;
-        const u32 name = Rd32(e + 16);
-        if (name >= strsize) {
-            return false;
-        }
-        out[reinterpret_cast<const char*>(table.data() + n * 0x40 + name)] = {data + Rd64(e), Rd64(e + 8)};
-    }
-    return true;
-}
-
 bool IsPatch(const Nca& n) {
     for (const Section& s : n.sections) {
         if (s.patch) {
@@ -2079,13 +2211,18 @@ bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& e
         return false;
     }
     std::map<std::string, Pfs0Entry> files;
-    u8 magic[4] = {};
-    if (nsp.file.ReadAt(0x100, magic, 4) && std::memcmp(magic, "HEAD", 4) == 0) {
-        u8 at[8];
-        std::map<std::string, Pfs0Entry> parts;
-        if (!nsp.file.ReadAt(0x130, at, 8) || !Hfs0(nsp.file, Rd64(at), parts) || !parts.count("secure") ||
-            !Hfs0(nsp.file, parts["secure"].offset, files)) {
-            error = "it isn't a game card's dump this reads (no \"secure\" partition)";
+    u8 magic[4];
+    if (!nsp.file.ReadAt(0, magic, sizeof magic)) {
+        error = "Could not read the archive header. Check the first part.";
+        return false;
+    }
+    if (std::memcmp(magic, "PFS0", sizeof magic) != 0) {
+        const auto add = [](void *ctx, const char *name, uint64_t offset, uint64_t size) {
+            auto &entries = *static_cast<std::map<std::string, Pfs0Entry> *>(ctx);
+            return entries.emplace(name, Pfs0Entry{offset, size}).second;
+        };
+        if (!iz_archive_visit_xci(nsp.file.archive, add, &files)) {
+            error = "Invalid or incomplete XCI. Check the secure partition and the sequence of parts.";
             return false;
         }
     } else if (!Pfs0([&](u64 at, void* to, std::size_t n) { return nsp.file.ReadAt(at, to, n); }, files)) {
@@ -2653,20 +2790,43 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
     g_progress.stage = ok ? "Done" : "Stopped";
 }
 
-bool Begin(std::string& error) {
+void JoinExtractThread() {
+    if (!g_thread_started) return;
+    pthread_join(g_thread, nullptr);
+    g_thread_started = false;
+}
+
+template <typename Task>
+bool StartTask(std::string& error, Task task) {
+    std::lock_guard thread_lock{g_thread_mutex};
     std::lock_guard lock{g_mutex};
     if (g_progress.running) {
         error = "a game is being unpacked already";
         return false;
     }
-    if (g_thread.joinable()) {
-        g_thread.join();
+    JoinExtractThread();
+    Task* work = new (std::nothrow) Task(std::move(task));
+    if (!work) {
+        error = "Not enough memory to start the preparation task.";
+        return false;
     }
     g_progress = Progress{};
     g_progress.running = true;
     g_progress.stage = "Reading the container";
     g_done = 0;
     g_cancel = false;
+    const int rc = pthread_create(&g_thread, nullptr, [](void* context) -> void* {
+        std::unique_ptr<Task> run(static_cast<Task*>(context));
+        (*run)();
+        return nullptr;
+    }, work);
+    if (rc) {
+        delete work;
+        g_progress = Progress{};
+        error = "Could not start the preparation task (system error " + std::to_string(rc) + ").";
+        return false;
+    }
+    g_thread_started = true;
     return true;
 }
 
@@ -2755,19 +2915,25 @@ bool RemoveSwitchCopy(const std::string& root, const std::string& folder, IzStor
 
 bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, const std::string& into,
               std::uint64_t title, std::string& error) {
-    if (!Begin(error)) {
-        return false;
-    }
-    g_thread = std::thread{RunNup, parts, source, into, title};
-    return true;
+    return StartTask(error, [parts = parts, source = source, into = into, title]() mutable {
+        RunNup(std::move(parts), std::move(source), std::move(into), title);
+    });
+}
+
+bool StartNupVerify(const std::vector<Nup::Part>& parts, const std::string& folder, std::string& error) {
+    return StartTask(error, [parts = parts, folder = folder]() mutable {
+        RunNupVerify(std::move(parts), std::move(folder));
+    });
 }
 
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
                  const char* name, const char* replace, std::uint64_t reclaim, std::string& error,
                  const std::string& confirmed) {
-    if (!Begin(error)) return false;
-    g_thread = std::thread{RunSwitch, imported, into, title, romfs_size, std::string(name), std::string(replace), reclaim, confirmed};
-    return true;
+    return StartTask(error, [imported = imported, into = into, title, romfs_size, name = std::string(name),
+                             replace = std::string(replace), reclaim, confirmed = confirmed]() mutable {
+        RunSwitch(std::move(imported), std::move(into), title, romfs_size, std::move(name),
+                  std::move(replace), reclaim, std::move(confirmed));
+    });
 }
 
 bool StartUsbRomfs(const std::string& source, const std::string& into, const IzLayeredMetadata& metadata,
@@ -2777,18 +2943,16 @@ bool StartUsbRomfs(const std::string& source, const std::string& into, const IzL
         error = "Select a prepared Switch 1 game on USB.";
         return false;
     }
-    if (!Begin(error)) return false;
-    g_thread = std::thread{RunUsbRomfs, source, into, metadata};
-    return true;
+    return StartTask(error, [source = source, into = into, metadata]() mutable {
+        RunUsbRomfs(std::move(source), std::move(into), metadata);
+    });
 }
 
 bool StartNsp(const std::string& nsp, const std::string& update, const std::string& keys, const std::string& into, std::uint64_t want,
               std::string& error, const std::string& confirmed) {
-    if (!Begin(error)) {
-        return false;
-    }
-    g_thread = std::thread{RunNsp, nsp, update, keys, into, want, confirmed};
-    return true;
+    return StartTask(error, [nsp = nsp, update = update, keys = keys, into = into, want, confirmed = confirmed]() mutable {
+        RunNsp(std::move(nsp), std::move(update), std::move(keys), std::move(into), want, std::move(confirmed));
+    });
 }
 
 bool Games(const std::string& path, const std::string& keys_path, std::vector<Title>& out, std::string& error) {
@@ -2826,19 +2990,20 @@ void Cancel() {
 }
 
 void Clear() {
+    std::lock_guard thread_lock{g_thread_mutex};
     std::lock_guard lock{g_mutex};
     if (!g_progress.running) {
-        if (g_thread.joinable()) {
-            g_thread.join();
-        }
+        JoinExtractThread();
         g_progress = Progress{};
     }
 }
 
 void Stop() {
+    std::lock_guard thread_lock{g_thread_mutex};
     Cancel();
-    if (g_thread.joinable()) g_thread.join();
-    Clear();
+    JoinExtractThread();
+    std::lock_guard lock{g_mutex};
+    g_progress = Progress{};
 }
 
 bool SwitchSize(const std::string& imported, std::uint64_t romfs_size, std::uint64_t& bytes) {
@@ -2866,11 +3031,14 @@ std::uint64_t FreeSpace(const std::string& path) {
     return bytes;
 }
 
-bool NupSize(const std::vector<Nup::Part>& parts, std::uint64_t& size, std::string& error) {
+bool NupSize(const std::vector<Nup::Part>& parts, std::uint64_t& size, std::string& error,
+             IzNupCancel cancelled, void* context) {
     Nup::Reader r{parts};
     NupToc toc;
     NupPlan plan;
-    if (!PlanNup(r, toc, plan, error)) {
+    const NupStop stop{cancelled, context};
+    if (!PlanNup(r, toc, plan, error, stop)) {
+        if (stop()) error = "NUP check cancelled.";
         return false;
     }
     size = plan.total;

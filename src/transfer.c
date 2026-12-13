@@ -62,6 +62,7 @@ typedef struct {
     SavedUpload saved;
     uint64_t offset;
     uint32_t tail;
+    bool read_error; // Local verification failed. Never discard the checkpoint on this evidence.
 } Output;
 
 typedef struct {
@@ -116,7 +117,7 @@ static bool upload_name_allowed(const char *name) {
 }
 
 static size_t upload_header_size(const char *name) {
-    return iz_mod_archive_suffix(name) == 3 ? 32 : zip_upload(name) ? 4 : xci_upload(name) ? 0x138 : switch_upload(name) ? 16 : 128;
+    return iz_mod_archive_suffix(name) == 3 ? 32 : zip_upload(name) ? 4 : xci_upload(name) ? IZ_XCI_HEADER_BYTES : switch_upload(name) ? 16 : 128;
 }
 
 static bool decode_name(const char *encoded, char name[NAME_CAP]) {
@@ -267,7 +268,12 @@ static ssize_t receive(const IzTransfer *transfer, int client, void *data, size_
     struct pollfd input = {.fd = client, .events = POLLIN};
     while (!interrupted(transfer, job) && monotonic_ms() < deadline) {
         const int ready = poll(&input, 1, 150);
-        if (ready > 0) return recv(client, data, size, 0);
+        if (ready > 0) {
+            if (!(input.revents & (POLLIN | POLLHUP))) return -1;
+            const ssize_t got = recv(client, data, size, 0);
+            if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+            return got;
+        }
         if (ready < 0 && errno != EINTR) break;
     }
     return -1;
@@ -415,7 +421,13 @@ static bool remove_job(const Output *out) {
         bool ok = true, original = false, parts[NUP_PART_LIMIT + 1] = {0};
         char family[NAME_CAP] = "";
         bool bare = false;
-        for (struct dirent *entry; (entry = readdir(dir));) {
+        for (;;) {
+            errno = 0;
+            const struct dirent *entry = readdir(dir);
+            if (!entry) {
+                if (errno) ok = false;
+                break;
+            }
             const char *name = entry->d_name;
             if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
             if (!strcmp(name, "original")) {
@@ -445,7 +457,7 @@ static bool remove_job(const Output *out) {
             }
             parts[part] = true;
         }
-        if (closedir(dir) || !ok) return false;
+        if (closedir(dir) || !ok || (original && (bare || family[0]))) return false;
         if (original) {
             char path[PATH_CAP];
             snprintf(path, sizeof(path), "%s/data/original", out->staging);
@@ -498,7 +510,7 @@ static int reserve(const Output *out, unsigned part) {
 }
 
 static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
-    const Output *out = user;
+    Output *out = user;
     if (!iz_span(offset, size, out->saved.size)) return false;
     unsigned char *dst = data;
     const uint64_t part = out->saved.part_size;
@@ -509,7 +521,7 @@ static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
         char path[PATH_CAP];
         staged_path(out, index, path);
         const int fd = open(path, O_RDONLY);
-        if (fd < 0) return false;
+        if (fd < 0) { out->read_error = true; return false; }
         size_t read_size = 0;
         if (lseek(fd, (off_t)at, SEEK_SET) >= 0) {
             while (read_size < amount) {
@@ -519,8 +531,10 @@ static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
                 read_size += (size_t)got;
             }
         }
-        close(fd);
-        if (read_size != amount) return false;
+        if (close(fd) || read_size != amount) {
+            out->read_error = true;
+            return false;
+        }
         size -= amount;
         dst += amount;
         offset += amount;
@@ -528,8 +542,8 @@ static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
     return true;
 }
 
-static bool check_xci(const Output *out) {
-    return iz_archive_check_xci(output_read, (void *)out, out->saved.size);
+static bool check_xci(Output *out) {
+    return iz_archive_check_xci(output_read, out, out->saved.size);
 }
 
 // Transport checks the ZIP envelope; the existing mod importer checks entries/CRC before installation.
@@ -537,7 +551,7 @@ static bool check_zip(Output *out) {
     const size_t size = out->saved.size < 65557 ? (size_t)out->saved.size : 65557;
     if (size < 22) return false;
     unsigned char *tail = malloc(size);
-    if (!tail) return false;
+    if (!tail) { out->read_error = true; return false; }
     bool valid = false;
     if (output_read(out, out->saved.size - size, tail, size)) {
         for (size_t i = size - 22 + 1; i-- > 0;) {
@@ -625,17 +639,17 @@ static bool read_state(FILE *file, Output *out) {
     return !ferror(file);
 }
 
-static bool tail_hash(const Output *out, uint64_t position, uint32_t *hash) {
+static bool tail_hash(Output *out, uint64_t position, uint32_t *hash) {
     const size_t size = position < SAMPLE ? (size_t)position : SAMPLE;
     unsigned char *buffer = malloc(size);
-    if (!buffer) return false;
-    const bool ok = output_read((void *)out, position - size, buffer, size);
+    if (!buffer) { out->read_error = true; return false; }
+    const bool ok = output_read(out, position - size, buffer, size);
     if (ok) *hash = fingerprint(buffer, size);
     free(buffer);
     return ok;
 }
 
-static bool verify_checkpoint(const Output *out) {
+static bool verify_checkpoint(Output *out) {
     if (!out->offset) return true;
     const uint64_t step = out->saved.part_size ? out->saved.part_size : out->saved.size;
     const unsigned parts = (unsigned)((out->offset - 1) / step + 1);
@@ -645,8 +659,11 @@ static bool verify_checkpoint(const Output *out) {
         staged_path(out, i, path);
         const uint64_t remaining = out->saved.size - i * step;
         const uint64_t expected = remaining < step ? remaining : step;
-        if (stat(path, &status) || !S_ISREG(status.st_mode) || (uint64_t)status.st_size != expected)
+        if (stat(path, &status)) {
+            if (errno != ENOENT) out->read_error = true;
             return false;
+        }
+        if (!S_ISREG(status.st_mode) || (uint64_t)status.st_size != expected) return false;
     }
     uint32_t hash;
     return tail_hash(out, out->offset, &hash) && hash == out->tail;
@@ -665,7 +682,7 @@ static JobState load_job(Output *out, const Upload *upload, const char *director
     if (fclose(file) || read_failed) return JOB_IO_ERROR;
     if (!valid || out->saved.size != upload->size || strcmp(out->saved.name, upload->name) ||
         strcmp(out->saved.key, upload->key) || !target_path(out, directory) || !verify_checkpoint(out))
-        return JOB_UNREADABLE;
+        return out->read_error ? JOB_IO_ERROR : JOB_UNREADABLE;
     return JOB_SAVED;
 }
 
@@ -696,8 +713,7 @@ static void update_pending(IzTransfer *transfer, SelectedJob *selection) {
         if (!file) continue;
         Output out = {0};
         const bool valid = read_state(file, &out);
-        fclose(file);
-        if (!valid || !stage_path(&out, transfer->directory, out.saved.name, out.saved.size, out.saved.key) ||
+        if (fclose(file) || !valid || !stage_path(&out, transfer->directory, out.saved.name, out.saved.size, out.saved.key) ||
             strcmp(strrchr(out.staging, '/') + 1, entry->d_name)) continue;
         if (selection) {
             if (!count) first = out;
@@ -818,7 +834,7 @@ static bool checkpoint(Output *out, int *fd, uint64_t position) {
 static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upload *upload,
                                      Output *out, JobState job, unsigned selection,
                                      const unsigned char *initial, size_t initial_size) {
-    if (initial_size > upload->length) return IZ_TRANSFER_INVALID;
+    if (initial_size > upload->length || initial_size > CHUNK) return IZ_TRANSFER_INVALID;
     unsigned char *buffer = malloc(CHUNK);
     if (!buffer) return IZ_TRANSFER_DISK_ERROR;
     memcpy(buffer, initial, initial_size);
@@ -834,17 +850,28 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     const bool archive = switch_upload(upload->name), xci = xci_upload(upload->name), zip = zip_upload(upload->name);
     const bool seven = iz_mod_archive_suffix(upload->name) == 3;
     if (!position) {
-        const size_t header_size = upload_header_size(upload->name);
-        while (buffered < header_size && !interrupted(transfer, selection)) {
-            const ssize_t got = receive(transfer, client, buffer + buffered, header_size - buffered,
-                                        monotonic_ms() + 20000, selection);
-            if (got <= 0) break;
-            buffered += (size_t)got;
+        size_t header_size = upload_header_size(upload->name);
+        size_t image_start = 0;
+        for (;;) {
+            while (buffered < header_size && !interrupted(transfer, selection)) {
+                const ssize_t got = receive(transfer, client, buffer + buffered, header_size - buffered,
+                                            monotonic_ms() + 20000, selection);
+                if (got <= 0) goto done;
+                buffered += (size_t)got;
+            }
+            if (interrupted(transfer, selection)) goto done;
+            if (!xci || !memcmp(buffer + image_start + IZ_XCI_HEAD_OFFSET, "HEAD", 4)) break;
+            // Only request the extra prefix if the ordinary card header is absent.
+            if (image_start || upload->size < IZ_XCI_PREFIX_BYTES + IZ_XCI_HEADER_BYTES) {
+                result = IZ_TRANSFER_INVALID;
+                goto done;
+            }
+            image_start = IZ_XCI_PREFIX_BYTES;
+            header_size = image_start + IZ_XCI_HEADER_BYTES;
         }
-        if (buffered < header_size || interrupted(transfer, selection)) goto done;
-        if (seven ? memcmp(buffer, "7z\xbc\xaf\x27\x1c", 6) : zip ? memcmp(buffer, "PK\3\4", 4) : xci ? memcmp(buffer + 0x100, "HEAD", 4) :
+        if (!xci && (seven ? memcmp(buffer, "7z\xbc\xaf\x27\x1c", 6) : zip ? memcmp(buffer, "PK\3\4", 4) :
             archive ? memcmp(buffer, "PFS0", 4) :
-            memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size) {
+            memcmp(buffer, "NUP\1", 4) || iz_le64(buffer + 64) != upload->size)) {
             result = IZ_TRANSFER_INVALID;
             goto done;
         }
@@ -908,9 +935,13 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
         archive ? iz_archive_check_pfs0(output_read, out, upload->size) :
         nup_preview((NupSource){.user = out, .read = output_read, .size = upload->size}, &preview) && !preview.incomplete;
     if (interrupted(transfer, selection)) goto done;
-    if (!valid) {
+    // A failed read is inconclusive, even if a parser found an alternative header.
+    // The full checkpoint can be verified again by a zero-byte resume request.
+    if (out->read_error) {
+        result = IZ_TRANSFER_READ_ERROR;
+    } else if (!valid) {
         result = IZ_TRANSFER_INVALID;
-        remove_job(out);
+        if (!remove_job(out)) result = IZ_TRANSFER_DISK_ERROR;
     } else if (interrupted(transfer, selection)) {
         goto done;
     } else {
@@ -931,7 +962,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     goto done;
 
 disk_error:
-    result = errno == ENOSPC ? IZ_TRANSFER_NO_SPACE : IZ_TRANSFER_DISK_ERROR;
+    result = out->read_error ? IZ_TRANSFER_READ_ERROR : errno == ENOSPC ? IZ_TRANSFER_NO_SPACE : IZ_TRANSFER_DISK_ERROR;
 done:
     if (file >= 0) close(file);
     atomic_store(&transfer->received, out->offset);
@@ -949,6 +980,7 @@ static void upload_reply(int client, IzTransferStatus status, bool mods) {
         case IZ_TRANSFER_EXISTS: code = "409 Conflict"; message = "A file or folder with this name already exists."; break;
         case IZ_TRANSFER_INVALID: code = "422 Unprocessable Content"; message = mods ? "Invalid or incomplete mod archive." : "Invalid or incomplete game archive."; break;
         case IZ_TRANSFER_INTERRUPTED: code = "409 Conflict"; message = "Transfer paused. Select the same file to resume."; break;
+        case IZ_TRANSFER_READ_ERROR: message = "Could not verify the saved data. Select the same file to retry."; break;
         case IZ_TRANSFER_CANCELLED: code = "409 Conflict"; message = "Transfer cancelled. Partial data removed."; break;
         case IZ_TRANSFER_RESUME_ERROR: code = "409 Conflict"; message = "Saved transfer could not be verified. Discard it to start over."; break;
         case IZ_TRANSFER_NO_SPACE: code = "507 Insufficient Storage"; message = "Not enough free space on the SD card."; break;
@@ -1107,7 +1139,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     switch (job) {
         case JOB_NEW: destination = new_destination(transfer, &upload, &out); break;
         case JOB_SAVED: destination = destination_status(transfer, &out); break;
-        case JOB_IO_ERROR: destination = IZ_TRANSFER_DISK_ERROR; break;
+        case JOB_IO_ERROR: destination = out.read_error ? IZ_TRANSFER_READ_ERROR : IZ_TRANSFER_DISK_ERROR; break;
         default: destination = IZ_TRANSFER_RESUME_ERROR; break;
     }
     if (destination != IZ_TRANSFER_READY) {
@@ -1266,7 +1298,7 @@ void iz_transfer_run(void *arg) {
         if (ready < 0 || !(listener.revents & POLLIN)) break;
         const int client = accept(listener.fd, NULL, NULL);
         if (client < 0) {
-            if (errno == EINTR || errno == EAGAIN) continue;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) continue;
             break;
         }
         const struct timeval timeout = {.tv_sec = 2};

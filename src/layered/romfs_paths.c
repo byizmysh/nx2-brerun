@@ -1,4 +1,5 @@
 #include "romfs_paths.h"
+#include "recovery_paths.h"
 #include "modsets.h"
 
 #include <dirent.h>
@@ -86,7 +87,7 @@ uint64_t iz_paths_fingerprint(const void *data, size_t size) {
 }
 
 static void temp_name(char out[96], uint64_t fingerprint) {
-    snprintf(out, 96, "sdmc:/nx2-flow/.brerun-romfs-%016llx.tmp", (unsigned long long)fingerprint);
+    snprintf(out, 96, KAIHEN_APP_ROOT "/.brerun-romfs-%016llx.tmp", (unsigned long long)fingerprint);
 }
 
 bool iz_paths_temp_available(uint64_t fingerprint) {
@@ -130,7 +131,7 @@ bool iz_paths_cleanup(const char *at, uint64_t fingerprint) {
                     iz_paths_fingerprint(bytes, n) == fingerprint;
         if (fclose(f) || !ours || unlink(dest)) return false;
     } else if (errno != ENOENT) return false;
-    // The temp lives in BreRun's shared journal directory, unique to this attempt.
+    // The temporary file lives beside the launch journal and belongs to this attempt.
     temp_name(temp, fingerprint);
     if (lstat(temp, &st)) return errno == ENOENT;
     return S_ISREG(st.st_mode) && !unlink(temp);

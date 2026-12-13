@@ -98,6 +98,10 @@ static bool snapshot_uid(const char *name) {
     return true;
 }
 
+static bool snapshot_root(const char *tree, const char *name) {
+    return snapshot_uid(name) || (!strcmp(name, "device") && iz_device_save_tree(tree));
+}
+
 static bool snapshot_attempt(const char *name) {
     if (!name || !*name || strlen(name) > 48) return false;
     for (const char *p = name; *p; ++p)
@@ -279,7 +283,7 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     while (ok) {
         const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
         if (!entry) break;
-        if (!snapshot_uid(entry->d_name)) continue; // diagnostics and unrelated slot metadata
+        if (!snapshot_root(slot, entry->d_name)) continue; // diagnostics and unrelated slot metadata
         char from[PATH_SIZE], to[PATH_SIZE];
         struct stat st, other;
         ok = join(from, slot, entry->d_name) && join(to, stage, entry->d_name) &&
@@ -289,8 +293,7 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     }
     if (closedir(dir)) ok = false;
     if (!ok || copy) return ok;
-    // Every copied UID must still exist in the source; non-UID source files
-    // are intentionally ignored, but cannot appear in our fresh snapshot.
+    // Validate copied roots against the source layout even for PC exports.
     dir = iz_open_save_directory(stage, &remaining);
     if (!dir) return false;
     while (ok) {
@@ -299,7 +302,7 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
         if (allowed_metadata && !strcmp(entry->d_name, allowed_metadata)) continue;
         char from[PATH_SIZE];
         struct stat st;
-        ok = snapshot_uid(entry->d_name) && join(from, slot, entry->d_name) &&
+        ok = snapshot_root(slot, entry->d_name) && join(from, slot, entry->d_name) &&
              !lstat(from, &st) && S_ISDIR(st.st_mode);
     }
     if (closedir(dir)) ok = false;
@@ -332,7 +335,7 @@ static IzSaveBackupResult copy_and_verify_accounts(const char *source, const cha
     unsigned char *buffers = malloc(2 * BUFFER_SIZE);
     ExportInventory inventory = {0};
     bool has_files = false, verified_files = false;
-    const bool copied = buffers && (!exporting || capture_export_inventory(&inventory, source)) &&
+    const bool copied = buffers && (!exporting || capture_export_inventory(&inventory, source, source)) &&
         snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, true, &has_files, NULL);
     const bool verified = copied && has_files &&
         snapshot_accounts(source, stage, buffers, buffers + BUFFER_SIZE, false, &verified_files, NULL) && verified_files &&

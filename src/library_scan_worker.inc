@@ -8,6 +8,7 @@ struct LibraryScanWork {
     bool started, busy, retiring, show_all, switch_saves_active;
     View view;
     char path[512], keys[512], save_root[512];
+    char shortcut_path[512];   // One lookup only. Never publish this as the SD index.
     // Unsorted immutable prefixes allow entering a folder before the final
     // sort. The producer owns/cleans the displaced array after each handoff.
     Entry *preview;
@@ -81,6 +82,52 @@ static void free_scan_result(LibraryScanWork *w) {
     w->baseline = NULL;
 }
 
+// A cached entry supplies only a location. Rebuild the live entry with the
+// normal classifier without following any queued subfolders or cached NUPs.
+static void read_shortcut_target(Browser *catalog, Scan *scan, const char *relative) {
+    char path[512];
+    if (!iz_library_game_path(relative) || !join_path(path, sd_root, relative)) return;
+    scan->sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!scan->sd) return;
+    struct stat st;
+    for (char *p = path + sizeof sd_root - 1; (p = strchr(p, '/')); ++p) {
+        *p = 0;
+        if (lstat(path, &st) || !S_ISDIR(st.st_mode)) return;
+        *p = '/';
+    }
+    if (lstat(path, &st) || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) return;
+    const char *leaf = strrchr(path, '/') + 1;
+    FsDirectoryEntry *row = &scan->rows[0];
+    if (strlen(leaf) >= sizeof row->name) return;
+    strcpy(row->name, leaf);
+    row->type = S_ISDIR(st.st_mode) ? FsDirEntryType_Dir : FsDirEntryType_File;
+    row->file_size = st.st_size;
+    memcpy(scan->path, path, leaf - path);
+    if (leaf > path + sizeof sd_root - 1) scan->path[leaf - path - 1] = 0;
+    scan_entry(catalog, scan, row);
+    if (row->type == FsDirEntryType_Dir && scan->todo && !catalog->scan_count) {
+        // Loose RomFS is normally discovered via its first file.
+        strcpy(scan->path, path);
+        char image[512];
+        const char *part = "romfs.bin";
+        if (!join_path(image, path, part)) return;
+        if (lstat(image, &st)) {
+            part = "romfs.bin.00";
+            if (errno != ENOENT || !join_path(image, path, part) || lstat(image, &st)) return;
+        }
+        if (!S_ISREG(st.st_mode)) return;
+        strcpy(row->name, part);
+        row->type = FsDirEntryType_File;
+        row->file_size = st.st_size;
+        scan_entry(catalog, scan, row);
+    }
+    if (catalog->scan_count != 1 || scan->incomplete || scan->no_memory || scan->rejects ||
+        strcmp(scan->games[0].name, relative) || iz_library_filter_switch1(scan->games, 1) != 1) return;
+    catalog->items = scan->games;
+    catalog->count = catalog->capacity = 1;
+    scan->games = NULL;
+}
+
 static void read_library_scan(void *context) {
     LibraryScanWork *w = context;
     for (;;) {
@@ -112,7 +159,9 @@ static void read_library_scan(void *context) {
             w->baseline = NULL;
             Scan scan = {.job = w};
             if (w->view == VIEW_LIBRARY) iz_find_import_keys(catalog->self, catalog->switch_keys, sizeof catalog->switch_keys);
-            scan_open_roots(catalog, &scan);
+            if (w->view == VIEW_LIBRARY && w->shortcut_path[0])
+                read_shortcut_target(catalog, &scan, w->shortcut_path);
+            else scan_open_roots(catalog, &scan);
             while (catalog->scanning && !atomic_load_explicit(&w->canceled, memory_order_acquire)) {
                 scan_step_io(catalog, &scan);
                 atomic_store_explicit(&w->found, w->view == VIEW_LIBRARY ? catalog->scan_count : catalog->count, memory_order_relaxed);
@@ -182,6 +231,8 @@ static void apply_library_scan(Browser *b, Browser *result) {
         next = b->count ? b->count - 1 : 0;
     select_entry(b, next);
     if (b->view == VIEW_LIBRARY) {
+        b->library_scan_complete = result->library_scan_complete;
+        b->shortcuts_refresh_pending = result->library_scan_complete;
         if (result->library_scan_complete) {
             free(b->archive_excluded);
             b->archive_excluded = result->archive_excluded;
@@ -238,6 +289,7 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
         Browser *result = w->result;
         if (result && result->cache_generation > b->cache_generation) b->cache_generation = result->cache_generation;
         const bool available = result != NULL;
+        w->shortcut_path[0] = 0;
         if (current && available) apply_library_scan(b, result);
         w->retiring = true;
         atomic_store_explicit(&w->finished, false, memory_order_relaxed);
@@ -257,7 +309,7 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
     if (!w->copied) {
         free(w->baseline);
         w->baseline = NULL;
-        w->count = b->view == VIEW_LIBRARY ? b->count : 0;
+        w->count = b->view == VIEW_LIBRARY && !w->shortcut_path[0] ? b->count : 0;
         if (w->count) {
             if (w->count <= SIZE_MAX / sizeof *w->baseline) w->baseline = malloc(w->count * sizeof *w->baseline);
             if (!w->baseline) {

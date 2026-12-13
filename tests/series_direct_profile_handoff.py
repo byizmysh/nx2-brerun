@@ -18,6 +18,7 @@ code = r'''
 #include <stdio.h>
 #include <string.h>
 #include "boot.h"
+#include "shortcut_catalog.h"
 
 typedef int Result;
 #define INVALID_HANDLE 0
@@ -73,7 +74,14 @@ void iz_log_launch_error(const char *self, IzLaunchError *report) {
     assert(self && report->reason && !strstr(report->reason, "ff001234abcd5678"));
     ++logged;
 }
-int iz_browser(const char *self, const IzLaunchError *report) {
+bool iz_shortcut_id(const char *id) {
+    return strlen(id) == 32 && strspn(id, "0123456789abcdef") == 32;
+}
+int iz_browser(const char *self, const IzLaunchError *report, const char *shortcut_id) {
+    if (shortcut_id) {
+        assert(self && !report && !strcmp(shortcut_id, "0123456789abcdef0123456789abcdef"));
+        return 0;
+    }
     assert(self && report && report->reason && !iz_requested_profile[0] && !iz_requested_profile[1]);
     ++returned;
     return 0;
@@ -87,6 +95,9 @@ code += r'''
 #undef main
 
 int main(void) {
+    char *shortcut[] = {"sdmc:/switch/nx2-brerun/nx2-brerun.nro",
+                        IZ_SHORTCUT_ARGUMENT "0123456789abcdef0123456789abcdef", NULL};
+    assert(!reload_brerun(2, shortcut) && !prepared && !started && !logged);
     const char *game = "sdmc:/Games/Zelda Collection";
     char *layouts[] = {"sdmc:/iz2s/modules/nx2-brerun/launcher.nro", "sdmc:/switch/nx2-brerun/nx2-brerun.nro"};
     for (unsigned i = 0; i < 2; ++i) {
@@ -162,7 +173,15 @@ int main(void) {
     host_id = UINT64_C(0x0400000000010000);
     unsigned previous_starts = started;
     assert(!reload_brerun(3, usb_args) && started == previous_starts + 1);
-    puts("Direct profile: one reload for both layouts, ordinary launch, invalid/removed profile, Switch 1 host and failed queue passed.");
+    unsigned old_returned = returned, old_prepared = prepared;
+    char *bad_shortcut[] = {layouts[0], "--brerun-shortcut-v2=1234", NULL};
+    assert(!reload_brerun(2, bad_shortcut) && returned == ++old_returned);
+    bad_shortcut[1] = IZ_SHORTCUT_ARGUMENT "../game.nup";
+    assert(!reload_brerun(2, bad_shortcut) && returned == ++old_returned);
+    char *extra_arg[] = {layouts[0], shortcut[1], "--nup=deadbeef", NULL};
+    assert(!reload_brerun(3, extra_arg) && returned == ++old_returned);
+    assert(prepared == old_prepared);
+    puts("Direct profile and public shortcut boot routing passed for valid, invalid and unsupported launches.");
 }
 '''
 

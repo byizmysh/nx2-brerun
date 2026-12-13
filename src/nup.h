@@ -11,6 +11,7 @@
 #define NUP_NODE_LIMIT 500000
 #define NUP_PACKAGE_LIMIT 128
 #define NUP_DISPLAY_VERSION_SIZE 16
+#define NUP_INDEX_HEX_SIZE 65
 #define NUP_INCOMPLETE_MESSAGE "This NUP is incomplete. Check the transfer and split parts."
 
 typedef bool (*NupRead)(void *, uint64_t, void *, size_t);
@@ -62,6 +63,7 @@ typedef struct {
     uint64_t size, title_id, cover_offset;
     uint32_t cover_size, package_version;
     char title[128], display_version[NUP_DISPLAY_VERSION_SIZE];
+    char index_digest[NUP_INDEX_HEX_SIZE];
     NupAddonStatus addons;
     bool split, incomplete;
 } NupPreview;

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REFERENCES = {
     "4e7203ba42b0c4e3e03c02daf317cc53cca9172725c2d87538c6a47bb42bf584",
     "8be619b6051520d9d97079581ca97e6dc09743749ca696ff3e22038cb912358a",
+    "a3e4a70e9debcad0a9c6c8758573b7f7fcd089dd6383b7941d52eb87c856e7fd",
 }
 
 
@@ -50,14 +51,21 @@ def main():
             iz2s_ro.write_bytes(bytes([expected_ro[0] ^ 255]) + expected_ro[1:])
             check("unknown")
             iz2s_ro.write_bytes(expected_ro)
+        seen_ro = set()
         for arg in sys.argv[1:]:
             path = Path(arg)
             assert sha256(path.read_bytes()).hexdigest() in REFERENCES
             with ZipFile(path) as archive:
                 hen.write_bytes(archive.read("sdcard/kaihen/bin/hen/main"))
-                ro.write_bytes(archive.read("sdcard/kaihen/bin/ro/main"))
+                expected_ro = archive.read("sdcard/kaihen/bin/ro/main")
+                ro.write_bytes(expected_ro)
             # Stock IZ2S files may coexist with a separately bootable kaiHEN.
             check("known")
+            for other_ro in seen_ro - {expected_ro}:
+                ro.write_bytes(other_ro)
+                check("fast7" if runtime else "unknown")
+            ro.write_bytes(expected_ro)
+            seen_ro.add(expected_ro)
             with ro.open("r+b") as output:
                 output.seek(100)
                 old = output.read(1)[0]

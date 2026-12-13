@@ -12,8 +12,10 @@ assert 'b->diagnostic == DIAG_LAST_GAME ? iz_export_diagnostic_view(&b->log,' in
 with tempfile.TemporaryDirectory() as scratch:
     tmp = Path(scratch)
     flags = ['-Isrc','-Wall','-Wextra','-ffunction-sections','-fdata-sections','-O1']
+    subprocess.run(['cc','-std=gnu11',*flags,'tests/startup_reports.c','-o',tmp/'startup'],cwd=repo,check=True)
+    subprocess.run([tmp/'startup'],check=True)
     objects = []
-    for src in ['src/layered/launch_observation.c','src/settings.c','src/diagnostic_log.c','tests/attempt_report.c']:
+    for src in ['src/layered/launch_observation.c','src/layered/launch_recovery.c','src/settings.c','src/diagnostic_log.c','tests/attempt_report.c']:
         obj = tmp / (Path(src).stem + '.o')
         subprocess.run(['cc','-std=gnu11',*flags,'-c',src,'-o',obj],cwd=repo,check=True)
         objects.append(obj)
@@ -30,9 +32,10 @@ with tempfile.TemporaryDirectory() as scratch:
         for name in ['Texture','Перевод','Extras']:
             (data/'mods'/name/'romfs').mkdir(parents=True)
         (data/'saves/slot-3').mkdir(parents=True)
+        (data/'sdmc:'/install/'contents/04008E001F098000/saves/slot-1').mkdir(parents=True)
         (data/'saves/slot-3'/'private.sav').write_text('private save data')
         (data/'prod.keys').write_text('private key contents')
-        subprocess.run([exe,data],check=True)
+        subprocess.run([exe,data,'sdmc:/'+install+'/contents/04008E001F098000'],check=True)
         report = (data/'last-layered-launch.txt').read_text()
         assert 'private' not in report and 'profile-uid' not in report
         assert 'stale older launch' not in report and len(report.encode()) < 3072

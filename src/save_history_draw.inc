@@ -6,7 +6,7 @@ static void history_date(time_t when, char out[32]) {
 
 static void draw_save_history(const Browser *b) {
     char heading[96], line[160];
-    snprintf(heading, sizeof heading, "Save slot %u%s", b->history_slot,
+    snprintf(heading, sizeof heading, "LayeredFS  ·  Slot %u%s", b->history_slot,
              b->history_slot == b->history_active ? "  (active)" : "");
     game_menu_page(b->history_slot ? heading : "Save history", b->save_title, MENU_ICON_SAVE);
     if (b->history_list_loading || b->history_list_failed) {
@@ -55,7 +55,8 @@ static void draw_save_history(const Browser *b) {
         char label[96], date[32];
         if (b->history_details) {
             const IzSaveProfile *p = &b->history_profiles.items[i];
-            snprintf(label, sizeof label, "%s  %s", p->nickname[0] ? p->nickname : "Profile", p->uid);
+            if (!strcmp(p->uid, "device")) snprintf(label, sizeof label, "Device save (shared by all users)");
+            else snprintf(label, sizeof label, "%s  %s", p->nickname[0] ? p->nickname : "Profile", p->uid);
             history_date(p->modified, date);
             snprintf(line, sizeof line, "%llu files / %llu bytes / %s", (unsigned long long)p->files,
                      (unsigned long long)p->bytes, date);
@@ -66,7 +67,7 @@ static void draw_save_history(const Browser *b) {
                      g->name[0] ? date : "");
             if (g->unconfirmed) snprintf(label, sizeof label, "%s", ui_label("Snapshot write unconfirmed"));
             else if (g->label[0]) snprintf(label, sizeof label, "%s", g->label);
-            snprintf(line, sizeof line, "%s%s%s%s%s", g->pinned ? "Pinned / " : "", g->label[0] && g->name[0] ? date : "",
+            snprintf(line, sizeof line, "LayeredFS  /  %s%s%s%s%s", g->pinned ? "Pinned / " : "", g->label[0] && g->name[0] ? date : "",
                      g->label[0] && g->name[0] ? " / " : "", g->source ? "Earlier folder / " : "",
                      g->name[0] ? g->name : b->history.slots[g->source]);
         }

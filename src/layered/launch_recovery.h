@@ -22,6 +22,12 @@ typedef enum {
 IzRecoveryPhase iz_read_recovery(const char *report_path, const char *report, uint64_t game, char *detail,
                                  size_t room);
 const char *iz_recovery_description(IzRecoveryPhase phase);
+typedef int (*IzStartupFaultReader)(char *, size_t, int64_t, int64_t);
+bool iz_native_startup_note(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce,
+                            uint64_t donor, uint64_t program, int64_t now, IzStartupFaultReader reader,
+                            char *note, size_t room);
+bool iz_review_native_startup(const char *path, uint64_t game, IzDiagnosticLog *view,
+                              int64_t now, IzStartupFaultReader reader);
 struct IzTitleDataCandidates;
 /* Keep the selected folder's report if present. A fallback must have one
  * unambiguous original report for this title in the other data folders. */

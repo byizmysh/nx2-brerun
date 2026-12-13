@@ -40,6 +40,7 @@ enum { INVALID_HANDLE=0, Module_Libnx=345, LibnxError_NotInitialized=1,
 #define R_FAILED(rc) ((rc)!=0)
 #define R_SUCCEEDED(rc) ((rc)==0)
 #define MAKERESULT(module,desc) ((module) | ((desc)<<9))
+#define R_VALUE(rc) ((rc)&0x3fffffu)
 #define ROOT "sdmc:/nx2"
 typedef struct {
     bool in_send_pid;
@@ -54,6 +55,7 @@ static Handle override_handle;
 static Result hen_result, clone_result, normal_init_result;
 static bool hen_invalid, clone_invalid, normal_open_fail, clone_open_fail;
 static bool file_open_fail, file_size_fail, file_read_fail, file_read_short;
+static unsigned blocked_storage;
 static unsigned ro_calls, hen_calls, normal_opens, clone_opens, fs_opens, fs_closes, file_closes, normal_exits;
 static unsigned closed[64], snapshots;
 static char log_text[8192];
@@ -94,8 +96,21 @@ static Result dispatch(Service *s,u32 command,const void *in,size_t bytes,Params
     assert(((const u8*)in)[1]==2 || ((const u8*)in)[1]==4 || ((const u8*)in)[1]==5);
     assert(*(const u64*)((const u8*)in+8)==npdm_id_now);
     assert(p.out_num_objects==1 && p.buffers[0].size==0x1a4);
+    if(blocked_storage && (s->handle==3 || clone_open_fail)) {
+        const u8 *request=in;
+        if(s->handle==3)normal_opens++;else clone_opens++;
+        if(request[1]!=blocked_storage)return 0xf0000408u;
+        return request[0]?(s->handle==3?0xef87d802u:0xf107d802u):0xefdfb402u;
+    }
     if(s->handle==3) {normal_opens++;if(normal_open_fail)return 0x408;}
-    else {clone_opens++;if(clone_open_fail)return 0x408;}
+    else {
+        clone_opens++;
+        if(clone_open_fail) {
+            const u8 *request = in;
+            const unsigned storage_result = request[1] == 4 ? 0x1420 : request[1] == 5 ? 0x2420 : 0x408;
+            return storage_result + (request[1] == 2 ? 0 : request[0]);
+        }
+    }
     *p.out_objects=(Service){40,true};fs_opens++;return 0;
 }
 #define serviceDispatchIn(s,c,in,...) dispatch((s),(c),&(in),sizeof(in),(Params){__VA_ARGS__})
@@ -126,6 +141,7 @@ static void snapshot(const char *path,const u8 *data,size_t size,u64 title,Donor
 
 TEST = r'''
 static void reset(void) {
+    blocked_storage=0;
     override_handle=7;hen_result=clone_result=0;normal_init_result=0x615;
     hen_invalid=clone_invalid=normal_open_fail=clone_open_fail=false;
     file_open_fail=file_size_fail=file_read_fail=file_read_short=false;
@@ -144,6 +160,7 @@ static void reset(void) {
 static void closed_clean(void) {assert(!closed[7] && fs_opens==fs_closes);}
 int main(void) {
     Service loader;
+    IzDonorAccess access;
     reset();override_handle=0;assert(R_FAILED(donor_loader_root(&loader)));assert(!ro_calls && !loader.handle);
     reset();hen_result=0x123;assert(donor_loader_root(&loader)==hen_result);assert(ro_calls==1 && !hen_calls && !closed[11]);
     reset();hen_invalid=true;assert(R_FAILED(donor_loader_root(&loader)));assert(!hen_calls && !closed[11]);
@@ -151,15 +168,33 @@ int main(void) {
     reset();clone_invalid=true;assert(R_FAILED(donor_loader_root(&loader)));assert(closed[11]==1 && !closed[22]);
     reset();assert(!donor_loader_root(&loader));assert(loader.handle==22 && loader.own_handle && closed[11]==1);
     serviceClose(&loader);assert(closed[22]==1);closed_clean();
-    reset();assert(npdm_by_loader(npdm_id_now)==1);assert(ro_calls==1 && hen_calls==1 && clone_opens==1);
+    reset();assert(npdm_by_loader(npdm_id_now,&access)==1);assert(ro_calls==1 && hen_calls==1 && clone_opens==1);
     assert(!normal_exits && closed[11]==1 && closed[22]==1 && snapshots==1 && live_donor_bytes==input_size);
     assert(!strcmp(npdm_sac_last,"ldr:ro "));closed_clean();
-    reset();normal_init_result=0;assert(npdm_by_loader(npdm_id_now)==1);
+    reset();normal_init_result=0;assert(npdm_by_loader(npdm_id_now,&access)==1);
     assert(normal_opens==1 && normal_exits==1 && !ro_calls && !closed[22]);closed_clean();
-    reset();normal_init_result=0;normal_open_fail=true;assert(npdm_by_loader(npdm_id_now)==1);
+    reset();normal_init_result=0;normal_open_fail=true;assert(npdm_by_loader(npdm_id_now,&access)==1);
     assert(normal_opens==6 && normal_exits==1 && clone_opens==1 && closed[22]==1);closed_clean();
-    reset();clone_open_fail=true;assert(npdm_by_loader(npdm_id_now)<0);
+    reset();clone_open_fail=true;assert(npdm_by_loader(npdm_id_now,&access)<0);
     assert(clone_opens==6 && closed[11]==1 && closed[22]==1 && !snapshots);closed_clean();
+    assert(strstr(log_text, "HEN Loader clone. OpenCodeFileSystem: "
+                            "NAND [attr 1=00001421, 0=00001420], microSD [attr 1=00002421, 0=00002420], "
+                            "game card [attr 0=00000408, 1=00000408]"));
+    assert(!access.opened && !access.unavailable_storages);
+    // Replay both raw OpenCodeFileSystem results from the 040012F028BC2000 log.
+    for(unsigned storage=4;storage<=5;storage++) {
+        reset();normal_init_result=0;blocked_storage=storage;clone_open_fail=true;
+        live_donor_bytes=99;
+        assert(npdm_by_loader(npdm_id_now,&access)<0 && !access.opened);
+        assert(access.unavailable_storages==(1u<<storage) && !live_donor_bytes && !snapshots);
+        assert(normal_opens==6 && clone_opens==6 && !fs_opens);closed_clean();
+        clone_open_fail=false;file_read_short=true;
+        assert(npdm_by_loader(npdm_id_now,&access)<0 && access.opened && !live_donor_bytes);
+        assert(access.unavailable_storages==(1u<<storage));closed_clean();
+        blocked_storage=0;file_read_short=false;
+        assert(npdm_by_loader(npdm_id_now,&access)==1 && access.opened && !access.unavailable_storages);
+        assert(live_donor_bytes==input_size);closed_clean();
+    }
     for(unsigned failure=0;failure<8;++failure) {
         reset();
         live_donor_bytes=99;strcpy(npdm_sac_last,"stale-service ");
@@ -171,13 +206,13 @@ int main(void) {
         if(failure==5)input[0x90]^=1; // wrong donor identity
         if(failure==6)input[0xac]=0xff; // out-of-bounds SAC
         if(failure==7)input_size=0x20; // header alone is never live metadata
-        assert(npdm_by_loader(npdm_id_now)<0);
+        assert(npdm_by_loader(npdm_id_now,&access)<0);
         assert(!snapshots && !live_donor_bytes && !npdm_sac_last[0]);
         assert(clone_opens==6 && closed[22]==1);closed_clean();
     }
     // A transient complete-read failure remains a failure, allowing a later retry.
-    reset();file_read_short=true;assert(npdm_by_loader(npdm_id_now)<0);assert(!live_donor_bytes && !snapshots);
-    file_read_short=false;assert(npdm_by_loader(npdm_id_now)==1);assert(snapshots==1 && !strcmp(npdm_sac_last,"ldr:ro "));
+    reset();file_read_short=true;assert(npdm_by_loader(npdm_id_now,&access)<0);assert(!live_donor_bytes && !snapshots);
+    file_read_short=false;assert(npdm_by_loader(npdm_id_now,&access)==1);assert(snapshots==1 && !strcmp(npdm_sac_last,"ldr:ro "));
     closed_clean();
     puts("donor Loader fallback: lifecycle, failure paths and complete metadata validation passed");
 }

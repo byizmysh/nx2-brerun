@@ -33,12 +33,12 @@ preamble = r'''
 #include <unistd.h>
 #include "external_cache.h"
 typedef uint64_t u64;
-typedef struct { unsigned mode, previous, replacement; } IzNativeResourceEdit;
+#include "layered/native_resources.h"
 FLOW_TYPE
-#define FLOW_STATE "sdmc:/nx2-flow/test-state"
+#include "layered/recovery_paths.h"
+#define FLOW_STATE IZ_LFS_JOURNAL
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
 static bool is_dir(const char *path) {struct stat st;return !stat(path,&st)&&S_ISDIR(st.st_mode);}
-static bool exists(const char *path) {return !access(path,F_OK);}
 static u64 folder_of(u64 id) {return id&~UINT64_C(0xfff);}
 static bool switch_romfs_source(const char *path) {(void)path;return false;}
 static unsigned runtime_opens;
@@ -47,7 +47,7 @@ static FILE *tracked_fopen(const char *path,const char *mode) {
     return fopen(path,mode);
 }
 #define fopen tracked_fopen
-typedef enum { IZ_DONOR_AUDIT_ERROR=-1, IZ_DONOR_AUDIT_SAME=0, IZ_DONOR_AUDIT_CHANGED=1 } IzDonorAuditResult;
+typedef enum { IZ_DONOR_AUDIT_ERROR=-1, IZ_DONOR_AUDIT_SAME=0, IZ_DONOR_AUDIT_CHANGED=1, IZ_DONOR_AUDIT_EMPTY_ACCOUNT=2 } IzDonorAuditResult;
 static IzDonorAuditResult audit_result;
 static unsigned audit_calls;
 static char recovery_save_warning[300];
@@ -84,15 +84,54 @@ static void put(const char *text, size_t size) {
     FILE *f=fopen("slot/.brerun-runtime.txt","wb"); assert(f);
     assert(fwrite(data,1,size,f)==size && !fclose(f));
 }
+static void check_journal(const char *header, const char *folder, const char *extra, bool ok) {
+    FILE *f=fopen(FLOW_STATE,"wb"); assert(f);
+    // nx2-flow writes saves before slot, unlike the current BreRun writer.
+    assert(fprintf(f,"%s\nhome\tprepared\nfolder\t%s\nkept\t1\ndonor\t000000000000002a\nsaves\t1\n%s",
+                   header,folder,extra)>0 && !fclose(f));
+    FlowState read;
+    assert(state_read(&read)==(ok?1:-1));
+}
 int main(void) {
     assert(!mkdir("slot",0700));
     assert(!mkdir("sdmc:",0700));
-    assert(!mkdir("sdmc:/nx2-flow",0700));
+    assert(!mkdir("sdmc:/switch",0700));
+    assert(!mkdir(KAIHEN_APP_ROOT,0700));
+    const char *signature="nx2-flow layered 1", *folder="0000000000001000";
+    const char *rest="slot\tslot\nmods\t\npatches\t\nromfs_dir\t0\n";
+    check_journal(signature,folder,rest,true);
+    check_journal(signature,folder,"slot\tslot\n",false);
+    check_journal("bad header",folder,rest,false);
+    check_journal(signature,"0000000000001000?",rest,false);
+    check_journal(signature,"0000000000001000\rignored",rest,false);
+    char edited[512];
+    const char *bad[]={"kept\t0","donor\t0000000000000000","slot\tother","mods\toverride","patches\textra",
+                       "romfs_dir\t1","sdsaves\t1","native_memory2\t3 0 0","native_memory2\t3 00000000 00000000x"};
+    for (unsigned i=0;i<sizeof bad/sizeof *bad;++i) {
+        snprintf(edited,sizeof edited,"%s%s\n",rest,bad[i]);
+        check_journal(signature,folder,edited,false);
+    }
+    snprintf(edited,sizeof edited,"slot\t%0300d\nmods\t\npatches\t\nromfs_dir\t0\n",0);
+    check_journal(signature,folder,edited,false);
+    check_journal(signature,folder,"slot\tslot\nmods\t\npatches\t\nromfs_dir\t2\n",false);
+    check_journal(signature,folder,"slot\tslot\nmods\t\npatches\t\nromfs_dir\t1\nreport_v1\tbad\n",true);
     strcpy(state.home,"prepared"); state.folder=0x1000;
     FlowState restored;
     assert(!state_write(&state) && state_read(&restored)==1);
+#ifdef IZ_BRERUN_TEST_INSTALL
+    assert(!strcmp(FLOW_STATE,"sdmc:/switch/nx2-brerun-test/.layered"));
+#else
+    assert(!strcmp(FLOW_STATE,"sdmc:/switch/nx2-brerun/.layered"));
+#endif
+    assert(access("sdmc:/nx2-flow",F_OK) && errno==ENOENT);
     assert(restored.sdsaves && !restored.stock_standin && restored.save_audit_attempt==7);
     state.stock_standin=1;
+    // Never delete a directory in place of a recovery record, even on first publication.
+    assert(!mkdir(FLOW_STATE_PREVIOUS,0700));
+    assert(state_write(&state)==-1 && state_read(&restored)==1 && !restored.stock_standin);
+    assert(!unlink(FLOW_STATE));
+    assert(state_write(&state)==-1 && access(FLOW_STATE,F_OK)==-1 && errno==ENOENT);
+    assert(!rmdir(FLOW_STATE_PREVIOUS));
     assert(!state_write(&state) && state_read(&restored)==1);
     assert(restored.sdsaves && restored.stock_standin && restored.save_audit_attempt==7);
     state.stock_standin=0; state.sdsaves=0; state.saves=1; state.save_audit_attempt=0;
@@ -150,7 +189,9 @@ int main(void) {
     assert(!unlink("slot/.brerun-runtime.txt"));
     assert(!mkdir("slot/.brerun-runtime.txt",0700)); check(false);
     audit_result=IZ_DONOR_AUDIT_CHANGED; check(true);
-    assert(strstr(recovery_save_warning,"donor's save contents differ"));
+    assert(strstr(recovery_save_warning,"donor's save list or files changed"));
+    audit_result=IZ_DONOR_AUDIT_EMPTY_ACCOUNT; check(true);
+    assert(strstr(recovery_save_warning,"new empty account save") && strstr(recovery_save_warning,"Previous saves match"));
     audit_result=IZ_DONOR_AUDIT_ERROR; check(true);
     assert(strstr(recovery_save_warning,"donor save comparison could not be completed"));
     assert(!strstr(recovery_save_warning,"runtime"));
@@ -161,8 +202,11 @@ with tempfile.TemporaryDirectory(prefix="brerun-runtime-report-") as temp:
     folder = Path(temp)
     test = folder / "test.c"
     test.write_text(preamble.replace("FLOW_TYPE", save_versions + "\n" + flow_type) + journal + source[start:end] + harness)
-    subprocess.run(["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-ffunction-sections", "-fdata-sections", "-I", root / "src", test, root / "src/external_cache.c",
-                    "-Wl,--gc-sections", "-o", folder / "test"], check=True)
     env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1")
-    subprocess.run([str(folder / "test")], cwd=folder, env=env, check=True)
+    for profile, flags in [('full', []), ('test', ['-DIZ_BRERUN_TEST_INSTALL'])]:
+        work = folder / profile
+        work.mkdir()
+        subprocess.run(["cc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                        *flags, "-ffunction-sections", "-fdata-sections", "-I", root / "src", test, root / "src/external_cache.c",
+                        "-Wl,--gc-sections", "-o", work / "run"], check=True)
+        subprocess.run([str(work / "run")], cwd=work, env=env, check=True)

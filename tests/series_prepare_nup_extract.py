@@ -1,4 +1,5 @@
 """Run the production NUP extractor against a small valid whole and split fixture."""
+import ctypes
 from hashlib import sha256
 from pathlib import Path
 import os
@@ -12,14 +13,28 @@ stb = Path(os.environ.get("IZ2S_STB_INCLUDE", repo.parents[1] /
 TITLE = 0x0400000000010000
 
 
-def fixture():
+def zstd_frame(data):
+    zstd = ctypes.CDLL("libzstd.so.1")
+    zstd.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
+    zstd.ZSTD_compressBound.restype = ctypes.c_size_t
+    zstd.ZSTD_compress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p,
+                                  ctypes.c_size_t, ctypes.c_int]
+    zstd.ZSTD_compress.restype = ctypes.c_size_t
+    out = ctypes.create_string_buffer(zstd.ZSTD_compressBound(len(data)))
+    size = zstd.ZSTD_compress(out, len(out), data, len(data), 1)
+    assert 0 < size <= len(out)
+    return out.raw[:size]
+
+
+def fixture(romfs_dirs=(), romfs_name=b"hello.txt", compress=False, short_stream=False, wrong_size=False, revision=0):
     main = bytearray(0x104)
     main[:4] = b"NSO0"
     struct.pack_into("<I", main, 0x10, 0x100)
     struct.pack_into("<I", main, 0x60, 4)
     struct.pack_into("<I", main, 0x100, 1)
-    files = [(b"main", bytes(main)), (b"hello.txt", b"hello from NUP" + b"Q" * (32 << 20))]
-    dirs = [(b"", [1, 2], []), (b"exefs", [], [0]), (b"romfs", [], [1])]
+    size = (3 << 20) if compress else (32 << 20)
+    files = [(b"main", bytes(main)), (romfs_name, b"hello from NUP" + b"Q" * size)]
+    dirs = [(b"", [1, 2], []), (b"exefs", [], [0]), (b"romfs", list(romfs_dirs), [1])]
     names = bytearray()
 
     def name_ref(name):
@@ -27,7 +42,7 @@ def fixture():
         names.extend(name)
         return at, len(name)
 
-    package_table = struct.pack("<QIIIIBB", TITLE, 0, 1, 2, 0, 0, 0).ljust(64, b"\0")
+    package_table = struct.pack("<QIIIIBB", TITLE, 0, 1, 2, revision, 0, 0).ljust(64, b"\0")
     directory_table, children = bytearray(), []
     for name, child_dirs, child_files in dirs:
         entries = child_dirs + [len(dirs) + i for i in child_files]
@@ -44,11 +59,15 @@ def fixture():
     at += len(package_table)
     toc[at:at + len(directory_table)] = directory_table
     at += len(directory_table)
-    for name, data in zip(file_names, (data for _, data in files)):
+    for i, (name, (_, data)) in enumerate(zip(file_names, files)):
+        packed = zstd_frame(data) if compress and i == 1 else data
+        if short_stream and i == 1:
+            packed = packed[:-1]
         offset = data_at + len(payload)
-        struct.pack_into("<IIQQQ", toc, at, *name, len(data), offset, len(data))
+        struct.pack_into("<IIQQQ", toc, at, *name, len(data) - (wrong_size and i == 1), offset, len(packed))
         toc[at + 32:at + 64] = sha256(data).digest()
-        payload += data
+        toc[at + 64] = compress and i == 1
+        payload += packed
         at += 80
     struct.pack_into(f"<{len(children)}I", toc, at, *children)
     toc[names_at:] = names
@@ -104,8 +123,10 @@ runner = r'''
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdarg>
 #include <cstring>
 #include <fcntl.h>
+#include <pthread.h>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
@@ -114,6 +135,25 @@ runner = r'''
 #include "layered/upstream/extract.h"
 extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
 extern "C" int lfs_in_place(void) { return 0; }
+static bool fail_thread;
+extern "C" int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+extern "C" int __wrap_pthread_create(pthread_t* tid, const pthread_attr_t* attr, void* (*entry)(void*), void* arg) {
+    return fail_thread ? EAGAIN : __real_pthread_create(tid, attr, entry, arg);
+}
+extern "C" int __real_open(const char*, int, ...);
+extern "C" int __wrap_open(const char* path, int flags, ...) {
+    if (!(flags & O_CREAT)) return __real_open(path, flags);
+    const char* leaf = std::strrchr(path, '/');
+    if (std::getenv("BRERUN_TEST_DAMAGE_MARKER_RO") && leaf && !std::strcmp(leaf + 1, ".brerun-romfs-damaged-v1")) {
+        errno = EROFS;
+        return -1;
+    }
+    va_list args;
+    va_start(args, flags);
+    const int mode = va_arg(args, int);
+    va_end(args);
+    return __real_open(path, flags, mode);
+}
 extern "C" int __real_fsync(int);
 extern "C" int __wrap_fsync(int fd) {
     if (const char* fail = std::getenv("BRERUN_TEST_FSYNC_FAIL_FILE")) {
@@ -148,9 +188,70 @@ int main(int argc, char** argv) {
     const uint64_t title = 0x0400000000010000ULL;
     char error[512] = {};
     uint64_t needed = 0;
+    if (!std::strcmp(argv[3], "verify") || !std::strcmp(argv[3], "verify-fail") || !std::strcmp(argv[3], "duplicate")) {
+        const bool good = std::strcmp(argv[3], "verify-fail") != 0;
+        if (!std::strcmp(argv[3], "duplicate")) {
+            IzLayeredMetadata metadata{};
+            assert(iz_layered_folder(argv[2], &metadata));
+            const std::string folder(argv[2]);
+            const std::string root = folder.substr(0, folder.find_last_of('/'));
+            assert(iz_layered_verify_nup_duplicate(argv[1], root.c_str(), title, metadata.nup_index));
+        } else assert(iz_layered_verify_nup_romfs(argv[1], argv[2], title, error, sizeof error));
+        for (unsigned i = 0; i < 5000; ++i) {
+            IzLayeredProgress progress{};
+            iz_layered_poll(&progress);
+            if (progress.finished) {
+                assert(!progress.cancelled && (good ? !*progress.error : std::strstr(progress.error, "differs") != nullptr));
+                if (good) assert(progress.total && progress.done == progress.total);
+                else assert(progress.romfs_mismatch);
+                iz_layered_clear();
+                if (std::getenv("BRERUN_TEST_DAMAGE_MARKER_RO")) {
+                    IzLayeredMetadata metadata{};
+                    assert(std::strstr(progress.error, "Could not record"));
+                    assert(iz_layered_romfs_blocked(argv[2]));
+                    assert(!iz_layered_prepared_nup(argv[1], argv[2], title, &metadata));
+                }
+                return 0;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        iz_layered_stop();
+        return 4;
+    }
+    if (!std::strcmp(argv[3], "rebuild")) {
+        assert(iz_layered_romfs_blocked(argv[2]) && iz_layered_nup_rebuildable(argv[1], argv[2], title));
+        IzLayeredMetadata metadata{};
+        assert(!iz_layered_prepared_nup(argv[1], argv[2], title, &metadata));
+        assert(iz_layered_folder(argv[2], &metadata));
+        const std::string folder(argv[2]), root = folder.substr(0, folder.find_last_of('/'));
+        assert(!iz_layered_verify_nup_duplicate(argv[1], root.c_str(), title, metadata.nup_index));
+        char retained[512]{};
+        assert(iz_layered_retain_damaged_nup(argv[1], argv[2], title, retained, sizeof retained, error, sizeof error));
+        assert(iz_layered_romfs_blocked(retained) && access(argv[2], F_OK) == -1 && access(argv[1], F_OK) == 0);
+        std::puts(retained);
+        return 0;
+    }
+    if (!std::strcmp(argv[3], "cancel-check")) {
+        unsigned polls = 0;
+        const auto stop = [](void* context) { return ++*static_cast<unsigned*>(context) >= 9; };
+        assert(!iz_layered_check_nup(argv[1], argv[2], title, &needed, stop, &polls, error, sizeof error));
+        assert(!needed && polls >= 9 && std::strstr(error, "cancelled") && access(argv[2], F_OK) == -1);
+        return 0;
+    }
+    if (!std::strcmp(argv[3], "target")) {
+        char target[256];
+        assert(iz_layered_nup_target(argv[1], argv[2], title, target, sizeof target));
+        std::puts(target);
+        return 0;
+    }
     if (!std::strcmp(argv[3], "ready")) {
         IzLayeredMetadata metadata{};
         std::puts(iz_layered_folder(argv[2], &metadata) && metadata.title == title ? "ready" : "blocked");
+        return 0;
+    }
+    if (!std::strcmp(argv[3], "matched")) {
+        IzLayeredMetadata metadata{};
+        std::puts(iz_layered_prepared_nup(argv[1], argv[2], title, &metadata) ? "matched" : "blocked");
         return 0;
     }
     if (!std::strcmp(argv[3], "recoverable")) {
@@ -186,6 +287,13 @@ int main(int argc, char** argv) {
         return 2;
     }
     assert(needed > 0);
+    if (!std::strcmp(argv[3], "retry-thread")) {
+        fail_thread = true;
+        assert(!iz_layered_unpack_nup(argv[1], argv[2], title, error, sizeof error));
+        assert(std::strstr(error, "Could not start the preparation task"));
+        assert(!Extract::Look().running && access(argv[2], F_OK) == -1);
+        fail_thread = false;
+    }
     if (!iz_layered_unpack_nup(argv[1], argv[2], title, error, sizeof error)) {
         std::fprintf(stderr, "start: %s\n", error);
         return 3;
@@ -227,7 +335,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     (root / "runner.cpp").write_text(runner)
     executable = root / "runner"
     c_objects = []
-    for source in ("src/switch_archive.c", "src/nup.c", "src/nup_parts.c", "src/nup_lz4b.c",
+    for source in ("src/switch_archive.c", "src/nup.c", "src/nup_parts.c", "src/nup_lz4b.c", "src/virtual_romfs.c",
                    "src/layered/direct_metadata.c"):
         obj = root / (Path(source).stem + ".o")
         subprocess.run([
@@ -240,7 +348,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         "-fdata-sections", "-I" + str(root), "-Isrc", "-I" + str(stb),
         str(root / "runner.cpp"), "src/layered/bridge.cpp", "src/layered/prepared_exefs.cpp", "src/layered/upstream/extract.cpp",
         "src/layered/upstream/nup.cpp", *c_objects, "-Wl,--gc-sections", "-lzstd", "-lcrypto", "-pthread",
-        "-Wl,--wrap=fsync", "-Wl,--wrap=renameat2", "-o", str(executable),
+        "-Wl,--wrap=fsync", "-Wl,--wrap=open", "-Wl,--wrap=renameat2", "-Wl,--wrap=pthread_create", "-o", str(executable),
     ], check=True, cwd=repo)
     work = root / "card"
     (work / "Games").mkdir(parents=True)
@@ -248,6 +356,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     payload = fixture()
     original = work / "Games/game.nup"
     original.write_bytes(payload)
+    subprocess.run([executable, "Games/game.nup", "prepared/cancel-check", "cancel-check"],
+                   cwd=work, check=True, timeout=15)
     # A checksum mismatch must fail during planning, before a destination exists.
     checksum_bad = bytearray(payload)
     checksum_bad[24] ^= 1
@@ -258,13 +368,76 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     assert rejected.returncode == 2 and "checksum" in rejected.stderr, rejected.stderr
     assert not (work / "prepared/rejected-index").exists()
     assert damaged_index.read_bytes() == checksum_bad
+    for name, bad in (("cycle", fixture(romfs_dirs=(2,))), ("empty-name", fixture(romfs_name=b"")),
+                      ("truncated-part", payload[:-1])):
+        (work / f"Games/{name}.nup").write_bytes(bad)
+        planned = subprocess.run([executable, f"Games/{name}.nup", f"prepared/{name}", "normal"],
+                                 cwd=work, capture_output=True, text=True, timeout=15)
+        assert planned.returncode == 2 and "plan:" in planned.stderr
+        assert not (work / f"prepared/{name}").exists()
+    for name, encoded, mode in (("compressed", fixture(compress=True), "normal"),
+                                ("truncated-zstd", fixture(compress=True, short_stream=True), "fail"),
+                                ("wrong-size", fixture(compress=True, wrong_size=True), "fail")):
+        (work / f"Games/{name}.nup").write_bytes(encoded)
+        subprocess.run([executable, f"Games/{name}.nup", f"prepared/{name}", mode],
+                       cwd=work, timeout=15, check=True)
+        assert (work / f"prepared/{name}").exists() == (mode == "normal")
+    assert not list((work / "prepared").glob(".unpacking-nup-*"))
+    def target_for(source):
+        return subprocess.run([executable, source, "prepared", "target"], cwd=work, check=True,
+                              capture_output=True, text=True, timeout=15).stdout.strip()
+
+    updated = work / "Games/update.nup"
+    updated.write_bytes(fixture(revision=1))
+    first_target = target_for("Games/game.nup")
+    second_target = target_for("Games/update.nup")
+    assert first_target != second_target
+    subprocess.run([executable, "Games/game.nup", first_target, "normal"], cwd=work, check=True)
+    wrong = subprocess.run([executable, "Games/game.nup", second_target, "normal"], cwd=work,
+                           capture_output=True, text=True, timeout=15)
+    assert wrong.returncode == 2 and "changed" in wrong.stderr and not (work / second_target).exists()
+    subprocess.run([executable, "Games/update.nup", second_target, "normal"], cwd=work, check=True)
+    assert (work / first_target / "romfs.bin").is_file() and (work / second_target / "romfs.bin").is_file()
+    assert target_for("Games/game.nup") == first_target and target_for("Games/update.nup") == second_target
+    matching = subprocess.run([executable, "Games/update.nup", second_target, "matched"],
+                              cwd=work, capture_output=True, check=True, text=True, timeout=15)
+    assert matching.stdout.strip() == "matched"
+    subprocess.run([executable, "Games/game.nup", first_target, "verify"],
+                   cwd=work, check=True, timeout=15)
+    subprocess.run([executable, "Games/game.nup", first_target, "duplicate"],
+                   cwd=work, check=True, timeout=15)
+    verified_image = work / first_target / "romfs.bin"
+    with verified_image.open("r+b") as image_file:
+        image_file.seek(512 + 20)
+        original_byte = image_file.read(1)
+        image_file.seek(-1, os.SEEK_CUR)
+        image_file.write(bytes([original_byte[0] ^ 1]))
+    subprocess.run([executable, "Games/game.nup", first_target, "verify-fail"],
+                   env={**os.environ, "BRERUN_TEST_DAMAGE_MARKER_RO": "1"}, cwd=work, check=True, timeout=15)
+    assert not (work / first_target / ".brerun-romfs-damaged-v1").exists()
+    subprocess.run([executable, "Games/game.nup", first_target, "verify-fail"],
+                   cwd=work, check=True, timeout=15)
+    retained = subprocess.run([executable, "Games/game.nup", first_target, "rebuild"],
+                              cwd=work, capture_output=True, check=True, text=True, timeout=15).stdout.strip()
+    assert (work / retained / "romfs.bin").is_file()
+    subprocess.run([executable, "Games/game.nup", first_target, "normal"], cwd=work, check=True, timeout=15)
+    assert original.read_bytes() == payload and (work / retained / "romfs.bin").is_file()
+    physical = work / second_target / "romfs.bin"
+    contents = physical.read_bytes()
+    physical.unlink()
+    physical.mkdir()
+    (physical / "00").write_bytes(contents[:1000])
+    (physical / "01").write_bytes(contents[1000:])
+    subprocess.run([executable, "Games/update.nup", second_target, "verify"],
+                   cwd=work, check=True, timeout=15)
     split = work / "Games/split"
     split.mkdir()
     (split / "00").write_bytes(payload[:145])
     (split / "01").write_bytes(payload[145:])
     for source, target in (("Games/game.nup", "prepared/whole"),
                            ("Games/split", "prepared/split")):
-        subprocess.run([str(executable), source, target, "normal"], check=True, cwd=work)
+        mode = "retry-thread" if source == "Games/game.nup" else "normal"
+        subprocess.run([str(executable), source, target, mode], check=True, cwd=work)
         assert original.read_bytes() == payload
         folder = work / target
         assert (folder / "exefs/main").read_bytes()[:4] == b"NSO0"
@@ -274,6 +447,18 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         check = subprocess.run([str(executable), source, target, "ready"],
                                check=True, cwd=work, capture_output=True, text=True)
         assert check.stdout.strip() == "ready"
+        def match(input_path):
+            return subprocess.run([str(executable), input_path, target, "matched"],
+                                  check=True, cwd=work, capture_output=True, text=True).stdout.strip()
+
+        assert match(source) == "matched"
+        assert match("Games/split" if source == "Games/game.nup" else "Games/game.nup") == "blocked"
+        # A newly replaced archive with the same title and path must not use a stale folder.
+        if source == "Games/game.nup":
+            original.write_bytes(checksum_bad)
+            assert match(source) == "blocked"
+            original.write_bytes(payload)
+        assert match(source) == "matched"
     split_image = work / "prepared/split/romfs.bin"
     original_size = split_image.stat().st_size
     with split_image.open("ab") as image:
@@ -429,4 +614,4 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     assert abandoned[0].exists()  # unrelated unverified work remains untouched
     subprocess.run([str(executable), "Games/game.nup", "prepared/cut2", "normal"], check=True, cwd=work)
     assert original.read_bytes() == payload and (work / "prepared/cut2/info.txt").exists()
-    print("Production StartNup/RunNup: whole, split, existing target, damaged payload, cancel, process cut, sync and commit failures OK")
+    print("NUP preparation: whole, split, source identity, malformed trees and streams, cancellation, interrupted writes and recovery passed.")

@@ -20,6 +20,7 @@ prefix = r'''
 #include <unistd.h>
 #include "layered/direct_metadata.h"
 #include "layered/native_resources.h"
+#include "layered/donor_fit.h"
 #include "layered/upstream/donor_snapshot.h"
 #include "layered/upstream/lfs_run.h"
 typedef uint64_t u64;
@@ -43,10 +44,23 @@ static void say(const char *format, ...) { (void)format; }
 static void npdm_services(const u8 *d, size_t n) { (void)d; (void)n; strcpy(npdm_sac_last, "nvdrv"); }
 static int is_self(u64 id) { return id == G->title; }
 static int is_dir(const char *path) { struct stat s; return !stat(path, &s) && S_ISDIR(s.st_mode); }
-static DonorRevision donor_revision(u64 run) { assert(run == 0x1000 || run == 0x2000); return (DonorRevision){1,2}; }
-static int npdm_by_loader(u64 run) {
+static const u64 donor_id = 0x040012f028bc2000ULL;
+static int location = 1, storage = 4, fit = IZ_DONOR_MEMORY_UNKNOWN;
+static unsigned unavailable = 4;
+static bool edition;
+static int is_native(u64 id) { return !edition && (id>>56)==4; }
+static int lfs_where(u64 id, int *out) { assert(id==donor_id); *out=storage; return location; }
+static int donor_fit(u64 id) { assert(id==donor_id); return fit; }
+static DonorRevision donor_revision(u64 run) { assert(run == 0x1000 || run == 0x2000 || run == donor_id); return (DonorRevision){1,2}; }
+static int npdm_by_loader(u64 run, IzDonorAccess *access) {
+    *access=(IzDonorAccess){0};
     ++reads;
     assert(npdm_id_now == run && npdm_revision_now.base == 1 && npdm_revision_now.patch == 2);
+    if (read_mode >= 6) {
+        access->unavailable_storages=1u<<unavailable;
+        access->opened=read_mode==7;
+        return -1;
+    }
     if (read_mode == 1) return -1;
     if (read_mode == 2) return 0; // success without a fresh descriptor is not a cache hit
     memcpy(donor_image, fixture, sizeof fixture);
@@ -102,89 +116,154 @@ int main(void) {
     assert(!unlink("game/exefs/main.npdm"));
     game_npdm(); assert(game_gpu == 64u << 20 && game_stack == 8192);
 
-    bool failed = true;
+    const char *failed = "stale";
+    bool defaults = true;
     game.native_resources = 0;
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && !reads);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && !failed && !reads);
     game.native_resources = 1;
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 1, &failed) && failed && !reads);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 1, &failed,&defaults) && failed && !reads);
+    assert(strstr(failed, "game card"));
     game.home = "absent";
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed && !reads);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && failed && !reads);
+    assert(strstr(failed, "ExeFS"));
     game.home = "game";
     for (read_mode = 1; read_mode <= 5; ++read_mode) {
         memset(donor_image, 0xaa, sizeof donor_image); live_donor_bytes = sizeof fixture;
-        assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed);
+        assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && failed);
+        assert(strstr(failed, "main.npdm") && !strstr(failed, "memory"));
         assert(!npdm_id_now);
     }
     assert(reads == 5);
     read_mode = 0;
-    assert(prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) == sizeof fixture && !failed);
+    assert(prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) == sizeof fixture && !failed);
     u8 expected[sizeof fixture]; memcpy(expected, fixture, sizeof expected);
     u64 run = 0x1000; memcpy(expected + 0x90, &run, 8); put32(expected + 0x10, game_gpu);
     assert(!memcmp(expected, native_memory_file, sizeof expected));
     assert(donor_word(donor_image + 0x10) == 32u << 20); // native source wasn't modified
     put32(fixture + 0x10, 128u << 20);
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && reads == 7);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && !failed && reads == 7);
     // Its own installed copy may have lower requirements than the prepared update.
     game_gpu = 256u << 20; game_srs = 32768; game_stack = 65536;
-    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed,&defaults) == sizeof fixture && !failed);
     memcpy(expected, fixture, sizeof expected); run = 0x2000; memcpy(expected + 0x90, &run, 8);
     put32(expected + 0x10, game_gpu); put32(expected + 0x14, game_srs); put32(expected + 0x1c, game_stack);
     assert(!memcmp(expected, native_memory_file, sizeof expected));
     assert(donor_word(donor_image + 0x10) == 128u << 20 && donor_word(donor_image + 0x1c) == 16384);
     // No GPU request must still check a known larger stack/system reserve.
     game_gpu = 0;
-    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed,&defaults) == sizeof fixture && !failed);
     put32(expected + 0x10, 128u << 20);
     assert(!memcmp(expected, native_memory_file, sizeof expected));
     for (read_mode = 1; read_mode <= 5; ++read_mode) {
-        assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && failed);
+        assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed,&defaults) && failed);
         assert(!npdm_id_now);
     }
     read_mode = 0;
     int before = reads;
-    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 1, &failed) && failed && reads == before);
+    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 1, &failed,&defaults) && failed && reads == before);
     game_srs = 4096; game_stack = 8192;
-    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && !failed);
+    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed,&defaults) && !failed);
     game_gpu = game_stack = game_srs = 0; before = reads;
-    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) && !failed && reads == before);
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed && reads == before);
+    assert(!prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed,&defaults) && !failed && reads == before);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && !failed && reads == before);
     put32(fixture + 0x10, 0); game_gpu = 256u << 20;
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && !failed);
     game_stack = 65536;
-    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+    assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed,&defaults) == sizeof fixture && !failed);
     assert(!donor_word(native_memory_file + 0x10) && donor_word(native_memory_file + 0x1c) == game_stack);
-    assert(gpu_host_ready(&game) && !observations);
-    game.gpu_mib = 64; game.native_host_pid = 5;
+    assert(!launch_host_ready(&game) && observations == 1);
+    game.launch_host = (IzPathHost){5,14};
     observed = (LfsSupport){.answered=1,.protocol=14,.usable=1,.ready_host_pid=5};
-    assert(gpu_host_ready(&game) && observations == 1);
-    observed.ready_host_pid++; assert(!gpu_host_ready(&game));
-    observed.ready_host_pid = 0; assert(!gpu_host_ready(&game));
-    observed.ready_host_pid = 5; observed.protocol = 13; assert(!gpu_host_ready(&game));
-    observed.protocol = 14; observed.usable = 0; assert(!gpu_host_ready(&game));
-    observed.usable = 1; observed.answered = 0; assert(!gpu_host_ready(&game));
+    assert(launch_host_ready(&game) && observations == 2);
+    game.gpu_mib = 64;
+    assert(launch_host_ready(&game) && observations == 3);
+    observed.ready_host_pid++; assert(!launch_host_ready(&game));
+    observed.ready_host_pid = 0; assert(!launch_host_ready(&game));
+    observed.ready_host_pid = 5; observed.protocol = 13; assert(!launch_host_ready(&game));
+    observed.protocol = 14; observed.usable = 0; assert(!launch_host_ready(&game));
+    observed.usable = 1; observed.answered = 0; assert(!launch_host_ready(&game));
     game_gpu = game_stack = game_srs = 0;
     for (unsigned i = 0; i < 3; ++i) {
         const u32 native_gpu[] = {0, 128u << 20, 32u << 20};
         put32(fixture + 0x10, native_gpu[i]);
-        assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed) == sizeof fixture && !failed);
+        assert(prepare_native_resources(&game, 0x2000, 0x2000, 0, &failed,&defaults) == sizeof fixture && !failed);
         assert(donor_word(native_memory_file + 0x10) == 64u << 20);
         assert(donor_word(donor_image + 0x10) == native_gpu[i]);
         assert(!memcmp(native_memory_file + 0x14,donor_image + 0x14,sizeof fixture - 0x14));
     }
     put32(fixture + 0x10, 64u << 20);
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && !failed);
-    read_mode=3;assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && !failed);
+    read_mode=3;assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && failed);
     read_mode=0; game.native_resources=0;
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed);
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && failed);
     game.native_resources=1; game.gpu_mib=4096;
-    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed) && failed);
-    puts("Native resource policy: metadata bounds/priority, host support, fresh exact-title reads, grow-only edits and failures passed.");
+    assert(!prepare_native_resources(&game, 0x1000, 0x1000, 0, &failed,&defaults) && failed);
+    assert(!defaults);
+    game.gpu_mib=0; game.kind=2; game.title=0x04008e001f098000ULL;
+    game_gpu=128u<<20; game_srs=4096; game_stack=8192;
+    read_mode=6;
+    for (storage=4; storage<=5; ++storage) {
+        unavailable=storage; live_donor_bytes=42;
+        assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && !failed && defaults);
+        assert(!live_donor_bytes && !npdm_id_now);
+        unavailable=storage==4 ? 5 : 4;
+        assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    }
+    unavailable=storage=4;
+    for (read_mode=1;read_mode<=7;read_mode++) {
+        if (read_mode==6) continue;
+        assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    }
+    // Even a stack-only request cannot silently ignore an opened but damaged descriptor.
+    game_gpu=0; read_mode=7;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    read_mode=6;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && !failed && defaults);
+    game_gpu=128u<<20;
+    for (int kind=1; kind<=4; kind++) {
+        if (kind==2) continue;
+        game.kind=kind;
+        assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    }
+    game.kind=2; edition=true;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    edition=false; game.gpu_mib=64;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    assert(strstr(failed,"Auto")); game.gpu_mib=0;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,1,&failed,&defaults) && failed && !defaults);
+    for (location=0;location<=2;location+=2)
+        assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    location=1; storage=0x45;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    storage=4; fit=IZ_DONOR_MEMORY_SMALL;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    assert(strstr(failed,"too small")); fit=IZ_DONOR_MEMORY_UNKNOWN;
+    game.title=donor_id;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && failed && !defaults);
+    game.title=0x04008e001f098000ULL;
+    assert(!prepare_native_resources(&game,donor_id,0x1000,0,&failed,&defaults) && failed && !defaults);
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && !failed && defaults);
+    read_mode=0;
+    assert(prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults)==sizeof fixture && !failed && !defaults);
+    // Recorded Witcher host reserve and stack with a Sports Resort request.
+    // Simulate compatible GPU settings and verify the guest descriptor stays out.
+    game_stack=1u<<20; game_srs=32u<<20; game_gpu=64u<<20;
+    put32(fixture+0x1c,2u<<20); put32(fixture+0x14,64u<<20); put32(fixture+0x10,64u<<20);
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && !failed && defaults);
+    assert(!memcmp(donor_image,native_memory_file,sizeof fixture));
+    game.kind=1;
+    assert(!prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults) && !failed && !defaults);
+    game.kind=2;
+    put32(fixture+0x10,32u<<20);
+    assert(prepare_native_resources(&game,donor_id,donor_id,0,&failed,&defaults)==sizeof fixture && !failed && !defaults);
+    assert(donor_word(native_memory_file+0x10)==game_gpu && donor_word(donor_image+0x10)==32u<<20);
+    puts("Native resource policy: metadata, exact-title reads, native donor defaults, recovery and failures passed.");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="brerun-native-policy-") as temporary:
     work = Path(temporary)
     test = work / "policy.c"
-    test.write_text(prefix + function("static void game_npdm(") + function("static size_t prepare_native_resources(") + function("static bool gpu_host_ready(") + main)
+    test.write_text(prefix + function("static void game_npdm(") + function("static size_t prepare_native_resources(") + function("static bool launch_host_ready(") + main)
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie", "-Isrc", test,
                     "src/layered/direct_metadata.c", "src/layered/native_resources.c", "-o", work / "check"],

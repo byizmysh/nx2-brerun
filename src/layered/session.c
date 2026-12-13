@@ -3,6 +3,7 @@
 #include "host_donor.h"
 #include "environment.h"
 #include "save_slot.h"
+#include "split_romfs.h"
 #include "../boot.h"
 #include "../external_cache.h"
 #include "../save_backup.h"
@@ -113,7 +114,14 @@ static void data_path(IzLayeredSession *l, const char *app) {
 }
 
 static void read_folder(IzLayeredSession *l, const char *app, const char *path) {
-    if (!iz_layered_folder(path, &l->metadata) || !l->metadata.title) return;
+    if (!iz_layered_folder(path, &l->metadata) || !l->metadata.title) {
+        if (l->nsz || l->archive || l->id >> 56 != 4 ||
+            (l->direct && l->settings.method != IZ_LAYERED_ENABLED)) return;
+        IzLayeredMetadata split = {.title = l->id, .kind = 2, .aspace = -1};
+        if (!iz_split_probe(path, l->id, &split.bytes, &split.romfs_parts)) return;
+        l->metadata = split;
+        l->sibling_parts = true;
+    }
     const int n = snprintf(l->folder, sizeof(l->folder), "%s", path);
     if (n < 0 || n >= (int)sizeof(l->folder) || strpbrk(l->folder, "\t\r\n")) {
         l->folder[0] = 0;
@@ -362,12 +370,8 @@ bool iz_layered_switch_ready(const char *imported, uint64_t title) {
 #endif
 }
 
-bool iz_layered_duplicate(uint64_t id, const char *version) {
-    if (!id || !*version) return false;
-    char path[256];
-    snprintf(path, sizeof(path), GAME_ROOT "/%016llx", (unsigned long long)(id & ~UINT64_C(0xfff)));
-    IzLayeredMetadata m;
-    return iz_layered_folder(path, &m) && m.title == (id & ~UINT64_C(0xfff)) && !strcmp(m.version, version);
+bool iz_layered_duplicate(uint64_t id, const char *nup_index) {
+    return iz_layered_nup_copy_ready(GAME_ROOT, id, nup_index);
 }
 
 static void find_launch_slots(IzLayeredSession *l) {
@@ -380,7 +384,7 @@ static void find_launch_slots(IzLayeredSession *l) {
 static LfsGame make_request(IzLayeredSession *l) {
     IzPathHost *grant = l->external.title ? &l->external_grant : &l->paths_grant;
     const LfsSupport live = iz_path_observe(grant);
-    l->support.confirmed_paths = live.confirmed_paths;
+    l->support = live;
     find_launch_slots(l);
     l->mods[0] = 0;
     return (LfsGame){.home = l->folder, .standard_whole = live.usable && live.protocol == 14,
@@ -397,7 +401,7 @@ static LfsGame make_request(IzLayeredSession *l) {
         .chosen = l->settings.donor, .self = l->settings.self, .whole = l->settings.whole,
         .self_saves = l->settings.self_slot ? l->self_slot : NULL,
         .native_resources = live.usable && live.protocol == 14,
-        .native_host_pid = iz_path_host(&live).pid, .gpu_mib = l->settings.gpu_mib,
+        .launch_host = iz_path_host(&live), .gpu_mib = l->settings.gpu_mib,
         .card_save = l->slot[0] ? iz_layered_slot_size(l->slot) : 0, .ngc = l->settings.ngc,
         .standin = iz_layered_standin_on(l), .sdsaves = iz_layered_card_saves(l),
         .require_known_bits = iz_layered_switch1_data(l) && l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
@@ -430,6 +434,7 @@ void iz_layered_preview(IzLayeredSession *l) {
         return;
     }
     LfsGame game = make_request(l);
+    game.prefer_running = iz_layered_prefer_running(l);
     const bool try_host = iz_layered_uses_host(l);
     if (try_host) {
         game.mode = IZ_DONOR_TITLE;
@@ -480,9 +485,26 @@ static void reset_layered_session(IzLayeredSession *l, uint64_t id) {
 
 static void load_layered_defaults(IzLayeredSession *l, const char *app) {
     if (!iz_app_data_path(app, ".launch", l->settings_root, sizeof(l->settings_root))) l->settings_root[0] = 0;
-    iz_layered_settings_read(l->settings_root, &l->defaults);
+    const IzLayeredConfigStatus status = iz_layered_settings_load(l->settings_root, &l->defaults);
+    l->defaults_unreadable = !l->settings_root[0] || status == IZ_CONFIG_ERROR;
     l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
     l->defaults.slot = iz_load_library_settings().save_slot;
+}
+
+static IzLayeredConfigStatus session_settings(IzLayeredSession *l, IzLayeredSettings *settings) {
+    const IzLayeredConfigStatus status = l->id && !l->data[0] ? IZ_CONFIG_ERROR : iz_layered_settings_load(l->data, settings);
+    l->settings_unreadable = status == IZ_CONFIG_ERROR ||
+        (status == IZ_CONFIG_MISSING && l->defaults_unreadable);
+    if (l->settings_unreadable) {
+        snprintf(l->message, sizeof l->message,
+                 "Could not read %s. Check layered.cfg on the microSD and reopen the game. No save slot was selected.",
+                 status == IZ_CONFIG_ERROR ? "this game's launch settings" : "the default launch settings");
+        l->history_count = 0;
+        l->screen = IZ_LFS_MESSAGE;
+        return IZ_CONFIG_ERROR;
+    }
+    if (status == IZ_CONFIG_MISSING) *settings = l->defaults;
+    return status;
 }
 
 static int load_external_game_settings(IzLayeredSession *l, const char *app, const IzExternalGame *game,
@@ -499,13 +521,15 @@ static int load_external_game_settings(IzLayeredSession *l, const char *app, con
         reset_layered_session(l, 0);
         return EIO;
     }
-    if (!iz_layered_settings_read(l->data, &l->settings)) {
-        l->settings = l->defaults;
-        if (iz_layered_switch1_data(l)) {
-            l->settings.self = false;
-            l->settings.mode = IZ_DONOR_AUTO;
-            l->settings.donor = 0;
-        }
+    const IzLayeredConfigStatus status = session_settings(l, &l->settings);
+    if (status == IZ_CONFIG_ERROR) {
+        reset_layered_session(l, 0);
+        return EIO;
+    }
+    if (status == IZ_CONFIG_MISSING && iz_layered_switch1_data(l)) {
+        l->settings.self = false;
+        l->settings.mode = IZ_DONOR_AUTO;
+        l->settings.donor = 0;
     }
     return 0;
 }
@@ -569,13 +593,21 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
         else
 #endif
         if (archive) read_extraction(l, app);
-        else read_folder(l, app, path);
+        else if (path[0]) read_folder(l, app, path);
     }
-    const bool saved = iz_layered_settings_read(l->data, &l->settings);
-    if (!saved) l->settings = l->defaults;
+    const IzLayeredConfigStatus status = session_settings(l, &l->settings);
+    if (status == IZ_CONFIG_ERROR) return;
+    if (!nsz && !archive && (!direct || l->settings.method == IZ_LAYERED_ENABLED) &&
+        (l->id >> 56) == 4 && !l->profile_slot && !l->settings.slot_selected) {
+        const unsigned previous = l->settings.slot;
+        l->settings.slot = iz_layered_initial_slot(app, l->id, l->data, previous, l->settings.self_slot);
+        if (previous != l->settings.slot) l->automatic_slot_from = previous;
+    }
+    if (direct && !archive && !nsz && path[0] && l->support.usable && !l->folder[0] &&
+        l->id >> 56 == 4 && l->settings.method == IZ_LAYERED_ENABLED) read_folder(l, app, path);
     if (nsz) {
         l->settings.method = IZ_LAYERED_ENABLED;
-        if (!saved) {
+        if (status == IZ_CONFIG_MISSING) {
             l->settings.self = false;
             l->settings.mode = IZ_DONOR_AUTO;
             l->settings.donor = 0;
@@ -585,7 +617,7 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
 }
 
 bool iz_layered_save_game_settings(IzLayeredSession *l) {
-    return l->data[0] && iz_layered_settings_write(l->data, &l->settings) &&
+    return !l->settings_unreadable && l->data[0] && iz_layered_settings_write(l->data, &l->settings) &&
         (!l->nsz || iz_layered_set_switch_pinned(l->id, l->keep_prepared));
 }
 
@@ -616,7 +648,7 @@ void iz_layered_choose_archive(IzLayeredSession *l, const char *app, int index) 
         snprintf(l->name, sizeof(l->name), "%s", l->choices[index].name);
     data_path(l, app);
     read_extraction(l, app);
-    if (!iz_layered_settings_read(l->data, &l->settings)) l->settings = l->defaults;
+    if (session_settings(l, &l->settings) == IZ_CONFIG_ERROR) return;
     iz_layered_preview(l);
 }
 
@@ -765,7 +797,9 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
             const uint64_t prior_id = l->id;
             read_nsz(l, app);
             IzLayeredSettings saved;
-            if (prior_id != l->id && iz_layered_settings_read(l->data, &saved)) {
+            const IzLayeredConfigStatus config = prior_id == l->id ? IZ_CONFIG_MISSING : session_settings(l, &saved);
+            if (config == IZ_CONFIG_ERROR) return true;
+            if (config == IZ_CONFIG_READY) {
                 if (!l->settings_only && l->settings.mode == IZ_DONOR_TITLE && l->settings.donor) {
                     saved.mode = l->settings.mode;
                     saved.donor = l->settings.donor;
@@ -815,7 +849,10 @@ void iz_layered_stop_unpack(IzLayeredSession *l) {
 }
 
 int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver handoff, void *context) {
+    if (l->settings_unreadable) return -1;
     l->preview.pinned_launch_nonce = 0;
+    l->preview.content_changed = 0;
+    l->preview.donor_memory_error = 0;
     IzPathHost *grant = l->external.title ? &l->external_grant : &l->paths_grant;
     const bool requested_paths = l->external.title || grant->pid != 0;
     if (requested_paths && !iz_path_observe(grant).confirmed_paths) {
@@ -851,6 +888,20 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
         strcpy(l->message, save_folder_error);
         return -1;
     }
+    if (l->automatic_slot_from && !l->profile_slot && !l->settings.slot_selected && !l->preview.self) {
+        if (iz_layered_initial_slot(app, l->id, l->data, l->automatic_slot_from, l->settings.self_slot) != l->settings.slot) {
+            snprintf(l->message, sizeof l->message, "Save slots changed. Reopen Saved data and check the LayeredFS slot.");
+            return -1;
+        }
+        IzLayeredSettings chosen = l->settings;
+        chosen.slot_selected = true;
+        if (!iz_layered_settings_write(l->data, &chosen)) {
+            snprintf(l->message, sizeof l->message, "Could not save the selected LayeredFS slot. Check the microSD card.");
+            return -1;
+        }
+        l->settings = chosen;
+        l->automatic_slot_from = 0;
+    }
     // A retry can reuse the open menu session, but needs its own immutable save audit.
     const uint64_t now = armGetSystemTick();
     l->attempt = now > l->attempt ? now : l->attempt + 1;
@@ -860,6 +911,14 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
     game.recovery_nonce = randomGet64();
     if (iz_layered_switch1_data(l))
         game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));
+    else if (iz_layered_switch2_session(l)) {
+        game.require_user = true;
+        game.select_user = l->select_user;
+        // Read the guest's preference at launch, including a one-time LayeredFS
+        // request from a Direct card. The donor has its own independent settings.
+        game.language = iz_game_language_code(iz_game_language(app, l->id));
+        game.require_language = game.language != 0;
+    }
     if (l->preview.donor) {
         game.mode = IZ_DONOR_TITLE;
         game.chosen = l->preview.donor;

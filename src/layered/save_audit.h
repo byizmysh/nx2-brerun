@@ -10,6 +10,7 @@ typedef enum {
     IZ_DONOR_AUDIT_ERROR = -1,
     IZ_DONOR_AUDIT_SAME = 0,
     IZ_DONOR_AUDIT_CHANGED = 1,
+    IZ_DONOR_AUDIT_EMPTY_ACCOUNT = 2, // Still a change and a recovery warning.
 } IzDonorAuditResult;
 
 /* Fingerprints logical files/directories of the donor's User-space saves.

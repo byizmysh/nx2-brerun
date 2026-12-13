@@ -12,7 +12,7 @@
 #include "file_return.h"
 #include "preparation_space.h"
 
-enum { IZ_LAYERED_CHOICES = 256, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HISTORY = 12 };
+enum { IZ_LAYERED_CHOICES = 512, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HISTORY = 12 };
 #define IZ_LAYERED_STATUS_LOG "layered-status.txt"
 #define IZ_LAYERED_PREPARE_LOG "layered-prepare.log"
 #define IZ_LAYERED_TIMING_LOG "layered-timing.log"
@@ -60,6 +60,7 @@ typedef struct {
     IzPathHost paths_grant;
     IzPathHost external_grant;  // Bound to this external game only.
     LfsPreview preview;
+    LfsUserSelector select_user;
     IzLayeredSettings settings, defaults;
     IzLayeredMetadata metadata;
     IzExternalGame external;
@@ -82,9 +83,12 @@ typedef struct {
     char return_home[256];
     bool return_new;
     uint64_t host_candidate;  // Live Switch 1 host for this launch only.
+    unsigned automatic_slot_from;
     uint64_t fallback_donor;  // cleared on leaving the launch or editing its settings
     bool free_known, keep_previous, pick_after_measure;
-    bool archive, direct, nsz, nsz_importing, prepared_switch1, settings_only;
+    bool archive, direct, nsz, nsz_importing, prepared_switch1, prepared_switch2, settings_only;
+    bool sibling_parts;
+    bool defaults_unreadable, settings_unreadable;
     bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;
     bool save_folder_unavailable;
     int cursor, donor_count, archive_count, source_record;
@@ -102,29 +106,51 @@ typedef struct {
 
     uint64_t donors[IZ_LAYERED_CHOICES];
     char donor_names[IZ_LAYERED_CHOICES][80];
+    LfsStartupUser donor_users[IZ_LAYERED_CHOICES];
     IzLayeredArchiveEntry choices[IZ_LAYERED_ARCHIVE_TITLES];
 } IzLayeredSession;
 
 static inline bool iz_layered_launch_only(const IzLayeredSession *l) {
-    return (l->nsz || l->prepared_switch1 || l->external.title) && !l->settings_only;
+    return (l->nsz || l->prepared_switch1 || l->prepared_switch2 || l->external.title) && !l->settings_only;
+}
+
+static inline unsigned iz_layered_method(const IzLayeredSession *l) {
+    return l->prepared_switch2 ? IZ_LAYERED_ENABLED : l->settings.method;
 }
 
 static inline bool iz_layered_switch1_data(const IzLayeredSession *l) {
     return l->nsz || (l->external.title && (l->metadata.kind == 1 || l->metadata.kind == 4));
 }
 
+static inline bool iz_layered_switch2_session(const IzLayeredSession *l) {
+    // A Switch 1 archive can carry Edition metadata. Keep its own configuration.
+    return !iz_layered_switch1_data(l) && !l->prepared_switch1 &&
+           ((l->id >> 56) == 4 || l->metadata.kind == 3);
+}
+
 static inline unsigned iz_layered_effective_slot(const IzLayeredSession *l) {
     return l->profile_slot > 0 ? (unsigned)l->profile_slot : l->settings.slot;
 }
+static inline bool iz_layered_prefer_running(const IzLayeredSession *l) {
+    if (!iz_layered_switch2_session(l) || l->external.title || (l->id >> 56) != 4) return false;
+    if (l->settings.mode == IZ_DONOR_AUTO) return true;
+    // Older versions remembered the last donor without an explicit pin.
+    // Keep an installed copy's own save policy and all new manual choices.
+    return l->settings.mode == IZ_DONOR_TITLE && !l->settings.pinned_donor &&
+           (l->settings.donor >> 56) == 4 && !iz_layered_donor_is_self(l->settings.donor, l->id);
+}
 void iz_layered_measure_space(IzLayeredSession *l, const char *app);
 
-static inline bool iz_layered_standin_default(int kind) {
-    return kind != 2 && kind != 3 && kind != 4;
+static inline bool iz_layered_standin_default(const IzLayeredSession *l) {
+    const int kind = l->metadata.kind;
+    if (kind == 2 || kind == 3)
+        return !iz_layered_switch1_data(l) && lfs_native_switch2(l->id, kind);
+    return kind != 4;
 }
 
 static inline bool iz_layered_standin_on(const IzLayeredSession *l) {
     return l->metadata.kind != 4 && (l->settings.standin == IZ_STANDIN_ON ||
-        (l->settings.standin == IZ_STANDIN_AUTO && iz_layered_standin_default(l->metadata.kind)));
+        (l->settings.standin == IZ_STANDIN_AUTO && iz_layered_standin_default(l)));
 }
 
 static inline bool iz_layered_card_saves(const IzLayeredSession *l) {
@@ -146,10 +172,11 @@ static inline bool iz_layered_row_visible(const IzLayeredSession *l, int row) {
     if (row == IZ_LAYERED_SLOT_ROW || row == IZ_LAYERED_SD_ROW ||
         row == IZ_LAYERED_SELF_SLOT_ROW || row == IZ_LAYERED_IMPORT_ROW) return false;
     if (row == IZ_LAYERED_GPU_ROW)
-        return l->settings_only && l->id && l->settings.method != IZ_LAYERED_DIRECT &&
+        return l->settings_only && l->id && iz_layered_method(l) != IZ_LAYERED_DIRECT &&
                (iz_gpu_override_available(&l->support) || l->settings.gpu_mib);
     if (!l->nsz && row == IZ_LAYERED_KEEP_ROW) return false;
-    if (!l->nsz && !l->prepared_switch1) return true;
+    if (row == IZ_LAYERED_ASK_ROW && iz_layered_switch2_session(l) && l->direct) return false;
+    if (!l->nsz && !l->prepared_switch1 && !l->prepared_switch2) return true;
     return row != IZ_LAYERED_METHOD_ROW && row != IZ_LAYERED_ASK_ROW &&
         !(row == IZ_LAYERED_START_ROW && l->settings_only);
 }
@@ -160,6 +187,39 @@ static inline bool iz_layered_has_donor(const IzLayeredSession *l) {
 
 static inline int iz_layered_donor_modes(const IzLayeredSession *l) {
     return l->nsz ? (l->settings_only ? 1 : 0) : IZ_DONOR_TITLE;
+}
+
+static inline bool iz_layered_full_donors(const IzLayeredSession *l) {
+    return !l->external.title && iz_layered_switch2_session(l) && lfs_native_switch2(l->id, l->metadata.kind);
+}
+
+static inline int iz_layered_current_row(const IzLayeredSession *l) {
+    for (int i = 0; i < l->donor_count; ++i)
+        if (l->donor_users[i].current) return i;
+    return -1;
+}
+
+static inline const char *iz_layered_donor_block(const IzLayeredSession *l, int cursor) {
+    if (!iz_layered_full_donors(l)) return NULL;
+    const int offset = iz_layered_donor_modes(l);
+    int index = cursor - offset;
+    if (cursor == IZ_DONOR_CURRENT) {
+        index = iz_layered_current_row(l);
+        if (index < 0) return "Open BreRun from a compatible Switch 2 game.";
+    } else if (index < 0) {
+        bool low_edition = false;
+        for (int i = 0; i < l->donor_count; ++i) {
+            if (l->donor_users[i].blocked) continue;
+            if (l->metadata.kind != 2 || l->donor_users[i].family != LFS_FAMILY_EDITION ||
+                !l->donor_users[i].low_memory) return NULL;
+            low_edition = true;
+        }
+        if (low_edition) return "Available Editions have low stack or reserve. Check the titles below.";
+        return "No compatible donor is available. Check the titles below.";
+    }
+    if (index >= l->donor_count) return "Refresh the donor list.";
+    const LfsStartupUser row = l->donor_users[index];
+    return row.blocked ? lfs_donor_reason(row.blocked, l->metadata.kind) : NULL;
 }
 
 static inline bool iz_layered_uses_host(const IzLayeredSession *l) {
@@ -192,7 +252,7 @@ bool iz_layered_data_candidates(const char *app, uint64_t program, bool switch1,
 bool iz_layered_recover_home(const char *app, uint64_t program, uint64_t application, bool switch1,
                              char *error, size_t room);
 bool iz_layered_check_save_folder(IzLayeredSession *l);
-bool iz_layered_duplicate(uint64_t id, const char *version);
+bool iz_layered_duplicate(uint64_t id, const char *nup_index);
 bool iz_layered_extraction_ready(uint64_t title);
 bool iz_layered_switch_kit_location(const char *imported, uint64_t title, char target[256]);
 bool iz_layered_switch_ready(const char *imported, uint64_t title);

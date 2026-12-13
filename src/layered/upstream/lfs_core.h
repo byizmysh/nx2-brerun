@@ -21,8 +21,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <switch.h>
+#include "lfs_run.h"
 #include "../../sd_rename.h"
 #include "../file_return.h"
+#include "../recovery_paths.h"
 
 #define ROOT "sdmc:/nx2"                    // (the games' folders, their saves, the donors' saves, the state)
 #define STATE ROOT "/.layered"
@@ -393,8 +395,14 @@ static int put_back(void) {
 // nx2-flow (another program) starts games the same way and keeps its own state: while it has a game in a title's place, that
 // title's saves are the game's, swapped in by nx2-flow. Nothing here moves or copies anything then (a copy of them would be taken
 // as the title's own); nx2-flow puts its state back when it starts.
-#define FLOW_STATE "sdmc:/nx2-flow/.layered"
-static int flow_busy(void) { return exists(FLOW_STATE); }
+#define FLOW_STATE IZ_LFS_JOURNAL
+static int flow_busy(void) {
+    const char *paths[] = {IZ_LFS_RECORDS};
+    struct stat status;
+    for (size_t i = 0; i < sizeof paths / sizeof *paths; i++)
+        if (!lstat(paths[i], &status) || errno != ENOENT) return 1;
+    return 0;
+}
 
 static NsApplicationControlData *ctl;
 static const size_t ctl_size = 0x4000 + (4u << 20);  // (a Switch 2 title's is larger than a Switch's: runtime/control.c)
@@ -548,9 +556,12 @@ static int inflate_raw(const u8 *in, size_t inlen, u8 *out, size_t outlen) {
 }
 
 // a title's name as the console keeps it (its cached control data), or empty
-static void name_of(u64 id, char *out, size_t size) {
+static void name_and_user_of(u64 id, char *out, size_t size, LfsStartupUser *user) {
     out[0] = 0;
+    if (user) *user = (LfsStartupUser){0};
     if (!control_of(id, NsApplicationControlSource_CacheOnly) && !control_of(id, NsApplicationControlSource_Storage)) return;
+    if (user) *user = (LfsStartupUser){.read = 1, .mode = ctl->nacp.startup_user_account,
+        .options = ctl->nacp.startup_user_account_option, .switch_lock = ctl->nacp.user_account_switch_lock};
     static NacpLanguageEntry names[32];
     const NacpLanguageEntry *list = ctl->nacp.lang_data.lang;
     int count = 16;
@@ -566,6 +577,10 @@ static void name_of(u64 id, char *out, size_t size) {
             snprintf(out, size, "%.*s", (int)sizeof list[k].name, list[k].name);
             return;
         }
+}
+
+static void name_of(u64 id, char *out, size_t size) {
+    name_and_user_of(id, out, size, NULL);
 }
 
 // ---------------------------------------------------------------- the donor's saves, copied read-only
@@ -776,8 +791,9 @@ static int native_save_tree_digest(FsFileSystem *fs, unsigned char digest[SAVE_D
 //           each one emptied and given the game's saves from /nx2/<game>/save-lfs/<user>/ (empty: the game starts anew);
 //   after (the next start of any of these programs, put_back): each donor save copied to the game's folder on the card (to a new
 //           folder, which then takes the old one's place), and the donor's own put back from .donor-saves/<donor>/current/.
-// A user with no save of the donor's yet gets one when the game makes it; it is copied out the same way. Files are committed one
-// by one (a save's journal holds only so much). <folder>/nosaveswap in the game's folder turns this off.
+// A user with no save of the donor's yet gets one when the game makes it. Files are committed as a verified tree.
+// Large Switch 2 returns to an empty account can stage in bounded transactions.
+// <folder>/nosaveswap disables the exchange.
 static bool rm_tree(const char *path) {
     struct stat st;
     if (lstat(path, &st)) return errno == ENOENT && listed_path(path) == 0;
@@ -831,34 +847,62 @@ static void copy_in(FsFileSystem *fs, const char *from, const char *to, int dept
         }
         if (S_ISDIR(st.st_mode)) {
             if (contents && !save_contents_add(contents, dst, NULL)) copy_errors++;
-            if (fs && R_FAILED(fsFsCreateDirectory(fs, dst))) copy_errors++;
+            if (fs && !copy_errors) {
+                const Result rc = fsFsCreateDirectory(fs, dst);
+                if (R_FAILED(rc)) {
+                    say("saves: create system directory failed, result 0x%08x, depth %d\n", (unsigned)rc, depth);
+                    copy_errors++;
+                }
+            }
             if (!copy_errors) copy_in(fs, src, dst, depth + 1, contents);
             continue;
         }
         if (fs && lfs_copied) lfs_copied(lfs_progress_context, src);
         FILE *in = S_ISREG(st.st_mode) ? fopen(src, "rb") : NULL;
         FsFile f = {0};
-        if (!in || (fs && (R_FAILED(fsFsCreateFile(fs, dst, st.st_size, 0)) ||
-                           R_FAILED(fsFsOpenFile(fs, dst, FsOpenMode_Write, &f))))) {
+        if (!in) {
+            say("saves: cannot open SD save file, errno %d\n", S_ISREG(st.st_mode) ? errno : EINVAL);
             copy_errors++;
-            if (in) fclose(in);
             continue;
+        }
+        if (fs) {
+            Result rc = fsFsCreateFile(fs, dst, st.st_size, 0);
+            const bool created = R_SUCCEEDED(rc);
+            if (created) rc = fsFsOpenFile(fs, dst, FsOpenMode_Write, &f);
+            if (R_FAILED(rc)) {
+                say("saves: %s system file failed, result 0x%08x, size %lld\n",
+                    created ? "open" : "create", (unsigned)rc, (long long)st.st_size);
+                copy_errors++;
+                fclose(in);
+                continue;
+            }
         }
         s64 at = 0;
         size_t n;
         Sha256Context sha;
         if (contents) sha256ContextCreate(&sha);
         while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
-            if (fs && R_FAILED(fsFileWrite(&f, at, buf, n, FsWriteOption_None))) {
+            const Result rc = fs ? fsFileWrite(&f, at, buf, n, FsWriteOption_None) : 0;
+            if (R_FAILED(rc)) {
+                say("saves: system write failed, result 0x%08x, offset %lld, chunk %zu, size %lld\n",
+                    (unsigned)rc, (long long)at, n, (long long)st.st_size);
                 copy_errors++;
                 break;
             }
             if (contents) sha256ContextUpdate(&sha, buf, n);
             at += (s64)n;
         }
-        if (at != st.st_size || ferror(in)) copy_errors++;
+        // A failed native write also leaves a short file. Count the cause once.
+        if (!copy_errors && (at != st.st_size || ferror(in))) {
+            say("saves: SD read incomplete, offset %lld, expected %lld, errno %d\n",
+                (long long)at, (long long)st.st_size, ferror(in) ? errno : 0);
+            copy_errors++;
+        }
         if (fs) fsFileClose(&f);
-        if (fclose(in)) copy_errors++;
+        if (fclose(in)) {
+            say("saves: SD file close failed, errno %d\n", errno);
+            copy_errors++;
+        }
         if (!copy_errors && contents && !save_contents_add(contents, dst, &sha)) copy_errors++;
     }
     if (closedir(d) || !complete) copy_errors++;
@@ -1175,20 +1219,33 @@ static bool verified_guest_export(const FsSaveDataInfo *user, const char *to, co
 
 static bool restore_account_contents(FsFileSystem *fs, const char *backup, bool original, const unsigned char *expected) {
     copy_errors = 0;
-    if (R_FAILED(fsFsCleanDirectoryRecursively(fs, "/"))) copy_errors++;
+    const Result clean = fsFsCleanDirectoryRecursively(fs, "/");
+    if (R_FAILED(clean)) {
+        say("saves: system save preparation failed, result 0x%08x\n", (unsigned)clean);
+        copy_errors++;
+    }
     if (!copy_errors && original) {
         if (expected) copy_errors = copy_verified_save(fs, backup, expected);
         else copy_in(fs, backup, "/", 0, NULL);
     }
-    if (!copy_errors && R_FAILED(fsFsCommit(fs))) copy_errors++;
+    if (!copy_errors) {
+        const Result commit = fsFsCommit(fs);
+        if (R_FAILED(commit)) {
+            say("saves: system save commit failed, result 0x%08x\n", (unsigned)commit);
+            copy_errors++;
+        }
+    }
     if (copy_errors)
-        say("saves: the donor's own save of a user went back with %d errors (its copy is in %s)\n", copy_errors, backup);
+        say("saves: donor save restoration incomplete (%d error%s). Backup kept at %s\n",
+            copy_errors, copy_errors == 1 ? "" : "s", backup);
     return copy_errors == 0;
 }
 
+#include "layered/batched_return.h"
+
 static int restore_verified_donor(const FsSaveDataInfo *user, const char *profile, const char *backup,
                                   const unsigned char *original, const unsigned char displaced[SAVE_DIGEST_SIZE],
-                                  bool keep_receipt) {
+                                  bool keep_receipt, bool verified_displacement) {
     char marker[272];
     snprintf(marker, sizeof marker, "%s.returned", backup);
     unsigned char empty[SAVE_DIGEST_SIZE];
@@ -1208,6 +1265,9 @@ static int restore_verified_donor(const FsSaveDataInfo *user, const char *profil
         if (marked > 0) return 0;
     }
 
+    const bool native_return = verified_displacement && keep_receipt && original &&
+        (user->application_id >> 56) == 4 && strstr(profile, "/contents/04");
+    const u64 journal = native_return ? return_journal(user) : 0;
     FsFileSystem fs;
     if (!open_verified_account_save(user, true, &fs)) {
         say("saves: could not reopen the recorded donor allocation; recovery remains pending\n");
@@ -1219,9 +1279,13 @@ static int restore_verified_donor(const FsSaveDataInfo *user, const char *profil
         say("saves: could not verify the current system save; recovery remains pending\n");
         status = -1;
     } else if (memcmp(live, expected, sizeof live)) {
-        // A crash between commits can leave either known tree. Preserve any third state.
-        if (memcmp(live, displaced, sizeof live)) status = SAVE_RESTORE_CHANGED;
-        else if (!restore_account_contents(&fs, backup, original != NULL, original)) status = -1;
+        const int staged = native_return ?
+            return_large_save(&fs, user, profile, backup, original, displaced, live, journal) : 0;
+        if (staged < 0) status = staged;
+        else if (!staged) {
+            if (memcmp(live, displaced, sizeof live)) status = SAVE_RESTORE_CHANGED;
+            else if (!restore_account_contents(&fs, backup, original != NULL, original)) status = -1;
+        }
     }
     fsFsClose(&fs);
     if (status || !keep_receipt) return status;
@@ -1323,7 +1387,8 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         if (mode == SAVE_RESTORE_AFTER_EXPORTS || verified_rollback) {
             const unsigned char *displaced = verified_rollback ? prepared[k] : guest_digests[k];
             const int restored = restore_verified_donor(&users[k], to, was, expected[k], displaced,
-                                                         roster_version >= SAVE_ROSTER_RETURN_RECEIPTS);
+                                                         roster_version >= SAVE_ROSTER_RETURN_RECEIPTS,
+                                                         verified_preparation && (verified_rollback || mode == SAVE_RESTORE_AFTER_EXPORTS));
             if (restored == SAVE_RESTORE_CHANGED)
                 say("saves: a system save changed %s; the system save and the SD copy were kept\n",
                     verified_rollback ? "during preparation" : "after export");
@@ -1350,7 +1415,8 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         if (!restore_account_contents(&fs, was, restore[k], expected[k])) bad = 1;
         fsFsClose(&fs);
     }
-    say("saves: %s for %d user(s): the game's copied to %s, the donor's own put back\n", bad ? "NOT all done" : "done", n, home);
+    if (!capture) say("saves: donor rollback %s. No game saves exported.\n", bad ? "incomplete" : "complete");
+    else say("saves: %s for %d user(s): the game's copied to %s, the donor's own put back\n", bad ? "NOT all done" : "done", n, home);
     return bad ? -1 : 0;
 }
 

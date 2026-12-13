@@ -29,12 +29,18 @@ void iz_layered_measure_space(IzLayeredSession *l, const char *app) {
     /* The allocation limits in a donor preview describe capacity, not the
      * bytes stored there. The exchange route measures those saves at launch. */
 
-    if (l->nsz && iz_game_language_code(iz_switch1_game_language(app, l->id))) {
+    if ((l->nsz && iz_game_language_code(iz_switch1_game_language(app, l->id))) ||
+        (iz_layered_switch2_session(l) && iz_game_language_code(iz_game_language(app, l->id)))) {
         /* The language override may temporarily expand a compressed resource. */
         plan.temporary = (IzSpaceAmount){0};
     } else if (!self && iz_layered_standin_on(l)) {
         size_t bytes;
         iz_embedded_standin(&bytes);
+        if ((l->id >> 56) == 4 && (direct || !reviewed)) {
+            size_t native_bytes;
+            iz_embedded_device_standin(&native_bytes);
+            if (native_bytes > bytes) bytes = native_bytes;
+        }
         plan.temporary = (IzSpaceAmount){bytes, IZ_SPACE_LIMIT};
     }
     plan.total = iz_space_total(&plan);

@@ -20,6 +20,9 @@ CONTROL = '.nx2-brerun-update'
 OWNER = b'NX2 BreRun offline updater v1\n'
 BUFFER = 1024 * 1024
 GAME_RECOVERY_JOURNALS = (
+    *(f'switch/{folder}/{file}' for folder in ('nx2-brerun', 'nx2-brerun-test')
+      for file in ('.layered', '.layered.previous', '.brerun-file-return', '.layered-language', '.brerun-romfs-parts')),
+    'nx2-brerun-test/.layered-language',
     'nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
     'nx2/.layered', 'nx2-relink/.layered', 'nx2-brerun/.layered-language',
 )

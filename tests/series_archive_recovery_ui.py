@@ -36,7 +36,7 @@ typedef struct { bool cancelled, finished; char error[384], recovery[512], stage
 typedef struct { unsigned screen; } IzLayeredPage;
 typedef struct { char folder[64]; uint64_t bytes; } IzSwitchCopy;
 typedef struct {
-    bool cancel_unpack, nsz, nsz_importing, prepared_switch1, replace_confirmed, replace_previous, settings_only, pick_after_measure;
+    bool cancel_unpack, nsz, nsz_importing, prepared_switch1, prepared_switch2, replace_confirmed, replace_previous, settings_only, pick_after_measure;
     unsigned screen, history_count;
     IzLayeredPage history[8];
     IzExternalGame external;

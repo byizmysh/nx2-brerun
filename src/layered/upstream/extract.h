@@ -26,6 +26,7 @@ namespace Extract {
 struct Progress {
     bool running{};
     bool cancelled{};
+    bool romfs_mismatch{};
     bool finished{}; // The last one ended (well or not): `error` is empty when it went well.
     std::uint64_t done{}, total{}; // Bytes written, of all there are to write.
     std::string stage;   // What it is doing, in words.
@@ -38,6 +39,7 @@ struct Progress {
 /// when it can't even begin.
 bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, const std::string& into,
               std::uint64_t title, std::string& error);
+bool StartNupVerify(const std::vector<Nup::Part>& parts, const std::string& folder, std::string& error);
 
 /// Stage an existing Switch NSZ import for a native LayeredFS launch.
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
@@ -83,6 +85,7 @@ std::uint64_t FreeSpace(const std::string& path);
 
 /// The size of the game folder a container makes (its program and its files), and whether the container can be unpacked at
 /// all: false, with `error`, when it can't.
-bool NupSize(const std::vector<Nup::Part>& parts, std::uint64_t& size, std::string& error);
+bool NupSize(const std::vector<Nup::Part>& parts, std::uint64_t& size, std::string& error,
+             IzNupCancel cancelled, void* context);
 
 } // namespace Extract

@@ -541,7 +541,9 @@ int iz_modarchive_auto(const char *data,const char *archive,uint64_t program,boo
     std::string remembered;
     if (!installed_record(data,record,remembered,err)) return -1;
     const auto destination = std::string(data) + "/mods/" + std::string(archive).substr(0,std::strlen(archive)-iz_mod_archive_suffix(archive));
-    if (read_text(remembered + "/owner") == record && (!uploaded || kind(destination) == Kind::dir)) return 0;
+    // History suppresses offline reimports (including deliberate deletions).
+    // An explicit upload must match the current pack, not a past installation.
+    if (!uploaded && read_text(remembered + "/owner") == record) return 0;
     if (kind(destination) != Kind::missing) {
         // Also completes a publication interrupted before recording success.
         if (kind(destination) == Kind::dir && receipt(destination) && read_text(destination + SourceReceipt) == record)

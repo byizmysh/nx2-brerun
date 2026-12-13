@@ -48,11 +48,20 @@ void lfs_hooks(void *context, void (*said)(void *, const char *), void (*copied)
 
 typedef enum { LFS_HANDOFF_READY, LFS_HANDOFF_DECLINED } LfsHandoffEvent;
 typedef void (*LfsHandoffObserver)(void *context, LfsHandoffEvent event);
+typedef uint32_t (*LfsUserSelector)(void *context, uint64_t uid[2]);
+
+// A Switch 1 archive can carry Edition metadata. Keep its original route.
+static inline int lfs_native_switch2(uint64_t title, int kind) {
+    return (title >> 56) == 4 && (kind == 2 || kind == 3);
+}
 
 /// A game to start.
 typedef struct {
     LfsHandoffObserver handoff;
     void *handoff_context;
+    LfsUserSelector select_user;
+    int require_user;         // Guest route only. Donor policy is diagnostic information.
+    int prefer_running;       // Resolve a compatible active host in the preview only.
     const char* home;       // the game's own folder: exefs/ (or exefs.nsp) and romfs.bin (or romfs/), as the C library takes it
     uint64_t content_bytes; // RomFS size observed when the game was selected; rechecked after recovery at launch
     unsigned content_parts; // Number of split RomFS files observed with that size
@@ -62,7 +71,7 @@ typedef struct {
     const IzExternalGame *external; // Selected read-only source owned by the session.
     const char *external_endpoint;  // Pinned PC endpoint; NULL for USB.
     const char* romfs_source; // a whole RomFS in a verified Switch import, or NULL to use home
-    const char* data;       // nx2-flow's folder of the game (sdmc:/nx2-flow/<id>): its log is written there
+    const char* data;       // Per-game data folder for the active installation
     const char* saves;      // the folder of its saves on the card, one folder per user in it
     int standin;            // use the nx2-flow module for the session
     int sdsaves;            // direct account saves requested when the module is active
@@ -84,14 +93,15 @@ typedef struct {
     int bits_ok;            // the user accepted a donor whose 32-bit compatibility could not be verified
     int native_resources;    // Reported active host supports loose same-policy resource descriptors.
     unsigned gpu_mib;         // Exact per-game graphics allowance in MiB, or zero for automatic.
-    uint64_t native_host_pid; // Ready host that reported native-resource support for this launch.
+    IzPathHost launch_host;   // Ready HEN process and protocol observed for this launch.
     int whole;              // Serve the full RomFS image, using romfs.replace and the legacy romfs.whole marker.
     const char* self_saves; // when it runs in place of itself (its installed copy): a slot's folder swapped in as with any other
                             // title; NULL: the console's own saves, as they are (nothing swapped)
     uint64_t card_save;     // the game's saves on the card, the largest user's of any slot (bytes; 0: none): what its save size is
                             // taken from when nothing else tells it
     int ngc;                // the name filter's stand-in (the game folder's ngc-sdk.nso, nx2-layered's) put in as its sdk
-    uint64_t language;      // Optional SDK language override for a native Switch 1 launch.
+    uint64_t language;      // Guest language for this session. Zero leaves the SDK unchanged.
+    int require_language;   // Switch 2: report staging failures before requesting launch.
     int svc_ok;             // the user was told the title doesn't allow services the game uses, and goes on
 } LfsGame;
 
@@ -100,9 +110,52 @@ static inline int iz_gpu_override_available(const LfsSupport *host) {
     return host->protocol == 14 && iz_path_host(host).pid != 0;
 }
 
+enum { LFS_FAMILY_UNKNOWN, LFS_FAMILY_NATIVE, LFS_FAMILY_EDITION, LFS_FAMILY_SWITCH1 };
+enum { LFS_DONOR_OK, LFS_DONOR_PLATFORM, LFS_DONOR_SELF, LFS_DONOR_MISSING,
+       LFS_DONOR_NO_RECORD, LFS_DONOR_REJECTED, LFS_DONOR_EDITION_UNKNOWN, LFS_DONOR_SAME_PROGRAM };
+// The installed donor's control data describes its startup policy. It does
+// not report whether Horizon displayed a picker or supplied a user.
+typedef struct {
+    uint8_t read, mode, options, switch_lock, recommended;
+    uint8_t family, current, blocked, low_memory;
+} LfsStartupUser;
+
+static inline const char *lfs_family_name(unsigned family) {
+    switch (family) {
+        case LFS_FAMILY_NATIVE: return "Switch 2";
+        case LFS_FAMILY_EDITION: return "Switch 2 Edition";
+        case LFS_FAMILY_SWITCH1: return "Switch 1";
+        default: return "Unknown type";
+    }
+}
+
+static inline const char *lfs_donor_reason(unsigned blocked, int kind) {
+    switch (blocked) {
+        case LFS_DONOR_PLATFORM: return kind == 2 ? "Switch 2 donor required" : "Incompatible donor type";
+        case LFS_DONOR_SAME_PROGRAM: return "Same program as the selected game";
+        case LFS_DONOR_SELF: return "Installed copy disabled";
+        case LFS_DONOR_MISSING: return "Insert card or download";
+        case LFS_DONOR_NO_RECORD: return "No matching HOME record";
+        case LFS_DONOR_REJECTED: return "Failed last check";
+        case LFS_DONOR_EDITION_UNKNOWN: return "Edition not verified";
+        default: return "";
+    }
+}
+
+static inline const char *lfs_startup_user_label(LfsStartupUser policy) {
+    if (policy.read) switch (policy.mode) {
+        case 0: return "No startup user required";
+        case 1: return "User required";
+        case 2: return "Linked user required";
+    }
+    return "Startup user unknown";
+}
+
 /// What a start would do, told before it: the title it would run in place of and how its save compares. Nothing is moved.
 typedef struct {
     uint64_t donor;          // 0: none (`why`)
+    LfsStartupUser startup_user;
+    int user_selected;        // This attempt only. Never persist the account ID.
     char name[256];
     int self;                // the game itself (its installed copy)
     int random;              // taken at random: another may be taken at the start
@@ -110,9 +163,12 @@ typedef struct {
     uint64_t return_donor;   // Unrecorded game content awaiting a user-selected destination.
     int choose_again;        // the saved donor can no longer be used
     int native_memory_small; // the selected donor reports less stack or system memory than requested
+    uint32_t requested_srs, requested_stack; // guest requirements for the donor list
     int bits_unknown;        // a 32-bit game, and whether the title is 32-bit can't be read
     int bits;                // the title's: 32, 64, or 0 not read (through kaiHEN's fsp-ldr)
     char services[400];      // the services the game uses that the title doesn't allow ("a, b"); empty: none, or not known
+    int content_changed;     // prepared files failed the final launch check
+    int donor_memory_error;  // the memory check failed after selecting the donor
     int small;               // 1: check against a known size; 2: check against the fallback size
     int save_known;          // the donor's allocation was read successfully
     int standin;             // module usable for this launch
@@ -136,6 +192,7 @@ int lfs_preview(const LfsGame* g, LfsPreview* out);
 /// can't be read (`msg`; with `bits_ok`, it is started all the same). 4: the title doesn't allow services the game uses (`msg`;
 /// with `svc_ok`, it is started all the same). 6: a requested SD route changed; the player must choose.
 /// -1: nothing done, `msg` says why.
+/// 7: canceled at the user picker, donor restored.
 int lfs_launch(const LfsGame* g, LfsPreview *preview, char* msg, size_t size);
 
 /// The save of each user of the title the last start found too small (2 above), made as large as the game asks, each copied
@@ -143,19 +200,19 @@ int lfs_launch(const LfsGame* g, LfsPreview *preview, char* msg, size_t size);
 int lfs_enlarge(const LfsPreview *preview, const char *data, char* msg, size_t size);
 
 /// What an earlier start moved, put back (nx2-flow's, and nx2-layered's own). 0: done, or there was nothing; -1: not all
-/// could be: `msg` says what. Its log is sdmc:/nx2-flow/layered-restore.txt.
+/// could be: `msg` says what. Its log is layered-restore.txt beside the installed NRO.
 int lfs_put_back(char* msg, size_t size);
 /// Whether a start's moves are still in place (the menu then puts them back before anything else).
 int lfs_in_place(void);
 int lfs_return_files(uint64_t donor, const char *home, int create, char *message, size_t size);
 int lfs_language_pending(void);
 
-/// The titles a game of this kind can run in place of, the game's own installed copy among them when `self` is set: their ids
-/// and names, at most `max`. -1 when the console's list of games can't be read.
+/// With a Switch 2 preview, return the ranked HOME list including disabled
+/// rows. Otherwise return filtered donors. At most max titles, -1 on failure.
 int lfs_titles(int kind, int aspace, uint64_t game, int self, int available_only, int require_known_bits, uint64_t excluded,
-               uint64_t* ids, char (*names)[80], int max);
+               uint64_t* ids, char (*names)[80], LfsStartupUser *users, int max, const LfsPreview *preview);
 int lfs_donor_available(uint64_t id);
-/// The title the homebrew menu was opened over (an enhanced edition's by its 01 record).
+/// Live Program ID. An Edition can have a separate 01 HOME record.
 uint64_t lfs_host_title(void);
 
 #ifdef __cplusplus

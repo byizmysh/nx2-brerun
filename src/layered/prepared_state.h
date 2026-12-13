@@ -11,3 +11,5 @@
 #define IZ_PREPARE_EXEFS_INVENTORY_FIELD "exefs_inventory=1\n"
 #define IZ_PREPARE_EXEFS_CONTENT_NAME ".brerun-exefs-content-v1"
 #define IZ_PREPARE_EXEFS_CONTENT_FIELD "exefs_content=1\n"
+#define IZ_PREPARE_DAMAGED_NAME ".brerun-romfs-damaged-v1"
+#define IZ_PREPARE_DAMAGED_RECORD "NX2-BRERUN-ROMFS-MISMATCH-V1\n"

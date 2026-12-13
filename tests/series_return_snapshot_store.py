@@ -6,14 +6,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-UID = '0123456789abcdef0123456789abcdef'
-TITLE_ROOT = Path('sdmc:/switch/nx2-brerun-test/contents/0100000000010000')
-SLOT = TITLE_ROOT / 'saves/slot-3'
-RESTORED = TITLE_ROOT / 'saves/slot-4'
 NAME = 'return-0000000000000111-0000000000000222-000'
-FOLDER = TITLE_ROOT / 'backups/slot-3'
-TARGET = FOLDER / NAME
-STAGE = FOLDER / ('.pending-' + NAME)
 SEAL = '.brerun-return-v1'
 READY = '.brerun-return-verified'
 PAYLOAD = bytes(range(251)) * 1241
@@ -118,7 +111,13 @@ int main(int argc,char **argv) {
 '''
 
 
-def exercise(tmp):
+def exercise(tmp, title='0100000000010000', UID='0123456789abcdef0123456789abcdef'):
+    TITLE_ROOT = Path('sdmc:/switch/nx2-brerun-test/contents') / title
+    SLOT = TITLE_ROOT / 'saves/slot-3'
+    RESTORED = TITLE_ROOT / 'saves/slot-4'
+    FOLDER = TITLE_ROOT / 'backups/slot-3'
+    TARGET = FOLDER / NAME
+    STAGE = FOLDER / ('.pending-' + NAME)
     cc = ['cc', '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-Isrc',
           '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
     src, exe = tmp/'test.c', tmp/'snapshot'
@@ -221,7 +220,7 @@ def exercise(tmp):
                 valid,when=result.split()
                 assert valid=='1' and int(when)>0
         elif scenario=='copied':
-            other_root=Path('sdmc:/iz2s/modules/nx2-brerun/contents/0100000000010000')
+            other_root=Path('sdmc:/iz2s/modules/nx2-brerun/contents')/title
             other=other_root/'saves/slot-3'
             shutil.copytree(card/SLOT,card/other)
             shutil.copytree(card/FOLDER,card/other_root/'backups/slot-3')
@@ -240,3 +239,5 @@ def exercise(tmp):
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as work:
         exercise(Path(work))
+    with tempfile.TemporaryDirectory() as work:
+        exercise(Path(work),'04008E001F098000','device')

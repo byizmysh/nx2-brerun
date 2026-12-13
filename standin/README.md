@@ -1,8 +1,10 @@
-# nx2-flow save module used by BreRun
+# LayeredFS save modules used by BreRun
 
 BreRun embeds the original `standin.nso` from nx2-flow 0.6.4 in the NRO. No separate SD companion is required. Its SHA-256 is `2b3b354016a0ecd265067edc8981f7dff1edcb3147e50c6ce8b2486e52f92b3c`. The build verifies the release file before embedding it. A session copy receives the game's save slot when direct SD saves are active.
 
-**Service stand-in** defaults to On for 64-bit Switch games and Off for Switch 2 games and Switch 2 Editions. Native Switch 2 games and Editions can opt in per game to verify the updated module on the console. The module cannot run in 32-bit games. **Saves on the card** requires the module and a different donor. Each profile gets a separate folder inside the selected slot. Only supported account saves use this route. Other requests may reach the console's filesystem.
+**Service stand-in** is enabled by default for supported 64-bit Switch games and native Switch 2 games. The module cannot run in 32-bit games. Direct microSD saving requires a different donor. The original module keeps one directory per profile. Switch 2 Editions retain the existing selection rules.
+
+BreRun also embeds a [separate Switch 2 module](switch2/README.md). Only native Switch 2 games with a different Switch 2 donor and direct microSD saving use it. It keeps shared device data in the selected slot alongside the profile directories. Other save types can still use the system filesystem. The launcher checks the selected module before staging.
 
 The stock module writes no BreRun diagnostics during play. The launcher retains its pre-session slot backup and donor comparison for direct SD sessions. With direct SD saves off or unavailable during preparation, the legacy save and restore route applies. Its journal is recovered when BreRun next opens.
 

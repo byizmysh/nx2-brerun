@@ -59,7 +59,7 @@ static void start_layered_work(Browser *b,const char *self,int action) {
     ++starts; b->dialog=DIALOG_LAYERED_WAIT;
 }
 static void recovery_interrupted(Browser *b,const char *self,const char *msg) {
-    (void)self;(void)msg;b->dialog=DIALOG_DIAGNOSTICS;
+    (void)self;(void)msg;b->recovery_retry=true;
 }
 '''
 code += function(browser, 'static void open_return_snapshot(')
@@ -78,9 +78,9 @@ int main(void) {
     Work w={.result=-1,.previous=DIALOG_NONE};
     available=true;
     finished(&b,&w,LAYERED_RESTORE);
-    assert(b.dialog==DIALOG_DIAGNOSTICS && !reads && !writes);
+    assert(b.dialog==DIALOG_NONE && b.recovery_retry && !reads && !writes);
     available=false; w.result=0;
-    finished(&b,&w,LAYERED_RESTORE); assert(b.dialog==DIALOG_NONE && reads==1 && !writes);
+    finished(&b,&w,LAYERED_RESTORE); assert(b.dialog==DIALOG_NONE && !b.recovery_retry && reads==1 && !writes);
     available=true;
     finished(&b,&w,LAYERED_RESTORE);
     assert(b.dialog==DIALOG_LAYERED_WAIT && b.return_snapshot.slot==6 && !strcmp(b.return_snapshot_name,"Odyssey"));

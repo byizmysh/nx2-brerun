@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "home_resources.h"
 #include "resource_io.hpp"
+#include "recovery_paths.h"
 #include <algorithm>
 #include <map>
 #include <sys/statvfs.h>
@@ -138,8 +139,7 @@ bool parents(const string &root,const string &rel,bool create,std::set<string> *
     return true;
 }
 bool journals_clear() {
-    for (const char *p:{"sdmc:/nx2-flow/.layered","sdmc:/nx2-flow/.layered.previous","sdmc:/nx2-flow/.brerun-file-return",
-                        "sdmc:/nx2/.layered","sdmc:/nx2-relink/.layered"})
+    for (const char *p : {IZ_LFS_RECORDS})
         if (kind(p)!=Kind::missing) return false;
     return true;
 }

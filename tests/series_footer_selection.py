@@ -16,15 +16,20 @@ c = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <string.h>
-enum { IZ_LFS_HOME_TITLES, IZ_LFS_HOME_VERSIONS, IZ_LFS_HOME_PACKS, IZ_LFS_ATMOSPHERE };
+enum { IZ_LFS_HOME_TITLES, IZ_LFS_HOME_VERSIONS, IZ_LFS_HOME_PACKS, IZ_LFS_ATMOSPHERE, IZ_LFS_GAME_ERROR, IZ_LFS_DONOR_ERROR };
 typedef struct { bool incomplete, needs_exefs, switch1, directory; } Entry;
 typedef struct { int count, selected; Entry items[1];
-    struct { int cursor; struct { bool program,enabled; } atmosphere; } layered; } Browser;
+    struct { char name[16]; } layered_entry;
+    struct { int cursor; char path[16]; struct { bool program,enabled; } atmosphere; } layered; } Browser;
 static int count;
-static bool current,blocked;
+static bool current,blocked,direct_fallback;
 static const char *action;
+static bool open_log, play_direct;
+static bool layered_error_can_play_direct(const Browser *b){(void)b;return direct_fallback;}
 static int shortcut(int at,const char *button,const char *label) {
     if (!strcmp(button,"A")) { assert(!action); action=label; }
+    if (!strcmp(button,"R") && !strcmp(label,"Open log")) open_log=true;
+    if (!strcmp(button,"Y") && !strcmp(label,"Play once with Direct loader")) play_direct=true;
     return at+1;
 }
 static bool host_blocks_game(const Browser *b,const Entry *e) { (void)b;(void)e;return blocked; }
@@ -32,7 +37,7 @@ static int iz_home_titles_count(void){return count;}
 static int iz_home_versions_count(void){return count;}
 static int iz_home_packs_count(void){return count;}
 static bool iz_home_version_current(int n){assert(n==0);return current;}
-static void tools(const Browser *b,int screen){int next=0;action=NULL;
+static void tools(const Browser *b,int screen){int next=0;action=NULL;open_log=play_direct=false;
 """
 c += section("        if (screen == IZ_LFS_HOME_TITLES", "        if (screen == IZ_LFS_PATCHES)")
 c += section("        if (screen == IZ_LFS_ATMOSPHERE)", "        if (screen != IZ_LFS_EXTRACTING")
@@ -51,6 +56,11 @@ int main(void) {
     tools(&b,IZ_LFS_HOME_PACKS);assert(!strcmp(action,"Review pack"));
     b.layered.atmosphere.program=true;tools(&b,IZ_LFS_ATMOSPHERE);assert(!strcmp(action,"Enable"));
     b.layered.atmosphere.enabled=true;tools(&b,IZ_LFS_ATMOSPHERE);assert(!strcmp(action,"Disable"));
+    tools(&b,IZ_LFS_GAME_ERROR);assert(!action && !open_log && !play_direct);
+    strcpy(b.layered_entry.name,"Test");strcpy(b.layered.path,"sdmc:/test");
+    tools(&b,IZ_LFS_DONOR_ERROR);assert(!strcmp(action,"Choose donor") && open_log && !play_direct);
+    direct_fallback=true;
+    tools(&b,IZ_LFS_GAME_ERROR);assert(!action && open_log && play_direct);
     b.count=1;shelf(&b,true,false);assert(!strcmp(action,"Play"));
     b.items[0].incomplete=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));
     b.items[0].incomplete=false;b.items[0].needs_exefs=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));

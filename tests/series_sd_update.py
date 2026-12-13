@@ -90,7 +90,10 @@ class UpdateTest(unittest.TestCase):
         older.write_bytes(seal(files)[0])
         pointer = self.card/updater.CONTROL/'current.json'
         active = pointer.read_bytes()
-        for name in ('nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
+        for name in ('switch/nx2-brerun/.layered', 'switch/nx2-brerun/.layered.previous',
+                     'switch/nx2-brerun/.brerun-file-return', 'switch/nx2-brerun-test/.layered',
+                     'switch/nx2-brerun-test/.layered.previous', 'switch/nx2-brerun-test/.brerun-file-return',
+                     'nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
                      'nx2/.layered', 'nx2-relink/.layered', 'nx2-brerun/.layered-language'):
             with self.subTest(journal=name):
                 journal = self.card/name

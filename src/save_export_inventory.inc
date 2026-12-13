@@ -1,5 +1,5 @@
 /* Only PC exports carry a report. Snapshot and restore directories contain
- * the account folders required by the game. */
+ * the account and shared folders required by the game. */
 typedef struct {
     char *relative;
     off_t size;
@@ -32,7 +32,8 @@ static bool add_export_entry(ExportInventory *inventory, const char *relative, c
     return true;
 }
 
-static bool inventory_directory(ExportInventory *inventory, const char *path, const char *relative, unsigned depth) {
+static bool inventory_directory(ExportInventory *inventory, const char *path, const char *relative,
+                                unsigned depth, const char *source_root) {
     if (!depth) return false;
     uint64_t remaining;
     DIR *dir = iz_open_save_directory(path, &remaining);
@@ -41,7 +42,7 @@ static bool inventory_directory(ExportInventory *inventory, const char *path, co
     while (ok) {
         const struct dirent *e = iz_next_save_entry(dir, &remaining, &ok);
         if (!e) break;
-        if (!*relative && !snapshot_uid(e->d_name)) continue;
+        if (!*relative && !snapshot_root(source_root, e->d_name)) continue;
         struct stat st;
         char child[PATH_SIZE], name[PATH_SIZE];
         if (!join(child, path, e->d_name) || lstat(child, &st) ||
@@ -51,9 +52,9 @@ static bool inventory_directory(ExportInventory *inventory, const char *path, co
         }
         if (*relative) {
             if (!join(name, relative, e->d_name)) { ok = false; break; }
-        } else strcpy(name, e->d_name); /* A validated 32-byte account UID. */
+        } else strcpy(name, e->d_name); /* Validated root name, at most 32 bytes. */
         ok = add_export_entry(inventory, name, &st) &&
-             (!S_ISDIR(st.st_mode) || inventory_directory(inventory, child, name, depth - 1));
+             (!S_ISDIR(st.st_mode) || inventory_directory(inventory, child, name, depth - 1, source_root));
     }
     if (closedir(dir)) ok = false;
     return ok;
@@ -63,8 +64,8 @@ static int export_path_order(const void *a, const void *b) {
     return strcmp(((const ExportEntry *)a)->relative, ((const ExportEntry *)b)->relative);
 }
 
-static bool capture_export_inventory(ExportInventory *inventory, const char *source) {
-    if (!inventory_directory(inventory, source, "", MAX_DEPTH + 1)) return false;
+static bool capture_export_inventory(ExportInventory *inventory, const char *source, const char *source_root) {
+    if (!inventory_directory(inventory, source, "", MAX_DEPTH + 1, source_root)) return false;
     if (inventory->count > 1) qsort(inventory->entries, inventory->count, sizeof *inventory->entries, export_path_order);
     for (size_t i = 1; i < inventory->count; ++i)
         if (!strcmp(inventory->entries[i - 1].relative, inventory->entries[i].relative)) return false;
@@ -104,7 +105,7 @@ static bool report_rows(FILE *report, const ExportInventory *inventory, bool wri
 static bool verify_export(const ExportInventory *inventory, const char *slot, const char *stage,
                           unsigned char *left, unsigned char *right) {
     ExportInventory staged = {0};
-    bool matches = capture_export_inventory(&staged, stage) && inventory->count == staged.count;
+    bool matches = capture_export_inventory(&staged, stage, slot) && inventory->count == staged.count;
     for (size_t i = 0; matches && i < staged.count; ++i) {
         const ExportEntry *a = &inventory->entries[i], *b = &staged.entries[i];
         matches = a->directory == b->directory && a->size == b->size && !strcmp(a->relative, b->relative);

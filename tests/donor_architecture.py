@@ -33,7 +33,7 @@ static int has(u64 id) { return installed_base && id == candidate; }
 static const LfsGame *G;
 static u64 host,lfs_host,lfs_self;
 static int lfs_aspace,lfs_by_hand,asked_n,flags,exits;
-static u32 lfs_srs,game_srs;
+static u32 lfs_srs,game_srs,game_stack;
 static bool memory_fits,layered_ready,module_ready;
 static bool sd_standin_available,sd_card_available;
 static Result probe_result;
@@ -42,6 +42,7 @@ static int npdm_flags(u64 id) {assert(id==candidate);return flags;}
 static int srs_fits(u64 id) {(void)id;return memory_fits;}
 static int is_compat(u64 id) {return id==candidate;}
 static int is_edition(u64 id) {(void)id;return 0;}
+static u64 switch2_program(int kind,u64 game,u64 d) {assert(kind!=2 || (game>>56)!=4);return d;}
 static int is_native(u64 id) {(void)id;return 0;}
 static int bits_unknown(u64 id) {return npdm_flags(id)<0;}
 static bool sd_layered_ready(const LfsGame *game, char *error,size_t capacity) {
@@ -51,7 +52,11 @@ static bool sd_layered_ready(const LfsGame *game, char *error,size_t capacity) {
 }
 static bool sd_slot_valid(const LfsGame *game) {(void)game;return true;}
 static int sd_free_slot(const char *home) {(void)home;return 0;}
-static bool sd_module_load(char *error,size_t capacity) {
+static int iz_loose_subsdk(const char *home, u64 title, bool launch) {
+    (void)home;(void)title;(void)launch;assert(0);return -1;
+}
+static bool sd_module_load(bool device,char *error,size_t capacity) {
+    (void)device;
     if(!module_ready)snprintf(error,capacity,"Module unavailable");
     return module_ready;
 }
@@ -64,7 +69,12 @@ static u64 read_host(void) {return candidate;}
 static void game_npdm(void) {}
 static int donor_fit(u64 id) {(void)id;return 2;}
 static void say(const char *format,...) {(void)format;}
+static void log_launch_host(void) {}
 static void name_of(u64 id,char *name,size_t size) {(void)id;snprintf(name,size,"Donor");}
+static void name_and_user_of(u64 id,char *name,size_t size,LfsStartupUser *user) {
+    name_of(id,name,size);
+    *user=(LfsStartupUser){.read=1,.mode=2};
+}
 static int is_self(u64 id) {return id==G->title;}
 static int usable(u64 id) {(void)id;return 1;}
 static int game_services_missing(u64 id,char *out,size_t size) {(void)id;(void)size;out[0]=0;return 0;}
@@ -87,6 +97,10 @@ int main(void) {
     assert(lfs_preview_impl(&game,&preview)==0);
     assert(preview.donor==candidate && preview.bits==0 && preview.sdsaves && !preview.why[0]);
     assert(exits==1); // Unknown architecture remains unknown, without blocking.
+    assert(!preview.startup_user.read);
+    game.title=UINT64_C(0x0400cd801ce5e000);
+    assert(lfs_preview_impl(&game,&preview)==0 && preview.startup_user.read && preview.startup_user.mode==2);
+    game.title=UINT64_C(0x0100cd801ce5e000);
     game.kind=1;
     assert(lfs_preview_impl(&game,&preview)==0 && preview.bits==0);
     assert(!of_kind(3,candidate,1)); // Enhanced-edition preference remains.
@@ -124,8 +138,9 @@ int main(void) {
 def main():
     base01 = DONOR[DONOR.index("static u64 base01("):DONOR.index("static u64 base04(")]
     source = PREAMBLE + base01 + function(DONOR, "listed") + function(DONOR, "is_32bit") + function(DONOR, "of_kind")
+    source += function((ROOT / "src/layered/upstream/lfs_catalog.h").read_text(), "donor_available")
     source += RUN[RUN.index("static int standin_planned("):RUN.index("static u32 sd_word(")]
-    source += function(RUN, "sd_preflight") + function(RUN, "lfs_preview_impl") + TEST
+    source += function(RUN, "sd_device_game") + function(RUN, "sd_preflight") + function(RUN, "lfs_preview_impl") + TEST
     with tempfile.TemporaryDirectory(prefix="brerun-donor-check-") as temp:
         folder = pathlib.Path(temp)
         src = folder / "preview.c"

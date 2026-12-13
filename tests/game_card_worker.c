@@ -1,4 +1,8 @@
 #include "../src/game_card.h"
+#include "../src/shortcut_catalog.h"
+#include "../src/usb_prepare.h"
+#include <inttypes.h>
+#include <openssl/sha.h>
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -15,16 +19,20 @@ typedef int Result;
 #define R_SUCCEEDED(rc) ((rc)==0)
 #define R_FAILED(rc) ((rc)!=0)
 #define waiterForUEvent(e) (e)
-enum { DIALOG_NONE, DIALOG_SETTINGS };
+enum { DIALOG_NONE, DIALOG_SETTINGS, DIALOG_OPTIONS, GAME_OPTION_IZ2S };
 typedef struct {
     Thread thread; UEvent wake; atomic_bool done,stop,stopping;
-    bool started,unavailable,wanted,active,host_usable,reading_dates;
+    bool started,unavailable,wanted,active,host_usable,reading_dates,exporting;
+    IzShortcutDetail detail;
+    bool reuse_details, exported;
     IzRecentCard *recent; unsigned recent_count,next_recent;
     uint64_t generation,request_generation,host_id,selected_at; const char *self;
     Entry key,request; IzGameCardDetails result; IzCardTimes times;
 } CardWorker;
 typedef struct { CardWorker card; Entry *items; unsigned selected,count; int dialog;
     bool library,card_ready; IzGameCardDetails card_details;
+    IzShortcuts *detail_list; uint64_t details_due;
+    Entry options_game; char shortcut_status[112];
     struct { struct {bool usable;} support; } layered; uint64_t host_program_id;
 } Browser;
 static bool fail;
@@ -59,7 +67,15 @@ void iz_game_card_times(const char *s,const Entry *g,const IzGameCardDetails *de
     while (run(context) && atomic_load(&block_dates)) usleep(100);
     *times=(IzCardTimes){.modified={IZ_CARD_TIME_FOUND,(time_t)g->title_id}};
 }
+#define IZ_NUP_VERSION "1.2.3"
+#define sha256CalculateHash(dst,src,n) SHA256((const unsigned char*)(src),n,dst)
+static bool game_option_available(const Entry *g,unsigned option){return g->title_id && option==GAME_OPTION_IZ2S;}
+static bool host_blocks_game(const Browser *b,const Entry *g){(void)b;(void)g;return false;}
+static bool quick_layered_game(const Browser *b,const Entry *g){(void)b;return g->nup;}
+static const char *switch1_format(const Entry *g){(void)g;return "NSP";}
+#include "card-fixture.inc"
 #include "../src/game_card_worker.inc"
+#include "../src/shortcut_details.inc"
 static void finish_job(CardWorker *w) {
     for (unsigned i=0;i<5000 && !atomic_load(&w->done);++i) usleep(100);
     assert(atomic_load(&w->done));
@@ -100,6 +116,33 @@ int main(void) {
     now+=IZ_CARD_SETTLE_NS; update_game_card(&b,"app",now,true); assert(b.card.active && b.card.reading_dates);
     b.dialog=DIALOG_SETTINGS; update_game_card(&b,"app",++now,true); finish_job(&b.card);
     update_game_card(&b,"app",++now,true); assert(!b.card_ready && !b.card.recent_count && !b.card.active);
+    // Interrupt a pinned game's date walk and change the visible game. The
+    // abandoned result must never become the selected card or a disk record.
+    games[0].bytes=UINT64_C(3)<<30;
+    games[0].nup=true;games[0].package_version=9;
+    IzShortcuts list={.count=1};describe_shortcut(&games[0],list.entries);
+    b.detail_list=&list;b.details_due=1;b.dialog=DIALOG_OPTIONS;b.options_game=games[0];
+    publish_next_card(&b,"app");assert(b.card.active && b.card.exporting);
+    b.dialog=DIALOG_NONE;b.selected=1;update_game_card(&b,"app",++now,false);finish_job(&b.card);
+    update_game_card(&b,"app",++now,false);
+    assert(!b.card.active && !b.card_ready && b.details_due==1);
+    char file[128];snprintf(file,sizeof file,"sd/shortcuts/v1/details/%s.brd",list.entries[0].id);
+    assert(access(file,F_OK)!=0);
+    atomic_store(&block_dates,false);
+    b.dialog=DIALOG_OPTIONS;update_game_card(&b,"app",++now,false);
+    publish_next_card(&b,"app");finish_job(&b.card);update_game_card(&b,"app",++now,false);
+    assert(!b.details_due && !b.card.active && b.card.exported);
+    IzShortcutDetail d={0};FILE *f=fopen(file,"rb");
+    assert(f && fread(&d,1,sizeof d,f)==1600 && fgetc(f)==EOF && !fclose(f));
+    assert(!memcmp(d.magic,"BRSCARD1",8)&&!strcmp(d.route,"Game 1")&&!strcmp(d.modified,"1970-01-01 00:00 UTC"));
+    assert(!strcmp(d.format,"NUP")&&!strcmp(d.size,"3.0 GiB")&&!strcmp(d.version,"NUP v9"));
+    assert(!strcmp(d.id,list.entries[0].id)&&!strcmp(d.revision,list.entries[0].revision));
+    assert(!strcmp(d.source,"a")&&!strcmp(d.title,"a")&&!d.hint[0]);
+    queue_selected_detail(&b,&games[1]);assert(!b.details_due);
+    queue_selected_detail(&b,&games[0]);assert(b.details_due==1);
+    games[0].bytes++;publish_next_card(&b,"app");assert(!b.card.active&&!b.details_due);
+    iz_shortcut_detail_remove(list.entries[0].id);assert(access(file,F_OK)!=0);
+    puts("List export: real worker, title identity, size, version, dates, cancellation and removal passed.");
     card_worker_join(&b.card); assert(creates==1 && joins==1 && closes==1);
     Browser broken={.count=3,.library=true,.items=games};fail=true;
     update_game_card(&broken,"app",now,false); update_game_card(&broken,"app",now+IZ_CARD_BASICS_NS,false);

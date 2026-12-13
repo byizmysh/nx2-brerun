@@ -14,33 +14,35 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 OFFLINE = """
 check_direct_profile.sh layered_file_return.py layered_sd_saves.py layered_stage_errors.py
+check_layered_mods.sh layered_mod_import.py layered_home_resources.py active_layered_status.py
+series_mod_stage.py series_mod_original_zip.py series_home_editions.py series_recovery_paths.py
 prepared_replacement.py series_archive_inventory.py series_archive_recovery_ui.py
 series_atmosphere_mods.py series_direct_crash_history.py series_direct_log_lifecycle.py
 series_direct_log_queue.py series_direct_log_rotation.py series_direct_log_writer.py
 series_direct_log_writer_wait.py series_direct_profile_handoff.py series_direct_save_import.py
-series_direct_slots.py series_donor_save_identity.py series_enlarge_backup.py
+series_direct_slots.py series_donor_save_identity.py series_batched_return.py series_enlarge_backup.py
 series_environment.sh series_external_backend.py series_external_cache.py
 series_external_image.py series_external_library_ui.py series_external_session.py
 series_external_sample.sh series_external_source.sh series_external_speed.sh series_focus_handoff.py
 series_footer_selection.py series_frame_present.py series_game_card.py series_game_layout.py
-series_game_options.py series_game_stack.py series_grid_navigation.py series_grid_scene.py
-series_launch_recheck.py series_library_resume.py series_library_scan.py
+series_game_options.py series_switch2_quick.py series_game_stack.py series_grid_navigation.py series_grid_scene.py
+series_verified_duplicates.py series_launch_recheck.py series_launcher_return.py series_library_resume.py series_library_scan.py loader_root.py
 series_menu_navigation.py series_mod_delete.py series_mod_lists_ui.py series_module_query.py
 series_native_resource_policy.py series_native_resources.py series_navigation_timing.py
 series_nso_prefix.py series_nup_orphan_cleanup.py series_nup_reader.py series_nup_retire_ui.py
 series_nup_toc_layout.py series_prepare_nsp_recovery.py series_prepare_nup_bridge.py
 series_prepare_nup_extract.py series_prepared_exefs_inventory.py series_prepared_romfs.py
-series_profile_group.py series_recovery_actions.py series_recovery_process.py
+series_profile_group.py series_recovery_actions.py series_recovery_process.py series_layered_settings_io.py
 series_return_snapshot_store.py series_return_snapshot_ui.py series_runtime_addons.py
 series_runtime_binding.py series_runtime_lookup.py series_runtime_path_confirmation.py
 series_save_selector.py series_save_settings_ui.py series_save_slot_routes.py series_sd_parts.py
-series_setting_row_reset.py series_startup_account.py series_switch_update_metadata.py
-series_switch_update_selection.py series_transfer_lifecycle.py series_transfer_xci.py
+series_setting_row_reset.py series_split_romfs.py series_switch2_language.py series_startup_account.py series_switch_update_metadata.py
+series_switch_update_selection.py series_transfer_lifecycle.py series_transfer_xci.py series_transfer_faults.py
 series_ui_labels.py series_usb_source.py series_usb_import.py switch1_donor_edition.py switch1_launch_ui.py
 series_sd_parts_large.py series_sd_parts_large_ui.py series_pc_server_files.py
-sd_save_runtime_report.py check_storage.sh check_save_history.sh
+sd_save_runtime_report.py check_storage.sh check_save_history.sh check_install_paths.sh
 series_import_save_route.py series_modfiles_reader.py series_patch_catalog.py series_patch_sources.py
-series_attempt_report.py series_home_catalog.py series_orphan_return_ui.py
+series_attempt_report.py series_home_catalog.py series_orphan_return_ui.py series_shortcut_catalog.py
 """.split()
 NETWORK = [
     "series_mod_7z.py", "series_mod_auto_install.py", "series_mod_ftp.py",

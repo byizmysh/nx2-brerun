@@ -17,6 +17,15 @@ def replace(name, old, new):
     path.write_text(source.replace(old, new))
 
 
+# Bound the shared read-only error summary to bytes returned by the service.
+replace("erpt.c", "for (u32 at = 0; at + 24 < got; at++) {",
+        "for (u32 at = 0; got <= sizeof head && at + 10 <= got; at++) {")
+replace("erpt.c", "const u32 len = head[at + 9] & 31;",
+        """const u32 len = head[at + 9] & 31;
+                    if (len != 9 || len > got - at - 10) continue;""")
+replace("erpt.c", 'if (strncmp(code, "2168-", 5)) break;',
+        'if (strncmp(code, "2168-", 5) || strspn(code + 5, "0123456789") != 4) break;')
+
 # nx2-flow 0.7.1, 8d87d27ea0: noplt permits RELRO to become read-only.
 # Keep the resolved address in our own table without writing into the game.
 replace("loader.c", "plt[i].target != (void *)unresolved && !nx2_tracein_count",
@@ -435,16 +444,23 @@ replace("rom.c", "#define ROM_IMAGES 41", "#define LEGACY_ROM_IMAGES 41\n#define
 replace("rom.c", "index < ROM_IMAGES && image_count < ROM_IMAGES",
         "index < LEGACY_ROM_IMAGES && image_count < ROM_IMAGES")
 replace("rom.c", '#include "nx2.h"', '#include "nx2.h"\n#include "rom_io.h"')
+replace("rom.c", "static Image images[ROM_IMAGES];",
+        "static Image images[ROM_IMAGES];\nstatic const FsFile *directory_image;")
+replace("rom.c", "        if (part >= im->parts) return 0x2EE202;",
+        "        if (part >= im->parts) return 0x2EE202;\n"
+        "        const FsFile *files = im == images && directory_image ? directory_image : im->part;")
 replace("rom.c", "fsFileRead(&im->part[part], (s64)in, bounce, take, FsReadOption_None, &n)",
-        "iz_read_rom_file(&im->part[part], (s64)in, bounce, take, &n)")
+        "iz_read_rom_file(&files[part], (s64)in, bounce, take, &n)")
 replace("rom.c", "fsFileRead(&im->part[part], (s64)in, to, take, FsReadOption_None, &n)",
-        "iz_read_rom_file(&im->part[part], (s64)in, to, take, &n)")
+        "iz_read_rom_file(&files[part], (s64)in, to, take, &n)")
 replace("rom.c", "while (__atomic_exchange_n(&bounce_lock, 1, __ATOMIC_ACQUIRE)) svcSleepThread(0);",
         "while (__atomic_exchange_n(&bounce_lock, 1, __ATOMIC_ACQUIRE)) svcSleepThread(100000);")
 replace("rom.c", 'static char path[FS_MAX_PATH] = NX2_HOME "/romfs.bin";\n    image_open(&images[0], path);',
         'char path[FS_MAX_PATH];\n    snprintf(path, sizeof path, "%s/romfs.bin", iz_content_home);\n'
         '    const u64 virtual_size = iz_rom_size(0);\n'
+        '    directory_image = virtual_size ? NULL : iz_directory_image(&images[0].size, &images[0].part_size, &images[0].parts);\n'
         '    if (virtual_size) images[0] = (Image){.size = (s64)virtual_size, .ok = 1};\n'
+        '    else if (directory_image) images[0].ok = 1;\n'
         '    else image_open(&images[0], path);')
 replace("rom.c", "    mods_open(&images[0]);", """    if (virtual_size) {
         if (iz_rom_addons_disabled()) nx2_log("[rom] add-on content disabled in loader.cfg\\n");
@@ -565,7 +581,7 @@ replace("rom.c", "void nx2_save_open(void) {", """static bool find_lent_save(u32
 
 void nx2_save_open(void) {""")
 replace("rom.c", "void nx2_save_open(void) {\n    FsFileSystem *sd = fsdevGetDeviceFileSystem(\"sdmc\");\n    if (!sd) return;",
-        '#include "save_storage.inc"\n\nvoid nx2_save_open(void) {\n'
+        '#include "save_storage.inc"\n#include "save_guest_path.h"\n\nvoid nx2_save_open(void) {\n'
         '    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");\n'
         '    if (!sd) return;\n    cache_setup(sd);')
 replace("rom.c", "static int in_folder(u8 *m, u32 cmd, int plain, char (*paths)[0x301]) {",
@@ -580,8 +596,11 @@ replace("rom.c", "        for (const char *p = SAVE_DIR; *p; p++) to[n++] = *p;"
         "        for (const char *p = folder; ok && *p; p++) {\n"
         "            if (n >= 0x300) ok = 0;\n"
         "            else to[n++] = *p;\n        }")
-replace("rom.c", "if (from[i] == '.' && from[i + 1] == '.')",
-        "if (from[i] == '.' && i + 1 < size && from[i + 1] == '.')")
+replace("rom.c", """        if (!from || !size || from[0] != '/') ok = 0;
+        for (u32 i = 0; ok && i < size && from[i]; i++) {
+            if (from[i] == '.' && from[i + 1] == '.') ok = 0;  // (nothing above the folder)""",
+        """        if (!iz_save_guest_path_valid(from, size)) ok = 0;
+        for (u32 i = 0; ok && i < size && from[i]; i++) {""")
 replace("rom.c", "    for (u32 k = 0; ok && k < count; k++) {\n        const u32 w = rd32(x + k * 8);",
         "    if (fs == SdForeignFilesystem && count != 1) return 0;\n"
         "    for (u32 k = 0; ok && k < count; k++) {\n        const u32 w = rd32(x + k * 8);")

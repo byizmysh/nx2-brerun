@@ -46,6 +46,7 @@ PREAMBLE = r'''
 #include <openssl/sha.h>
 #include "layered/file_return.h"
 #include "layered/save_slot.h"
+#include "layered/loose_exefs.h"
 #include "save_backup.h"
 #include "sd_rename.h"
 #include "settings.h"
@@ -54,7 +55,10 @@ typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define FS_MAX_PATH 0x301
-typedef struct { const char *saves, *data, *home; u64 title, attempt; int standin, sdsaves, kind; } LfsGame;
+typedef struct { const char *saves, *data, *home, *external, *romfs_source; u64 title, attempt, content_bytes; int standin, sdsaves, kind; } LfsGame;
+uint64_t iz_probe_exefs_title(const char *home) {
+    return !strcmp(home,"sdmc:/nx2-relink/zelda") ? UINT64_C(0x0400486024dec000) : 0;
+}
 typedef u32 Result;
 #define R_FAILED(rc) ((rc) != 0)
 bool iz_return_move_file(const char *from, const char *to) {
@@ -76,9 +80,13 @@ static bool sd_layered_ready(const LfsGame *game, char *error,size_t capacity) {
 }
 static Result sd_host_probe(void) {return probe_result;}
 static const LfsGame *G;
+enum { TITLE_EDITION_CONFIRMED=3 };
+static int home01_class(u64 d) {return d==UINT64_C(0x010013c00e930000) ? TITLE_EDITION_CONFIRMED : 0;}
+static u64 base04(u64 d) {return (d & UINT64_C(0x00ffffffffffffff)) | UINT64_C(0x0400000000000000);}
 static int is_self(u64 donor) {return donor==G->title;}
 static const char *donor_services = "fsp-srv ldr:ro sm: 12345678 too-long-name  ";
-static const char *title_services(u64 donor) { assert(donor == 42); return donor_services; }
+static u64 expected_service_donor = 42;
+static const char *title_services(u64 donor) { assert(donor == expected_service_donor); return donor_services; }
 static void sha256CalculateHash(void *out, const void *in, size_t n) { SHA256(in, n, out); }
 static char say_log[1024];
 static void fixture_say(const char *format, ...) {
@@ -92,6 +100,12 @@ static void fixture_say(const char *format, ...) {
 }
 #define say(...) fixture_say(__VA_ARGS__)
 static int fail_write, fail_flush, corrupt_write;
+static int stub_sync_cut;
+int __real_fsync(int);
+int __wrap_fsync(int fd) {
+    if (stub_sync_cut > 0 && !--stub_sync_cut) { errno=ENOSPC; return -1; }
+    return __real_fsync(fd);
+}
 static ssize_t test_write(int fd, const void *p, size_t n) {
     if (fail_write) { errno = ENOSPC; return write(fd, p, n / 2); }
     if (corrupt_write) {
@@ -229,6 +243,12 @@ static size_t original_size;
 static char error[512];
 static u8 embedded_fixture[0x20000];
 static size_t embedded_size;
+static u8 device_fixture[0x20000];
+static size_t device_size;
+const uint8_t *iz_embedded_device_standin(size_t *size) {
+    *size = device_size;
+    return device_fixture;
+}
 const uint8_t *iz_embedded_standin(size_t *size) {
     *size = embedded_size;
     return embedded_fixture;
@@ -246,13 +266,85 @@ static void restored(void) {
     assert(absent("stage/exefs/subsdk9"));
     assert(absent("stage/exefs/subsdk9.stub.nx2"));
 }
+static void check_loose_native(void) {
+    // Ocarina of Time loose ExeFS listing. Sparse fixtures, no game bytes.
+    const char *home="sdmc:/nx2-relink/zelda";
+    LfsGame game={.home=home,.title=UINT64_C(0x0400486024dec000),.kind=2,
+        .content_bytes=UINT64_C(26251385180),.standin=1,.sdsaves=1,
+        .data="sdmc:/iz2s/modules/nx2-brerun/contents/0400486024DEC000",
+        .saves="sdmc:/iz2s/modules/nx2-brerun/contents/0400486024DEC000/saves/slot-1"};
+    const u64 donor=UINT64_C(0x040012f028bc2000);
+    expected_service_donor=donor;
+    G=&game;
+    assert(!mkdir("sdmc:/nx2-relink",0700) && !mkdir(home,0700));
+    const char *exefs="sdmc:/nx2-relink/zelda/exefs";
+    assert(!mkdir(exefs,0700));
+    const char *names[]={"main","main.npdm","rtld","sdk","subsdk0"};
+    const off_t sizes[]={29953289,1828,10524,7833714,533396};
+    struct stat saved[5], st;
+    char file[128];
+    for (int i=0;i<5;++i) {
+        snprintf(file,sizeof file,"%s/%s",exefs,names[i]);
+        int fd=open(file,O_WRONLY|O_CREAT|O_EXCL,0600);
+        assert(fd>=0 && !ftruncate(fd,sizes[i]) && !fstat(fd,&saved[i]) && !close(fd));
+    }
+    const char *first="sdmc:/nx2-relink/zelda/exefs/subsdk1.stub";
+    assert(sd_free_slot(home)<0);
+    assert(sd_preflight(&game,error,sizeof error,false));
+    assert(standin_planned(donor) && card_saves_for(donor) && absent(first));
+    assert(iz_loose_subsdk(home,game.title+0x1000,true)<0 && absent(first));
+    game.external="external";
+    assert(sd_preflight(&game,error,sizeof error,true) && !card_saves_for(donor) && absent(first));
+    game.external=NULL;
+    const char *receipt="sdmc:/nx2-relink/zelda/.brerun-exefs-inventory-v1";
+    assert(!close(open(receipt,O_CREAT|O_EXCL|O_WRONLY,0600)));
+    assert(iz_loose_subsdk(home,game.title,true)==0 && absent(first));
+    assert(!unlink(receipt));
+    // Detect a conflict anywhere before making even the first marker.
+    const char *bad[]={"subsdk0.stub","subsdk7","subsdk8.stub.nx2","subsdk9.stub"};
+    for (int i=0;i<4;++i) {
+        snprintf(file,sizeof file,"%s/%s",exefs,bad[i]);
+        int fd=open(file,O_WRONLY|O_CREAT|O_EXCL,0600);
+        assert(fd>=0 && !ftruncate(fd,i==1 || i==3) && !close(fd));
+        assert(!sd_preflight(&game,error,sizeof error,true) && !card_saves_for(donor));
+        assert(absent(first) && !unlink(file));
+    }
+    assert(!symlink("subsdk0",first));
+    assert(!sd_preflight(&game,error,sizeof error,true) && !unlink(first));
+    for (int i=1;i<=9;++i) {
+        stub_sync_cut=i;
+        assert(!sd_preflight(&game,error,sizeof error,true));
+        assert(!standin_planned(donor) && !card_saves_for(donor));
+        assert(iz_loose_subsdk(home,game.title,false)==9-i);
+        assert(sd_preflight(&game,error,sizeof error,true) && card_saves_for(donor));
+        assert(sd_free_slot(home)==1 && iz_loose_subsdk(home,game.title,true)==0);
+        if (i<9) for (int j=1;j<=9;++j) {
+            snprintf(file,sizeof file,"%s/subsdk%d.stub",exefs,j);
+            assert(!unlink(file));
+        }
+    }
+    assert(sd_inject(home,donor,game.saves,error,sizeof error));
+    assert(absent(first) && !absent("sdmc:/nx2-relink/zelda/exefs/subsdk1.stub.nx2"));
+    assert(stand_in_out(exefs,home) && sd_free_slot(home)==1);
+    for (int i=0;i<5;++i) {
+        snprintf(file,sizeof file,"%s/%s",exefs,names[i]);
+        assert(!lstat(file,&st) && st.st_size==sizes[i] && st.st_ino==saved[i].st_ino);
+    }
+    assert(iz_loose_subsdk(home,game.title,false)==0);
+    puts("Ocarina loose ExeFS: read-only preview, nine sync failures, retry, conflicts, subsdk1, direct SD and recovery passed.");
+    G=NULL;
+    expected_service_donor=42;
+}
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 3);
     check_prelaunch_gate();
     FILE *f = fopen(argv[1], "rb"); assert(f);
     original_size = fread(original, 1, sizeof original, f);
     assert(original_size > 0x100 && original_size < sizeof original && !ferror(f));
     assert(!fclose(f));
+    f=fopen(argv[2],"rb"); assert(f);
+    device_size=fread(device_fixture,1,sizeof device_fixture,f);
+    assert(device_size>0x100 && device_size<sizeof device_fixture && !ferror(f) && !fclose(f));
     assert(!mkdir("sdmc:", 0700));
     assert(!mkdir("sdmc:/switch", 0700));
     assert(!mkdir("sdmc:/switch/nx2-brerun", 0700));
@@ -273,63 +365,63 @@ int main(int argc, char **argv) {
     for (unsigned i=0; i<sizeof bad_paths/sizeof *bad_paths; ++i) {
         LfsGame bad=game; bad.saves=bad_paths[i]; assert(!sd_slot_valid(&bad));
     }
-    assert(!sd_module_load(error, sizeof error)); // incomplete embedded resource
+    assert(!sd_module_load(false,error, sizeof error)); // incomplete embedded resource
     assert(strstr(error, "embedded save module"));
-    reset(); assert(sd_module_load(error, sizeof error));
+    reset(); assert(sd_module_load(false,error, sizeof error));
     assert(!mkdir("sdmc:/iz2s", 0700));
     assert(!mkdir("sdmc:/iz2s/modules", 0700));
     assert(!mkdir("sdmc:/iz2s/modules/nx2-brerun", 0700));
     f = fopen("sdmc:/iz2s/iz2sciv-sd-manifest.json", "wb");
     assert(f && fputs("{\"format\":\"iz2sciv.sd.v1\"}", f) >= 0 && !fclose(f));
     assert(!strcmp(iz_install_root(), "sdmc:/iz2s/modules/nx2-brerun"));
-    assert(sd_module_load(error, sizeof error)); // No companion file is needed in either SD layout.
-    reset(); assert(sd_module_load(error, sizeof error));
+    assert(sd_module_load(false,error, sizeof error)); // No companion file is needed in either SD layout.
+    reset(); assert(sd_module_load(false,error, sizeof error));
     const size_t config = sd_config_offset, sac = sd_sac_offset;
     u8 bad[sizeof original];
     const size_t cuts[] = {0, 3, 0xff, original_size - 1};
     for (unsigned i=0; i<sizeof cuts/sizeof *cuts; ++i) {
-        put(original, cuts[i]); assert(!sd_module_load(error, sizeof error));
+        put(original, cuts[i]); assert(!sd_module_load(false,error, sizeof error));
     }
     memcpy(bad, original, original_size); bad[0] ^= 1;
-    put(bad, original_size); assert(!sd_module_load(error, sizeof error));
+    put(bad, original_size); assert(!sd_module_load(false,error, sizeof error));
     memcpy(bad, original, original_size); bad[sd_word(original + 0x10)] ^= 1;
-    put(bad, original_size); assert(!sd_module_load(error, sizeof error)); // text hash
+    put(bad, original_size); assert(!sd_module_load(false,error, sizeof error)); // text hash
     memcpy(bad, original, original_size); bad[config + 5] ^= 1;
-    put(bad, original_size); assert(!sd_module_load(error, sizeof error)); // data hash
+    put(bad, original_size); assert(!sd_module_load(false,error, sizeof error)); // data hash
     memcpy(bad, original, original_size); bad[0xc] |= 1;
-    put(bad, original_size); assert(!sd_module_load(error, sizeof error)); // compressed
+    put(bad, original_size); assert(!sd_module_load(false,error, sizeof error)); // compressed
     memcpy(bad, original, original_size); bad[config - 16] = 'Z';
     sha256CalculateHash(bad + 0xe0, bad + sd_word(bad + 0x30), sd_word(bad + 0x38));
-    put(bad, original_size); assert(!sd_module_load(error, sizeof error)); // valid hashes, wrong ABI
+    put(bad, original_size); assert(!sd_module_load(false,error, sizeof error)); // valid hashes, wrong ABI
     memcpy(bad, original, original_size); memset(bad + 0x30, 0xff, 4);
-    put(bad, original_size); assert(!sd_module_load(error, sizeof error)); // invalid segment bounds
+    put(bad, original_size); assert(!sd_module_load(false,error, sizeof error)); // invalid segment bounds
     reset();
     assert(sd_prepare_slot(&game, error, sizeof error));
-    assert(sd_preflight(&game,error,sizeof error));
+    assert(sd_preflight(&game,error,sizeof error,true));
     assert(standin_planned(42) && card_saves_planned() && card_saves_for(42));
     assert(!standin_planned(game.title) && !card_saves_for(game.title));
-    game.sdsaves=0; assert(sd_preflight(&game,error,sizeof error));
+    game.sdsaves=0; assert(sd_preflight(&game,error,sizeof error,true));
     assert(standin_planned(42) && !card_saves_planned());
-    game.sdsaves=1; game.standin=0; assert(sd_preflight(&game,error,sizeof error));
+    game.sdsaves=1; game.standin=0; assert(sd_preflight(&game,error,sizeof error,true));
     assert(!standin_planned(42) && !card_saves_planned());
-    game.standin=1; game.kind=4; assert(sd_preflight(&game,error,sizeof error));
+    game.standin=1; game.kind=4; assert(sd_preflight(&game,error,sizeof error,true));
     assert(!standin_planned(42) && !card_saves_planned()); // 32-bit uses normal route, not blocked.
-    game.kind=3; assert(sd_preflight(&game,error,sizeof error));
+    game.kind=3; assert(sd_preflight(&game,error,sizeof error,true));
     assert(standin_planned(42) && card_saves_for(42)); // An edition can explicitly opt in.
-    probe_result=0x615; assert(sd_preflight(&game,error,sizeof error));
+    probe_result=0x615; assert(sd_preflight(&game,error,sizeof error,true));
     assert(standin_planned(42) && !card_saves_planned());
-    probe_result=0; host_ready=false; assert(sd_preflight(&game,error,sizeof error));
+    probe_result=0; host_ready=false; assert(sd_preflight(&game,error,sizeof error,true));
     assert(standin_planned(42) && !card_saves_planned());
     host_ready=true;
     const char *valid_saves=game.saves; game.saves="sdmc:/outside/saves/slot-1";
-    assert(!sd_preflight(&game,error,sizeof error)); game.saves=valid_saves;
-    assert(!unlink("stage/exefs/subsdk9.stub")); assert(sd_preflight(&game,error,sizeof error));
+    assert(!sd_preflight(&game,error,sizeof error,true)); game.saves=valid_saves;
+    assert(!unlink("stage/exefs/subsdk9.stub")); assert(sd_preflight(&game,error,sizeof error,true));
     assert(!standin_planned(42) && !card_saves_planned());
     f=fopen("stage/exefs/subsdk9.stub","wb"); assert(f && !fclose(f));
     memcpy(bad,original,original_size); bad[0]^=1; put(bad,original_size);
-    assert(sd_preflight(&game,error,sizeof error));
+    assert(sd_preflight(&game,error,sizeof error,true));
     assert(!standin_planned(42) && !card_saves_planned()); // Untrusted blob is never staged.
-    reset(); assert(sd_preflight(&game,error,sizeof error));
+    reset(); assert(sd_preflight(&game,error,sizeof error,true));
     game.attempt++; fail_flush=1;
     assert(!sd_prepare_slot(&game, error, sizeof error));
     fail_flush=0; game.attempt++;
@@ -358,6 +450,83 @@ int main(int argc, char **argv) {
     assert(sd_word(sd_module+sac)==0);
     for(size_t i=0;i<192*8;i++) assert(!sd_module[sac+8+i]);
     assert(stand_in_out("stage/exefs","home")); restored();
+    const LfsGame original_game=game;
+    check_loose_native();
+    G=&game;
+    game.title=0x04008e001f098000ULL;
+    game.kind=2;
+    game.data="sdmc:/iz2s/modules/nx2-brerun/contents/04008E001F098000";
+    game.saves="sdmc:/iz2s/modules/nx2-brerun/contents/04008E001F098000/saves/slot-1";
+    const u64 native_donor=0x040012f028bc2000ULL;
+    expected_service_donor=native_donor;
+    // Same module layout as the Switch 2 Sports Resort preparation.
+    char part[64];
+    for(int k=0;k<9;k++) {
+        snprintf(part,sizeof part,"stage/exefs/subsdk%d%s",k,k<5?"":".stub");
+        f=fopen(part,"wb"); assert(f);
+        if(k<5) assert(fputc('N',f)=='N');
+        assert(!fclose(f));
+    }
+    assert(sd_free_slot("stage")==5);
+    G=&original_game;
+    assert(sd_free_slot("stage")==9);
+    G=&game;
+    assert(!rename("stage/exefs/subsdk5.stub","stage/exefs/subsdk5.stub.nx2"));
+    assert(sd_free_slot("stage")<0);
+    assert(!rename("stage/exefs/subsdk5.stub.nx2","stage/exefs/subsdk5.stub"));
+    device_fixture[0x101]^=1;
+    assert(!sd_preflight(&game,error,sizeof error,true) && !sd_module_size);
+    assert(!sd_inject("stage",native_donor,game.saves,error,sizeof error) && sd_free_slot("stage")==5);
+    assert(sd_module_load(false,error,sizeof error) && !memcmp(sd_module,original,original_size));
+    device_fixture[0x101]^=1;
+    assert(!sd_inject("stage",native_donor,"sdmc:/other",error,sizeof error) && sd_free_slot("stage")==5);
+    assert(sd_preflight(&game,error,sizeof error,true));
+    assert(standin_planned(native_donor) && card_saves_for(native_donor) && !card_saves_for(game.title));
+    assert(sd_inject("stage",native_donor,game.saves,error,sizeof error));
+    assert(!absent("stage/exefs/subsdk5") && absent("stage/exefs/subsdk5.stub"));
+    assert(!absent("stage/exefs/subsdk5.stub.nx2") && !absent("stage/exefs/subsdk9.stub"));
+    assert(sd_module_size==device_size);
+    f=fopen("stage/exefs/subsdk5", "rb"); assert(f);
+    assert(fread(bad,1,sizeof bad,f)==device_size && !ferror(f) && !fclose(f));
+    memcpy(expected,device_fixture,device_size);
+    memset(expected+sd_config_offset,0,0x208);
+    memcpy(expected+sd_config_offset,game.saves+5,strlen(game.saves+5));
+    memcpy(expected+sd_config_offset+0x200,&game.title,8);
+    memset(expected+sd_sac_offset,0,4);
+    memset(expected+sd_sac_offset+8,0,192*8);
+    assert(!memcmp(bad,expected,device_size));
+    assert(stand_in_out("stage/exefs","home")); restored();
+    // The Edition has a different HOME ID. Keep the guest's account and device slot.
+    expected_service_donor=UINT64_C(0x040013c00e930000);
+    assert(sd_inject("stage",UINT64_C(0x010013c00e930000),game.saves,error,sizeof error));
+    assert(sd_module_size==device_size && !memcmp(sd_module,expected,device_size));
+    assert(stand_in_out("stage/exefs","home"));restored();
+    expected_service_donor=native_donor;
+    assert(sd_inject("stage",native_donor,NULL,error,sizeof error));
+    assert(sd_module_size==original_size && !memcmp(sd_module,original,0x100));
+    assert(!sd_module[sd_config_offset]);
+    assert(stand_in_out("stage/exefs","home")); restored();
+    assert(absent("stage/exefs/subsdk5") && !absent("stage/exefs/subsdk5.stub"));
+    assert(absent("stage/exefs/subsdk5.stub.nx2"));
+    for (int fault=0; fault<3; ++fault) {
+        fail_write=fault==0; fail_flush=fault==1; corrupt_write=fault==2;
+        assert(!sd_inject("stage",native_donor,game.saves,error,sizeof error));
+        fail_write=fail_flush=corrupt_write=0;
+        assert(stand_in_out("stage/exefs","home") && sd_free_slot("stage")==5);
+        assert(absent("stage/exefs/subsdk5") && absent("stage/exefs/subsdk5.stub.nx2"));
+        assert(!absent("stage/exefs/subsdk4") && !absent("stage/exefs/subsdk9.stub"));
+    }
+    probe_result=0x615;
+    assert(sd_preflight(&game,error,sizeof error,true) && !card_saves_for(native_donor) && strstr(error,"615"));
+    probe_result=0;
+    game=original_game;
+    for(int k=0;k<9;k++) {
+        snprintf(part,sizeof part,"stage/exefs/subsdk%d%s",k,k<5?"":".stub");
+        assert(!unlink(part));
+    }
+    expected_service_donor=42;
+    assert(sd_preflight(&game,error,sizeof error,true));
+    puts("Switch 2 IZ2S slot 1: donor SD staging, exact title, self exclusion, cleanup and offline host passed.");
     donor_services="fsp-srv ldr:ro";
     assert(sd_inject("stage",42,NULL,error,sizeof error)); // Stand-in without SD leaves SAV1 blank.
     for(size_t i=0;i<0x208;i++) assert(!sd_module[config+i]);
@@ -383,9 +552,10 @@ int main(int argc, char **argv) {
 
 def main():
     module = pathlib.Path(sys.argv[1]).resolve()
-    helpers = [stand_in_helpers()]
+    donors = (ROOT / "src/layered/upstream/lfs_donor.h").read_text()
+    helpers = [stand_in_helpers(), function(donors, "switch2_program")]
     helpers += [function(RUN, name) for name in
-                ("sd_word", "sd_module_load", "sd_slot_valid", "sd_free_slot", "sd_prepare_slot", "sd_preflight", "standin_planned", "card_saves_planned", "card_saves_for", "sd_inject")]
+                ("sd_word", "sd_device_game", "sd_module_load", "sd_slot_valid", "sd_free_slot", "sd_prepare_slot", "sd_preflight", "standin_planned", "card_saves_planned", "card_saves_for", "sd_inject")]
     with tempfile.TemporaryDirectory(prefix="brerun-sd-launcher-") as temp:
         folder = pathlib.Path(temp)
         src = folder / "test.c"
@@ -397,11 +567,13 @@ def main():
         subprocess.run(["cc", "-D_GNU_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation",
                         "-fsanitize=address,undefined", "-g", "-ffunction-sections", "-fdata-sections",
                         "-I" + str(ROOT / "src"), str(src), str(ROOT / "src/settings.c"),
-                        "-Wl,--gc-sections", "-lcrypto", "-o", str(folder / "test")], check=True)
+                        str(ROOT / "src/layered/loose_exefs.c"), str(ROOT / "src/library_cache.c"),
+                        "-Wl,--gc-sections,--wrap=fsync", "-lcrypto", "-o", str(folder / "test")], check=True)
         # LeakSanitizer cannot run under the desktop sandbox's ptrace monitor.
         # Address and undefined-behavior checks remain enabled.
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
-        subprocess.run([str(folder / "test"), str(module)], cwd=folder, env=env, check=True)
+        subprocess.run([str(folder / "test"), str(module), str(ROOT / "standin/switch2/device.nso")],
+                       cwd=folder, env=env, check=True)
 
 
 if __name__ == "__main__":

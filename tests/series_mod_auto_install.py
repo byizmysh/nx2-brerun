@@ -43,6 +43,15 @@ with tempfile.TemporaryDirectory(prefix='brerun-auto-mods-') as tmp:
     assert 'already exists' in run(data,code=1)
     assert (pack/'romfs/ObjectData/Mario.szs').read_bytes()==b'model'
     run(data,'install');assert 'result 0' in run(data)
+    # The old ZIP has a historical receipt, but a different version now owns Tex.
+    archive.write_bytes(before)
+    assert 'already exists' in run(data,'upload',code=1)
+    assert (pack/'romfs/ObjectData/Mario.szs').read_bytes()==b'changed'
+    assert 'result 0' in run(data)
+    shutil.rmtree(pack)
+    assert 'result 1' in run(data,'upload')
+    assert 'result 0' in run(data,'upload')
+    assert (pack/'romfs/ObjectData/Mario.szs').read_bytes()==b'model'
     manual=root/'manual';put(manual);(manual/'mods/Tex/romfs').mkdir(parents=True)
     (manual/'mods/Tex/romfs/own').write_bytes(b'user')
     assert 'already exists' in run(manual,code=1)

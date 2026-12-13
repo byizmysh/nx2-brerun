@@ -224,7 +224,7 @@ static bool scan_profiles(const char *path, IzSaveProfiles *profiles, time_t *la
     struct dirent *entry;
     bool ok;
     while ((ok = (!run || run(context)) && next_entry(dir, &entry)) && entry) {
-        if (!is_uid(entry->d_name)) continue;
+        if (!is_uid(entry->d_name) && (strcmp(entry->d_name, "device") || !iz_device_save_tree(path))) continue;
         char user[IZ_HISTORY_PATH];
         IzSaveProfile p = {0};
         if (!path_join(user, path, entry->d_name) || lstat(user, &st) || !S_ISDIR(st.st_mode) ||

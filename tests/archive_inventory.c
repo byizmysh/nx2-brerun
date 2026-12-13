@@ -6,6 +6,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+/* v3 through v5 stored fixed 712-byte records after the 24-byte header.
+   Strip the v6 digest and padding from each record to exercise real old files. */
+static void make_v4_index(const char *path, size_t count) {
+  enum { HEADER = 24, OLD_RECORD = 712 };
+  FILE *file = fopen(path, "r+b");
+  assert(file && !fseek(file, 0, SEEK_END));
+  const long length = ftell(file);
+  assert(length > HEADER && (length - HEADER) % (long)count == 0);
+  const long stride = (length - HEADER) / (long)count;
+  assert(stride >= OLD_RECORD + NUP_INDEX_HEX_SIZE);
+  for (size_t i = 0; i < count; ++i) {
+    unsigned char record[OLD_RECORD];
+    assert(!fseek(file, HEADER + (long)i * stride, SEEK_SET) && fread(record, sizeof record, 1, file) == 1);
+    assert(!fseek(file, HEADER + (long)i * OLD_RECORD, SEEK_SET) && fwrite(record, sizeof record, 1, file) == 1);
+  }
+  assert(!fseek(file, 0, SEEK_SET) && fwrite("BRERIDX4", 8, 1, file) == 1 && !fflush(file));
+  assert(!ftruncate(fileno(file), HEADER + (long)count * OLD_RECORD) && !fclose(file));
+}
+
 int main(void) {
   IzLibraryEntry list[9] = {0};
   const char *names[] = {"Games/a.nup", "nx2-relink/b.nup", "iz2s/modules/" IZ_INSTALL_FOLDER "/c.nup", "nx2-flow/games/d.nup", IZ_INSTALL_FOLDER "/games/e.nup", "nx2/f.nup", "switch/" IZ_INSTALL_FOLDER "/g.nup", "switch/nx2-relink/h.nup"};
@@ -66,17 +86,18 @@ int main(void) {
   content[0].nup_addons=NUP_ADDONS_UNKNOWN;
   assert(iz_content_inventory_collect(content,6,content_indices,6)==2);
   char dir[]="/tmp/brerun-archives-XXXXXX";assert(mkdtemp(dir));
+  strcpy(list[7].nup_index, "36b2ac21354eed14976a4ce3a31cab4c0dc68f1bbbf4d55adef031319f318bc5");
   uint64_t generation=0;assert(iz_library_cache_write(dir,list,8,&generation));
   IzLibraryEntry *restored=NULL;size_t count=0;uint64_t loaded=0;
   assert(iz_library_cache_read(dir,&restored,&count,&loaded));
-  assert(count==8 && loaded==generation && restored[7].parts==8);
+  assert(count==8 && loaded==generation && restored[7].parts==8 && !strcmp(restored[7].nup_index,list[7].nup_index));
   free(restored);
   char path[512];snprintf(path,sizeof path,"%s/index.1",dir);
-  FILE *file=fopen(path,"r+b");assert(file);assert(fwrite("BRERIDX4",8,1,file)==1);fclose(file);
+  make_v4_index(path, count);
   assert(iz_library_cache_read(dir,&restored,&count,&loaded));
-  assert(count==8 && restored[7].parts==8 && restored[7].nup_addons==NUP_ADDONS_UNKNOWN);
+  assert(count==8 && restored[7].parts==8 && restored[7].nup_addons==NUP_ADDONS_UNKNOWN && !restored[7].nup_index[0]);
   free(restored);
-  file=fopen(path,"r+b");assert(file);assert(fwrite("BRERIDX3",8,1,file)==1);fclose(file);
+  FILE *file=fopen(path,"r+b");assert(file);assert(fwrite("BRERIDX3",8,1,file)==1);fclose(file);
   restored=NULL;count=0;loaded=0;
   assert(iz_library_cache_read(dir,&restored,&count,&loaded));
   assert(count==8 && restored[7].parts==0 && restored[7].nup_addons==NUP_ADDONS_UNKNOWN);

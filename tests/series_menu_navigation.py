@@ -37,12 +37,12 @@ typedef struct {
     IzLayeredScreen screen; int cursor,donor_count;
     char data[20],donor_issue[20]; u64 donors[12];
     struct { u64 program; char message[200]; } atmosphere;
-    struct { int mode; u64 donor; } settings;
+    struct { int mode; u64 donor; bool pinned_donor; } settings;
 } IzLayeredSession;
 typedef struct {
     Dialog dialog; View view, save_return_view; IzLayeredSession layered;
     bool history_policy,history_menu,history_details,switch_saves_active,show_all,settings_discard,settings_error;
-    bool game_options_tools;
+    bool game_options_tools, draft_paths, session_paths;
     unsigned history_job,history_target,global_setting;
     size_t count,selected,first,library_column;
     struct { char path[512]; } launch_focus;
@@ -70,6 +70,9 @@ static bool open_entry(Browser *b, Scan *scan,const char *self) {(void)b;(void)s
 #define layered_settings_changed(...) (++actions)
 #define iz_layered_settings_write(...) (++saves)
 #define layered_request_start(...) (++launches)
+#define iz_layered_switch2_session(l) (false)
+#define iz_layered_full_donors(l) (false)
+#define iz_layered_donor_block(l, cursor) NULL
 #define layered_note(...) ((void)0)
 #define layered_back(...) (++actions)
 #define start_layered_work(...) (++actions)
@@ -86,6 +89,7 @@ code += portion(browser,'typedef struct { Dialog dialog; unsigned page;', 'stati
 code += portion(browser,'static void move(Browser','static u64 menu_buttons')
 code += portion(browser,'static bool browse(Browser','\n#include "library_performance.h"')
 code += portion(browser,'static void edit_language','// A fingerprint')
+code += portion(browser,'static bool review_global_settings','static unsigned min_room')
 code += portion(browser,'static void update_global_settings','static void edit_memory')
 code += '''
 static void donor_or_mods(Browser *b, u64 keys) {
@@ -134,6 +138,19 @@ static void files_and_dialog(void) {
     release(&b,&p);
     update_global_settings(&b,frame(&b,&p,HidNpadButton_A,HidNpadButton_A,neutral,neutral));
     assert(saves==1 && b.dialog==DIALOG_NONE);
+    b.dialog=DIALOG_GLOBAL_SETTINGS;b.global_settings.language=9;
+    update_global_settings(&b,HidNpadButton_Y);
+    assert(saves==1 && b.dialog==DIALOG_NONE && b.global_settings.language==8);
+    b.dialog=DIALOG_GLOBAL_SETTINGS;b.global_settings.language=9;
+    update_global_settings(&b,HidNpadButton_B);
+    assert(saves==2 && b.dialog==DIALOG_NONE && b.original_global_settings.language==9);
+    b.dialog=DIALOG_GLOBAL_SETTINGS;b.draft_paths=true;
+    update_global_settings(&b,HidNpadButton_B);
+    assert(saves==2 && b.dialog==DIALOG_CONFIRM_GLOBAL);
+    b.dialog=DIALOG_GLOBAL_SETTINGS;b.draft_paths=false;b.global_settings.auto_clean=true;
+    update_global_settings(&b,HidNpadButton_B);
+    assert(saves==2 && b.dialog==DIALOG_CONFIRM_GLOBAL);
+    b.dialog=DIALOG_NONE;
     for (unsigned i=0;i<8;i++) browse(&b,NULL,"app",frame(&b,&p,HidNpadButton_A,0,neutral,neutral));
     assert(!actions); // the held confirmation cannot open a file
     release(&b,&p);

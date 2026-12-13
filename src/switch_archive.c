@@ -14,7 +14,7 @@
 /* A card dump contains a root HFS0 and a secure HFS0. Check their complete
    tables against the complete archive. */
 static bool check_hfs0(NupRead read, void *ctx, uint64_t size, uint64_t base, uint64_t span,
-                       const char *wanted, uint64_t *found_at, uint64_t *found_size) {
+                       IzArchiveVisitor visit, void *target) {
     unsigned char head[16];
     if (!iz_span(base, span, size) || span < sizeof head ||
         !read(ctx, base, head, sizeof head) || memcmp(head, "HFS0", 4)) return false;
@@ -26,36 +26,54 @@ static bool check_hfs0(NupRead read, void *ctx, uint64_t size, uint64_t base, ui
     unsigned char *table = malloc(table_size);
     if (!table) return false;
     bool ok = read(ctx, base + sizeof head, table, table_size);
-    bool found = false;
     for (uint32_t i = 0; ok && i < count; ++i) {
         const unsigned char *entry = table + (size_t)i * 0x40;
         const uint32_t name_offset = iz_le32(entry + 16);
         const uint64_t offset = iz_le64(entry), length = iz_le64(entry + 8);
-        ok = name_offset < strings && table[entries + name_offset] &&
-            memchr(table + entries + name_offset, 0, strings - name_offset) &&
-            iz_span(offset, length, span - sizeof head - table_size);
-        if (ok && wanted && !strcmp((const char *)table + entries + name_offset, wanted)) {
-            if (found) ok = false;
-            else {
-                *found_at = data + offset;
-                *found_size = length;
-                found = true;
-            }
-        }
+        if (name_offset >= strings) { ok = false; break; }
+        const char *name = (const char *)table + entries + name_offset;
+        const size_t available = strings - name_offset;
+        ok = *name && memchr(name, 0, available < 256 ? available : 256) &&
+            iz_span(offset, length, span - sizeof head - table_size) &&
+            (!visit || visit(target, name, data + offset, length));
     }
     free(table);
-    return ok && (!wanted || found);
+    return ok;
+}
+
+typedef struct { uint64_t offset, size; } SecurePartition;
+
+static bool find_secure(void *ctx, const char *name, uint64_t offset, uint64_t size) {
+    SecurePartition *secure = ctx;
+    if (strcmp(name, "secure")) return true;
+    if (secure->size || !size) return false;
+    *secure = (SecurePartition){offset, size};
+    return true;
+}
+
+bool iz_archive_parse_xci(NupRead read, void *ctx, uint64_t size, IzArchiveVisitor visit, void *target) {
+    unsigned char head[IZ_XCI_HEADER_BYTES - IZ_XCI_HEAD_OFFSET];
+    uint64_t start = 0;
+    if (!read || size < IZ_XCI_HEADER_BYTES || !read(ctx, IZ_XCI_HEAD_OFFSET, head, sizeof head)) return false;
+    if (memcmp(head, "HEAD", 4)) {
+        start = IZ_XCI_PREFIX_BYTES;
+        if (size < start + IZ_XCI_HEADER_BYTES || !read(ctx, start + IZ_XCI_HEAD_OFFSET, head, sizeof head) ||
+            memcmp(head, "HEAD", 4)) return false;
+    }
+    const uint64_t relative = iz_le64(head + 0x30);
+    if (relative < IZ_XCI_HEADER_BYTES || relative >= size - start) return false;
+    const uint64_t root = start + relative;
+    SecurePartition secure = {0};
+    return check_hfs0(read, ctx, size, root, size - root, find_secure, &secure) &&
+        secure.size && check_hfs0(read, ctx, size, secure.offset, secure.size, visit, target);
 }
 
 bool iz_archive_check_xci(NupRead read, void *ctx, uint64_t size) {
-    unsigned char head[0x38];
-    if (!read || size < 0x138 || !read(ctx, 0x100, head, sizeof head) ||
-        memcmp(head, "HEAD", 4)) return false;
-    const uint64_t root = iz_le64(head + 0x30);
-    uint64_t secure, length;
-    return root < size &&
-        check_hfs0(read, ctx, size, root, size - root, "secure", &secure, &length) &&
-        check_hfs0(read, ctx, size, secure, length, NULL, NULL, NULL);
+    return iz_archive_parse_xci(read, ctx, size, NULL, NULL);
+}
+
+bool iz_archive_visit_xci(IzSwitchArchive *archive, IzArchiveVisitor visit, void *ctx) {
+    return archive && iz_archive_parse_xci(nup_parts_read, &archive->parts, iz_archive_size(archive), visit, ctx);
 }
 
 // Read the initial code word without loading the complete NSO into memory.
@@ -308,7 +326,7 @@ static bool scan_numbered_parts(IzSwitchArchive *archive) {
         if (!entry) { failure = errno; break; }
         const char *name = entry->d_name;
         size_t base;
-        if (iz_archive_kind(name, &base) == IZ_ARCHIVE_NONE || base != prefix ||
+        if (iz_archive_kind(name, &base) == IZ_ARCHIVE_NONE || base != prefix || !name[base] ||
             strncmp(name, leaf, prefix)) continue;
         const char *suffix = name + prefix;
         const char *digits = suffix + 1;

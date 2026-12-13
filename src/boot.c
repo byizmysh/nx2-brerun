@@ -11,7 +11,9 @@
 #include <unistd.h>
 
 #include "boot.h"
+#include "shortcut_catalog.h"
 #include "layered/upstream/lfs_run.h"
+#include "layered/split_romfs.h"
 #include "library_cache.h"
 #include "nso.h"
 #include "nup_parts.h"
@@ -68,6 +70,7 @@ static Nup container;
 typedef struct {
     NupParts parts;
     FsFile files[NUP_PART_LIMIT];
+    bool directory_image;
 } SdNup;
 static SdNup input;
 static IzExternalSource usb_input;
@@ -165,6 +168,7 @@ static bool open_source(SdNup *source, const char *path, unsigned limit) {
     if (limit > 1 && !nup_part_start(path, &split)) return false;
     memcpy(part_path, path, length + 1);
     source->parts = (NupParts){.read = read_part, .user = source};
+    source->directory_image = false;
     for (unsigned i = 0; i < limit; ++i) {
         if (i && !nup_part_path(path, &split, i, part_path, sizeof(part_path))) break;
         FsFile *file = &source->files[i];
@@ -230,13 +234,26 @@ static bool open_romfs(SdNup *source, const char *folder, char (*first)[512]) {
     const int length = snprintf(path, sizeof(path), "%s%sromfs.bin", folder,
                                 n && folder[n - 1] == '/' ? "" : "/");
     if (length < 0 || (size_t)length + sizeof(".00") > sizeof(path)) return false;
+    uint64_t expected = 0;
     if (!open_source(source, path, 1)) {
-        memcpy(path + length, ".00", sizeof(".00"));
-        if (!open_source(source, path, 16)) return false;
+        struct stat st;
+        if (!lstat(path, &st)) {
+            unsigned count = 0;
+            if (!S_ISDIR(st.st_mode) || iz_probe_exefs_title(folder) >> 56 != 4 ||
+                !iz_split_directory(path, &expected, &count)) return false;
+            memcpy(path + length, "/00", sizeof("/00"));
+            if (!open_source(source, path, 64)) return false;
+            if (source->parts.count != count) { close_nup(source); return false; }
+            source->directory_image = true;
+        } else {
+            if (errno != ENOENT) return false;
+            memcpy(path + length, ".00", sizeof(".00"));
+            if (!open_source(source, path, 16)) return false;
+        }
     }
     const uint64_t total = nup_parts_size(&source->parts);
     unsigned char header[80];
-    bool valid = nup_parts_read(&source->parts, 0, header, sizeof(header)) &&
+    bool valid = (!expected || expected == total) && nup_parts_read(&source->parts, 0, header, sizeof(header)) &&
         romfs_image_fits(header, total);
     const uint64_t width = source->parts.ends[0];
     for (unsigned i = 1; valid && i < source->parts.count; ++i) {
@@ -412,7 +429,12 @@ bool iz_delete_game_image(const char *path, bool loose, uint64_t size, uint64_t 
         if (valid && named_part && preview.incomplete) split = true;
     }
     close_nup(&source);
-    return valid && delete_image_parts(first, split, removed);
+    if (!valid || !delete_image_parts(first, split, removed)) return false;
+    if (loose && source.directory_image) {
+        *strrchr(first, '/') = 0;
+        return !rmdir(first);
+    }
+    return true;
 }
 
 static bool sha256_matches(const void *bytes, size_t size, const unsigned char *expected) {
@@ -537,7 +559,22 @@ static bool add_module(const Nup *nup, const NupFile *file, const char *name,
     return true;
 }
 
+// Borrow the exact directory parts checked by prepare_loose, keeping loose
+// games on the same buffered I/O, mods and DLC path.
+const FsFile *iz_directory_image(s64 *size, s64 *width, u32 *count) {
+    if (!input.directory_image || !input.parts.count) return NULL;
+    *size = (s64)nup_parts_size(&input.parts);
+    *width = (s64)input.parts.ends[0];
+    *count = input.parts.count;
+    return input.files;
+}
+
 static bool prepare_loose(const char *self, const char *path, IzLaunchError *report) {
+    if (iz_split_pending()) {
+        report->stage = "RomFS recovery";
+        report->reason = "Reopen BreRun to finish the interrupted RomFS conversion before launching.";
+        return false;
+    }
     iz_game_startup_account = iz_probe_startup_account(path);
     unsigned char header[128];
     SdNup source;
@@ -557,7 +594,11 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
     }
     const NupSource image = {nup_parts_read, NULL, &source.parts, nup_parts_size(&source.parts)};
     iz_memory = iz_image_game_memory(image, header, sizeof(header));
-    close_nup(&source);
+    if (source.directory_image) {
+        input = source;
+        input.parts.user = &input;
+        source.parts.count = 0;
+    } else close_nup(&source);
     uint64_t footprint = 0;
     report->stage = "ExeFS";
     for (size_t i = 0; i < sizeof(module_names) / sizeof(*module_names); ++i) {
@@ -825,7 +866,14 @@ int main(int argc, char **argv) {
     }
 #endif
     IzLaunchError report = {.stage = "Launch request"};
-    if (argc > 1) {
+    const char *shortcut_id = NULL;
+    if (argc > 1 && !strncmp(argv[1], "--brerun-shortcut-", sizeof "--brerun-shortcut-" - 1)) {
+        const size_t prefix = sizeof IZ_SHORTCUT_ARGUMENT - 1;
+        if (argc == 2 && !strncmp(argv[1], IZ_SHORTCUT_ARGUMENT, prefix) && iz_shortcut_id(argv[1] + prefix))
+            shortcut_id = argv[1] + prefix;
+        else
+            report.reason = "Unsupported or invalid IZ2S shortcut. Open the game from the library.";
+    } else if (argc > 1) {
         if (!iz_decode_path(argv[1], report.path, sizeof(report.path))) {
             report.path[0] = 0;
             report.reason = "The launch request contains an invalid path.";
@@ -849,7 +897,7 @@ int main(int argc, char **argv) {
         memset(iz_requested_profile, 0, sizeof iz_requested_profile);
         iz_log_launch_error(self, &report);
     }
-    const int result = iz_browser(self, argc > 1 ? &report : NULL);
+    const int result = iz_browser(self, report.reason ? &report : NULL, shortcut_id);
     iz_restore_host_heap();
     return result;
 }

@@ -13,7 +13,7 @@ bool iz_finish_config(const char *path, const char *previous, const char *tempor
 
 enum {
     IZ_ROOM_DEFAULT_MIB = 384,
-    IZ_ROOM_MAX_MIB = 2048,
+    IZ_ROOM_MAX_MIB = 3072,
     IZ_ROOM_OVERHEAD_MIB = 168,
     IZ_EXEFS_MIN_MIB = 96,
     IZ_EXEFS_MAX_MIB = IZ_ROOM_MAX_MIB - IZ_ROOM_OVERHEAD_MIB,
@@ -104,6 +104,8 @@ unsigned iz_step_reported_mib(unsigned current, int delta);
 unsigned iz_game_exefs_budget(const char *self, uint64_t title);
 unsigned iz_room_for_exefs(unsigned room, unsigned budget);
 bool iz_game_dlc(const char *self, uint64_t title);
+bool iz_read_game_layered_launch(const char *self, uint64_t title, bool *enabled);
+bool iz_set_game_layered_launch(const char *self, uint64_t title, bool enabled);
 bool iz_read_game_dlc(const char *self, uint64_t title, bool *enabled);
 bool iz_set_game_dlc(const char *self, uint64_t title, bool enabled);
 bool iz_game_native_nvn(const char *self, uint64_t title);

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DONOR = 0x0100000000001000
 CONTENT = Path(f"sdmc:/kaihen/contents/{DONOR:016x}")
 HELD = CONTENT.with_name(CONTENT.name + ".kept")
-JOURNAL = Path("sdmc:/nx2-flow/.brerun-file-return")
+JOURNAL = Path("sdmc:/switch/nx2-brerun/.brerun-file-return")
 HOME = Path("sdmc:/Games/Favorites/Example")
 PREP = Path("sdmc:/nx2-brerun/native-switch/0100000000008000-e5d7d09215fb1234")
 CACHE = Path("sdmc:/Games/One.nxbrerun")
@@ -367,7 +367,13 @@ with tempfile.TemporaryDirectory() as tmp:
             JOURNAL.write_bytes(raw)
             refuse_resume_while_active()
             lib.set_running_programs(0, 0)
+            prior = Path("sdmc:/nx2-flow/.brerun-file-return")
+            write(prior, raw)
+            before = state_hashes()
+            assert not resume() and state_hashes() == before
+            JOURNAL.unlink()
             assert resume(), buf.value
+            assert not prior.exists() and not JOURNAL.exists()
             verify(home)
             verify_layout_saves()
 

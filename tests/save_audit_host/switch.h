@@ -13,6 +13,7 @@ typedef uint32_t Result;
 #define R_SUCCEEDED(rc) ((rc) == 0)
 typedef struct { uint64_t uid[2]; } AccountUid;
 typedef enum { FsSaveDataSpaceId_User = 1 } FsSaveDataSpaceId;
+enum { FsSaveDataType_Account = 1 };
 enum { FsDirEntryType_Dir, FsDirEntryType_File };
 enum { FsOpenMode_Read = 1, FsDirOpenMode_ReadDirs = 1, FsDirOpenMode_ReadFiles = 2, FsReadOption_None = 0 };
 typedef struct {

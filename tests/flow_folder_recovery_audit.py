@@ -9,7 +9,7 @@ def audit_folder_recovery(work, exe, synthetic):
     home = sd/'guest'
     donor = sd/'kaihen/contents/0000000000001000'
     parked = donor.with_name(donor.name+'.kept')
-    journal = sd/'nx2-flow/test-state'
+    journal = sd/'switch/nx2-brerun/.layered'
     previous = journal.with_name(journal.name+'.previous')
     original = b'donor original mod'
     guest = b'guest original code'
@@ -49,6 +49,25 @@ def audit_folder_recovery(work, exe, synthetic):
             assert not (card/home/'exefs/main').exists()
             receipt = card/app_data/'last-layered-recovery.txt'
             if mode == 'donor-returned':
+                # The public entry point must not guess where a damaged journal
+                # meant to return files or remove the donor's original folder.
+                active = card/journal
+                intact = active.read_bytes()
+                def inventory():
+                    # The recovery log is written even when validation stops the operation.
+                    return {p.relative_to(card):p.read_bytes() for p in card.rglob('*')
+                            if p.is_file() and p != card/sd/'switch/nx2-brerun/layered-restore.txt'}
+                before = inventory()
+                for damaged in (intact.replace(b'kept\t1\n', b'kept\t1\nkept\t0\n'),
+                                intact.replace(b'romfs_dir\t0\n', b''),
+                                intact.replace(b'folder\t0000000000001000', b'folder\t0000000000001000?'),
+                                intact.replace(b'slot\t', b'slot\t' + b'x'*270)):
+                    assert damaged != intact
+                    active.write_bytes(damaged)
+                    assert 'journal could not be read' in run(card,'restore',app_data,1)
+                    assert active.read_bytes()==damaged
+                    assert inventory() == {**before, journal:damaged}
+                active.write_bytes(intact)
                 run(card,'restore',app_data,1,CUT='donor-return-denied')
                 assert (card/parked/'romfs/donor-mod').read_bytes() == original
                 assert not (card/donor).exists()

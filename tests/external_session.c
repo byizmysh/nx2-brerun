@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "layered/session.h"
 #include "layered/save_slot.h"
+unsigned iz_layered_initial_slot(const char *app,uint64_t id,const char *dir,unsigned slot,unsigned own) {
+    (void)app; (void)id; (void)dir; (void)own; return slot;
+}
+#include "layered/save_slot.h"
 #include "settings.h"
 #include "external_cache.h"
 #include <assert.h>
@@ -30,9 +34,11 @@ bool iz_app_data_path(const char *app,const char *leaf,char *out,size_t cap) {
     assert(app); return snprintf(out,cap,"%s",leaf) < (int)cap;
 }
 IzLibrarySettings iz_load_library_settings(void) { return (IzLibrarySettings){.save_slot=2}; }
-bool iz_layered_settings_read(const char *folder,IzLayeredSettings *out) {
+static const char *read_failure;
+IzLayeredConfigStatus iz_layered_settings_load(const char *folder,IzLayeredSettings *out) {
     *out=(IzLayeredSettings){.method=IZ_LAYERED_DIRECT,.mode=IZ_DONOR_TITLE,.donor=99,.self=true,.slot=4};
-    return !strcmp(folder,".launch") || saved;
+    if (read_failure && !strcmp(folder,read_failure)) return IZ_CONFIG_ERROR;
+    return !strcmp(folder,".launch") || saved ? IZ_CONFIG_READY : IZ_CONFIG_MISSING;
 }
 bool iz_find_import_keys(const char *app,char *out,size_t cap) { (void)app;(void)out;(void)cap; ++archive_reads; return false; }
 bool iz_layered_switch_pinned(uint64_t id) { (void)id; return false; }
@@ -71,6 +77,18 @@ int main(void) {
     request=make_request(&l);
     assert(!request.external && !request.external_endpoint && l.direct && folder_reads==1 && !archive_reads);
     assert(!l.paths_grant.pid && !l.external_grant.pid && !request.confirmed_paths);
+    read_failure="native";
+    iz_layered_open(&l,"self","sdmc:/ordinary","SD game",game.title,false,true,false);
+    assert(l.settings_unreadable && l.screen==IZ_LFS_MESSAGE && strstr(l.message,"layered.cfg"));
+    assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL,consent)==EIO);
+    assert(!l.external.title && !l.folder[0]);
+    read_failure=".launch";
+    iz_layered_open(&l,"self","sdmc:/ordinary","SD game",game.title,false,true,false);
+    assert(l.settings_unreadable && l.screen==IZ_LFS_MESSAGE);
+    saved=true;
+    iz_layered_open(&l,"self","sdmc:/ordinary","SD game",game.title,false,true,false);
+    assert(!l.settings_unreadable && l.settings.slot==4);
+    read_failure=NULL; saved=false;
     broken=true;
     assert(iz_layered_external_begin(&l,"self",&game,"sdmc:/cache",IZ_EXTERNAL_USB,NULL,consent)==EBADMSG);
     assert(!l.external.title && !l.folder[0] && !l.direct);

@@ -26,12 +26,15 @@ code = r'''
 
 enum { LAYERED_OPEN, IZ_HOST_SWITCH1 = 1, DIALOG_LAYERED = 2, HidNpadButton_B = 4,
        IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_EXTERNAL_CHECK, LAYERED_RETURN_FILES, LAYERED_SPACE,
-       HidNpadButton_A = 1, grid_up = 8, grid_down = 16 };
-typedef struct { uint64_t title_id; bool switch1; } Entry;
-typedef struct { int action; bool settings_only; const char *self, *path; Entry entry; } Work;
+       HidNpadButton_A = 1, grid_up = 8, grid_down = 16, HidNpadButton_AnyLeft = 32, HidNpadButton_AnyRight = 64 };
+typedef struct { uint64_t title_id; bool switch1, switch2_edition, loose; uint64_t bytes; } Entry;
+void lfs_support(LfsSupport *out) { *out=(LfsSupport){.usable=1}; }
+static bool game_is_switch2(const Entry *e) { return e->title_id >> 56 == 4; }
+typedef struct { int action; unsigned settings_section; bool settings_only; const char *self, *path; Entry entry; } Work;
 typedef struct {
     IzLayeredSession layered;
     int dialog, layered_parent, host_platform;
+    unsigned game_option;
     size_t count;
     Entry layered_entry, *items;
     uint64_t host_program_id;
@@ -129,7 +132,8 @@ int main(void) {
         IzLayeredSession *l = &b.layered;
         l->settings = (IzLayeredSettings){.mode = mode, .donor = mode == IZ_DONOR_TITLE ? 44 : 0, .ask = ask};
         l->support.usable = 1;
-        Work work = {.action = LAYERED_OPEN, .self = "app", .path = "game.nsz", .entry = {0x0100001234567000ULL, true}, .settings_only = edit};
+        Work work = {.action = LAYERED_OPEN, .self = "app", .path = "game.nsz",
+                     .entry = {.title_id=0x0100001234567000ULL, .switch1=true}, .settings_only = edit};
         starts = picks = 0;
         open_game(&b, &work);
         opened(&b, &work);
@@ -175,7 +179,7 @@ int main(void) {
         l->settings = (IzLayeredSettings){.ask = true, .method = IZ_LAYERED_DIRECT, .donor = 44, .mode = IZ_DONOR_TITLE};
         l->support.usable = true;
         Work work = {.action = LAYERED_OPEN, .self = "app", .path = "game folder",
-                     .entry.title_id = 0x0100001234567000ULL, .settings_only = edit};
+                     .entry.title_id = 0x0100001234567000ULL, .entry.loose = true, .settings_only = edit};
         starts = picks = settings_opened = 0;
         open_game(&prepared, &work);
         assert(l->prepared_switch1 && !l->nsz && l->settings.method == IZ_LAYERED_ENABLED);
@@ -196,6 +200,48 @@ int main(void) {
             layered_request_start(&prepared, "app");
             assert(l->screen == IZ_LFS_GAME_ERROR && starts == 1 && picks == 1);
         }
+    }
+    {
+        Browser menu={0};
+        IzLayeredSession *native=&menu.layered;
+        native->id=UINT64_C(0x0400486024dec000);
+        native->metadata.kind=2;
+        native->settings_only=true;
+        native->settings.mode=IZ_DONOR_TITLE;
+        native->settings.pinned_donor=true;
+        native->settings.donor=UINT64_C(0x040012f028bc2000);
+        native->donor_count=36;
+        native->donors[4]=UINT64_C(0x010013c00e930000);
+        native->donor_users[4]=(LfsStartupUser){.current=1,.family=LFS_FAMILY_EDITION,.blocked=LFS_DONOR_EDITION_UNKNOWN};
+        iz_layered_show(native,IZ_LFS_CHOOSE_DONOR);
+        native->cursor=IZ_DONOR_CURRENT;
+        choose(&menu,1);
+        assert(native->settings.mode==IZ_DONOR_TITLE && native->settings.pinned_donor &&
+               native->settings.donor==UINT64_C(0x040012f028bc2000));
+        assert(strstr(native->message,"Edition not verified"));
+        iz_layered_show(native,IZ_LFS_CHOOSE_DONOR);
+        native->cursor=7;
+        choose(&menu,HidNpadButton_AnyRight);assert(native->cursor==16);
+        choose(&menu,HidNpadButton_AnyLeft);assert(native->cursor==7);
+        choose(&menu,1);assert(strstr(native->message,"Edition not verified"));
+        assert(native->settings.donor==UINT64_C(0x040012f028bc2000));
+        native->donor_users[4].blocked=LFS_DONOR_OK;
+        native->donor_count=5;
+        for(int i=0;i<4;i++) native->donor_users[i].blocked=LFS_DONOR_MISSING;
+        assert(!iz_layered_donor_block(native,IZ_DONOR_AUTO) && !iz_layered_donor_block(native,IZ_DONOR_RANDOM));
+        native->donor_users[4].low_memory=1;
+        assert(iz_layered_donor_block(native,IZ_DONOR_AUTO) && iz_layered_donor_block(native,IZ_DONOR_RANDOM));
+        native->donor_users[4].low_memory=0;
+        iz_layered_show(native,IZ_LFS_CHOOSE_DONOR);native->cursor=7;choose(&menu,1);
+        assert(native->settings.mode==IZ_DONOR_TITLE && native->settings.pinned_donor &&
+               native->settings.donor==native->donors[4] && !iz_layered_prefer_running(native));
+        iz_layered_show(native,IZ_LFS_CHOOSE_DONOR);native->cursor=IZ_DONOR_CURRENT;choose(&menu,1);
+        assert(native->settings.mode==IZ_DONOR_CURRENT && !native->settings.pinned_donor);
+        native->donor_users[0]=(LfsStartupUser){.family=LFS_FAMILY_NATIVE};
+        iz_layered_show(native,IZ_LFS_CHOOSE_DONOR);
+        native->cursor=IZ_DONOR_AUTO;
+        choose(&menu,1);
+        assert(native->settings.mode==IZ_DONOR_AUTO && !native->settings.pinned_donor && !native->settings.donor);
     }
     Browser b={0}; IzLayeredSession *l=&b.layered;
     l->nsz=true; l->support.usable=1; l->donor_count=2; l->donors[0]=42; l->donors[1]=65;

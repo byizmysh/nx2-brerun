@@ -6,7 +6,7 @@
 //
 // A game's kind, given at its build (tools/layered.py), and the rule of the donors it takes:
 //   1 a game for the earlier console, run in the compatibility mode: only a title of the same kind (a 01 id with no 04 beside it);
-//   2 a native game (a 04 id): only a native title;
+//   2 a native game (a 04 id): native titles and verified Edition programs;
 //   3 an enhanced edition or Switch game with Switch 2 code: an enhanced edition first, then a 64-bit Switch title;
 //   4 a 32-bit game for the earlier console (its main.npdm's 64-bit flag clear): only a 32-bit title of the same kind, with the
 //     same address space. The process is made from the title's main.npdm, which can't be replaced: a 64-bit title makes a 64-bit
@@ -75,7 +75,8 @@ static int cfg_write(const char *game, const DonorCfg *c) {
 
 // the console's titles (with any game card's it knows)
 static u64 lfs_ids[512];
-static signed char lfs_switch1_compat[512];
+enum { TITLE_UNCHECKED, TITLE_STANDARD, TITLE_EDITION_NAME, TITLE_EDITION_CONFIRMED };
+static unsigned char lfs_title_class[512];
 static u64 live_program_id;
 static int lfs_n;
 static unsigned donor_generation;
@@ -83,7 +84,7 @@ static int titles_read(void) {
     ++donor_generation;
     lfs_n = 0;
     live_program_id = lfs_host_title();
-    memset(lfs_switch1_compat, 0, sizeof lfs_switch1_compat);
+    memset(lfs_title_class, 0, sizeof lfs_title_class);
     NsApplicationRecord rec[64];
     for (s32 offset = 0; lfs_n < 512;) {
         s32 got = 0;
@@ -184,16 +185,16 @@ static int has(u64 id) { return title_index(id) >= 0; }
 // The program id a title runs with, which names its kaiHEN folder: an enhanced edition (a 01 id with its 04 beside it) runs as 04.
 static u64 run_id(u64 id) { return (id >> 56) == 0x01 && has(base04(id)) ? base04(id) : id; }
 // An installed Edition can advertise only its 01 application record while HOME starts the 04 program.
-static bool installed_edition(u64 id) {
+static int classify_home01(u64 id) {
     const u64 edition = folder_of(base04(id));
-    if (folder_of(live_program_id) == edition || has(edition)) return true;
+    if (folder_of(live_program_id) == edition || has(edition)) return TITLE_EDITION_CONFIRMED;
     NsApplicationContentMetaStatus entries[16];
-    for (s32 offset = 0;;) {
+    for (s32 offset = 0; offset < 4096;) {
         s32 count = 0;
         if (R_FAILED(nsListApplicationContentMetaStatus(id, offset, entries, 16, &count)) || count <= 0 || count > 16) break;
         for (s32 i = 0; i < count; ++i) {
             if ((entries[i].meta_type == NcmContentMetaType_Application || entries[i].meta_type == NcmContentMetaType_Patch) &&
-                folder_of(entries[i].application_id) == edition) return true;
+                folder_of(entries[i].application_id) == edition) return TITLE_EDITION_CONFIRMED;
         }
         if (count < 16) break;
         offset += count;
@@ -201,14 +202,22 @@ static bool installed_edition(u64 id) {
     // Some catalogues expose only the Edition's display name for this record.
     char name[sizeof(((NacpLanguageEntry *)0)->name) + 1];
     name_of(id, name, sizeof name);
-    return strstr(name, "Nintendo Switch 2 Edition") != NULL;
+    return strstr(name, "Nintendo Switch 2 Edition") ? TITLE_EDITION_NAME : TITLE_STANDARD;
 }
-static int is_compat(u64 id) {
-    if ((id >> 56) != 0x01) return 0;
+static int home01_class(u64 id) {
+    if ((id >> 56) != 0x01) return TITLE_UNCHECKED;
     const int index = title_index(id);
-    if (index < 0) return 0;
-    if (!lfs_switch1_compat[index]) lfs_switch1_compat[index] = installed_edition(id) ? -1 : 1;
-    return lfs_switch1_compat[index] > 0;
+    if (index < 0) return TITLE_UNCHECKED;
+    if (!lfs_title_class[index]) lfs_title_class[index] = classify_home01(id);
+    return lfs_title_class[index];
+}
+static int is_compat(u64 id) { return home01_class(id) == TITLE_STANDARD; }
+// Native guests may use the 04 program of a confirmed 01 HOME record.
+// Never infer a runnable program from a translated title or a saved setting.
+static u64 switch2_program(int kind, u64 game, u64 d) {
+    if (kind == 2 && (game >> 56) == 4 && home01_class(d) == TITLE_EDITION_CONFIRMED)
+        return base04(d);
+    return d;
 }
 static int is_edition(u64 d) { return ((d >> 56) == 0x01 && has(base04(d))) || ((d >> 56) == 0x04 && has(base01(d))); }
 // An installed title's main program's main.npdm flags (its byte 0x0C: bit 0 64-bit, bits 1-3 the address space), -1 if they
@@ -362,15 +371,16 @@ static Result donor_loader_root(Service *loader) {
 // gives each Switch 2 homebrew program a clone of the fsp-ldr root (hen/README.md), and its OpenCodeFileSystem (command 0) takes
 // the content attributes, the storage and the program id, and gives the program's code (its ExeFS) read-only. The request is built
 // here, so it doesn't hang on the libounce version's own fsldr call. The storages a game may be on, in the order HEN tries them.
-static int npdm_from_loader(Service *ldr, u64 id, const char *source) {
+static int npdm_from_loader(Service *ldr, u64 id, const char *source, IzDonorAccess *access) {
     // (each storage with the content attributes HEN gives (1), then with none (0): a game card answered fs 2002-2998 with 1 and
     // opened with 0 (2026-11-29). Built-in and SD answer "not found" (lr 2008-0002) for a title that isn't there)
     static const u8 storages[6] = {NcmStorageId_BuiltInUser, NcmStorageId_BuiltInUser, NcmStorageId_SdCard, NcmStorageId_SdCard,
                                    NcmStorageId_GameCard, NcmStorageId_GameCard};
     static const u8 attrs[6] = {1, 0, 1, 0, 0, 1};
+    enum { attempt_count = sizeof storages / sizeof storages[0] };
     int out = -1;
-    Result last = 0;
-    for (int k = 0; k < 6 && out < 0; k++) {
+    Result results[attempt_count] = {0};
+    for (int k = 0; k < attempt_count && out < 0; k++) {
         const struct {
             u8 attributes;
             u8 storage_id;
@@ -382,20 +392,30 @@ static int npdm_from_loader(Service *ldr, u64 id, const char *source) {
         const Result rc = serviceDispatchIn(ldr, 0, in, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
                                             .buffers = {{code_info, sizeof code_info}}, .out_num_objects = 1, .out_objects = &fs.s);
         if (R_SUCCEEDED(rc)) {
+            access->opened = 1;
             out = npdm_in(&fs);
             fsFsClose(&fs);
+        } else if (attrs[k] == 1 && R_VALUE(rc) == MAKERESULT(2, 1004) &&
+                   (storages[k] == NcmStorageId_BuiltInUser || storages[k] == NcmStorageId_SdCard)) {
+            access->unavailable_storages |= 1u << storages[k];
         }
-        last = rc;
+        results[k] = rc;
     }
-    if (out < 0) say("  %016llx: its complete main.npdm couldn't be read through %s (last result %x)\n", (unsigned long long)id, source, last);
+    if (out < 0) {
+        say("  %016llx: could not read main.npdm through %s. OpenCodeFileSystem: "
+            "NAND [attr 1=%08x, 0=%08x], microSD [attr 1=%08x, 0=%08x], game card [attr 0=%08x, 1=%08x]\n",
+            (unsigned long long)id, source, results[0], results[1], results[2], results[3], results[4], results[5]);
+    }
     return out;
 }
 
-static int npdm_by_loader(u64 id) {
+static int npdm_by_loader(u64 id, IzDonorAccess *access) {
+    *access = (IzDonorAccess){0};
+    live_donor_bytes = 0;
     const Result init = fsldrInitialize();
     int out = -1;
     if (R_SUCCEEDED(init)) {
-        out = npdm_from_loader(fsldrGetServiceSession(), id, "fsp-ldr");
+        out = npdm_from_loader(fsldrGetServiceSession(), id, "fsp-ldr", access);
         fsldrExit();
         if (out >= 0) return out;
     } else say("  %016llx: fsp-ldr override unavailable (result %x); asking active HEN for its Loader clone\n",
@@ -406,7 +426,7 @@ static int npdm_by_loader(u64 id) {
         say("  %016llx: HEN Loader clone unavailable (result %x)\n", (unsigned long long)id, rc);
         return -1;
     }
-    out = npdm_from_loader(&loader, id, "HEN Loader clone");
+    out = npdm_from_loader(&loader, id, "HEN Loader clone", access);
     serviceClose(&loader);
     if (out >= 0) say("  %016llx: complete donor metadata read through active HEN Loader clone\n", (unsigned long long)id);
     return out;
@@ -426,7 +446,8 @@ static int npdm_flags(u64 id) {
     npdm_id_now = id;
     npdm_sac_last[0] = 0;
     npdm_srs_last = npdm_stack_last = npdm_prio_last = npdm_core_last = 0;
-    int out = npdm_by_loader(id);
+    IzDonorAccess access;
+    int out = npdm_by_loader(id, &access);
     static const NcmStorageId storages[3] = {NcmStorageId_SdCard, NcmStorageId_BuiltInUser, NcmStorageId_GameCard};
     if (out < 0 && R_SUCCEEDED(ncmInitialize())) {  // (the earlier way, kept as a fallback: fs refuses it under kaiHEN)
         for (int k = 0; k < 3 && out < 0; k++) {
@@ -560,9 +581,10 @@ static int of_kind(int kind, u64 d, int prefer) {
 }
 // a title's own kind, as the options show it
 static const char *kind_of_title(u64 d) {
-    if (is_edition(d)) return "enhanced edition";
+    if (is_edition(d) || home01_class(d) >= TITLE_EDITION_NAME)
+        return "Nintendo Switch 2 Edition";
     if (is_native(d)) return "native";
-    if (!is_compat(d)) return "?";
+    if (!is_compat(d)) return "an unrecognized kind of title";
     const int flags = npdm_flags(d);  // (its main.npdm, through kaiHEN's fsp-ldr: read once per title)
     return flags < 0 ? "compatibility mode, 32/64-bit not read" : (flags & 1) ? "compatibility mode, 64-bit" : "compatibility mode, 32-bit";
 }
@@ -572,7 +594,7 @@ static const char *kind_name(int kind) {
 }
 static const char *kind_rule(int kind) {
     return kind == 1   ? "Runs in place of a 64-bit compatibility-mode title only."
-           : kind == 2 ? "Runs in place of a native title only."
+           : kind == 2 ? "Choose a Switch 2 title or a verified Switch 2 Edition."
            : kind == 4 ? "Runs in place of a 32-bit compatibility-mode title only (the same address space)."
                        : "Runs in place of an enhanced edition or a 64-bit Switch title.";
 }

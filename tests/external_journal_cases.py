@@ -22,7 +22,7 @@ def check_external_recovery(tmp, executable):
     home = sd / 'nx2-flow/.brerun-external-v1' / f'{title:016X}' / digest.hexdigest()
     data = sd / 'switch/nx2-brerun/contents' / f'{title:016X}'
     donor = sd / 'kaihen/contents/0000000000001000'
-    journal = sd / 'nx2-flow/test-state'
+    journal = sd / 'switch/nx2-brerun/.layered'
     for mode, cut, expected in [('usb', '', 0), ('pc', '', 0), ('early', 'journal-replaced', 91),
                                 ('config', 'stream-ini-staged', 86), ('code', 'stream-code-staged', 85)]:
         card = tmp / ('stream-' + mode)

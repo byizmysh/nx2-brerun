@@ -196,6 +196,10 @@ static void history_run_job(Browser *b, const char *self) {
             else if (selected == IZ_SAVE_SELECTION_PROFILE) l->profile_slot = (int)slot;
             else {
                 l->settings.slot = slot;
+                if (iz_layered_switch2_session(l)) {
+                    l->settings.slot_selected = true;
+                    l->automatic_slot_from = 0;
+                }
                 l->profile_slot = 0;
             }
             l->preview_ready = false;

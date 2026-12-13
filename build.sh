@@ -11,7 +11,7 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=0.99
+version=1.0.1
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
@@ -109,10 +109,10 @@ fi
     "$sdk/portlibs/switch/lib/liblzma.a" "$sdk/portlibs/switch/lib/libbz2.a" "$sdk/portlibs/switch/lib/libz.a" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
     -Wl,--gc-sections,--wrap=__libnx_exception_entry,--wrap=svcBreak,--wrap=svcExitProcess,--wrap=svcReturnFromException,--wrap=abort,--wrap=svcExitThread
 
-"$tools/nacptool" --create "$title" IZ2S "$version" "$build/library.nacp"
+"$tools/nacptool" --create "$title" IZMYSH "$version" "$build/library.nacp"
 "$tools/elf2nro" "$build/library.elf" "$nro" \
     "--icon=$brand" "--nacp=$build/library.nacp"
-"$python" - "$nro" "$atlas" "$brand" "$header_brand" "$compact_brand" "$build/brerun-standin.bin" <<'PY'
+"$python" - "$nro" "$atlas" "$brand" "$header_brand" "$compact_brand" "$build/brerun-standin.bin" "$build/brerun-device.bin" <<'PY'
 from pathlib import Path
 import struct
 import sys

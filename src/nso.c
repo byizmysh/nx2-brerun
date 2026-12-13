@@ -6,10 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum {
-    HEADER_SIZE = 256,
-    MAPPING_LIMIT = IZ_EXEFS_MAX_MIB << 20
-};
+enum { HEADER_SIZE = 256 };
+#define MAPPING_LIMIT ((uint64_t)IZ_EXEFS_MAX_MIB << 20)
 
 typedef struct {
     uint32_t source, offset, bytes, stored;
@@ -26,12 +24,12 @@ static bool describe(const unsigned char *h, const unsigned char *bytes, uint64_
     const uint32_t mod0 = iz_le32(bytes + 4);
     if (!iz_span(mod0, 28, image_size) || memcmp(bytes + mod0, "MOD0", 4)) return false;
     const int64_t dynamic_at = (int64_t)mod0 + (int32_t)iz_le32(bytes + mod0 + 4);
-    const int64_t bss_end = (int64_t)mod0 + (int32_t)iz_le32(bytes + mod0 + 12);
+    const uint64_t bss_end = (uint64_t)mod0 + iz_le32(bytes + mod0 + 12);
     const int64_t object = (int64_t)mod0 + (int32_t)iz_le32(bytes + mod0 + 24);
     uint64_t end = image_size + iz_le32(h + 60);
-    if (bss_end > 0 && (uint64_t)bss_end > end) end = (uint64_t)bss_end;
+    if (bss_end > end) end = bss_end;
     end = iz_nso_round_pages(end);
-    if (dynamic_at < 0 || object < 0 || end > MAPPING_LIMIT ||
+    if (dynamic_at < 0 || object < 0 ||
         (uint64_t)object >= end || !iz_span((uint64_t)dynamic_at, 16, image_size)) return false;
 
     uint64_t sym = (uint64_t)seg[1].offset + iz_le32(h + 152);

@@ -17,6 +17,8 @@ extern "C" {
 #include <cctype>
 #include <cstdio>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
@@ -32,6 +34,9 @@ extern "C" {
 #endif
 
 namespace {
+std::mutex nup_damage_mutex;
+std::set<std::string, std::less<>> unrecorded_nup_damage;
+
 
 bool file_exists(const std::string& path) {
     struct stat st;
@@ -115,6 +120,28 @@ bool read_image(const std::string& path, IzLayeredMetadata* out) {
     out->bytes = bytes;
     out->romfs_parts = count;
     return true;
+}
+
+bool image_header_fits(const std::string& path, const IzLayeredMetadata& image) {
+    unsigned char header[80];
+    size_t used = 0;
+    for (unsigned i = 0; used < sizeof header && i < std::max(1u, image.romfs_parts); ++i) {
+        char leaf[16]{};
+        if (image.romfs_parts) std::snprintf(leaf, sizeof leaf, "/%02u", i);
+        const int fd = open((path + leaf).c_str(), O_RDONLY | O_NOFOLLOW);
+        if (fd < 0) return false;
+        FILE* file = fdopen(fd, "rb");
+        if (!file) { close(fd); return false; }
+        struct stat st{};
+        bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+        if (ok) {
+            const size_t count = std::min<uint64_t>(static_cast<uint64_t>(st.st_size), sizeof header - used);
+            ok = std::fread(header + used, 1, count, file) == count && !std::ferror(file);
+            used += count;
+        }
+        if (std::fclose(file) || !ok) return false;
+    }
+    return used == sizeof header && romfs_image_fits(header, image.bytes);
 }
 
 uint32_t read32(const uint8_t* bytes) {
@@ -278,7 +305,14 @@ bool nup_no_replace_move(const std::string& from, const std::string& to) {
 }
 
 bool nup_preflight(const char* source, const char* destination, uint64_t title,
-                   std::vector<Nup::Part>& parts, uint64_t& needed, std::string& error) {
+                   std::vector<Nup::Part>& parts, uint64_t& needed, std::string& error,
+                   IzNupCancel cancelled, void* context) {
+    const auto stopped = [&]() {
+        if (!cancelled || !cancelled(context)) return false;
+        error = "NUP check cancelled.";
+        return true;
+    };
+    if (stopped()) return false;
     if (!source || !*source || !destination || !*destination || !title) {
         error = "Choose a NUP game and its destination before preparing it.";
         return false;
@@ -321,6 +355,7 @@ bool nup_preflight(const char* source, const char* destination, uint64_t title,
         }
         return false;
     }
+    if (stopped()) return false;
     Nup::Found found;
     const int count = Nup::Entry(from.substr(0, source_slash), from.substr(source_slash + 1), folder, found);
     if (count < 1 || found.parts.size() != static_cast<size_t>(count)) {
@@ -328,6 +363,7 @@ bool nup_preflight(const char* source, const char* destination, uint64_t title,
         return false;
     }
     for (const Nup::Part& part : found.parts) {
+        if (stopped()) return false;
         if (lstat(part.path.c_str(), &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
             static_cast<uint64_t>(st.st_size) != part.size) {
             error = "The NUP parts changed or cannot be read.";
@@ -340,10 +376,16 @@ bool nup_preflight(const char* source, const char* destination, uint64_t title,
         error = "The NUP title ID does not match the selected game.";
         return false;
     }
-    if (!Extract::NupSize(found.parts, needed, error) || !needed) {
+    if (!IzNupWork::version_name_matches(into, title, info.index_digest)) {
+        error = "The NUP changed since preparation was selected. Reopen the game and retry.";
+        return false;
+    }
+    if (stopped()) return false;
+    if (!needed && (!Extract::NupSize(found.parts, needed, error, cancelled, context) || !needed)) {
         if (error.empty()) error = "Could not calculate the prepared game's size.";
         return false;
     }
+    if (stopped()) return false;
     uint64_t free = 0;
     constexpr uint64_t reserve = UINT64_C(16) << 20;
     if (!Extract::QueryFreeSpace(parent, free)) {
@@ -363,22 +405,16 @@ bool nup_preflight(const char* source, const char* destination, uint64_t title,
 // Native imports may use an ordinary kaiHEN part directory, without the FAT archive attribute.
 extern "C" bool iz_layered_split_image(const char* path, uint64_t* size) {
     IzLayeredMetadata image{};
-    if (!read_image(path, &image) || !image.romfs_parts) return false;
-    unsigned char header[80];
-    size_t read = 0;
-    for (unsigned i = 0; read < sizeof header && i < image.romfs_parts; ++i) {
-        char leaf[16];
-        std::snprintf(leaf, sizeof leaf, "/%02u", i);
-        FILE* file = std::fopen((std::string(path) + leaf).c_str(), "rb");
-        if (!file) return false;
-        const size_t n = std::fread(header + read, 1, sizeof header - read, file);
-        const bool ok = n && !std::ferror(file);
-        if (std::fclose(file) || !ok) return false;
-        read += n;
-    }
-    if (read != sizeof header || !romfs_image_fits(header, image.bytes)) return false;
+    if (!read_image(path, &image) || !image.romfs_parts || !image_header_fits(path, image)) return false;
     *size = image.bytes;
     return true;
+}
+
+extern "C" bool iz_layered_check_romfs(const char* folder, const char* romfs_source,
+                                      const IzLayeredMetadata* metadata) {
+    if (!metadata->bytes) return !romfs_source;  // A loose romfs/ tree has no image header.
+    const std::string path = romfs_source ? romfs_source : std::string(folder) + "/romfs.bin";
+    return image_header_fits(path, *metadata);
 }
 
 static bool external_kind_matches(const IzExternalGame& game, int kind) {
@@ -532,6 +568,14 @@ static bool read_game_folder(const char* path, const char* romfs_source, const I
             else if (!std::strcmp(line, "journal")) result->journal = std::strtoull(value, nullptr, 10);
             else if (!std::strcmp(line, "title")) std::snprintf(result->name, sizeof(result->name), "%s", value);
             else if (!std::strcmp(line, "version")) std::snprintf(result->version, sizeof(result->version), "%s", value);
+            else if (!std::strcmp(line, "nup_index")) {
+                if (std::strlen(value) != 64 || std::strspn(value, "0123456789abcdef") != 64 ||
+                    result->nup_index[0]) {
+                    std::fclose(info);
+                    return false;
+                }
+                std::memcpy(result->nup_index, value, sizeof result->nup_index);
+            }
             else if (!std::strcmp(line, "borrow_romfs")) borrowed = !std::strcmp(value, "1");
             else if (!std::strcmp(line, "romfs_size")) {
                 errno = 0;
@@ -710,6 +754,188 @@ extern "C" bool iz_layered_recoverable_nup(const char* source, const char* desti
     return source && *source && destination && *destination && title &&
         iz_layered_incomplete_preparation(destination) &&
         nup_receipt_matches(destination, source, destination, title);
+}
+
+static bool read_nup_selection(const char* source, uint64_t title, Nup::Info& info, Nup::Found* input = nullptr) {
+    const std::string path(source);
+    const size_t slash = path.find_last_of('/');
+    struct stat status{};
+    if (slash == std::string::npos || slash + 1 == path.size() || lstat(source, &status) ||
+        (!S_ISDIR(status.st_mode) && !S_ISREG(status.st_mode))) return false;
+    Nup::Found found;
+    std::string error;
+    if (Nup::Entry(path.substr(0, slash), path.substr(slash + 1), S_ISDIR(status.st_mode), found) <= 0 ||
+        !Nup::Read(found.parts, info, error) || info.title_id != title) return false;
+    if (input) *input = std::move(found);
+    return true;
+}
+
+// A known mismatch stays blocked during this session if the SD write failed.
+extern "C" void iz_layered_remember_nup_damage(const char* folder) {
+    std::lock_guard lock{nup_damage_mutex};
+    unrecorded_nup_damage.insert(folder);
+}
+
+extern "C" bool iz_layered_romfs_blocked(const char* folder) {
+    if (!folder || !*folder) return false;
+    struct stat status{};
+    {
+        std::lock_guard lock{nup_damage_mutex};
+        if (unrecorded_nup_damage.count(folder)) return true;
+    }
+    return !lstat((std::string(folder) + "/" IZ_PREPARE_DAMAGED_NAME).c_str(), &status) || errno != ENOENT;
+}
+
+extern "C" bool iz_layered_nup_rebuildable(const char* source, const char* folder, uint64_t title) {
+    if (!source || !*source || !folder || !*folder || !title) return false;
+    struct stat status{};
+    IzNupWork::Receipt receipt{};
+    const std::string path(folder);
+    if (lstat(folder, &status) || !S_ISDIR(status.st_mode) ||
+        !read_nup_receipt(path, path, title, receipt) ||
+        !preparation_record_matches(path + "/" IZ_PREPARE_INTENT_NAME) ||
+        !preparation_record_matches(path + "/" IZ_PREPARE_READY_NAME)) return false;
+    Nup::Info info;
+    if (!read_nup_selection(source, title, info)) return false;
+    const std::string leaf = path.substr(path.find_last_of('/') + 1);
+    if (leaf != IzNupWork::version_name(title, info.index_digest) &&
+        (leaf != IzNupWork::title_name(title) || std::strcmp(receipt.source, source))) return false;
+    IzLayeredMetadata metadata{};
+    return iz_layered_romfs_blocked(folder) || !iz_layered_folder(folder, &metadata) ||
+        !iz_layered_check_romfs(folder, nullptr, &metadata);
+}
+
+extern "C" bool iz_layered_retain_damaged_nup(const char* source, const char* folder, uint64_t title,
+                                                char* retained, size_t capacity, char* error, size_t error_size) {
+    const auto fail = [&](const char* reason) {
+        if (error && error_size) std::snprintf(error, error_size, "%s", reason);
+        return false;
+    };
+    if (!retained || !capacity) return fail("The recovery location is unavailable.");
+    retained[0] = 0;
+    if (lfs_in_place() || Extract::Look().running || !iz_layered_nup_rebuildable(source, folder, title))
+        return fail("The prepared folder could not be confirmed or is in use. Its files were kept.");
+    const std::string path(folder);
+    const std::string prefix = path.substr(0, path.find_last_of('/')) + "/.brerun-nup-damaged-" + IzNupWork::title_name(title) + "-";
+    struct stat retired{};
+    for (unsigned i = 1; i <= 1000; ++i) {
+        const std::string backup = prefix + std::to_string(i);
+        if (backup.size() >= capacity) return fail("The recovery folder path is too long.");
+        if (!lstat(backup.c_str(), &retired)) continue;
+        if (errno != ENOENT || !nup_no_replace_move(path, backup))
+            return fail("Could not move the old prepared copy. Its files were kept.");
+        std::memcpy(retained, backup.c_str(), backup.size() + 1);
+#ifdef __SWITCH__
+        if (R_FAILED(fsdevCommitDevice("sdmc")))
+            return fail("The old copy was moved, but the SD write could not be confirmed. Inspect its folder before retrying.");
+#endif
+        std::lock_guard lock{nup_damage_mutex};
+        unrecorded_nup_damage.erase(path);
+        return true;
+    }
+    return fail("All recovery folder names are in use. The old copy was kept.");
+}
+
+static bool prepared_nup(const char* source, const char* folder, uint64_t title,
+                         IzLayeredMetadata* metadata, Nup::Found* input = nullptr) {
+    IzNupWork::Receipt receipt{};
+    if (!source || !*source || !folder || !*folder || !title || !metadata ||
+        iz_layered_romfs_blocked(folder) || !read_nup_receipt(folder, folder, title, receipt) ||
+        !preparation_record_matches(std::string(folder) + "/" IZ_PREPARE_INTENT_NAME) ||
+        !iz_layered_folder(folder, metadata) || metadata->title != title ||
+        (metadata->kind != 2 && metadata->kind != 3) ||
+        !iz_layered_check_romfs(folder, nullptr, metadata)) return false;
+    Nup::Info info;
+    if (!read_nup_selection(source, title, info, input)) return false;
+    const std::string path(folder);
+    const std::string leaf = path.substr(path.find_last_of('/') + 1);
+    if (leaf == IzNupWork::version_name(title, info.index_digest))
+        return info.index_digest == metadata->nup_index;
+    if (std::strcmp(source, receipt.source) ||
+        !IzNupWork::version_name_matches(path, title, info.index_digest)) return false;
+    if (metadata->nup_index[0]) return info.index_digest == metadata->nup_index;
+    // Legacy prepared folders recorded the input path and display version.
+    for (char& ch : info.display_version) if (ch == '\r' || ch == '\n') ch = ' ';
+    return info.display_version.substr(0, sizeof metadata->version - 1) == metadata->version;
+}
+
+extern "C" bool iz_layered_prepared_nup(const char* source, const char* folder, uint64_t title,
+                                       IzLayeredMetadata* metadata) {
+    return prepared_nup(source, folder, title, metadata);
+}
+
+extern "C" bool iz_layered_verify_nup_romfs(const char* source, const char* folder, uint64_t title,
+                                           char* error, size_t error_size) {
+    IzLayeredMetadata metadata{};
+    Nup::Found input;
+    std::string reason;
+    if (!prepared_nup(source, folder, title, &metadata, &input))
+        reason = "The original NUP or prepared RomFS changed. Check both files and try again.";
+    else if (Extract::StartNupVerify(input.parts, folder, reason)) return true;
+    if (error && error_size) std::snprintf(error, error_size, "%s", reason.c_str());
+    return false;
+}
+
+static bool ready_nup_index(const std::string& path, uint64_t title, const std::string& index) {
+    IzNupWork::Receipt receipt{};
+    IzLayeredMetadata metadata{};
+    return !iz_layered_romfs_blocked(path.c_str()) && read_nup_receipt(path, path, title, receipt) &&
+        preparation_record_matches(path + "/" IZ_PREPARE_INTENT_NAME) &&
+        iz_layered_folder(path.c_str(), &metadata) && metadata.title == title &&
+        (metadata.kind == 2 || metadata.kind == 3) && index == metadata.nup_index &&
+        iz_layered_check_romfs(path.c_str(), nullptr, &metadata);
+}
+
+static std::string legacy_nup_target(const char* root, uint64_t title) {
+    return std::string(root) + "/" + IzNupWork::title_name(title);
+}
+
+extern "C" bool iz_layered_nup_copy_ready(const char* root, uint64_t title, const char* index) {
+    if (!root || !*root || !title || !index || std::strlen(index) != 64 ||
+        std::strspn(index, "0123456789abcdef") != 64) return false;
+    return ready_nup_index(std::string(root) + "/" + IzNupWork::version_name(title, index), title, index) ||
+        ready_nup_index(legacy_nup_target(root, title), title, index);
+}
+
+extern "C" bool iz_layered_verify_nup_duplicate(const char* source, const char* root, uint64_t title, const char* index) {
+    if (!source || !iz_layered_nup_copy_ready(root, title, index) || lfs_in_place()) return false;
+    const std::string versioned = std::string(root) + "/" + IzNupWork::version_name(title, index);
+    const std::string legacy = legacy_nup_target(root, title);
+    for (const std::string* folder : {&versioned, &legacy}) {
+        IzLayeredMetadata metadata{};
+        Nup::Found input;
+        if (!prepared_nup(source, folder->c_str(), title, &metadata, &input) ||
+            std::strcmp(metadata.nup_index, index)) continue;
+        char error[192]{};
+        const std::string inventory = *folder + "/" IZ_PREPARE_EXEFS_CONTENT_NAME;
+        if (!file_exists(inventory) || !iz_layered_inventory_verify(folder->c_str(), error, sizeof error)) continue;
+        std::string reason;
+        if (Extract::StartNupVerify(input.parts, *folder, reason)) return true;
+    }
+    return false;
+}
+
+extern "C" bool iz_layered_nup_target(const char* source, const char* root, uint64_t title, char* out, size_t capacity) {
+    if (!source || !*source || !root || !*root || !title || !out || !capacity) return false;
+    out[0] = 0;
+    Nup::Info info;
+    if (!read_nup_selection(source, title, info)) return false;
+    const std::string versioned = std::string(root) + "/" + IzNupWork::version_name(title, info.index_digest);
+    const std::string legacy = legacy_nup_target(root, title);
+    const std::string* selected = &versioned;
+    struct stat status{};
+    IzNupOrphan orphan{};
+    if (lstat(versioned.c_str(), &status) && errno == ENOENT &&
+        nup_work_orphans(versioned, orphan) && !orphan.present) {
+        if ((ready_nup_index(legacy, title, info.index_digest) &&
+             nup_receipt_matches(legacy, source, legacy, title)) ||
+            iz_layered_recoverable_nup(source, legacy.c_str(), title)) selected = &legacy;
+        else if (nup_work_orphans(legacy, orphan) && orphan.present && orphan.verified &&
+                nup_receipt_matches(orphan.path, source, legacy, title)) selected = &legacy;
+    }
+    if (selected->size() >= capacity) return false;
+    std::memcpy(out, selected->c_str(), selected->size() + 1);
+    return true;
 }
 
 extern "C" bool iz_layered_previous_switch(const char* keep, uint64_t keep_title, IzSwitchCopy* result) {
@@ -894,11 +1120,17 @@ extern "C" bool iz_layered_retire_published_nup(const char* source, const char* 
 
 extern "C" bool iz_layered_plan_nup(const char* source, const char* destination, uint64_t title,
                                      uint64_t* bytes, char* error, size_t error_size) {
+    return iz_layered_check_nup(source, destination, title, bytes, nullptr, nullptr, error, error_size);
+}
+
+extern "C" bool iz_layered_check_nup(const char* source, const char* destination, uint64_t title,
+                                     uint64_t* bytes, IzNupCancel cancelled, void* context,
+                                     char* error, size_t error_size) {
     if (error && error_size) *error = 0;
     std::vector<Nup::Part> parts;
     std::string reason;
     uint64_t needed = 0;
-    const bool ready = nup_preflight(source, destination, title, parts, needed, reason);
+    const bool ready = nup_preflight(source, destination, title, parts, needed, reason, cancelled, context);
     if (bytes) *bytes = ready ? needed : 0;
     if (!ready && error && error_size) std::snprintf(error, error_size, "%s", reason.c_str());
     return ready;
@@ -906,11 +1138,20 @@ extern "C" bool iz_layered_plan_nup(const char* source, const char* destination,
 
 extern "C" bool iz_layered_unpack_nup(const char* source, const char* destination, uint64_t title,
                                        char* error, size_t error_size) {
+    return iz_layered_start_checked_nup(source, destination, title, 0, nullptr, nullptr, error, error_size);
+}
+
+extern "C" bool iz_layered_start_checked_nup(const char* source, const char* destination, uint64_t title,
+                                             uint64_t bytes, IzNupCancel cancelled, void* context,
+                                             char* error, size_t error_size) {
     if (error && error_size) *error = 0;
     std::vector<Nup::Part> parts;
     std::string reason;
-    uint64_t needed = 0;
-    bool started = nup_preflight(source, destination, title, parts, needed, reason);
+    bool started = nup_preflight(source, destination, title, parts, bytes, reason, cancelled, context);
+    if (started && cancelled && cancelled(context)) {
+        reason = "NUP check cancelled.";
+        started = false;
+    }
     if (started) started = Extract::StartNup(parts, source, destination, title, reason);
     if (!started && error && error_size) std::snprintf(error, error_size, "%s", reason.c_str());
     return started;
@@ -999,6 +1240,7 @@ extern "C" void iz_layered_poll(IzLayeredProgress* result) {
     result->running = progress.running;
     result->finished = progress.finished;
     result->cancelled = progress.cancelled;
+    result->romfs_mismatch = progress.romfs_mismatch;
     result->done = progress.done;
     result->total = progress.total;
     std::snprintf(result->stage, sizeof(result->stage), "%s", progress.stage.c_str());
@@ -1010,54 +1252,118 @@ extern "C" void iz_layered_cancel(void) { Extract::Cancel(); }
 extern "C" void iz_layered_clear(void) { Extract::Clear(); }
 extern "C" void iz_layered_stop(void) { Extract::Stop(); }
 
-extern "C" bool iz_layered_settings_read(const char* directory, IzLayeredSettings* out) {
-    *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true, .sdsaves = true};
-    if (!*directory) return false;
-    const std::string path = std::string(directory) + "/layered.cfg";
-    FILE* file = std::fopen(path.c_str(), "r");
-    if (!file && errno == ENOENT) file = std::fopen((path + ".previous").c_str(), "r");
-    if (!file) return false;
-    unsigned whole, ask, self, ngc;
-    unsigned long long donor;
-    const bool ok = std::fscanf(file, "method=%u\nmode=%u\ndonor=%llx\nslot=%u\nself_slot=%u\nwhole=%u\nask=%u\nself=%u\nngc=%u",
-                    &out->method, &out->mode, &donor, &out->slot, &out->self_slot, &whole, &ask, &self, &ngc) == 9 &&
-        out->method <= IZ_LAYERED_ENABLED && out->mode <= IZ_DONOR_TITLE &&
-        out->slot >= 1 && out->slot <= 9 && out->self_slot <= 9;
-    if (ok) {
-        out->donor = donor;
-        out->whole = whole != 0;
-        out->ask = ask != 0;
-        out->self = self != 0;
-        out->ngc = ngc != 0;
-        char line[64];
-        while (std::fgets(line, sizeof line, file)) {
-            if (!std::strchr(line, '\n') && !std::feof(file)) {
-                int ch;
-                while ((ch = std::fgetc(file)) != '\n' && ch != EOF) {}
-                continue;
-            }
-            line[std::strcspn(line, "\r\n")] = 0;
-            if (!std::strncmp(line, "gpu_mib=", 8)) {
-                unsigned value = 0;
-                const char *end = line + std::strlen(line);
-                const auto parsed = std::from_chars(line + 8, end, value);
-                if (parsed.ec == std::errc{} && parsed.ptr == end && value <= UINT32_MAX >> 20)
-                    out->gpu_mib = value;
-            }
-            else if (!std::strcmp(line, "sdsaves=0")) out->sdsaves = false;
-            else if (!std::strcmp(line, "sdsaves=1")) out->sdsaves = true;
-            else if (!std::strcmp(line, "standin=on")) out->standin = IZ_STANDIN_ON;
-            else if (!std::strcmp(line, "standin=off")) out->standin = IZ_STANDIN_OFF;
+static bool settings_valid(const IzLayeredSettings& s) {
+    return s.method <= IZ_LAYERED_ENABLED && s.mode <= IZ_DONOR_TITLE &&
+           s.slot >= 1 && s.slot <= 9 && s.self_slot <= 9 && s.gpu_mib <= UINT32_MAX >> 20 &&
+           (s.standin == IZ_STANDIN_AUTO || s.standin == IZ_STANDIN_ON || s.standin == IZ_STANDIN_OFF);
+}
+
+// Reject incomplete or ambiguous save routes. Unknown optional fields are left
+// to their owning versions. An invalid optional GPU setting still means Auto.
+static bool parse_layered_config(FILE* file, IzLayeredSettings& s) {
+    struct stat status{};
+    if (fstat(fileno(file), &status) || !S_ISREG(status.st_mode) || status.st_size <= 0 ||
+        status.st_size > 65536) return false;
+    static const char* const required[] = {"method=", "mode=", "donor=", "slot=", "self_slot=",
+                                            "whole=", "ask=", "self=", "ngc="};
+    constexpr unsigned fields = sizeof required / sizeof *required;
+    unsigned row = 0;
+    bool saves_seen = false, standin_seen = false, pin_seen = false, slot_seen = false;
+    size_t bytes = 0;
+    for (;;) {
+        char line[256];
+        size_t used = 0;
+        int ch;
+        while ((ch = std::fgetc(file)) != EOF) {
+            if (++bytes > static_cast<size_t>(status.st_size) || !ch) return false;
+            if (ch == '\n') break;
+            if (used < sizeof line - 1) line[used] = static_cast<char>(ch);
+            ++used;
         }
-    } else {
-        *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true, .sdsaves = true};
+        if (ch == EOF && !used) break;
+        if (used >= sizeof line) {
+            if (row < fields) return false;
+            line[sizeof line - 1] = 0;
+        } else {
+            if (used && line[used-1] == '\r') --used;
+            line[used] = 0;
+        }
+        const char* end = line + std::strlen(line);
+        auto number = [end](const char* start, auto& value, int base = 10) {
+            const auto result = std::from_chars(start, end, value, base);
+            return result.ec == std::errc{} && result.ptr == end;
+        };
+        if (row < fields) {
+            const size_t n = std::strlen(required[row]);
+            if (std::strncmp(line, required[row], n)) return false;
+            const char *v = line + n;
+            if (row == 2) {
+                if (end - v > 16 || !number(v, s.donor, 16)) return false;
+            } else {
+                unsigned value;
+                if (!number(v, value) || (row >= 5 && value > 1)) return false;
+                switch (row) {
+                    case 0: s.method = value; break;
+                    case 1: s.mode = value; break;
+                    case 3: s.slot = value; break;
+                    case 4: s.self_slot = value; break;
+                    case 5: s.whole = value; break;
+                    case 6: s.ask = value; break;
+                    case 7: s.self = value; break;
+                    case 8: s.ngc = value; break;
+                }
+            }
+            ++row;
+        } else if (!std::strncmp(line, "sdsaves=", 8)) {
+            if (saves_seen || (std::strcmp(line + 8, "0") && std::strcmp(line + 8, "1"))) return false;
+            saves_seen = true;
+            s.sdsaves = line[8] == '1';
+        } else if (!std::strncmp(line, "standin=", 8)) {
+            if (standin_seen) return false;
+            standin_seen = true;
+            if (!std::strcmp(line + 8, "on")) s.standin = IZ_STANDIN_ON;
+            else if (!std::strcmp(line + 8, "off")) s.standin = IZ_STANDIN_OFF;
+            else if (std::strcmp(line + 8, "auto")) return false;
+        } else if (!std::strncmp(line, "slot_selected=", 14)) {
+            if (slot_seen || (std::strcmp(line + 14, "0") && std::strcmp(line + 14, "1"))) return false;
+            slot_seen = true;
+            s.slot_selected = line[14] == '1';
+        } else if (!std::strncmp(line, "pinned_donor=", 13)) {
+            if (pin_seen || (std::strcmp(line + 13, "0") && std::strcmp(line + 13, "1"))) return false;
+            pin_seen = true;
+            s.pinned_donor = line[13] == '1';
+            if (s.pinned_donor && (s.mode != IZ_DONOR_TITLE || !s.donor)) return false;
+        } else if (!std::strncmp(line, "gpu_mib=", 8)) {
+            unsigned value;
+            if (used < sizeof line && number(line + 8, value) && value <= UINT32_MAX >> 20) s.gpu_mib = value;
+        } else {
+            for (const auto* key : required)
+                if (!std::strncmp(line, key, std::strlen(key))) return false;
+        }
     }
-    std::fclose(file);
-    return ok;
+    return row == fields && !std::ferror(file) && bytes == static_cast<size_t>(status.st_size) && settings_valid(s);
+}
+
+extern "C" IzLayeredConfigStatus iz_layered_settings_load(const char* directory, IzLayeredSettings* out) {
+    *out = {.slot = 1, .whole = true, .ask = true, .self = true, .ngc = true, .sdsaves = true};
+    if (!*directory) return IZ_CONFIG_MISSING;
+    const std::string path = std::string(directory) + "/layered.cfg";
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file && errno == ENOENT) file = std::fopen((path + ".previous").c_str(), "rb");
+    if (!file) return errno == ENOENT ? IZ_CONFIG_MISSING : IZ_CONFIG_ERROR;
+    IzLayeredSettings parsed = *out;
+    const bool ok = parse_layered_config(file, parsed);
+    if (std::fclose(file) || !ok) return IZ_CONFIG_ERROR;
+    *out = parsed;
+    return IZ_CONFIG_READY;
+}
+
+extern "C" bool iz_layered_settings_read(const char* directory, IzLayeredSettings* out) {
+    return iz_layered_settings_load(directory, out) == IZ_CONFIG_READY;
 }
 
 extern "C" bool iz_layered_settings_write(const char* directory, const IzLayeredSettings* s) {
-    if (s->gpu_mib > UINT32_MAX >> 20) return false;
+    if (!settings_valid(*s)) return false;
     if (mkdir(directory, 0777) && errno != EEXIST) return false;
     const std::string path = std::string(directory) + "/layered.cfg";
     const std::string pending = path + ".tmp";
@@ -1071,6 +1377,9 @@ extern "C" bool iz_layered_settings_write(const char* directory, const IzLayered
         s->method, s->mode, static_cast<unsigned long long>(s->donor), s->slot, s->self_slot,
         unsigned(s->whole), unsigned(s->ask), unsigned(s->self), unsigned(s->ngc), unsigned(s->sdsaves));
     bool ok = printed > 0;
+    if (ok && s->slot_selected) ok = std::fprintf(file, "slot_selected=1\n") > 0;
+    if (ok && s->pinned_donor && s->mode == IZ_DONOR_TITLE && s->donor)
+        ok = std::fprintf(file, "pinned_donor=1\n") > 0;
     if (ok && s->gpu_mib) ok = std::fprintf(file, "gpu_mib=%u\n", s->gpu_mib) > 0;
     if (ok && s->standin != IZ_STANDIN_AUTO)
         ok = std::fprintf(file, "standin=%s\n", s->standin == IZ_STANDIN_ON ? "on" : "off") > 0;

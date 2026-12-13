@@ -1,5 +1,20 @@
+// A launcher may remember a different player. Only the sole local profile
+// can be selected unambiguously for a new direct shortcut launch.
+static bool shortcut_single_user(uint64_t profile[2]) {
+    if (R_FAILED(accountInitialize(AccountServiceType_Application))) return false;
+    AccountUid users[8] = {0};
+    s32 count = 0;
+    const Result rc = accountListAllUsers(users, 8, &count);
+    accountExit();
+    if (R_FAILED(rc) || count != 1 || !accountUidIsValid(users) || !iz_confirm_launch_profile(users[0].uid))
+        return false;
+    memcpy(profile, users[0].uid, sizeof users[0].uid);
+    return true;
+}
+
 static bool queue_direct_with_account(Browser *b, const char *self, const char *path, uint64_t title,
                                       const uint64_t profile[2], int startup_account) {
+    b->direct_launch_retry = false;
     if (b->host_platform == IZ_HOST_SWITCH1) {
         const char *leaf = strrchr(path, '/');
         show_switch2_host_required(b, leaf ? leaf + 1 : path);
@@ -7,7 +22,8 @@ static bool queue_direct_with_account(Browser *b, const char *self, const char *
     }
     uint64_t selected[2];
     if (!profile && (startup_account == -2 ? iz_probe_startup_account(path) : startup_account) != 0) {
-        if (!iz_cached_launch_profile(selected)) {
+        const bool ready = b->shortcut_launch ? shortcut_single_user(selected) : iz_cached_launch_profile(selected);
+        if (!ready) {
             PselUiSettings picker;
             AccountUid user = {0};
             Result result = pselUiCreate(&picker, PselUiMode_UserSelector);
@@ -32,6 +48,9 @@ static bool queue_direct_with_account(Browser *b, const char *self, const char *
         return true;
     }
     iz_log_launch_error(self, error);
+    b->direct_launch_retry = error->result != 0;
+    b->direct_retry_has_profile = profile != NULL;
+    if (profile) memcpy(b->direct_retry_profile, profile, sizeof b->direct_retry_profile);
     b->profile_launch_return = b->dialog;
     b->dialog = DIALOG_LAUNCH_ERROR;
     return false;
@@ -57,7 +76,8 @@ static bool save_mod_edits(IzLayeredSession *l) {
 static void layered_end_clean(IzLayeredSession *l);
 
 static void layered_launch_error(IzLayeredSession *l) {
-    const bool donor = l->support.usable && l->nsz && !l->settings_only && iz_layered_has_donor(l);
+    const bool donor = l->support.usable && !l->settings_only && !l->preview.content_changed &&
+        (l->preview.choose_again || l->preview.donor_memory_error || (l->nsz && iz_layered_has_donor(l)));
     const bool game = !l->settings_only;
     layered_end_clean(l);
     l->fallback_donor = 0;
@@ -116,7 +136,7 @@ static void open_layered_options_editor(Browser *b) {
     l->settings_only = true;
     l->history_count = 0;
     l->screen = IZ_LFS_SETTINGS;
-    l->cursor = l->nsz || l->prepared_switch1 ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_METHOD_ROW;
+    l->cursor = iz_layered_row_visible(l, IZ_LAYERED_METHOD_ROW) ? IZ_LAYERED_METHOD_ROW : IZ_LAYERED_DONOR_ROW;
     b->dialog = DIALOG_LAYERED;
 }
 
@@ -181,19 +201,36 @@ static void layered_back(Browser *b) {
 }
 
 static void read_layered_donors(IzLayeredSession *l, const char *self) {
-    const uint64_t excluded = l->donor_issue[0] && l->settings.mode == IZ_DONOR_TITLE ? l->settings.donor : 0;
+    const bool native = l->metadata.kind == 2 || l->metadata.kind == 3;
+    const bool catalog = iz_layered_full_donors(l);
+    uint64_t excluded = 0;
+    if (l->donor_issue[0]) {
+        if (l->preview.donor_memory_error || (iz_layered_prefer_running(l) && l->preview.donor))
+            excluded = l->preview.donor;
+        else if (l->settings.mode == IZ_DONOR_TITLE) excluded = l->settings.donor;
+    }
     l->donor_count = lfs_titles(l->metadata.kind, l->metadata.aspace, l->id, l->settings.self,
                                 iz_layered_switch1_data(l) && !l->settings_only, iz_layered_switch1_data(l) && l->metadata.kind == 4, excluded,
-                                l->donors, l->donor_names, IZ_LAYERED_CHOICES);
-    if (l->nsz) {
+                                l->donors, l->donor_names, native ? l->donor_users : NULL,
+                                catalog ? IZ_LAYERED_CHOICES : 256, catalog ? &l->preview : NULL);
+    if (l->nsz || native) {
         char path[512];
         if (iz_app_data_path(self, IZ_LAYERED_DONORS_LOG, path, sizeof path)) {
             FILE *log = fopen(path, "w");
             if (log) {
-                fprintf(log, "Game %016llx, compatible installed donors: %d\n",
-                        (unsigned long long)l->id, l->donor_count);
-                for (int i = 0; i < l->donor_count; ++i)
-                    fprintf(log, "%016llx %s\n", (unsigned long long)l->donors[i], l->donor_names[i]);
+                fprintf(log, "Game %016llx, %s: %d\n", (unsigned long long)l->id,
+                        catalog ? "HOME titles" : native ? "donor candidates" : "compatible installed donors", l->donor_count);
+                for (int i = 0; i < l->donor_count; ++i) {
+                    fprintf(log, "%016llx %s", (unsigned long long)l->donors[i], l->donor_names[i]);
+                    if (catalog) {
+                        const LfsStartupUser row = l->donor_users[i];
+                        fprintf(log, " | %s%s | %s%s", lfs_family_name(row.family), row.current ? " (current)" : "",
+                            row.blocked ? lfs_donor_reason(row.blocked, l->metadata.kind) : "Eligible",
+                            row.low_memory ? " (low native resources)" : row.recommended ? " (recommended)" : "");
+                    }
+                    if (native) fprintf(log, " | %s", lfs_startup_user_label(l->donor_users[i]));
+                    fputc('\n', log);
+                }
                 fclose(log);
             }
         }
@@ -265,6 +302,44 @@ static void layered_library_handoff(void *context, LfsHandoffEvent event) {
         work->focus_revision = iz_library_focus_write(b->cache_dir, &work->launch_focus);
     else
         iz_library_focus_cancel(b->cache_dir, work->focus_revision, &work->launch_focus);
+}
+
+static void delete_verified_duplicates(Browser *b) {
+    LayeredWork *work = &b->layered_work;
+    size_t deleted = 0;
+    for (size_t i = 0; i < b->duplicate_count && !stop_image_work(work); ++i) {
+        const Duplicate *item = &b->duplicates[i];
+        if (!item->marked) continue;
+        const Entry *e = &item->game;
+        if (e->nup_addons != NUP_ADDONS_NONE) continue;
+        char path[512];
+        struct stat original;
+        if (!join_path(path, sd_root, e->name) || lstat(path, &original) || !S_ISREG(original.st_mode) ||
+            !iz_layered_verify_nup_duplicate(path, NUP_PREPARED_ROOT, e->title_id, e->nup_index)) continue;
+        layered_progress_line(work, display_name(e));
+        IzLayeredProgress progress;
+        do {
+            if (stop_image_work(work)) iz_layered_cancel();
+            iz_layered_poll(&progress);
+            if (!progress.finished) svcSleepThread(20000000);
+        } while (!progress.finished);
+        iz_layered_clear();
+        if (progress.error[0] || progress.cancelled || stop_image_work(work) ||
+            lfs_in_place() || lfs_language_pending() || iz_return_pending()) continue;
+        NupPreview preview;
+        if (!iz_layered_duplicate(e->title_id, e->nup_index) || !iz_probe_nup(path, &preview) ||
+            preview.incomplete || preview.addons != NUP_ADDONS_NONE || preview.title_id != e->title_id ||
+            preview.package_version != e->package_version || strcmp(preview.index_digest, e->nup_index)) continue;
+        struct stat current;
+        if (lstat(path, &current) || !S_ISREG(current.st_mode) || original.st_dev != current.st_dev ||
+            original.st_ino != current.st_ino || original.st_size != current.st_size ||
+            original.st_mtime != current.st_mtime || original.st_ctime != current.st_ctime ||
+            stop_image_work(work)) continue;
+        unsigned removed = 0;
+        if (iz_delete_game_image(path, false, e->bytes, e->title_id, &removed)) ++deleted;
+    }
+    snprintf(b->layered.message, sizeof b->layered.message, "Removed %zu original NUP(s) after verification. Kept %zu.",
+             deleted, b->duplicate_marked - deleted);
 }
 
 static void run_layered_work(void *argument) {
@@ -412,11 +487,22 @@ static void run_layered_work(void *argument) {
             work->result = lfs_put_back(l->message, sizeof l->message);
             break;
         case LAYERED_OPEN:
+            if (game_is_switch2(&work->entry)) l->support = iz_path_observe(&l->paths_grant);
             iz_layered_open(l, work->self, work->path, display_name(&work->entry),
                             work->entry.title_id, false, false, work->entry.switch1);
             l->settings_only = work->settings_only;
-            l->prepared_switch1 = !work->entry.switch1;
+            l->prepared_switch2 = !work->entry.switch1 && game_is_switch2(&work->entry);
+            if (l->prepared_switch2 && !l->settings_unreadable && !work->settings_only && work->entry.loose &&
+                ((work->entry.title_id & ~UINT64_C(0xfff)) != l->id ||
+                 (l->sibling_parts && work->entry.bytes != l->metadata.bytes))) {
+                l->folder[0] = 0;
+                l->settings_unreadable = true;
+                l->screen = IZ_LFS_MESSAGE;
+                snprintf(l->message, sizeof l->message, "The selected game changed. Refresh the library and try again.");
+            }
+            l->prepared_switch1 = !work->entry.switch1 && !l->prepared_switch2;
             if (l->prepared_switch1) l->settings.method = IZ_LAYERED_ENABLED;
+            if (l->prepared_switch2 && !l->metadata.kind) l->metadata.kind = work->entry.switch2_edition ? 3 : 2;
             if (l->nsz && !l->settings_only && l->support.usable && b->host_platform == IZ_HOST_SWITCH1)
                 l->host_candidate = b->host_program_id;
             break;
@@ -452,11 +538,27 @@ static void run_layered_work(void *argument) {
                                                          stop_image_work, work);
             break;
         case LAYERED_LAUNCH:
+            if (l->sibling_parts) {
+                work->result = -1;
+                if (lfs_in_place() || lfs_language_pending()) {
+                    snprintf(l->message, sizeof l->message, "Reopen BreRun to finish recovery first.");
+                    break;
+                }
+                if (!iz_split_stage(l->folder, l->id, l->metadata.bytes, l->metadata.romfs_parts,
+                                    l->message, sizeof l->message)) break;
+                l->sibling_parts = false;
+                iz_layered_log_step(l, work->self, "Split RomFS", "Moved numbered parts into romfs.bin for both launch methods.");
+            }
+            l->select_user = layered_select_user;
             work->result = iz_layered_start(l, work->self, layered_library_handoff, b);
+            l->select_user = NULL;
             iz_layered_log_step(l, work->self, "Launch", work->result == 0 ? "Horizon accepted the request" : l->message);
             break;
         case LAYERED_SAVE_SWITCH_SETTINGS:
             work->result = iz_save_game_settings(work->self, b->game_settings_title, true, &b->settings);
+            break;
+        case LAYERED_DELETE_DUPLICATES:
+            delete_verified_duplicates(b);
             break;
     }
     lfs_hooks(NULL, NULL, NULL);
@@ -505,6 +607,7 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
     work->started = armGetSystemTick();
     atomic_init(&work->finished, false);
     atomic_init(&work->stop_preparing, false);
+    atomic_init(&work->user_state, LFS_USER_IDLE);
     work->restore_sleep = false;
     work->pc_owner = false;
     work->check_before_resize = false;
@@ -523,7 +626,8 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
                                 action == LAYERED_MOD_DELETE || action == LAYERED_HOME_CHANGE ||
                                 action == LAYERED_IMPORT_SAVE || action == LAYERED_HISTORY_SAVE ||
                                 action == LAYERED_RETURN_SNAPSHOT || action == LAYERED_DIRECT_BACKUP ||
-                                action == LAYERED_RETURN_FILES || (action == LAYERED_RESTORE && iz_return_pending());
+                                action == LAYERED_RETURN_FILES || action == LAYERED_DELETE_DUPLICATES ||
+                                (action == LAYERED_RESTORE && iz_return_pending());
         bool sleep_disabled;
         work->restore_sleep = keep_awake && R_SUCCEEDED(appletIsAutoSleepDisabled(&sleep_disabled)) &&
                               !sleep_disabled && R_SUCCEEDED(appletSetAutoSleepDisabled(true));
@@ -612,19 +716,21 @@ static void layered_choose_archive(Browser *b, const char *self, int index) {
         return;
     }
     iz_layered_choose_archive(l, self, index);
+    if (l->settings_unreadable) return;
     if (l->folder[0]) layered_request_start(b, self);
     else review_preparation_space(b, self, IZ_LFS_EXTRACT);
 }
 
 static void layered_request_start(Browser *b, const char *self) {
     IzLayeredSession *l = &b->layered;
+    if (l->settings_unreadable) return;
     if (host_blocks_game(b, &b->layered_entry) ||
         (b->host_platform == IZ_HOST_SWITCH1 && iz_program_platform(l->id) == IZ_HOST_SWITCH2)) {
         show_switch2_host_required(b, l->name);
         return;
     }
-    if (!l->external.title && (l->settings.method == IZ_LAYERED_DIRECT ||
-        (!l->support.usable && l->settings.method == IZ_LAYERED_AUTO))) {
+    if (!l->external.title && (iz_layered_method(l) == IZ_LAYERED_DIRECT ||
+        (!l->support.usable && iz_layered_method(l) == IZ_LAYERED_AUTO))) {
         if (l->direct) queue_direct(b, self, l->path, l->id, NULL);
         else layered_failure_note(l, l->support.usable ? "This game needs LayeredFS." : l->support.why);
         return;
@@ -668,8 +774,10 @@ static void layered_request_start(Browser *b, const char *self) {
             review_preparation_space(b, self, IZ_LFS_CONFIRM_COPY);
         } else review_preparation_space(b, self, IZ_LFS_EXTRACT);
     } else if (!l->folder[0]) {
-        if (l->direct && l->settings.method == IZ_LAYERED_AUTO) queue_direct(b, self, l->path, l->id, NULL);
-        else layered_failure_note(l, "LayeredFS needs a romfs.bin image, a romfs.bin part folder or a romfs folder and the original ExeFS.");
+        if (l->direct && iz_layered_method(l) == IZ_LAYERED_AUTO) queue_direct(b, self, l->path, l->id, NULL);
+        else layered_failure_note(l, l->prepared_switch2 ?
+            "Check the original ExeFS and RomFS. Numbered files must start at romfs.bin.00 with no gaps." :
+            "LayeredFS needs a romfs.bin image, a romfs.bin part folder or a romfs folder and the original ExeFS.");
     } else if (!l->preview_ready) {
         start_layered_work(b, self, LAYERED_PREVIEW);
     } else if (l->save_folder_unavailable) {
@@ -704,9 +812,11 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
     b->layered_options.refresh_donors = false;
     const bool prepared_switch1 = entry->loose && entry->layered_only &&
         (entry->title_id >> 56) == 1 && !entry->switch2_edition;
-    if (entry->switch1 || prepared_switch1) {
+    const bool prepared_switch2 = entry->loose && entry->layered_only && game_is_switch2(entry);
+    if (entry->switch1 || prepared_switch1 || prepared_switch2) {
         b->layered_work.entry = *entry;
         b->layered_work.settings_only = settings_only;
+        b->layered_work.settings_section = b->game_option;
         snprintf(b->layered_work.path, sizeof b->layered_work.path, "%s", path);
         start_layered_work(b, self, LAYERED_OPEN);
         return;
@@ -715,6 +825,10 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
     iz_layered_open(l, self, path, display_name(entry), entry->title_id,
                     entry->archive, !entry->layered_only && !entry->needs_exefs, false);
     l->settings_only = settings_only;
+    if (l->settings_unreadable) {
+        b->dialog = DIALOG_LAYERED;
+        return;
+    }
     if (!settings_only && entry->loose && game_is_switch2(entry) && l->direct &&
         l->settings.method != IZ_LAYERED_ENABLED) {
         queue_direct(b, self, l->path, l->id, NULL);
@@ -724,10 +838,37 @@ static void open_layered(Browser *b, const char *self, const char *path, const E
     b->dialog = DIALOG_LAYERED;
     if (settings_only) open_selected_layered_section(b, self);
     if (!settings_only && (!l->settings.ask || l->settings.method == IZ_LAYERED_DIRECT ||
+        (entry->loose && iz_layered_switch2_session(l) && l->settings.method == IZ_LAYERED_ENABLED) ||
         (!l->support.usable && l->direct && l->settings.method == IZ_LAYERED_AUTO) ||
         (l->direct && !l->folder[0] && l->settings.method == IZ_LAYERED_AUTO))) {
         layered_request_start(b, self);
     }
+}
+
+static void open_nup_layered_saves(Browser *b, const char *self) {
+    Entry game = b->options_game;
+    game.nup = false;
+    game.loose = game.layered_only = true;
+    game.switch2_edition = (game.title_id >> 56) != 4;
+    open_layered(b, self, "", &game, true);
+}
+
+static void open_game_saves(Browser *b, const char *self) {
+    const Entry *game = &b->options_game;
+    if (b->options_from_layered) {
+        open_layered_options_editor(b);
+        open_selected_layered_section(b, self);
+    } else if (game->nup) {
+        bool layered;
+        if (!iz_read_game_layered_launch(self, game->title_id, &layered))
+            notice(b, "Could not read the saved launch method. Check microSD and try again.");
+        else if (layered) open_nup_layered_saves(b, self);
+        else open_saves(b);
+    } else if (game->switch1 || game->layered_only) {
+        char path[512];
+        if (join_path(path, view_path(b), game->name)) open_layered(b, self, path, game, true);
+        else notice(b, "Could not open this path.");
+    } else open_saves(b);
 }
 
 static void open_duplicates(Browser *b) {
@@ -740,33 +881,11 @@ static void open_duplicates(Browser *b) {
     }
     for (size_t i = 0; b->view == VIEW_LIBRARY && i < b->count; ++i) {
         const Entry *e = &b->items[i];
-        if (e->nup && !e->incomplete && iz_layered_duplicate(e->title_id, e->display_version))
-            b->duplicates[b->duplicate_count++].entry = i;
+        if (e->nup && !e->incomplete && e->nup_addons == NUP_ADDONS_NONE &&
+            iz_layered_duplicate(e->title_id, e->nup_index))
+            b->duplicates[b->duplicate_count++].game = *e;
     }
     iz_layered_show(&b->layered, IZ_LFS_DUPLICATES);
-}
-
-static void delete_duplicates(Browser *b) {
-    size_t deleted = 0, failed = 0;
-    for (size_t i = 0; i < b->duplicate_count; ++i) {
-        if (!b->duplicates[i].marked) continue;
-        const Entry *e = &b->items[b->duplicates[i].entry];
-        char path[512];
-        NupPreview preview;
-        unsigned removed = 0;
-        if (join_path(path, sd_root, e->name) && iz_probe_nup(path, &preview) &&
-            !preview.incomplete && preview.package_version == e->package_version &&
-            iz_layered_duplicate(preview.title_id, preview.display_version) &&
-            iz_delete_game_image(path, false, e->bytes, e->title_id, &removed)) ++deleted;
-        else ++failed;
-    }
-    b->transfer_refresh = true;
-    iz_layered_back(&b->layered);
-    iz_layered_back(&b->layered);
-    iz_layered_back(&b->layered);
-    iz_layered_show(&b->layered, IZ_LFS_MESSAGE);
-    snprintf(b->layered.message, sizeof(b->layered.message),
-             "Removed %zu original NUP(s). Failed or changed: %zu. Extracted folders and saves were kept.", deleted, failed);
 }
 
 static void show_layered_donors(IzLayeredSession *l) {
@@ -783,6 +902,11 @@ static void show_layered_donors(IzLayeredSession *l) {
     iz_layered_show(l, IZ_LFS_CHOOSE_DONOR);
     const int offset = iz_layered_donor_modes(l);
     l->cursor = l->settings.mode < (unsigned)offset ? (int)l->settings.mode : 0;
+    if (l->donor_issue[0] && l->preview.donor_memory_error) {
+        l->cursor = offset;
+        return;
+    }
+    if (iz_layered_prefer_running(l)) { l->cursor = IZ_DONOR_AUTO; return; }
     for (int i = 0; l->settings.mode == IZ_DONOR_TITLE && i < l->donor_count; ++i)
         if (l->donors[i] == l->settings.donor) l->cursor = i + offset;
 }
@@ -799,7 +923,7 @@ static void layered_pick_donor(Browser *b, const char *self) {
         layered_note(l, l->nsz && !l->settings_only ?
             "LayeredFS is unavailable in this session. The game's Y menu offers Compatibility mode (experimental)." :
             l->support.why);
-    else if (!l->external.title && l->settings.method == IZ_LAYERED_DIRECT)
+    else if (!l->external.title && iz_layered_method(l) == IZ_LAYERED_DIRECT)
         layered_note(l, "Set Launch method to Automatic or LayeredFS to choose a donor.");
     else if (!l->folder[0] && !l->nsz && !l->external.title) {
         if (l->archive) layered_request_start(b, self);
@@ -819,7 +943,9 @@ static void layered_settings_changed(IzLayeredSession *l) {
 static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     LayeredWork *work = &b->layered_work;
     IzLayeredSession *l = &b->layered;
-    if ((keys & HidNpadButton_B) && (work->action == LAYERED_BUILD_IMAGE || work->action == LAYERED_EXTERNAL_CHECK))
+    if (work->action == LAYERED_LAUNCH && layered_user_dialog(b)) return true;
+    if ((keys & HidNpadButton_B) && (work->action == LAYERED_BUILD_IMAGE || work->action == LAYERED_EXTERNAL_CHECK ||
+                                    work->action == LAYERED_DELETE_DUPLICATES))
         atomic_store_explicit(&work->stop_preparing,true,memory_order_relaxed);
     const bool retreat = (keys & HidNpadButton_B) && layered_work_can_go_back(work->action) && !work->back_requested;
     if (retreat) work->back_requested = true;
@@ -854,6 +980,13 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         return true;
     }
     switch (work->action) {
+        case LAYERED_DELETE_DUPLICATES:
+            b->transfer_refresh = true;
+            iz_layered_back(l);
+            iz_layered_back(l);
+            iz_layered_back(l);
+            iz_layered_show(l, IZ_LFS_MESSAGE);
+            break;
         case LAYERED_UPDATE_READ:
         case LAYERED_UPDATE_CHANGE:
             if (work->action == LAYERED_UPDATE_CHANGE && work->result) b->transfer_refresh = true;
@@ -1016,8 +1149,14 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             }
             break;
         case LAYERED_OPEN:
+            if (l->settings_unreadable) break;
             if (!l->settings_only) layered_request_start(b, self);
-            else open_selected_layered_section(b, self);
+            else {
+                const unsigned selected = b->game_option;
+                b->game_option = work->settings_section;
+                open_selected_layered_section(b, self);
+                b->game_option = selected;
+            }
             break;
         case LAYERED_RETURN_CHOICES:
             if (!work->result) {
@@ -1074,9 +1213,14 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
             }
             break;
         case LAYERED_LAUNCH:
-            if (work->result < 0 || work->result == 0 || work->result == 1 || work->result == 5)
+            if (work->result < 0 || work->result == 0 || work->result == 1 || work->result == 5 || work->result == 7)
                 l->fallback_donor = 0;
-            if (work->result < 0 && l->preview.choose_again) {
+            if (l->preview.content_changed && b->layered_parent == DIALOG_NUP_PREPARE) {
+                b->nup_success = b->nup_existing = false;
+                b->nup_check_retry = true;
+                snprintf(b->nup_message, sizeof b->nup_message, "%s", l->message);
+            }
+            if (work->result < 0 && !l->preview.content_changed && l->preview.choose_again) {
                 choose_another_donor(b, self, l->message);
                 break;
             }
@@ -1088,6 +1232,12 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
                 case 3: iz_layered_show(l, IZ_LFS_CONFIRM_BITS); break;
                 case 4: iz_layered_show(l, IZ_LFS_CONFIRM_SERVICES); break;
                 case 6: iz_layered_show(l, IZ_LFS_CONFIRM_ROUTE); break;
+                case 7:
+                    layered_end_clean(l);
+                    l->bits_ok = l->services_ok = false;
+                    b->dialog = b->layered_parent;
+                    notice(b, "Launch canceled. Files restored.");
+                    break;
                 case 5:
                     l->return_donor = l->preview.return_donor;
                     start_layered_work(b, self, LAYERED_RETURN_CHOICES);
@@ -1116,15 +1266,17 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         return;
     }
     if ((keys & HidNpadButton_L) && l->screen == IZ_LFS_SETTINGS && !l->nsz && !l->external.title) {
-        iz_layered_settings_read(l->settings_root, &l->defaults);
+        if (iz_layered_settings_load(l->settings_root, &l->defaults) == IZ_CONFIG_ERROR) {
+            layered_note(l, "Could not read the library defaults. Check layered.cfg on the microSD.");
+            return;
+        }
         l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
         iz_layered_show(l, IZ_LFS_DEFAULTS);
         l->cursor = 0;
         return;
     }
     if (keys & HidNpadButton_X) {
-        if (save_layered_options(b))
-            layered_note(l, "Launch settings saved.");
+        if (save_layered_options(b)) layered_back(b);
         else layered_note(l, l->id ? "Could not save the launch settings to the SD card." :
                                     "Import the game first to save these settings.");
         return;
@@ -1143,7 +1295,7 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
         case IZ_LAYERED_STANDIN_ROW: {
             if (l->metadata.kind == 4) return;
             const bool enabled = !iz_layered_standin_on(l);
-            s->standin = enabled == iz_layered_standin_default(l->metadata.kind) ? IZ_STANDIN_AUTO :
+            s->standin = enabled == iz_layered_standin_default(l) ? IZ_STANDIN_AUTO :
                          enabled ? IZ_STANDIN_ON : IZ_STANDIN_OFF;
             break;
         }
@@ -1160,7 +1312,12 @@ static void layered_settings_input(Browser *b, const char *self, u64 keys) {
             return;
         case IZ_LAYERED_SLOT_ROW:
             if (l->profile_slot > 0) { layered_note(l, "This slot is bound to the active mod selection. Apply a profile set to Game setting to use the usual slot."); return; }
-            s->slot = (s->slot + step + 8) % 9 + 1; break;
+            s->slot = (s->slot + step + 8) % 9 + 1;
+            if (iz_layered_switch2_session(l)) {
+                s->slot_selected = true;
+                l->automatic_slot_from = 0;
+            }
+            break;
         case IZ_LAYERED_SELF_ROW: s->self = !s->self; break;
         case IZ_LAYERED_SELF_SLOT_ROW: s->self_slot = (s->self_slot + step + 10) % 10; break;
         case IZ_LAYERED_GPU_ROW: {
@@ -1218,7 +1375,13 @@ static void open_selected_layered_section(Browser *b, const char *self) {
     IzLayeredSession *l = &b->layered;
     if (!l->settings_only || l->screen != IZ_LFS_SETTINGS) return;
     if (b->game_option == GAME_OPTION_LAUNCH) {
-        l->cursor = l->nsz || l->prepared_switch1 ? IZ_LAYERED_DONOR_ROW : IZ_LAYERED_METHOD_ROW;
+        l->cursor = iz_layered_row_visible(l, IZ_LAYERED_METHOD_ROW) ? IZ_LAYERED_METHOD_ROW : IZ_LAYERED_DONOR_ROW;
+        return;
+    }
+    if (b->game_option == GAME_OPTION_SAVES) {
+        l->history_count = 0;
+        l->screen = IZ_LFS_SAVED_DATA;
+        l->cursor = IZ_LAYERED_SLOT_ROW;
         return;
     }
     if (b->game_option != GAME_OPTION_MODS) return;
@@ -1266,20 +1429,22 @@ static bool layered_recovery_action(Browser *b, const char *self, u64 keys) {
     const bool route = l->screen == IZ_LFS_CONFIRM_ROUTE;
     if (!route && l->screen != IZ_LFS_DONOR_ERROR && l->screen != IZ_LFS_GAME_ERROR) return false;
     if (!b->layered_entry.name[0]) return false;
-    if ((keys & HidNpadButton_R) && (route || l->path[0])) {
+    if ((keys & HidNpadButton_Y) && layered_error_can_play_direct(b)) {
+        nup_play_direct_once(b, self);
+    } else if ((keys & HidNpadButton_R) && (route || l->path[0])) {
         l->fallback_donor = 0;
         b->options_game = layered_game(b);
         b->layered_recovery_tools = true;
         open_diagnostics(b, true);
-        b->diagnostic = route ? DIAG_SUPPORT : DIAG_IMAGE;
+        b->diagnostic = route ? DIAG_SUPPORT : DIAG_PREPARE;
         update_diagnostics(b, self, HidNpadButton_A);
     } else if ((keys & HidNpadButton_ZL) && l->id) {
         l->fallback_donor = 0;
         b->options_game = layered_game(b);
         b->layered_recovery_tools = true;
         open_save_history_at(b, self, 0);
-    } else if ((keys & HidNpadButton_ZR) && !route && l->support.usable &&
-               l->settings.method != IZ_LAYERED_DIRECT && l->path[0]) {
+    } else if ((keys & HidNpadButton_ZR) && !route && l->support.usable && !l->preview.content_changed &&
+               iz_layered_method(l) != IZ_LAYERED_DIRECT && l->folder[0]) {
         layered_end_clean(l);
         l->fallback_donor = 0;
         l->bits_ok = l->services_ok = l->preview_ready = false;
@@ -1523,7 +1688,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
     }
     if (l->screen == IZ_LFS_CLEAN_CONFIRM) {
         if (keys & HidNpadButton_A) {
-            if (!l->support.usable || l->settings.method == IZ_LAYERED_DIRECT) {
+            if (!l->support.usable || iz_layered_method(l) == IZ_LAYERED_DIRECT) {
                 layered_note(l, "This action needs an active LayeredFS launch method.");
             } else {
                 l->clean_was_settings = l->settings_only; l->settings_only = false;
@@ -1683,7 +1848,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             if (accept) iz_layered_show(l, IZ_LFS_DELETE_DUPLICATES);
             break;
         case IZ_LFS_DELETE_DUPLICATES:
-            if (keys & HidNpadButton_X) delete_duplicates(b);
+            if (keys & HidNpadButton_X) start_layered_work(b, self, LAYERED_DELETE_DUPLICATES);
             break;
         case IZ_LFS_CONFIRM_IMPORT:
             if (accept) start_layered_work(b, self, LAYERED_IMPORT_SAVE);
@@ -1697,7 +1862,7 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             else if (keys & grid_down) l->cursor = 1;
             else if (keys & HidNpadButton_X) {
                 if (l->settings_root[0] && iz_layered_settings_write(l->settings_root, &l->defaults))
-                    layered_note(l, "Library defaults saved.");
+                    layered_back(b);
                 else layered_note(l, "Could not save the library defaults.");
             } else if (accept) {
                 if (!l->cursor) l->defaults.method = (l->defaults.method + 1) % 3;
@@ -1708,10 +1873,21 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
             const int offset = iz_layered_donor_modes(l);
             if ((keys & grid_up) && l->cursor > 0) --l->cursor;
             else if ((keys & grid_down) && l->cursor + 1 < l->donor_count + offset) ++l->cursor;
+            else if (iz_layered_full_donors(l) && (keys & HidNpadButton_AnyLeft) && l->cursor >= 9)
+                l->cursor -= 9;
+            else if (iz_layered_full_donors(l) && (keys & HidNpadButton_AnyRight) &&
+                     (l->cursor / 9 + 1) * 9 < l->donor_count + offset) {
+                l->cursor += 9;
+                if (l->cursor >= l->donor_count + offset) l->cursor = l->donor_count + offset - 1;
+            }
             else if (accept && l->cursor >= 0 && l->cursor < l->donor_count + offset) {
+                const char *blocked = iz_layered_donor_block(l, l->cursor);
+                if (blocked) { layered_note(l, blocked); break; }
                 l->donor_issue[0] = 0;
                 l->settings.mode = l->cursor < offset ? l->cursor : IZ_DONOR_TITLE;
                 l->settings.donor = l->settings.mode == IZ_DONOR_TITLE ? l->donors[l->cursor - offset] : 0;
+                if (iz_layered_switch2_session(l))
+                    l->settings.pinned_donor = l->settings.mode == IZ_DONOR_TITLE;
                 layered_settings_changed(l);
                 if (launch) {
                     if (l->data[0] && !iz_layered_settings_write(l->data, &l->settings))

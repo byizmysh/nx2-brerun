@@ -1,6 +1,7 @@
 #include "save_history.h"
 #include "layered/bridge.h"
 #include "layered/modsets.h"
+#include "layered/save_slot.h"
 #include "settings.h"
 
 #include <errno.h>
@@ -90,18 +91,22 @@ unsigned iz_save_history_active_slot(const char *self, const char *root, IzSaveH
     const int bound = iz_modsets_binding(root);
     if (bound < 0) return 0;
     if (own) return cfg.self_slot;
-    return bound ? (unsigned)bound : cfg.slot;
+    if (bound) return (unsigned)bound;
+    return game.switch1 || cfg.slot_selected ? cfg.slot :
+        iz_layered_initial_slot(self, game.title, root, cfg.slot, cfg.self_slot);
 }
 
 /* Rewrite only the selected route. Keep the other slot and settings written
  * by newer launchers. The previous file is readable during a FAT rename. */
-static bool activate_slot(const char *root, HistorySettings found, IzLayeredSettings cfg, bool own, unsigned slot) {
+static bool activate_slot(const char *root, HistorySettings found, IzLayeredSettings cfg, bool own, unsigned slot, bool manual) {
     unsigned *current = own ? &cfg.self_slot : &cfg.slot;
+    const bool mark = manual && !cfg.slot_selected;
     if (found == SETTINGS_MISSING) {
         *current = slot;
+        if (mark) cfg.slot_selected = true;
         return iz_layered_settings_write(root, &cfg);
     }
-    if (*current == slot) return true;
+    if (*current == slot && !mark) return true;
     if (strlen(root) + sizeof "/layered.cfg.slot.tmp" > IZ_HISTORY_PATH) return false;
     char path[IZ_HISTORY_PATH], prev[IZ_HISTORY_PATH], temp[IZ_HISTORY_PATH];
     snprintf(path, sizeof path, "%s/layered.cfg", root);
@@ -118,6 +123,7 @@ static bool activate_slot(const char *root, HistorySettings found, IzLayeredSett
     const char *key = own ? "self_slot=" : "slot=";
     const size_t key_length = strlen(key);
     char line[256];
+    bool marked = false;
     while (ok && fgets(line, sizeof line, input)) {
         size_t n = strlen(line);
         if (!n) { ok = false; break; }
@@ -127,9 +133,15 @@ static bool activate_slot(const char *root, HistorySettings found, IzLayeredSett
             line[key_length] = (char)('0' + slot);
             replaced = true;
         }
+        if (mark && start && !strncmp(line, "slot_selected=", 14)) {
+            if (marked || line[14] != '0') { ok = false; break; }
+            line[14] = '1';
+            marked = true;
+        }
         ok = fwrite(line, 1, n, output) == n;
         start = line[n - 1] == '\n';
     }
+    if (ok && mark && !marked) ok = fputs(start ? "slot_selected=1\n" : "\nslot_selected=1\n", output) >= 0;
     ok = ok && replaced && !ferror(input) && !fflush(output) && !fsync(fileno(output));
     if (fclose(input)) ok = false;
     if (fclose(output)) ok = false;
@@ -144,12 +156,13 @@ IzSaveSelection iz_save_history_activate(const char *self, const char *root, IzS
     bool own;
     if (found != SETTINGS_UNREADABLE && resolve_slot_route(&cfg, root, game, &own)) {
         if (own) {
-            if (iz_modsets_binding(root) >= 0 && activate_slot(root, found, cfg, true, slot))
+            if (iz_modsets_binding(root) >= 0 && activate_slot(root, found, cfg, true, slot, false))
                 selected = IZ_SAVE_SELECTION_SELF;
         } else {
             const int bound = iz_modsets_rebind_if_set(root, slot);
             if (bound == 1) selected = IZ_SAVE_SELECTION_PROFILE;
-            else if (bound == 0 && activate_slot(root, found, cfg, false, slot)) selected = IZ_SAVE_SELECTION_DONOR;
+            else if (bound == 0 && activate_slot(root, found, cfg, false, slot,
+                     !game.switch1 && (game.title >> 56) == 4)) selected = IZ_SAVE_SELECTION_DONOR;
         }
     }
     iz_save_metadata_end();

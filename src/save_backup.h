@@ -61,7 +61,7 @@ IzSaveBackupResult iz_snapshot_returned_slot(const char *slot, uint64_t attempt,
                                             char *out_path, size_t capacity);
 bool iz_return_snapshot_published(const char *slot, uint64_t attempt, uint64_t nonce);
 
-/* Immutable copy of populated account UID folders before a direct-SD launch.
+/* Immutable copy of account folders and native shared data before a direct-SD launch.
  * DONE and EMPTY permit launch. PUBLISHED_UNCONFIRMED returns the visible
  * snapshot path, with retention deferred. attempt must be filename-safe. */
 IzSaveBackupResult iz_snapshot_layered_saves(const char *slot, const char *attempt,

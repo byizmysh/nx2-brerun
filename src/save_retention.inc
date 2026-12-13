@@ -136,7 +136,7 @@ static bool only_account_dirs(const char *path) {
         if (!entry) { ok = errno == 0; break; }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         char child[PATH_SIZE];
-        ok = snapshot_uid(entry->d_name) && join(child, path, entry->d_name) &&
+        ok = snapshot_root(path, entry->d_name) && join(child, path, entry->d_name) &&
              !lstat(child, &st) && S_ISDIR(st.st_mode);
     }
     return !closedir(dir) && ok;

@@ -88,7 +88,7 @@ static bool layered_own_save_selected(const IzLayeredSession *l) {
 }
 
 static void layered_save_summary(const IzLayeredSession *l, char *out, size_t size) {
-    if (!l->external.title && !l->nsz && l->settings.method == IZ_LAYERED_DIRECT)
+    if (!l->external.title && !l->nsz && iz_layered_method(l) == IZ_LAYERED_DIRECT)
         snprintf(out, size, "Direct-loader save");
     else if (layered_own_save_selected(l) && !l->settings.self_slot)
         snprintf(out, size, "System save · installed copy");
@@ -102,13 +102,14 @@ static void layered_save_summary(const IzLayeredSession *l, char *out, size_t si
 static void draw_layered_saved_data(const IzLayeredSession *l) {
     char summary[128], slot[96], installed[96];
     layered_save_summary(l, summary, sizeof summary);
-    snprintf(slot, sizeof slot, "Slot %u%s", iz_layered_effective_slot(l), l->profile_slot > 0 ? " · chosen by mod profile" : "");
+    snprintf(slot, sizeof slot, "LayeredFS  ·  Slot %u%s", iz_layered_effective_slot(l),
+             l->profile_slot > 0 ? " · chosen by mod profile" : l->automatic_slot_from ? " · automatic" : "");
     if (l->settings.self_slot) snprintf(installed, sizeof installed, "Use SD slot %u", l->settings.self_slot);
     else snprintf(installed, sizeof installed, "Use its system save");
-    text(524, 217, "Launch settings / Saved data", TEAL, PANEL, FOOTER_TEXT, 872);
+    text(524, 217, "LayeredFS / Saved data", TEAL, PANEL, FOOTER_TEXT, 872);
     rounded_panel(524, 268, 872, 112, 14, CARD, CARD);
     text(548, 283, summary, TEXT, CARD, BODY_TEXT, 824);
-    const char *scope = !l->external.title && !l->nsz && l->settings.method == IZ_LAYERED_DIRECT ?
+    const char *scope = !l->external.title && !l->nsz && iz_layered_method(l) == IZ_LAYERED_DIRECT ?
         "The options below apply to LayeredFS launches." : layered_own_save_selected(l) ?
         "Using this game's installed copy as the donor." : "Used when launching through another game as the donor.";
     text(548, 330, scope, MUTED, CARD, FOOTER_TEXT, 824);
@@ -129,6 +130,7 @@ static void draw_layered_saved_data(const IzLayeredSession *l) {
         "The active mod profile selects this slot. Choose Game setting in that profile to use a different slot here." :
         "Slots keep separate playthroughs. Changing the slot does not move or delete saved data.") :
         l->cursor == IZ_LAYERED_SD_ROW ? (iz_layered_card_saves(l) ?
+        l->metadata.kind == 2 ? "With a different donor, user profiles and shared device data use the selected microSD slot." :
         "Account saves go directly to the selected SD slot. Other saved data may still use the donor." :
         iz_layered_standin_on(l) ?
         "Progress uses the donor while playing. Close the game and reopen BreRun to copy it back to the selected SD slot." :
@@ -211,6 +213,7 @@ static const char *const layered_actions[] = {
     [LAYERED_HOME_REVIEW] = "Reviewing installed game resources",
     [LAYERED_HOME_CHANGE] = "Updating managed HOME resources",
     [LAYERED_BUILD_IMAGE] = "Preparing a full resource image",
+    [LAYERED_DELETE_DUPLICATES] = "Verifying prepared games before removal",
     [LAYERED_MOD_SETS] = "Reading RomFS mod sets",
     [LAYERED_MOD_REFRESH] = "Refreshing mods",
     [LAYERED_MOD_PREPARE] = "Reading RomFS mod sets",
@@ -336,7 +339,7 @@ static void draw_layered(const Browser *b) {
     const char *title = l->screen == IZ_LFS_SAVED_DATA ? "Saved data" :
         l->screen == IZ_LFS_MOD_UPLOAD ? "Add mods" : l->home_catalog ? "Installed game mods" :
         iz_layered_mod_screen(l->screen) ? "Mods" : launch ? "Launch with LayeredFS" :
-        (l->nsz || l->prepared_switch1 || l->external.title) ? "LayeredFS settings" : "Launch settings";
+        (l->nsz || l->prepared_switch1 || l->prepared_switch2 || l->external.title) ? "LayeredFS settings" : "Launch settings";
     const char *subtitle = l->screen == IZ_LFS_HOME_TITLES ? "Console library" : l->name;
     const IzMenuIcon icon = l->screen == IZ_LFS_SAVED_DATA ? MENU_ICON_SAVE :
         iz_layered_mod_screen(l->screen) || l->home_catalog ? MENU_ICON_PUZZLE : MENU_ICON_SETTINGS_2;
@@ -671,7 +674,7 @@ static void draw_layered(const Browser *b) {
         const size_t first = b->duplicate_cursor / 7 * 7;
         for (size_t i = first; i < b->duplicate_count && i < first + 7; ++i) {
             const Duplicate d = b->duplicates[i];
-            const Entry *entry = &b->items[d.entry];
+            const Entry *entry = &d.game;
             char label[192];
             snprintf(label, sizeof(label), "%s%s", d.marked ? "Marked · " : "", display_name(entry));
             game_menu_row(333 + GAME_MENU_ROW_STEP * (i - first), label, entry->name, b->duplicate_cursor == i, d.marked);
@@ -686,7 +689,7 @@ static void draw_layered(const Browser *b) {
         text(x, 248, ui_label("Delete marked NUP files?"), DELETE_TEXT, PANEL, TITLE_TEXT, width);
         layered_text(330, detail, TEXT);
         layered_text(490, l->screen == IZ_LFS_CONFIRM_DUPLICATES ? "Press A to review the deletion." :
-                     "Press X to permanently delete the marked files, or B to go back.", DELETE_TEXT);
+                     "Press X to verify each prepared copy and delete its original NUP, or B to go back.", DELETE_TEXT);
         return;
     }
     if (l->screen == IZ_LFS_DEFAULTS) {
@@ -701,21 +704,88 @@ static void draw_layered(const Browser *b) {
         static const char *const choices[] = {"Automatic", "Current title", "Random compatible title"};
         const int offset = iz_layered_donor_modes(l);
         const int first = l->cursor / 9 * 9;
+        const bool catalog = iz_layered_full_donors(l);
+        const int running = catalog ? iz_layered_current_row(l) : -1;
         text(x, 224, l->metadata.kind == 3 ? ui_label("Choose a donor for this Switch 2 Edition") :
              l->metadata.kind == 1 ? ui_label("Choose a 64-bit Switch 1 donor") :
              l->metadata.kind == 4 ? ui_label("Choose a 32-bit Switch 1 donor") : ui_label("Select a donor"),
              TEAL, PANEL, BODY_TEXT, width);
+        if (catalog) {
+            char page[48];
+            snprintf(page, sizeof page, "Page %d / %d", first / 9 + 1, (offset + l->donor_count + 8) / 9);
+            text(x + width - text_width(page, FOOTER_TEXT) - 2, 226, page, MUTED, PANEL, FOOTER_TEXT, width);
+        }
         for (int i = first; i < l->donor_count + offset && i < first + 9; ++i) {
-            char id[24];
+            char id[24], detail[160];
             const bool automatic = i < offset;
-            if (!automatic) snprintf(id, sizeof(id), "%016llx", (unsigned long long)l->donors[i - offset]);
-            const bool previous = !automatic && l->settings.mode == IZ_DONOR_TITLE && l->donors[i - offset] == l->settings.donor;
+            if (!automatic) snprintf(id, sizeof id, "%016llx", (unsigned long long)l->donors[i - offset]);
+            const bool previous = !automatic && !iz_layered_prefer_running(l) &&
+                l->settings.mode == IZ_DONOR_TITLE && l->donors[i - offset] == l->settings.donor;
+            if (catalog && !automatic) {
+                const LfsStartupUser row = l->donor_users[i-offset];
+                const int y = 280 + GAME_MENU_ROW_STEP * (i - first);
+                const char *name = l->donor_names[i-offset];
+                const char *status = row.blocked ? lfs_donor_reason(row.blocked, l->metadata.kind) :
+                    row.low_memory ? (previous ? "Selected · Low stack or reserve" : "Low stack or reserve") :
+                    previous ? "Selected donor" : id;
+                snprintf(detail, sizeof detail, "%s%s  ·  %s", row.current ? "Current  ·  " : "",
+                         lfs_family_name(row.family), status);
+                if (row.blocked) unavailable_donor_row(y, name, detail, l->cursor == i);
+                else if (row.recommended) recommended_donor_row(y, name, detail, l->cursor == i);
+                else game_menu_row(y, name, detail, l->cursor == i, false);
+                continue;
+            }
+            if (catalog && automatic) {
+                const char *blocked = iz_layered_donor_block(l, i);
+                if (i == IZ_DONOR_CURRENT && running >= 0)
+                    snprintf(detail, sizeof detail, "%s  ·  %s", l->donor_names[running],
+                             blocked ? blocked : l->donor_users[running].low_memory ? "Low stack or reserve" :
+                             lfs_family_name(l->donor_users[running].family));
+                else snprintf(detail, sizeof detail, "%s", blocked ? blocked :
+                    l->metadata.kind == 2 ? (i == IZ_DONOR_AUTO ?
+                        "Prefer the current Switch 2 game or Edition" : "Pick from compatible games and Editions") :
+                    i == IZ_DONOR_AUTO ? (l->settings.pinned_donor ?
+                        "Clear the saved donor and prefer the current game" : "Prefer the current game when compatible") :
+                        "Pick from compatible titles");
+                const int y = 280 + GAME_MENU_ROW_STEP * (i - first);
+                if (blocked) unavailable_donor_row(y, choices[i], detail, l->cursor == i);
+                else game_menu_row(y, choices[i], detail, l->cursor == i, false);
+                continue;
+            }
+            if (!automatic && iz_layered_switch2_session(l) && l->donor_users[i-offset].recommended &&
+                !(l->preview.donor == l->donors[i-offset] && (l->preview.native_memory_small || l->preview.services[0]))) {
+                recommended_donor_row(280 + GAME_MENU_ROW_STEP * (i - first), l->donor_names[i-offset],
+                                      previous ? "Current game  ·  Selected donor" : "Current game", l->cursor == i);
+                continue;
+            }
+            const char *subtitle = previous ? ui_label("Previously selected donor") : id;
+            if (!automatic && (l->metadata.kind == 2 || l->metadata.kind == 3)) {
+                if (iz_layered_switch2_session(l))
+                    snprintf(detail, sizeof detail, "%s%s", previous ? "Selected donor  ·  " : "", id);
+                else
+                    snprintf(detail, sizeof detail, "%s  ·  %s", lfs_startup_user_label(l->donor_users[i - offset]),
+                             previous ? "Selected donor" : id);
+                subtitle = detail;
+            }
+            const char *mode_detail = l->nsz ? ui_label("Clear the saved donor") : ui_label("Choose this donor mode");
+            if (iz_layered_switch2_session(l) && i == IZ_DONOR_AUTO)
+                mode_detail = "Use the current game first when compatible";
+            if (!l->nsz && l->metadata.kind == 2 && i == IZ_DONOR_CURRENT)
+                mode_detail = "Use the Switch 2 title you opened BreRun from";
             game_menu_row(280 + GAME_MENU_ROW_STEP * (i - first), automatic ? (l->nsz ? ui_label("Choose on next launch") : ui_label(choices[i])) : l->donor_names[i - offset],
-                          automatic ? (l->nsz ? ui_label("Clear the saved donor") : ui_label("Choose this donor mode")) : previous ? ui_label("Previously selected donor") : id,
+                          automatic ? mode_detail : subtitle,
                           l->cursor == i, false);
         }
         if (l->donor_issue[0]) text(x, 875, l->donor_issue, GOLD, PANEL, FOOTER_TEXT, width);
+        else if (catalog) {
+            const char *blocked = iz_layered_donor_block(l, l->cursor);
+            layered_text(875, blocked ? blocked : l->donor_count + offset > 9 ?
+                "Left / Right changes pages. Dimmed titles are unavailable." :
+                "Dimmed titles are unavailable. Select a user at launch.", blocked ? GOLD : MUTED);
+        }
+        else if (iz_layered_switch2_session(l)) layered_text(875, "Select a user just before launch. The save slot stays separate.", MUTED);
         else if (l->metadata.kind == 3) layered_text(875, "Switch 2 Editions are listed first, followed by 64-bit Switch 1 games.", MUTED);
+        else if (l->metadata.kind == 2) layered_text(875, "The console decides whether to show the user picker.", MUTED);
         else if (launch && iz_layered_card_saves(l)) layered_text(875, "Account saves use the selected microSD slot when the module is active.", MUTED);
         return;
     }
@@ -838,19 +908,22 @@ static void draw_layered(const Browser *b) {
             const bool route = l->screen == IZ_LFS_CONFIRM_ROUTE;
             if (route && l->nsz && l->support.usable) layered_text(732, ui_label("L   Choose another donor"), TEAL);
             else if (l->screen == IZ_LFS_DONOR_ERROR) layered_text(732, ui_label("A   Choose another donor"), TEAL);
-            if (route || l->path[0]) layered_text(773, route ? ui_label("R   Check active host and SD paths") : ui_label("R   Check game files"), TEAL);
+            if (route || l->path[0]) layered_text(773, route ? ui_label("R   Check active host and SD paths") : "R   Open LayeredFS log", TEAL);
+            if (layered_error_can_play_direct(b))
+                layered_text(696, "Direct loader uses a separate save slot and skips LayeredFS mods.", MUTED);
             if (l->id) layered_text(814, ui_label("ZL  Save slots and snapshot recovery"), TEAL);
-            if (!route && l->support.usable && l->settings.method != IZ_LAYERED_DIRECT && l->path[0])
+            if (!route && l->support.usable && !l->preview.content_changed &&
+                iz_layered_method(l) != IZ_LAYERED_DIRECT && l->folder[0])
                 layered_text(855, ui_label("ZR  Retry without user mods once"), TEAL);
         }
         return;
     }
 
     text(x, 217, iz_layered_kind(l), TEAL, PANEL, FOOTER_TEXT, width);
-    const bool active = l->support.usable && (l->external.title || l->settings.method != IZ_LAYERED_DIRECT);
+    const bool active = l->support.usable && (l->external.title || iz_layered_method(l) != IZ_LAYERED_DIRECT);
     const char *donor_modes[] = {"Automatic", "Current title", "Random compatible title", "Choose an installed title"};
     const char *start_modes[] = {"Automatic", "Direct loader", "LayeredFS"};
-    char saved_data[128], donor[256], graphics[72];
+    char saved_data[128], donor[sizeof l->preview.name + sizeof "Automatic  ·  "], graphics[72];
     if (l->settings.gpu_mib && !iz_gpu_override_available(&l->support))
         snprintf(graphics, sizeof graphics, "%u MiB · Host unavailable · A for Auto", l->settings.gpu_mib);
     else if (l->settings.gpu_mib) snprintf(graphics, sizeof graphics, "Fixed at %u MiB", l->settings.gpu_mib);
@@ -863,9 +936,14 @@ static void draw_layered(const Browser *b) {
         snprintf(donor, sizeof(donor), "Requires the LayeredFS launch method");
     else if (!l->folder[0] && !l->nsz && !l->external.title)
         snprintf(donor, sizeof(donor), "%s", l->archive ? "A to prepare game" : "Game files required · A for details");
+    else if (iz_layered_prefer_running(l))
+        snprintf(donor, sizeof donor, "Automatic  ·  %s", *l->preview.name ? l->preview.name : "Prefer the current game");
     else if (l->preview.name[0])
         snprintf(donor, sizeof(donor), "%s: %.*s", donor_modes[l->settings.mode], 170, l->preview.name);
-    else if (l->settings.mode == IZ_DONOR_TITLE && l->settings.donor)
+    else if (l->settings.mode == IZ_DONOR_TITLE && l->settings.donor && l->prepared_switch2) {
+        char id[24];
+        snprintf(donor, sizeof donor, "%s", layered_donor_name(l, id));
+    } else if (l->settings.mode == IZ_DONOR_TITLE && l->settings.donor)
         snprintf(donor, sizeof(donor), "%s: %016llx", donor_modes[l->settings.mode], (unsigned long long)l->settings.donor);
     else snprintf(donor, sizeof(donor), "%s", l->nsz ? "Choose on next launch" : donor_modes[l->settings.mode]);
     const struct { const char *label, *value; } options[IZ_LAYERED_ROWS] = {
@@ -927,6 +1005,9 @@ static void draw_layered(const Browser *b) {
         l->preview.bits_unknown ? "The donor's 32-bit compatibility could not be verified." :
         l->preview.native_memory_small ? "The donor has a smaller native stack or system memory reserve than this game requests." :
         l->preview.services[0] ? "The donor may deny services used by this game." :
+        l->metadata.kind == 2 && l->preview.donor && !l->preview.self && !l->preview.bits ?
+            "Donor settings unknown. Try opening BreRun from the donor and select Current title." :
+        l->preview.sdsaves && l->metadata.kind == 2 ? "User profiles and shared device data use the selected microSD slot." :
         l->preview.sdsaves ? "Account saves use microSD. Other saved data can use the donor's storage." :
         l->preview.self ? l->settings.self_slot ? ui_label("Self slot selected. Close the game and reopen BreRun to restore the installed copy.") :
             "This game will use its own system save." :

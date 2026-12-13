@@ -26,8 +26,21 @@ with tempfile.TemporaryDirectory() as temp:
     run('cc','-std=gnu17',*flags,'-c','tests/game_card.c','-o',root/'main.o')
     run('c++','-std=c++17',*flags,'src/layered/modsets.cpp',root/'main.o',root/'card.o',root/'slot.o','-Wl,--gc-sections','-o',root/'card')
     run(root/'card',cwd=root)
-    run('cc','-std=gnu17',*flags,'-pthread','tests/game_card_worker.c','-o',root/'worker')
-    run(root/'worker')
+    browser=(repo/'src/browser.c').read_text()
+    def part(start,end):
+        i=browser.index(start)
+        return browser[i:browser.index(end,i)]
+    export=(repo/'src/shortcut_browser.inc').read_text().split('static IzShortcuts *load_shortcuts(')[0]
+    (root/'card-fixture.inc').write_text(part('static bool game_is_switch2(', 'static bool host_blocks_game(')+
+        part('static const char *display_name(', '#ifndef IZ_PREVIEW')+
+        part('static void bytes_label(', 'static const CoverSlot *find_cover(')+
+        part('static const char *entry_type(', 'static void draw_notice(')+
+        part('static const char *card_time_text(', 'static void draw_card_time(')+
+        part('static void card_version(', '// The browser')+export)
+    run('cc','-std=gnu17',*flags,'-I'+temp,'-pthread','-DIZ_SHORTCUT_ROOT="sd"',
+        '-fsanitize=address,undefined','-no-pie','tests/game_card_worker.c','src/shortcut_catalog.c',
+        '-lcrypto','-o',root/'worker')
+    run(root/'worker',cwd=root)
     for install,stamp in (('switch/nx2-brerun',100),('iz2s/modules/nx2-brerun',200)):
         slot=root/'sdmc:'/install/'contents/0100000000001000/saves/slot-2'
         profile=slot/('0123456789abcdef'*2)/'child'

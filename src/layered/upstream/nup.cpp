@@ -257,6 +257,16 @@ bool Read(const std::string& path, Info& out, std::string& error) {
     return Read(std::vector<Part>{{path, 0}}, out, error);
 }
 
+std::string DigestHex(const std::uint8_t digest[32]) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string value(64, '0');
+    for (unsigned i = 0; i < 32; ++i) {
+        value[i * 2] = hex[digest[i] >> 4];
+        value[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    return value;
+}
+
 bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
     out = Info{};
     Bytes f{parts};
@@ -271,6 +281,7 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
         return false;
     }
     out.container = true;
+    out.index_digest = DigestHex(head + 24);
     const u64 toc_at = Rd64(head + 8), toc_size = Rd64(head + 16);
     const u32 count = Rd32(head + 0x48);
     if (count == 0 || count > 64 || toc_size < 0x30 + count * 0x40ull) {
@@ -410,6 +421,15 @@ Reader::Reader(std::vector<Part> parts) : impl{new Impl{std::move(parts)}} {
 
 Reader::~Reader() {
     delete impl;
+}
+
+std::uint64_t Reader::Size() const {
+    uint64_t size = 0;
+    for (const Part& part : impl->parts) {
+        if (part.size > UINT64_MAX - size) return 0;
+        size += part.size;
+    }
+    return size;
 }
 
 bool Reader::ReadAt(std::uint64_t at, void* to, std::size_t size) {

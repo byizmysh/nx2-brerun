@@ -1,5 +1,6 @@
 #include "library_cache.h"
 #include "layered/launch_observation.h"
+#include "layered/split_romfs.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -12,7 +13,9 @@
 static const IzLibraryFocus previous = {"Games/Previous.nsz", 90};
 static const IzLibraryFocus next = {"Games/Next.nsz", 170};
 static const IzLibraryFocus alternate = {"Games/Alternate.nsz", 170};
-enum Request { ACCEPTED, REFUSED, MANUAL_HOME, RESTART_ACCEPTED, RESTART_FALLBACK, EARLY_RESTART, SAVE_JOURNAL_ERROR };
+enum Request { ACCEPTED, REFUSED, MANUAL_HOME, RESTART_ACCEPTED, RESTART_FALLBACK, EARLY_RESTART, SAVE_JOURNAL_ERROR,
+               NATIVE_SD, NATIVE_SAME_HOST, EDITION_SAME_HOST, EDITION_RESTART_FALLBACK, NATIVE_SWAP,
+               NATIVE_REFUSED, NATIVE_SAME_REFUSED, NATIVE_PENDING };
 enum Fault { OK, FULL, SYNC_FAIL, RENAME_FAIL, EXIT_DURING_WRITE, EXIT_AFTER_RENAME };
 static enum Request request;
 static enum Fault fault, on_refusal;
@@ -50,33 +53,88 @@ typedef struct {
     int result;
 } LayeredWork;
 typedef struct { char cache_dir[512]; LayeredWork layered_work; } Browser;
-typedef struct { char message[512]; } Session;
+typedef struct {
+    char message[512];
+    LfsUserSelector select_user;
+    bool sibling_parts;
+    const char *folder;
+    uint64_t id;
+    struct { uint64_t bytes; unsigned romfs_parts; } metadata;
+} Session;
+static enum { UNSPLIT, DONOR_PENDING, LANGUAGE_PENDING, STAGE_FAILED, STAGE_OK } split;
+static unsigned stages, preparations;
+int lfs_in_place(void) { return split == DONOR_PENDING; }
+int lfs_language_pending(void) { return split == LANGUAGE_PENDING; }
+bool iz_split_stage(const char *home, uint64_t title, uint64_t bytes, unsigned parts, char *error, size_t room) {
+    assert(!strcmp(home, "Games/Split") && title == UINT64_C(0x0400486024dec000));
+    assert(bytes == UINT64_C(26251385180) && parts == 13 && error && room);
+    assert(!preparations && (split == STAGE_FAILED || split == STAGE_OK));
+    ++stages;
+    return split == STAGE_OK;
+}
 typedef struct { int saves; } FlowState;
 typedef unsigned Result;
+typedef struct { uint64_t uid[2]; } AccountUid;
+static bool accountUidIsValid(const AccountUid *user) { return user->uid[0] || user->uid[1]; }
+static unsigned picks;
+static enum { SELECT, CANCEL, APPLET_FAILED, RESTORE_PENDING } picker;
+static unsigned policy;
+static bool with_user(void) {
+    return request >= NATIVE_SD && request != EDITION_SAME_HOST && request != EDITION_RESTART_FALLBACK;
+}
+static uint32_t layered_select_user(void *context, uint64_t uid[2]) {
+    assert(context && with_user() && !*uid && !uid[1] && !save_promotions && !observation_reads);
+    ++picks;
+    if (picker == APPLET_FAILED) { uid[0] = 123; return 42; }
+    if (picker == SELECT) { uid[0] = 17; uid[1] = policy + 7; }
+    return 0;
+}
 static bool commit_swap_phase(const FlowState *s) {
     assert(s->saves == 1 && !observation_reads && !save_promotions);
     ++save_promotions;
     return request != SAVE_JOURNAL_ERROR;
 }
-static void flow_put_back(bool rollback) {
-    assert(rollback && request == SAVE_JOURNAL_ERROR && save_promotions == 1);
+static bool uses_exchange(void) {
+    return request < NATIVE_SD || request == NATIVE_SWAP || request == NATIVE_PENDING;
+}
+static bool restart_fallback(void) {
+    return request == RESTART_FALLBACK || request == EDITION_RESTART_FALLBACK;
+}
+static uint64_t expected_donor(void) {
+    return request >= NATIVE_SD ? UINT64_C(0x040012f028bc2000) : UINT64_C(0x0100b04011742000);
+}
+static char recovery_save_warning[100];
+static int flow_put_back(bool rollback) {
+    assert(rollback && (picker || request == SAVE_JOURNAL_ERROR || request >= NATIVE_REFUSED));
+    assert(save_promotions == (!picker && uses_exchange()));
     ++save_rollbacks;
+    return request == NATIVE_PENDING || picker == RESTORE_PENDING ? -1 : 0;
+}
+static Result appletRequestLaunchApplicationWithUserAndArgumentForDebug(uint64_t id, const AccountUid *who,
+        int count, bool arg, const void *buf, size_t size) {
+    assert(with_user() && id == expected_donor() && picks == 1 && observation_reads == 1);
+    assert(count == 1 && who->uid[0] == 17 && who->uid[1] == policy + 7 && !arg && !buf && !size);
+    assert(save_promotions == uses_exchange());
+    ++sends;
+    return request >= NATIVE_REFUSED ? 0x1234 : 0;
 }
 static Result appletRequestLaunchApplication(uint64_t id, const void *arg) {
-    assert(id && !arg);
-    assert(save_promotions == 1);
-    assert(observation_reads == (request == RESTART_FALLBACK ? 2 : 1));
+    assert(!with_user());
+    assert(id == expected_donor() && !arg);
+    assert(save_promotions == uses_exchange());
+    assert(observation_reads == (restart_fallback() ? 2 : 1));
     ++sends;
     if (request == REFUSED) fault = on_refusal;
-    return request == REFUSED;
+    return request >= NATIVE_REFUSED ? 0x1234 : request == REFUSED;
 }
 static Result appletRestartProgram(const void *ptr, size_t size) {
+    assert(!with_user());
     assert(!ptr && !size);
-    assert(save_promotions == 1);
+    assert(save_promotions == uses_exchange());
     assert(observation_reads == 1);
     ++restarts;
     if (request == EARLY_RESTART) _exit(33);
-    return request == RESTART_FALLBACK;
+    return restart_fallback();
 }
 void iz_read_launch_observation(IzLaunchObservation *sample) {
     *sample = (IzLaunchObservation){.valid=true, .event={.observed=++observation_reads}};
@@ -85,7 +143,7 @@ static bool record_launch_observation(const IzLaunchObservation *before, const I
     if (!before) {
         assert(!after && accepted && !observation_reads && !save_promotions);
     } else {
-        assert(before->valid && before->event.observed == (request == RESTART_FALLBACK ? 2 : 1));
+        assert(before->valid && before->event.observed == (restart_fallback() ? 2 : 1));
         if (accepted) assert(after->valid && after->event.observed == before->event.observed + 1);
         else assert(!after->valid && observation_reads == 1);
     }
@@ -103,23 +161,46 @@ static bool record_launch_observation(const IzLaunchObservation *before, const I
 // Preparatory filesystem work is outside this test. Only the system requests
 // are substituted from the moment the launch is ready to hand over.
 static int iz_layered_start(Session *l, const char *self, LfsHandoffObserver handoff, void *context) {
+    assert(!l->sibling_parts);
+    ++preparations;
     assert(self);
     LfsGame game = {.name="Fixture"};
 #include "route.inc"
     const LfsGame *g = &game;
     const bool card_out = request == MANUAL_HOME;
-    const bool restart = request == RESTART_ACCEPTED || request == RESTART_FALLBACK || request == EARLY_RESTART;
-    const unsigned donor = 4, host = restart ? donor : 7;
+    const bool same = request == RESTART_ACCEPTED || restart_fallback() || request == EARLY_RESTART ||
+        request == NATIVE_SAME_HOST || request == NATIVE_SAME_REFUSED || request == EDITION_SAME_HOST;
+    const uint64_t donor = expected_donor(), host = same ? donor : UINT64_C(0x040013c00e930000);
+    game.title = with_user() ? UINT64_C(0x04008e001f098000) : UINT64_C(0x0100cd801ce5e000);
+    game.require_user = with_user();
+    game.select_user = l->select_user;
+    LfsPreview state = {.startup_user={.read=policy<3, .mode=policy}}, *preview = &state;
+    const char *report_step = NULL;
+    game.kind = request == EDITION_SAME_HOST || request == EDITION_RESTART_FALLBACK ? 3 : request >= NATIVE_SD ? 2 : 1;
+    game.sdsaves = !uses_exchange();
     const char *dname = "Installed";
     char *msg = l->message;
     size_t size = sizeof l->message;
     int result = -1;
     bool reached_launch = false;
-    FlowState s = {.saves=2};
-    observation_reads = save_promotions = save_rollbacks = 0;
+    FlowState s = {.saves=uses_exchange() ? 2 : 0};
+    picks = observation_reads = save_promotions = save_rollbacks = 0;
+#include "pick.inc"
+    assert(preview->user_selected == with_user());
 #include "request.inc"
 end:
-    assert(save_promotions == 1 && (save_rollbacks == 1) == (request == SAVE_JOURNAL_ERROR));
+    assert(picks == with_user() && !!report_step == with_user());
+    if (picker) {
+        assert(!preview->user_selected && !reached_launch && !save_promotions && save_rollbacks == 1);
+        assert(!observation_reads && !sends && !restarts);
+        if (picker == RESTORE_PENDING) assert(strstr(msg, "finish recovery"));
+        return result;
+    }
+    assert(save_promotions == uses_exchange() && save_rollbacks == (request == SAVE_JOURNAL_ERROR || request >= NATIVE_REFUSED));
+    if (request >= NATIVE_REFUSED) {
+        assert(strstr(msg,"0x00001234"));
+        assert(strstr(msg,request == NATIVE_PENDING ? "recovery is pending" : "Donor restored"));
+    }
     assert(reached_launch == (request != SAVE_JOURNAL_ERROR));
     return result;
 }
@@ -129,7 +210,8 @@ static int launch(const char *dir, enum Request mode) {
     strcpy(state.cache_dir, dir);
     Browser *b = &state;
     LayeredWork *work = &b->layered_work;
-    Session session = {0}, *l = &session;
+    Session session = {.sibling_parts=split!=UNSPLIT, .folder="Games/Split",
+        .id=UINT64_C(0x0400486024dec000), .metadata={UINT64_C(26251385180),13}}, *l = &session;
     request = mode;
     enum { LAYERED_LAUNCH = 1 };
     switch (LAYERED_LAUNCH) {
@@ -150,7 +232,7 @@ static void normal(const char *dir, enum Request mode, int result, unsigned laun
     setup(dir);
     sends = restarts = 0;
     assert(launch(dir,mode) == result && sends == launches && restarts == starts);
-    expect(dir,(mode == REFUSED || mode == SAVE_JOURNAL_ERROR) ? &previous : &next);
+    expect(dir,(mode == REFUSED || mode == SAVE_JOURNAL_ERROR || mode >= NATIVE_REFUSED) ? &previous : &next);
 }
 static void failed_write(const char *dir, enum Fault how) {
     setup(dir);
@@ -190,6 +272,38 @@ static void interrupted(const char *dir, enum Fault how, enum Request mode, int 
     }
 }
 int main(void) {
+    setup("split");
+    for (split = DONOR_PENDING; split <= STAGE_OK; ++split) {
+        preparations = stages = sends = restarts = 0;
+        const bool ok = split == STAGE_OK;
+        assert(launch("split", NATIVE_SD) == (ok ? 0 : -1));
+        assert(stages == (split >= STAGE_FAILED) && preparations == ok && sends == ok && !restarts);
+        expect("split", ok ? &next : &previous);
+    }
+    split = UNSPLIT;
+    stages = 0;
+    normal("native-sd",NATIVE_SD,0,1,0);
+    normal("native-same-host",NATIVE_SAME_HOST,0,1,0);
+    normal("native-same-refused",NATIVE_SAME_REFUSED,-1,1,0);
+    normal("edition-same-host",EDITION_SAME_HOST,0,0,1);
+    normal("edition-restart-fallback",EDITION_RESTART_FALLBACK,0,1,1);
+    normal("native-swap",NATIVE_SWAP,0,1,0);
+    normal("native-refused",NATIVE_REFUSED,-1,1,0);
+    normal("native-pending",NATIVE_PENDING,-1,1,0);
+    for (policy = 0; policy < 4; ++policy) {
+        char path[40];
+        snprintf(path,sizeof path,"policy-%u",policy);
+        normal(path,NATIVE_SD,0,1,0);
+        for (picker = CANCEL; picker <= RESTORE_PENDING; ++picker) {
+            snprintf(path,sizeof path,"cancel-%u-%u",policy,picker);
+            setup(path);
+            sends = restarts = 0;
+            assert(launch(path,policy%2 ? NATIVE_SWAP : NATIVE_SD) == (picker == CANCEL ? 7 : -1));
+            expect(path,&previous);
+        }
+        picker = SELECT;
+    }
+    puts("Switch 2: one fresh user for all donor policies, same or different host, direct SD, exchange, cancellation and refusal rollback passed.");
     normal("accepted",ACCEPTED,0,1,0);
     normal("declined",REFUSED,1,1,0);
     normal("manual",MANUAL_HOME,1,0,0);
@@ -259,5 +373,6 @@ int main(void) {
     expect("damaged",&previous);
     assert(launch("damaged",ACCEPTED) == 0);
     expect("damaged",&next);
+    assert(!stages);
     return 0;
 }

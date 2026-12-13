@@ -53,7 +53,7 @@ static bool return_paths(ReturnPaths *p, const char *slot, uint64_t attempt, uin
 /* SHA-256 covers ordered type, size, escaped relative path, then exactly
  * that many file bytes. Directory records preserve empty directories. */
 static bool return_digest(const char *root, ExportInventory *list, unsigned char *buf, char out[65]) {
-    if (!capture_export_inventory(list, root)) return false;
+    if (!capture_export_inventory(list, root, root)) return false;
     unsigned char digest[32];
     bool ok = true;
 #ifdef __SWITCH__

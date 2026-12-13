@@ -51,6 +51,9 @@ int main(void) {
     invalid("gap.xci.00");
     put("gap.xci.01", "CD");
     valid("gap.xci.00", "ABCDEF");
+    put("gap.xci", "whole");
+    valid("gap.xci", "whole");
+    valid("gap.xci.00", "ABCDEF");
 
     put("other.nsz.part001", "AB");
     put("other.nsz.part02", "CD");

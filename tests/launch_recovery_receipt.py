@@ -9,7 +9,7 @@ def check_launch_receipts(tmp, exe, synthetic):
     kaihen=Path('sdmc:/switch/nx2-brerun-test')/game
     iz2s=Path('sdmc:/iz2s/modules/nx2-brerun')/game
     home=Path('sdmc:/guest')
-    state=Path('sdmc:/nx2-flow/test-state')
+    state=Path('sdmc:/switch/nx2-brerun/.layered')
     title=Path('sdmc:/kaihen/contents/0000000000001000')
     record='last-layered-launch.txt'
     receipt='last-layered-recovery.txt'

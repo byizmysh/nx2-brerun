@@ -156,7 +156,18 @@ static void locale_pointer(unsigned char *text, uint32_t page_at, uint32_t add_a
     iz_put32(text + add_at, UINT32_C(0x91000002) | (address & 0xfff) << 10 | page_register << 5);  // ADD X2
 }
 
-static bool write_module(const char *path, NsoFile *nso, const unsigned char *text) {
+static bool matching_bytes(FILE *file, const unsigned char *expected, size_t size) {
+    unsigned char chunk[8192];
+    while (size) {
+        const size_t n = size < sizeof chunk ? size : sizeof chunk;
+        if (fread(chunk, 1, n, file) != n || memcmp(chunk, expected, n)) return false;
+        size -= n;
+        expected += n;
+    }
+    return true;
+}
+
+static bool write_module(const char *path, NsoFile *nso, const unsigned char *text, bool verify) {
     const NsoSegment seg = nso->segment[0];
     const uint64_t old_end = (uint64_t)seg.file + seg.stored;
     const size_t padding = (seg.stored - seg.size) & 15u;
@@ -185,30 +196,42 @@ static bool write_module(const char *path, NsoFile *nso, const unsigned char *te
         fwrite(zeros, 1, padding, file) == padding &&
         fwrite(nso->bytes + old_end, 1, remaining, file) == remaining &&
         !fflush(file) && !fsync(fd);
-    return fclose(file) == 0 && ok;
+    if (fclose(file) || !ok) return false;
+    if (!verify) return true;
+    // Verify the exact staged bytes before setting aside the original SDK.
+    FILE *check = fopen(path, "rb");
+    if (!check) return false;
+    const bool match = matching_bytes(check, nso->bytes, seg.file) &&
+        matching_bytes(check, text, seg.size) && matching_bytes(check, zeros, padding) &&
+        matching_bytes(check, nso->bytes + old_end, remaining) &&
+        fgetc(check) == EOF && !ferror(check);
+    return fclose(check) == 0 && match;
 }
 
-static bool publish_module(const char *exefs, const char *name, NsoFile *nso, const unsigned char *text) {
+static bool publish_module(const char *exefs, const char *name, NsoFile *nso, const unsigned char *text, bool verify) {
     char active[400], pending[400], original[400];
     snprintf(active, sizeof active, "%s/%s", exefs, name);
     snprintf(pending, sizeof pending, "%s/%s" PENDING_SUFFIX, exefs, name);
     snprintf(original, sizeof original, "%s/%s" SAVED_SUFFIX, exefs, name);
-    return write_module(pending, nso, text) && absent(original) &&
-        !rename(active, original) && !rename(pending, active);
+    if (!write_module(pending, nso, text, verify) || !absent(original)) return false;
+    if (verify) return iz_sd_rename_no_replace(active, original, false) &&
+                       iz_sd_rename_no_replace(pending, active, false);
+    return !rename(active, original) && !rename(pending, active);
 }
 
-static const char *stage_sdk(const char *exefs, uint64_t code) {
+static const char *stage_sdk(const char *exefs, uint64_t code, bool verify) {
     char path[400];
     snprintf(path, sizeof path, "%s/sdk", exefs);
     NsoFile nso = {0};
     unsigned char *text = NULL, *ro = NULL;
-    const char *error = "Cannot read a supported Switch 1 SDK.";
+    const char *error = verify ? "Cannot read the game SDK." : "Cannot read a supported Switch 1 SDK.";
     if (read_module(path, &nso) && (text = decode_segment(&nso, 0)) && (ro = decode_segment(&nso, 1))) {
         unsigned char *entry = desired_language(&nso, text, ro);
         error = "The SDK does not export the supported language function.";
         if (entry) {
             set_desired_language(entry, code);
-            error = publish_module(exefs, "sdk", &nso, text) ? NULL : "Could not write the language-modified SDK.";
+            error = publish_module(exefs, "sdk", &nso, text, verify) ? NULL :
+                (verify ? "Could not write or verify the temporary SDK." : "Could not write the language-modified SDK.");
         }
     }
     free(ro);
@@ -233,7 +256,7 @@ static const char *stage_odyssey_saved_language(const char *exefs, uint64_t code
                 /* Both Common.bin readers pass the saved locale in x2. */
                 locale_pointer(text, 0x4db914, 0x4db924, 2, locale);
                 locale_pointer(text, 0x4dba44, 0x4dba64, 20, locale);
-                *staged = publish_module(exefs, "main", &nso, text);
+                *staged = publish_module(exefs, "main", &nso, text, false);
                 free(text);
             }
             if (!*staged) error = "Could not stage the saved language for Odyssey.";
@@ -243,9 +266,9 @@ static const char *stage_odyssey_saved_language(const char *exefs, uint64_t code
     return error;
 }
 
-const char *iz_layered_stage_game_language(const char *exefs, uint64_t title, uint64_t code, bool *saved_language) {
+const char *iz_layered_stage_game_language(const char *exefs, uint64_t title, uint64_t code, bool verify, bool *saved_language) {
     *saved_language = false;
-    const char *error = stage_sdk(exefs, code);
+    const char *error = stage_sdk(exefs, code, verify);
     if (!error && title == UINT64_C(0x0100000000010000))
         error = stage_odyssey_saved_language(exefs, code, saved_language);
     return error;

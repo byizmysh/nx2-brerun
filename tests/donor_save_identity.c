@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +60,8 @@ static void sha256ContextGetHash(Sha256Context *sha, unsigned char *digest) { as
 #define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"
 #define SAVES_ROOT "sdmc:/nx2"
 #define OLD_ROOT "sdmc:/nx2-relink"
-#define FLOW_STATE "sdmc:/nx2-flow/.layered"
+#include "layered/recovery_paths.h"
+#define FLOW_STATE IZ_LFS_JOURNAL
 #define FS_MAX_PATH 0x301
 static const u64 donor = UINT64_C(0x0100000000001000);
 static FsSaveDataInfo accounts[3];
@@ -173,7 +175,7 @@ int __wrap_fsync(int fd) {
     const bool receipt = ends_with(path, "/00000000000000000000000000000002.captured.tmp");
     const bool returned = ends_with(path, "/00000000000000000000000000000001.returned.tmp");
     const bool fresh = ends_with(path, "/00000000000000000000000000000002.new/progress");
-    const bool phase = ends_with(path, "/nx2-flow/.layered.tmp");
+    const bool phase = ends_with(path, "/switch/nx2-brerun/.layered.tmp");
     if (receipt && scenario("cut-before-marker-fsync")) _exit(84);
     if (returned && scenario("cut-before-return-fsync")) _exit(84);
     if ((receipt && scenario("marker-fsync-error")) ||
@@ -257,6 +259,7 @@ static inline void fsFsClose(FsFileSystem *fs) { memset(fs, 0, sizeof *fs); }
 
 static Result fsFsCleanDirectoryRecursively(FsFileSystem *fs, const char *path) {
     assert(fs->writable && !strcmp(path, "/"));
+    if (fs->allocation == 200 && scenario("restore-clean-failure")) return 0x1001;
     assert(!expect_sd_commit || sd_committed);
     assert(!staging_saves || (sd_committed && committed_started == fs->allocation / 100));
     assert(fs->allocation != 100 || !scenario("never-write-first"));
@@ -344,6 +347,7 @@ static Result fsFsCreateDirectory(FsFileSystem *fs, const char *path) {
 
 static Result fsFsCreateFile(FsFileSystem *fs, const char *path, s64 size, unsigned flags) {
     assert(fs->writable && path[0] == '/' && size >= 0 && (size_t)size < sizeof fs->pending && !flags);
+    if (fs->allocation == 200 && scenario("restore-create-failure")) return 0x1002;
     if (scenario("backup-changed-during-copy") && fs->allocation == 200 && !strcmp(path, "/progress"))
         assert(write_bytes(second_backup, "corrupt--2"));
     if (staging_saves && fs->allocation == 200 && scenario("slot-changed-during-copy"))
@@ -354,6 +358,7 @@ static Result fsFsCreateFile(FsFileSystem *fs, const char *path, s64 size, unsig
 
 static Result fsFsOpenFile(FsFileSystem *fs, const char *path, unsigned mode, FsFile *file) {
     assert(path[0] == '/' && (mode == FsOpenMode_Read || (fs->writable && mode == FsOpenMode_Write)));
+    if (mode == FsOpenMode_Write && fs->allocation == 200 && scenario("restore-open-failure")) return 0x1003;
     *file = fs;
     return 0;
 }
@@ -374,6 +379,7 @@ static Result fsFileRead(FsFile *file, s64 offset, void *bytes, u64 size, unsign
 
 static Result fsFileWrite(FsFile *file, s64 offset, const void *bytes, size_t count, unsigned flags) {
     assert(offset >= 0 && (size_t)offset + count < sizeof (*file)->pending && flags == FsWriteOption_None);
+    if ((*file)->allocation == 200 && scenario("restore-write-failure")) return 0x1004;
     memcpy((*file)->pending + offset, bytes, count);
     return 0;
 }
@@ -390,6 +396,15 @@ static void fsFileClose(FsFile *file) { *file = NULL; }
 #define iz_paths_cleanup(...) (abort(),false)
 #define iz_prepared_stock_move(...) (abort(),false)
 #define flow_check_direct_saves(...) ((void)0)
+typedef struct { s64 journal_size; } FsSaveDataExtraData;
+static Result fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(FsSaveDataExtraData *out, size_t size,
+                                                                 FsSaveDataSpaceId space, u64 id) {
+    (void)out; (void)size; (void)space; (void)id;
+    return 1;
+}
+#define fsFsDeleteDirectory(...) (abort(), 1)
+#define fsFsRenameFile(...) (abort(), 1)
+#define fsFsRenameDirectory(...) (abort(), 1)
 #include "donor_save_identity.inc"
 
 int main(int argc, char **argv) {

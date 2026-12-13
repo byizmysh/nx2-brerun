@@ -115,7 +115,32 @@ int main(void) {
     data[0x100] = 'B';
     assert(write_upload(&transfer, -1, &upload, &out, JOB_NEW, 0, data, sizeof data) == IZ_TRANSFER_INVALID);
     assert(path_available("broken.xci"));
-    puts("XCI transfer: whole, split, resumed split, wrong header, missing secure, bad span, missing part OK");
+    // A card reader may prepend 4096 bytes. All HFS0 offsets are image-relative.
+    unsigned char prefixed[0x1300] = {0};
+    sample(prefixed + 0x1000);
+    strcpy(upload.name, "prefix.xci");
+    upload.size = upload.length = sizeof prefixed;
+    transfer.part_size = 0x1102;
+    out = (Output){0};
+    assert(stage_path(&out, ".", upload.name, upload.size, upload.key));
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    assert(write(pair[1], prefixed + 0x138, sizeof prefixed - 0x138) == sizeof prefixed - 0x138);
+    close(pair[1]);
+    assert(write_upload(&transfer, pair[0], &upload, &out, JOB_NEW, 0, prefixed, 0x138) == IZ_TRANSFER_SPLIT);
+    close(pair[0]);
+    assert(iz_archive_find("prefix.xci", (char[IZ_ARCHIVE_PATH_CAP]){0}) == 1);
+    transfer.part_size = 0;
+    strcpy(upload.name, "prefixed-whole.xci");
+    out = (Output){0};
+    assert(stage_path(&out, ".", upload.name, upload.size, upload.key));
+    assert(write_upload(&transfer, -1, &upload, &out, JOB_NEW, 0, prefixed, sizeof prefixed) == IZ_TRANSFER_DONE);
+    u64(prefixed + 0x1130, UINT64_MAX - 0xfff);
+    strcpy(upload.name, "invalid-root.xci");
+    out = (Output){0};
+    assert(stage_path(&out, ".", upload.name, upload.size, upload.key));
+    assert(write_upload(&transfer, -1, &upload, &out, JOB_NEW, 0, prefixed, sizeof prefixed) == IZ_TRANSFER_INVALID);
+    assert(path_available("invalid-root.xci"));
+    puts("XCI transfer: ordinary/prefixed, whole, split, resumed split, wrong header, bad root, missing secure, bad span, missing part OK");
 }
 '''
 
@@ -123,7 +148,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-transfer-xci-") as temp:
     temp = Path(temp)
     (temp / "test.c").write_text(source)
     subprocess.run([
-        "cc", "-std=c11", "-D_GNU_SOURCE", "-O2", "-ffunction-sections", "-fdata-sections", "-Isrc",
+        "cc", "-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-ffunction-sections", "-fdata-sections", "-Isrc",
+        "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=all", "-no-pie",
         "-Wl,--gc-sections", str(temp / "test.c"), "src/switch_archive.c",
         "src/nup_parts.c", "src/nup.c", "src/nup_lz4b.c", "-lzstd", "-lz", "-o", str(temp / "test"),
     ], check=True, cwd=repo)

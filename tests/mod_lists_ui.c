@@ -53,6 +53,8 @@ typedef struct {
     unsigned history_target, history_slot;
     char history_message[180], history_source[512];
     struct { bool progress_screens; } original_global_settings;
+    unsigned game_option;
+    struct { bool active; } layered_options;
     Dialog dialog, layered_parent;
 } Browser;
 
@@ -389,6 +391,8 @@ static void open_usb_mod_picker(Browser *b, void *owner) {
     assert(b->layered.screen == IZ_LFS_MOD_UPLOAD);
     b->dialog = DIALOG_EXTERNAL_GAMES;
 }
+enum { GAME_OPTION_SAVES=1 };
+static void open_saves(Browser *b) { b->dialog = DIALOG_SWITCH_SAVES; }
 static bool poll_import_dialog(Browser *b, const char *self, u64 keys) {
 #include "dialog_dispatch.inc"
     return false;
@@ -398,15 +402,14 @@ static bool settings_dirty(const Browser *b) { (void)b; return false; }
 static void confirm_game_settings(Browser *b, bool leave) { (void)b; (void)leave; assert(false); }
 
 static bool launcher_requests_exit(Browser *fixture, u64 keys) {
-    bool dirty = false, exiting = true;
+    bool dirty = false, return_to_launcher = false;
 #define b (*fixture)
     do {
 #include "launcher_exit.inc"
-        exiting = false;
     } while (false);
 #undef b
     (void)dirty;
-    return exiting;
+    return return_to_launcher;
 }
 
 static void stop_fixture_work(Browser *fixture) {

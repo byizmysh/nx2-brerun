@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define HOST_BASELINE "Host baseline v2 "
@@ -114,17 +115,35 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
     snprintf(kit, sizeof kit, "%s", g->home && *g->home ? g->home : "unavailable");
     for (char *p = kit; *p; ++p)
         if ((unsigned char)*p < 32 || (unsigned char)*p == 127) *p = '?';
+    // A handoff can end this process before it writes a second report.
+    // The timestamp scopes a read-only error query, never proof of launch.
+    char started[48] = "";
+    const bool native = g->kind == 2 && (g->title >> 56) == 4 && iz_native_program_pair(preview->donor, program);
+    const bool ready = !before && !after && !strcmp(request_state, IZ_LAUNCH_READY);
+    if (native && allow_host_evidence && (ready || (before && after))) {
+        const time_t stamp = time(NULL);
+        if (stamp > 0) snprintf(started,sizeof started,"Native request epoch %016" PRIx64 "\n",(uint64_t)stamp);
+    }
     fprintf(f, "Attempt %016llx\nGame %016llx\nDonor %016llx\nExpected program %016llx\n"
-            "Recovery ID %016llx\nReport folder %s\nAccount saves: %s\nRequested slot: %s\nPost-session copy: %s\nPrepared folder: %s\nRequested RomFS mods:\n%.*s\n%s\n%s\n",
+            "Recovery ID %016llx\nReport folder %s\nAccount saves: %s\nRequested slot: %s\nPost-session copy: %s\n%sPrepared folder: %s\nRequested RomFS mods:\n%.*s\n%s\n%s\n",
             (unsigned long long)g->attempt, (unsigned long long)g->title,
             (unsigned long long)preview->donor,(unsigned long long)program,
             (unsigned long long)g->recovery_nonce,g->data,route, slot ? slot+1 : own ? "none" : "unavailable",
             allow_host_evidence && preview->donor && program && preview->sdsaves ? "confirm play and closure" : "unavailable",
-            kit, IZ_MOD_REPORT_CAP-1,
+            started, kit, IZ_MOD_REPORT_CAP-1,
             mod_request, request_state, iz_match_launch_observation(program,before,after));
+    if (preview->donor && (g->kind == 2 || g->kind == 3))
+        fprintf(f, "Donor startup user: %s. %s\n", lfs_startup_user_label(preview->startup_user),
+                !g->require_user ? "Profile selection by Horizon is unconfirmed." :
+                preview->user_selected ? "User selected for this request. In-game use is unconfirmed." :
+                "No user selected for this request.");
+    if (native && preview->sdsaves && !preview->self && slot)
+        fprintf(f, "Shared device save requested: %s/device. In-game access is unconfirmed.\n", slot + 1);
     if (after && after->valid) {
         const IzHostLaunchEvent *e = &after->event;
-        fprintf(f, "Host sample: PID %llu, program %016llx, stage %u, RomFS result 0x%x, files %u, route %u.\n",
+        fprintf(f, "%s: PID %llu, program %016llx, stage %u, RomFS result 0x%x, files %u, route %u.\n",
+                native && before && before->valid && e->process_id == before->event.process_id ?
+                    "Previous host, launch unconfirmed" : "Host sample",
                 (unsigned long long)e->process_id,(unsigned long long)e->program_id,
                 e->stage,e->overlay_result,e->files,e->route);
     }

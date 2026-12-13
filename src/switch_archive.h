@@ -11,10 +11,12 @@ extern "C" {
 #endif
 
 enum { IZ_ARCHIVE_PATH_CAP = 512 };
+enum { IZ_XCI_HEAD_OFFSET = 0x100, IZ_XCI_HEADER_BYTES = 0x138, IZ_XCI_PREFIX_BYTES = 0x1000 };
 
 typedef enum { IZ_ARCHIVE_NONE, IZ_ARCHIVE_NSZ, IZ_ARCHIVE_NSP, IZ_ARCHIVE_XCI } IzArchiveKind;
 
 typedef struct IzSwitchArchive IzSwitchArchive;
+typedef bool (*IzArchiveVisitor)(void *ctx, const char *name, uint64_t offset, uint64_t size);
 
 /* Classify a staged NSO or the main module already read during import. Returns -1 if unreadable. */
 int64_t iz_switch_main_word(FILE *file, uint64_t size);
@@ -28,6 +30,11 @@ int iz_archive_find_update_source(const char *source, char path[IZ_ARCHIVE_PATH_
 bool iz_archive_updates_enabled(const char *source, bool *enabled);
 bool iz_archive_set_updates_enabled(const char *source, bool enabled);
 bool iz_archive_check_xci(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size);
+/* Secure partition files, with offsets relative to the complete dump. Names
+   are valid only during the call. Discard partial results on failure. */
+bool iz_archive_parse_xci(bool (*read)(void *, uint64_t, void *, size_t), void *source, uint64_t size,
+                          IzArchiveVisitor visit, void *target);
+bool iz_archive_visit_xci(IzSwitchArchive *archive, IzArchiveVisitor visit, void *ctx);
 bool iz_archive_check_pfs0(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size);
 bool iz_switch_save_allocation_read(const char *folder, uint64_t *size, uint64_t *journal);
 void iz_switch_save_allocation_cache(const char *folder, uint64_t size, uint64_t journal);

@@ -1,4 +1,4 @@
-"""Validate the marker and both layout resolvers. Optional inputs are release manifests or SD ZIPs."""
+"""Validate old and current IZ2S card layouts using release manifests or SD ZIPs."""
 from pathlib import Path
 import json
 import subprocess
@@ -10,6 +10,10 @@ project = Path(__file__).resolve().parents[1]
 format_name = 'iz2sciv.sd.v1'
 field = b'"format":"iz2sciv.sd.v1"'
 marker_path = 'iz2s/iz2sciv-sd-manifest.json'
+shared_markers = {
+    'iz2s/addon/install.json': 'iz2s.addon-install.v1',
+    'iz2s-setup-manifest.json': 'iz2s.stock-sd.v1',
+}
 program = r'''
 #include "settings.h"
 #include "install_layout.h"
@@ -48,15 +52,14 @@ def release_markers(inputs):
         path=Path(name)
         if path.suffix=='.zip':
             with zipfile.ZipFile(path) as sd:
-                candidates=[n for n in sd.namelist() if n.lstrip('./')==marker_path]
-                assert len(candidates)==1,path
-                data=sd.read(candidates[0])
-        else: data=path.read_bytes()
-        doc=json.loads(data)
-        assert doc.pop('format')==format_name
-        doc['format']=format_name
-        yield data
-        yield json.dumps(doc,ensure_ascii=False).encode()
+                candidates=[n for n in sd.namelist() if n.lstrip('./') in (marker_path, *shared_markers)]
+                assert candidates, path
+                for name in candidates:
+                    yield name.lstrip('./'), sd.read(name)
+        else:
+            data=path.read_bytes()
+            names={value: name for name, value in {marker_path: format_name, **shared_markers}.items()}
+            yield names[json.loads(data)['format']], data
 
 good = [
     b'{'+field+b'}',
@@ -83,7 +86,17 @@ bad = [
     b'{'+field+b',"x":"abc\xe2\x82"}', b'{'+field+b',"x":'+b'['*64+b'0'+b']'*64+b'}',
     b'{"padding":"'+b'z'*20000+b'",'+field+b',"last":'
 ]
-good.extend(release_markers(sys.argv[1:]))
+modern = [(name, json.dumps({'format': value}).encode()) for name, value in shared_markers.items()]
+for name, data in release_markers(sys.argv[1:]):
+    doc=json.loads(data)
+    assert doc.pop('format') == (format_name if name == marker_path else shared_markers[name])
+    doc['format']=format_name if name == marker_path else shared_markers[name]
+    variants=[data, json.dumps(doc,ensure_ascii=False).encode()]
+    if name == marker_path:
+        good.extend(variants)
+    else:
+        modern.extend((name, data) for data in variants)
+
 with tempfile.TemporaryDirectory() as temp:
     work=Path(temp)
     (work/'marker.c').write_text(program)
@@ -100,6 +113,42 @@ with tempfile.TemporaryDirectory() as temp:
             assert subprocess.check_output([exe,'read'],cwd=card,text=True).strip()==expected,(data[:48],expected)
             assert marker.read_bytes()==data
         assert [p for p in card.rglob('*') if p.is_file()]==[marker]
+        for i, (name, data) in enumerate(modern):
+            shared_card=work/f'shared-{candidate}-{i}'
+            modern_marker=shared_card/'sdmc:'/name
+            modern_marker.parent.mkdir(parents=True)
+            modern_marker.write_bytes(data)
+            def expect(expected):
+                assert subprocess.check_output([exe,'read'],cwd=shared_card,text=True).strip()==expected
+            expect(kai)
+
+            stale=shared_card/'sdmc:'/marker_path
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_bytes(good[0])
+            expect(kai)
+            legacy_data=shared_card/iz
+            contents=legacy_data/'contents'
+            contents.mkdir(parents=True)
+            expect(kai)
+            modern_marker.write_bytes(data + b'garbage')
+            expect(iz)
+            modern_marker.write_bytes(data)
+
+            settings=legacy_data/'library.cfg'
+            settings.write_text('language=system\n')
+            expect(iz)
+            settings.unlink()
+            settings=legacy_data/'.launch/layered.cfg.previous'
+            settings.parent.mkdir()
+            settings.write_text('slot=2\n')
+            expect(iz)
+            settings.unlink()
+            save=contents/'0400486024DEC000/saves/direct/slot-1/account/progress'
+            save.parent.mkdir(parents=True)
+            save.write_bytes(b'old save')
+            expect(iz)
+            assert save.read_bytes() == b'old save' and modern_marker.read_bytes() == data
+
         cache_exe=compile_test(work,candidate,True)
         for valid in (False,True):
             root=work/f'cache-{candidate}-{valid}'
@@ -108,4 +157,4 @@ with tempfile.TemporaryDirectory() as temp:
             paused.write_bytes(good[0] if valid else bad[0])
             (root/'replacement.json').write_bytes(bad[0] if valid else good[0])
             assert subprocess.check_output([cache_exe,'cache'],cwd=root,text=True).strip()==(iz if valid else kai)
-print(f'Validated {len(good)} matching and {len(bad)} rejected manifests in both installations, including mount-time caching.')
+print(f'Validated {len(good)} legacy, {len(modern)} shared menu and {len(bad)} rejected manifests in both installations, including mount-time caching.')

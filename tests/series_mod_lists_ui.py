@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as work:
         'update_jobs': case(ui, 'LAYERED_UPDATE_READ') + case(ui, 'LAYERED_UPDATE_CHANGE'),
         'show_update': case(update, 'LAYERED_UPDATE_READ') + case(update, 'LAYERED_UPDATE_CHANGE'),
         'update_buttons': section(browser[browser.index('static bool update_dialog('):],
-                                 '    if (b->dialog == DIALOG_SWITCH_CONTENT) {', '    if (b->dialog >= DIALOG_GLOBAL_SETTINGS)'),
+                                 '    if (b->dialog == DIALOG_SWITCH_CONTENT) {', '    if (b->dialog == DIALOG_GLOBAL_SETTINGS ||'),
         'install': section(ui, install_start, install_end),
         'import_save': case(ui, 'LAYERED_IMPORT_SAVE'),
         'direct_backup': case(ui, 'LAYERED_DIRECT_BACKUP'),

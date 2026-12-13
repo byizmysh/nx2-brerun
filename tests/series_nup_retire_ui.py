@@ -4,8 +4,8 @@ import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
-handler = (repo / "src/nup_prepare_ui.inc").read_text().split("static bool update_nup_prepare(", 1)[1]
-handler = "static bool update_nup_prepare(" + handler
+handler = (repo / "src/nup_prepare_ui.inc").read_text().split("static void nup_prepare_open_layered(", 1)[1]
+handler = "static void nup_prepare_open_layered(" + handler
 source = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -15,31 +15,42 @@ source = r'''
 #include <stdatomic.h>
 typedef uint64_t u64;
 typedef struct { bool present, verified; unsigned count; char path[512]; } IzNupOrphan;
-typedef struct { bool finished,cancelled; uint64_t done,total; char stage[80],error[160]; } IzLayeredProgress;
-typedef struct { uint64_t title; } IzLayeredMetadata;
-typedef struct { uint64_t title_id; } Entry;
+typedef struct { bool finished,cancelled,romfs_mismatch; uint64_t done,total; char stage[80],error[160]; } IzLayeredProgress;
+typedef struct { uint64_t title, bytes; int kind; } IzLayeredMetadata;
+typedef struct { uint64_t title_id, bytes; char name[16]; bool nup,archive,switch1,needs_exefs,directory,loose,layered_only,switch2_edition; } Entry;
 enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_NUP_PREPARE, VIEW_FILES,
-       HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
-       NUP_CHECK, NUP_START, NUP_RETIRE };
+       HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8, HidNpadButton_ZR=16,
+       NUP_CHECK, NUP_START, NUP_RETIRE, NUP_VERIFY, NUP_REBUILD, DIALOG_NUP_PLAY };
+enum { NUP_INTENT_MANAGE, NUP_INTENT_PLAY, NUP_INTENT_MODS, NUP_INTENT_SETTINGS };
+enum { NUP_PLAY_DIRECT, NUP_PLAY_LAYERED, NUP_PLAY_DEFAULT, NUP_PLAY_SETTINGS, NUP_PLAY_PREPARED, NUP_PLAY_COUNT };
+enum { GAME_OPTION_LAUNCH, GAME_OPTION_MODS };
+enum { grid_up=32, grid_down=64 };
 typedef struct { int unused; } Scan;
 typedef struct {
     bool nup_checking,nup_starting,nup_retiring,nup_retired,nup_back_requested,nup_cancel_requested;
+    bool nup_verifying,nup_verify_failed,nup_rebuildable,nup_rebuilding,nup_rebuild_confirm;
     bool nup_running,nup_finished,nup_success,nup_ready,nup_existing,nup_unready,nup_retirable,nup_free_known,transfer_refresh,show_all;
-    atomic_bool nup_done;
+    atomic_bool nup_done,nup_stop;
     int nup_thread,dialog;
-    char nup_source[512],nup_target[256],nup_retained[512],nup_message[640],path[512];
+    char nup_source[512],nup_target[256],nup_checked_target[256],nup_retained[512],nup_message[640],path[512];
     uint64_t nup_needed,nup_free,nup_shown;
     IzNupOrphan nup_orphan;
     IzLayeredProgress nup_progress;
-    Entry options_game;
+    Entry options_game, nup_entry;
+    IzLayeredMetadata nup_metadata;
+    unsigned game_option;
+    unsigned nup_parent, nup_intent, nup_play_cursor;
+    bool nup_layered_default,nup_play_error,nup_after_prepare,nup_host_unavailable,nup_check_retry;
 } Browser;
-static int action, prepares, layered, canceled, opened_files;
-static bool published_pending, work_left, work_check_failed;
+static int action, prepares, layered, mods_opened, direct, canceled, opened_files;
+static bool saved_layered, pref_read_error, pending_recovery;
+static bool published_pending, work_left, work_check_failed, damaged;
 static IzLayeredProgress outcome;
 static bool nup_prepare_begin(Browser *b,unsigned task) {
     action=task;
     b->nup_checking=task==NUP_CHECK;
-    b->nup_starting=task==NUP_START;
+    b->nup_verifying=task==NUP_VERIFY;
+    b->nup_starting=task==NUP_START||b->nup_verifying;
     b->nup_retiring=task==NUP_RETIRE;
     b->nup_message[0]=0;
     atomic_store(&b->nup_done,true);
@@ -53,15 +64,42 @@ static void appletSetAutoSleepDisabled(bool off){(void)off;}
 static void iz_layered_cancel(void){++canceled;}
 static void iz_layered_poll(IzLayeredProgress *p){*p=outcome;}
 static void iz_layered_clear(void){}
-static bool iz_layered_folder(const char *p,IzLayeredMetadata *m){(void)p;(void)m;return false;}
+static bool iz_layered_romfs_blocked(const char *p){(void)p;return damaged;}
 static bool iz_layered_incomplete_preparation(const char *p){(void)p;return published_pending;}
 static bool iz_layered_recoverable_nup(const char *a,const char *b,uint64_t t){(void)a;(void)b;(void)t;return published_pending;}
 static bool iz_layered_nup_orphan(const char *p,IzNupOrphan *o){(void)p;*o=(IzNupOrphan){.present=work_left};return !work_check_failed;}
-static void nup_prepare_open_layered(Browser *b,const char *s,bool mods){(void)b;(void)s;(void)mods;++layered;}
+static int settings_opened;
+static void open_layered(Browser *b,const char *s,const char *path,const Entry *game,bool settings_only){
+    (void)s;
+    assert(game->loose && game->layered_only && !game->nup && !game->switch1 && path == b->nup_target);
+    if (!settings_only) ++layered;
+    else if (b->game_option == GAME_OPTION_MODS) ++mods_opened;
+    else {
+        assert(b->game_option == GAME_OPTION_LAUNCH && b->dialog == DIALOG_NUP_PLAY);
+        assert(game->title_id == 42 && game->switch2_edition);
+        ++settings_opened;
+    }
+}
+static void queue_direct(Browser *b,const char *s,const char *p,u64 title,const u64 *u) {
+    (void)b;(void)s;(void)title;(void)u;assert(*p);++direct;
+}
+static void open_nup_prepare(Browser *b,unsigned intent) { b->nup_intent=intent; b->dialog=DIALOG_NUP_PREPARE; }
+static bool iz_read_game_layered_launch(const char *s,u64 title,bool *enabled) {
+    (void)s;(void)title;*enabled=saved_layered;return !pref_read_error;
+}
+static bool iz_set_game_layered_launch(const char *s,u64 title,bool enabled) {
+    (void)s;(void)title;saved_layered=enabled;return true;
+}
+static const char *view_path(Browser *b){(void)b;return "sdmc:/";}
+static bool join_path(char *out,const char *root,const char *name){strcpy(out,root);strcat(out,name);return true;}
+static void notice(Browser *b,const char *s){(void)b;assert(pending_recovery && strstr(s,"recovery"));}
+static bool lfs_in_place(void){return pending_recovery;}
+static bool lfs_language_pending(void){return false;}
+static bool iz_return_pending(void){return false;}
 static void switch_view(Browser *b,Scan *s,int view){(void)b;(void)s;assert(view==VIEW_FILES);++opened_files;}
 ''' + handler + r'''
 int main(void) {
-    Browser b={0}; Scan scan={0};
+    Browser b={.nup_parent=DIALOG_OPTIONS}; Scan scan={0};
     b.dialog=DIALOG_NUP_PREPARE;
     strcpy(b.nup_source,"sdmc:/Games/a.nup");
     strcpy(b.nup_target,"sdmc:/nx2/games/a");
@@ -109,7 +147,7 @@ int main(void) {
     assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_X) && opened_files==4);
     // Back arrives before the starting worker publishes its outcome.
     for (unsigned result=0; result<5; ++result) {
-        b=(Browser){.dialog=DIALOG_NUP_PREPARE,.nup_starting=true};
+        b=(Browser){.nup_parent=DIALOG_OPTIONS,.dialog=DIALOG_NUP_PREPARE,.nup_starting=true};
         atomic_init(&b.nup_done,false);outcome=(IzLayeredProgress){0};
         assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && b.nup_back_requested);
         if (!result) strcpy(b.nup_message,"Not enough free space to prepare the NUP.");
@@ -131,7 +169,69 @@ int main(void) {
             assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && b.dialog==DIALOG_OPTIONS);
         }
     }
-    puts("NUP dialog retirement, preflight retry, read-only gate and Back passed");
+    b = (Browser){.nup_parent=DIALOG_OPTIONS,.dialog=DIALOG_NUP_PREPARE, .nup_checking=true};
+    atomic_init(&b.nup_done,false); atomic_init(&b.nup_stop,false);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && atomic_load(&b.nup_stop));
+    strcpy(b.nup_message,"NUP check cancelled.");
+    atomic_store(&b.nup_done,true);
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.dialog==DIALOG_OPTIONS);
+    b = (Browser){.nup_parent=DIALOG_OPTIONS,.dialog=DIALOG_NUP_PREPARE, .nup_existing=true};
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_ZR) && action==NUP_VERIFY);
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.nup_running);
+    outcome=(IzLayeredProgress){.finished=true};
+    assert(update_nup_prepare(&b,&scan,"self",0) && !b.nup_verify_failed);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && layered==1);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_ZR) && action==NUP_VERIFY);
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.nup_running);
+    outcome=(IzLayeredProgress){.finished=true,.romfs_mismatch=true};
+    strcpy(outcome.error,"The prepared RomFS differs.");
+    damaged=true;
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.nup_verify_failed && !b.nup_verifying);
+    assert(!update_nup_prepare(&b,&scan,"self",HidNpadButton_ZR));
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && b.nup_rebuild_confirm && layered==1);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && !b.nup_rebuild_confirm);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && b.nup_rebuild_confirm);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && action==NUP_REBUILD && layered==1);
+    b=(Browser){.nup_parent=DIALOG_NUP_PLAY,.dialog=DIALOG_NUP_PREPARE,.nup_intent=NUP_INTENT_PLAY,.nup_ready=true};
+    strcpy(b.nup_source,"sdmc:/a.nup");
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && action==NUP_START);
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.nup_running);
+    outcome=(IzLayeredProgress){.finished=true};
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.nup_checking && b.nup_after_prepare && layered==1);
+    b.nup_existing=true;
+    strcpy(b.nup_message,"Ready");
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.nup_success && b.transfer_refresh && layered==2);
+    pending_recovery=true;
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_Y) && direct==0);
+    pending_recovery=false;
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_Y) && direct==1);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && b.dialog==DIALOG_NUP_PLAY);
+    b=(Browser){.nup_parent=DIALOG_OPTIONS,.dialog=DIALOG_NUP_PREPARE,.nup_intent=NUP_INTENT_MODS,.nup_checking=true,.nup_existing=true};
+    atomic_init(&b.nup_done,true);
+    strcpy(b.nup_message,"Ready");
+    assert(update_nup_prepare(&b,&scan,"self",0) && mods_opened==1 && layered==2 && !saved_layered);
+    open_nup_play(&b,"self");
+    assert(b.nup_play_cursor==NUP_PLAY_DIRECT && !b.nup_play_error);
+    b.nup_play_cursor=NUP_PLAY_LAYERED;
+    assert(update_nup_play(&b,"self",HidNpadButton_A) && b.dialog==DIALOG_NUP_PREPARE && !saved_layered);
+    open_nup_play(&b,"self");
+    b.nup_play_cursor=NUP_PLAY_DEFAULT;
+    assert(update_nup_play(&b,"self",HidNpadButton_A) && saved_layered && b.nup_layered_default);
+    pref_read_error=true;
+    assert(update_nup_play(&b,"self",HidNpadButton_A) && b.nup_play_error && saved_layered);
+    pref_read_error=false;
+    assert(update_nup_play(&b,"self",HidNpadButton_A) && !saved_layered);
+    b.nup_play_cursor=NUP_PLAY_SETTINGS;
+    b.nup_metadata=(IzLayeredMetadata){.kind=3,.title=42};
+    b.nup_parent=DIALOG_NUP_PLAY;
+    b.game_option=GAME_OPTION_MODS;
+    assert(update_nup_play(&b,"self",HidNpadButton_A) && b.nup_intent==NUP_INTENT_SETTINGS);
+    b.nup_checking=b.nup_existing=true;
+    assert(update_nup_prepare(&b,&scan,"self",0) && settings_opened==1 && b.game_option==GAME_OPTION_MODS);
+    assert(layered==2 && !saved_layered && mods_opened==1 && direct==1);
+    b.nup_checking=true;
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_B) && settings_opened==1 && layered==2);
+    puts("NUP dialog retirement, preflight retry, verification, read-only gate and Back passed");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="brerun-nup-retire-ui-") as temp:

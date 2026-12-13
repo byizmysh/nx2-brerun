@@ -13,6 +13,7 @@ typedef struct {
     bool directory, loose, needs_exefs, nup, split, incomplete, archive, layered_only, switch1, layered_prepared;
     bool switch2_edition;
     NupAddonStatus nup_addons;
+    char nup_index[NUP_INDEX_HEX_SIZE];
 } IzLibraryEntry;
 
 typedef struct {
@@ -23,6 +24,7 @@ typedef struct {
 extern const char *const iz_library_roots[];
 
 bool iz_library_game_path(const char *relative_path);
+bool iz_library_prepared_revision(const char *relative_path, uint64_t title, const char *index);
 uint64_t iz_library_archive_tag(const char *name);
 bool iz_library_update_file(const char *path);
 bool iz_library_switch1_import_dir(const char *relative_path);

@@ -9,7 +9,7 @@ browser = (ROOT / "src/browser.c").read_text()
 status = reader[reader.index("enum { RO_GET_HOMEBREW_SESSION"):reader.index("// ---------------------------------------------------------------- nx2-flow")]
 start = reader.index("static bool sd_layered_ready(")
 ready = reader[start:reader.index("\n}\n", start) + 2]
-gpu_start = reader.index("static bool gpu_host_ready(")
+gpu_start = reader.index("static bool launch_host_ready(")
 gpu_ready = reader[gpu_start:reader.index("\n}\n", gpu_start) + 2]
 checks = reader[reader.index("    if (s.sdsaves && !sd_layered_ready("):reader.index("    reached_launch = true;")]
 session = (ROOT / "src/layered/session.c").read_text()
@@ -150,7 +150,7 @@ static void check(bool candidate) {
     protocol = 14;
     b.layered.settings.gpu_mib = 192;
     route = make_request(&b.layered);
-    assert(route.gpu_mib == 192 && route.native_resources && route.native_host_pid == pid);
+    assert(route.gpu_mib == 192 && route.native_resources && route.launch_host.pid == pid && route.launch_host.protocol == 14);
     assert(!route.confirmed_paths && route.standard_whole && route.whole && !b.layered.paths_grant.pid);
     protocol = 13;
     route = make_request(&b.layered);
@@ -199,31 +199,33 @@ static void check(bool candidate) {
         assert(b.layered.paths_grant.pid == 51);
     }
     char message[200];
-    LfsGame game = {.paths_grant = &b.layered.paths_grant};
+    LfsGame game = {.paths_grant = &b.layered.paths_grant, .launch_host = {pid, 14}};
     assert(check_handoff(&game, true, true, message, sizeof message) && rollbacks == 0);
     pid = 72;
     assert(!check_handoff(&game, true, true, message, sizeof message));
     assert(!strcmp(message, IZ_PATH_CONFIRMATION_LOST) && !b.layered.paths_grant.pid && rollbacks == 1);
-    assert(check_handoff(&game, false, false, message, sizeof message) && rollbacks == 1);
+    assert(!check_handoff(&game, false, false, message, sizeof message) && rollbacks == 2 && strstr(message, "restored"));
+    game.launch_host.pid = pid;
+    assert(check_handoff(&game, false, false, message, sizeof message) && rollbacks == 2);
     open_global_settings(&b);
     toggle_paths_setting(&b);
     save_paths_setting(&b);
     assert(b.layered.paths_grant.pid == 72);
-    game.gpu_mib=192; game.native_host_pid=72;
+    game.gpu_mib=192;
     assert(check_handoff(&game,false,false,message,sizeof message));
     ++pid;
-    assert(!check_handoff(&game,false,false,message,sizeof message) && rollbacks == 2 && strstr(message,"restored"));
+    assert(!check_handoff(&game,false,false,message,sizeof message) && rollbacks == 3 && strstr(message,"restored"));
     rollback_result=-1;
-    assert(!check_handoff(&game,false,false,message,sizeof message) && rollbacks == 3 && strstr(message,"finish recovery"));
+    assert(!check_handoff(&game,false,false,message,sizeof message) && rollbacks == 4 && strstr(message,"finish recovery"));
     rollback_result=0; --pid;
     IzExternalGame external = {0};
     game.gpu_mib=0;
     game.external=&external;
     assert(check_handoff(&game,true,false,message,sizeof message));
     external_pair_valid=false;
-    assert(!check_handoff(&game,true,false,message,sizeof message) && rollbacks==4 && strstr(message,"restored"));
+    assert(!check_handoff(&game,true,false,message,sizeof message) && rollbacks==5 && strstr(message,"restored"));
     rollback_result=-1;
-    assert(!check_handoff(&game,true,false,message,sizeof message) && rollbacks==5 && strstr(message,"finish recovery"));
+    assert(!check_handoff(&game,true,false,message,sizeof message) && rollbacks==6 && strstr(message,"finish recovery"));
     external_pair_valid=true;
     rollback_result=0;
     toggle_paths_setting(&b);
@@ -246,7 +248,8 @@ with tempfile.TemporaryDirectory() as work:
     for folder in ("nx2-brerun", "nx2-brerun-test"):
         flags = ["-DIZ_BRERUN_TEST_INSTALL"] if folder.endswith("-test") else []
         subprocess.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-Isrc", *flags, code,
-                        "src/layered/save_slot.c", "-o", exe],
+                        "src/layered/save_slot.c", "src/settings.c", "-ffunction-sections",
+                        "-fdata-sections", "-Wl,--gc-sections", "-o", exe],
                        cwd=ROOT, check=True)
         for install in ("kaiHEN", "IZ2S"):
             card = place / folder / install

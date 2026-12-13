@@ -5,15 +5,17 @@
 #include <string.h>
 
 enum { DIAG_RECOVERY = 10, LAYERED_RESTORE = 20 };
+enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DIAGNOSTICS, DIALOG_LAYERED_WAIT };
+enum { VIEW_LIBRARY, VIEW_FILES };
 typedef struct {
     bool recovery_retry, diagnostic_ok;
-    int diagnostic;
+    int diagnostic, dialog, view;
     const char *diagnostic_status;
     struct { LfsSupport support; IzPathHost paths_grant; } layered;
     struct { bool active; } layered_work;
 } Browser;
 static bool answered, pending, file_work, language;
-static int workers;
+static int workers, opened;
 static const char *expected_app;
 static const char *ui_label(const char *text) { return text; }
 
@@ -24,8 +26,11 @@ int lfs_language_pending(void) { return language; }
 static void iz_layered_log_support(const char *app, const LfsSupport *support) {
     assert(!strcmp(app, expected_app) && !support->usable && support->why[0]);
 }
-static void open_diagnostics(Browser *b, bool per_game) { (void)b; assert(!per_game); }
-static void notice(Browser *b, const char *reason) { (void)b; assert(reason[0]); }
+static void open_diagnostics(Browser *b, bool per_game) {
+    assert(!per_game);
+    ++opened;
+    b->dialog = DIALOG_DIAGNOSTICS;
+}
 static void start_layered_work(Browser *b, const char *app, int action) {
     assert(!b->layered_work.active && !strcmp(app, expected_app) && action == LAYERED_RESTORE);
     ++workers;
@@ -37,7 +42,7 @@ static void start_layered_work(Browser *b, const char *app, int action) {
 static void check(const char *app) {
     Browser b = {0};
     expected_app = app;
-    workers = 0;
+    workers = opened = 0;
     pending = answered = true;
     file_work = language = false;
     b.layered.paths_grant = (IzPathHost){123,13};
@@ -45,8 +50,25 @@ static void check(const char *app) {
     retry_previous_recovery(&b, app);
     assert(!workers && !b.recovery_retry && strstr(b.diagnostic_status, "reopen"));
 
+    assert(!open_pending_recovery(&b));
+    for (unsigned boot = 0; boot < 3; boot++) {
+        Browser fresh = {0};
+        recovery_interrupted(&fresh, app, "Recovery incomplete");
+        assert(fresh.recovery_retry && fresh.dialog == DIALOG_NONE && !opened && !workers);
+        assert(!fresh.layered.support.usable && !strcmp(fresh.layered.support.why, "Recovery incomplete"));
+    }
+    b.dialog = DIALOG_LAUNCH_ERROR;
     recovery_interrupted(&b, app, "Donor files are busy");
+    assert(b.dialog == DIALOG_LAUNCH_ERROR && !open_pending_recovery(&b));
+    b.dialog = DIALOG_NONE;
+    b.view = VIEW_FILES;
+    assert(!open_pending_recovery(&b));
+    b.view = VIEW_LIBRARY;
+    assert(open_pending_recovery(&b) && opened == 1 && b.dialog == DIALOG_DIAGNOSTICS);
     assert(b.recovery_retry && b.diagnostic == DIAG_RECOVERY && !b.diagnostic_ok && !workers);
+    b.dialog = DIALOG_NONE; // Back does not clear a pending return.
+    assert(b.recovery_retry && !b.layered.support.usable);
+    assert(open_pending_recovery(&b) && opened == 2 && !workers);
     answered = false;
     retry_previous_recovery(&b, app);
     assert(!workers && b.recovery_retry && strstr(b.diagnostic_status, "unavailable"));
@@ -56,6 +78,7 @@ static void check(const char *app) {
     assert(workers == 1 && b.layered.support.usable && !b.layered.support.confirmed_paths && !b.layered.paths_grant.pid);
     b.layered_work.active = false;
     recovery_interrupted(&b, app, "Still busy");
+    assert(opened == 2 && b.dialog == DIALOG_DIAGNOSTICS && strstr(b.diagnostic_status, "restore log"));
     pending = answered = false;
     file_work = true;
     retry_previous_recovery(&b, app);
@@ -69,6 +92,11 @@ static void check(const char *app) {
     language = false;
     retry_previous_recovery(&b, app);
     assert(!b.recovery_retry && workers == 3 && b.diagnostic_ok && strstr(b.diagnostic_status, "No recovery"));
+    b.dialog = DIALOG_NONE;
+    assert(!open_pending_recovery(&b));
+    b.dialog = DIALOG_LAYERED_WAIT;
+    recovery_interrupted(&b, app, "Manual file return failed");
+    assert(opened == 3 && b.dialog == DIALOG_DIAGNOSTICS && b.diagnostic == DIAG_RECOVERY);
 }
 
 int main(void) {

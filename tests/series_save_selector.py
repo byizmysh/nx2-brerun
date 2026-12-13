@@ -34,8 +34,8 @@ typedef unsigned Result;
 typedef struct {pthread_t id;void (*fn)(void*);void *arg;} Thread;
 typedef IzLibraryEntry Entry;
 enum {SWITCH_SAVE_FOLDERS=28, VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES};
-enum {DIALOG_NONE,DIALOG_OPTIONS,DIALOG_SWITCH_SAVES,DIALOG_SAVE_HISTORY,DIALOG_DIRECT_SLOT};
-enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,grid_up=8,grid_down=16,HidNpadButton_Y=32};
+enum {DIALOG_NONE,DIALOG_OPTIONS,DIALOG_SWITCH_SAVES,DIALOG_SAVE_HISTORY,DIALOG_DIRECT_SLOT,DIALOG_LAYERED_WAIT};
+enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,grid_up=8,grid_down=16,HidNpadButton_Y=32,HidNpadButton_R=64};
 enum {HOLD=1,DELAY=2};
 #define R_SUCCEEDED(rc) (!(rc))
 #define R_FAILED(rc) (!!(rc))
@@ -93,6 +93,12 @@ static void open_save_history(Browser *b,const char *self){assert(self==b->self)
 static void switch_view(Browser *b,void *s,int v){(void)s;b->view=v;}
 '''
 selector = section("static bool add_switch_save_folder(", '#include "save_history_switch.inc"')
+browser += r'''
+static void open_nup_layered_saves(Browser *b, const char *self) {
+    assert(self && b->options_game.nup && b->dialog==DIALOG_OPTIONS);
+    b->dialog = DIALOG_LAYERED_WAIT;
+}
+'''
 keys = section('    if (b->dialog == DIALOG_DIRECT_SLOT) {', '    if (b->dialog == DIALOG_SWITCH_CONTENT)',
                src.index('static bool update_dialog('))
 controls = 'static bool key(Browser *b,unsigned keys){const char *self=b->self;void *scan=NULL;\n'+keys+'return false;}\n'
@@ -192,6 +198,8 @@ int main(void){
     assert(!b.slot_reader && b.dialog==DIALOG_OPTIONS && strstr(b.notice,"start"));
     deny_start=false;game(&b,UINT64_C(0x0100101000003000),false,"Empty");wait_list(&b);
     assert(b.dialog==DIALOG_SWITCH_SAVES && !b.switch_save_count && !b.slot_reader);
+    b.options_game.nup=true;
+    assert(key(&b,HidNpadButton_R) && b.dialog==DIALOG_LAYERED_WAIT && !b.switch_saves_active);
     printf("120 ms lookup: picker entry %.3f ms, worst UI poll %.3f ms, discovery %.1f ms; back/new game/10k polls %.3f ms.\n",
            enter,worst,elapsed,back);
 }

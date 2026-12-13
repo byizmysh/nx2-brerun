@@ -4,6 +4,18 @@
 #include <signal.h>
 
 static int fault, calls, recv_fault, poll_fault, name_fault, failed_name_fd;
+static int busy_ports, bind_calls, listen_busy, last_bind_fd;
+int __real_bind(int, const struct sockaddr *, socklen_t);
+int __real_listen(int, int);
+int __wrap_bind(int fd, const struct sockaddr *addr, socklen_t len) {
+    ++bind_calls; last_bind_fd = fd;
+    if (busy_ports) { --busy_ports; errno = EADDRINUSE; return -1; }
+    return __real_bind(fd, addr, len);
+}
+int __wrap_listen(int fd, int backlog) {
+    if (listen_busy) { listen_busy = 0; errno = EADDRINUSE; return -1; }
+    return __real_listen(fd, backlog);
+}
 ssize_t __real_send(int, const void *, size_t, int);
 ssize_t __real_recv(int, void *, size_t, int);
 int __real_poll(struct pollfd *, nfds_t, int);
@@ -143,6 +155,23 @@ int main(void) {
     assert(s->state == FTP_SESSION_STATE_NONE && s->transfer.mode == FTP_TRANSFER_MODE_NONE && calls == 1); close(pair[1]);
     s = open_pair(pair); fault = 4; input(pair[1], "NOOP\r\n"); ftp_session_poll(s);
     assert(s->state == FTP_SESSION_STATE_NONE); close(pair[1]);
+    // Busy ports at bind and listen must not force a control reconnect or an unbounded retry.
+    s = open_pair(pair); busy_ports = 32; bind_calls = 0;
+    input(pair[1], "PASV\r\nNOOP\r\n"); ftp_session_poll(s); replies(s);
+    expect(pair[1], "425 Cannot open passive data connection.\r\n200 Command okay.\r\n");
+    assert(bind_calls == 16 && s->data_connection == FTP_DATA_CONNECTION_NONE);
+    assert(last_bind_fd > 0 && fcntl(last_bind_fd, F_GETFD) == -1 && errno == EBADF);
+    busy_ports = 2; listen_busy = 1; bind_calls = 0;
+    input(pair[1], "PASV\r\n"); ftp_session_poll(s); replies(s);
+    assert(bind_calls >= 4 && bind_calls <= 16 && s->data_connection == FTP_DATA_CONNECTION_PASSIVE);
+    const unsigned port = ntohs(s->pasv_sockaddr.sin_port);
+    char passive[100]; assert(port >= 49152);
+    snprintf(passive, sizeof passive, "227 Entering Passive Mode (127,0,0,1,%u,%u)\r\n", port >> 8, port & 255);
+    expect(pair[1], passive);
+    int client = socket(AF_INET, SOCK_STREAM, 0); assert(client > 0);
+    assert(!connect(client, (struct sockaddr *)&s->pasv_sockaddr, sizeof(s->pasv_sockaddr)));
+    close(client); close_pair(s, pair);
+    assert(fcntl(last_bind_fd, F_GETFD) == -1 && errno == EBADF);
     // A PASV setup error followed by a disconnected client must also close its listener.
     s = open_pair(pair); fault = 1; name_fault = 1; failed_name_fd = -1;
     input(pair[1], "PASV\r\n"); ftp_session_poll(s);
@@ -176,5 +205,5 @@ int main(void) {
     for (int i = 0; i < 100 && s->state != FTP_SESSION_STATE_NONE; ++i) ftp_client_msg(s, 200, "Command okay.");
     assert(s->state == FTP_SESSION_STATE_NONE && !g_ftp.session_count); close(pair[1]); fault = 0;
     real_loop();
-    puts("FTP protocol: disconnects, HTTP, partial/multiple replies, EINTR/EAGAIN send/recv/poll, passive listener cleanup, SIGPIPE, malformed/fragmented/long commands, reconnect and same-process restart passed.");
+    puts("FTP protocol: disconnects, HTTP, partial/multiple replies, EINTR/EAGAIN send/recv/poll, busy passive ports, listener cleanup, SIGPIPE, malformed/fragmented/long commands, reconnect and same-process restart passed.");
 }

@@ -59,6 +59,6 @@ bool iz_switch1_import(const char *path, char folder[512], uint64_t *title);
 bool iz_queue_switch1(const char *self, const char *path, IzLaunchError *);
 unsigned iz_loader_room_mib(void);
 void iz_restore_host_heap(void);
-int iz_browser(const char *, const IzLaunchError *);
+int iz_browser(const char *, const IzLaunchError *, const char *shortcut_id);
 
 #endif

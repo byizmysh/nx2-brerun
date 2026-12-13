@@ -17,6 +17,7 @@ enum { DIR_CAP = 256, DETAIL_CAP = 320 };
 
 typedef struct {
     uint64_t attempt, game, donor, program, nonce;
+    uint64_t native_epoch;
     char data[DIR_CAP];
     unsigned requested_slot;
     bool legacy_slot;
@@ -69,6 +70,19 @@ static bool identity(const char *at, Identity *id) {
     static const char direct[] = "Account saves: direct microSD\nRequested slot: ";
     static const char offered[] = "\nPost-session copy: confirm play and closure\n";
     at += n + 1;
+    // Never derive a time from user-controlled folder or mod names.
+    id->native_epoch = 0;
+    const char *stamp = at;
+    static const char *const labels[] = {"Account saves: ", "Requested slot: ", "Post-session copy: "};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (strncmp(stamp, labels[i], strlen(labels[i]))) { stamp = NULL; break; }
+        stamp = strchr(stamp, '\n');
+        if (!stamp) break;
+        ++stamp;
+    }
+    uint64_t seconds;
+    if (stamp && field(&stamp, "Native request epoch ", &seconds) && !strncmp(stamp, "Prepared folder: ", 17))
+        id->native_epoch = seconds;
     if (!strncmp(at, direct, sizeof direct - 1)) {
         const char *name = at + sizeof direct - 1;
         const size_t length = strcspn(name, "\n");
@@ -133,6 +147,54 @@ static bool read_header(const char *path, Identity *id) {
     if (fclose(f)) ok = false;
     data[n] = 0;
     return ok && identity(data, id);
+}
+
+static bool startup_window(const Identity *id, int64_t now, IzStartupFaultReader reader,
+                           char *note, size_t room) {
+    char fault[128] = {0};
+    if (!reader || !id->native_epoch || (id->game >> 56) != 4 || !iz_native_program_pair(id->donor, id->program) ||
+        now <= 0 || id->native_epoch > (uint64_t)now ||
+        id->native_epoch > INT64_MAX - 120) return false;
+    const int64_t start = (int64_t)id->native_epoch;
+    const int64_t end = now - start > 120 ? start + 120 : now;
+    const int result = reader(fault, sizeof fault, start, end);
+    fault[sizeof fault-1] = 0;
+    if (result == IZ_REPORT_CODE && *fault)
+        snprintf(note, room, "System report during startup (time match only, program unconfirmed): %s", fault);
+    else if (result == IZ_REPORT_COVERAGE && *fault)
+        snprintf(note, room, "%s Game startup unconfirmed.", fault);
+    else
+        snprintf(note, room, "%s", result < 0 ? "System reports unavailable. Startup outcome unknown." :
+                 "No startup fault found in recent system reports. Game startup unconfirmed.");
+    return true;
+}
+
+bool iz_native_startup_note(const char *slot, uint64_t game, uint64_t attempt, uint64_t nonce,
+                            uint64_t donor, uint64_t program, int64_t now, IzStartupFaultReader reader,
+                            char *note, size_t room) {
+    char data[DIR_CAP], path[DIR_CAP + 48];
+    Identity id;
+    if (!note || !room) return false;
+    *note = 0;
+    if (!reader || !attempt || !nonce || (game >> 56) != 4 || !iz_native_program_pair(donor, program) ||
+        !data_dir(slot, game, NULL, data)) return false;
+    snprintf(path, sizeof path, "%s/" IZ_LAST_LAUNCH_LOG, data);
+    if (!read_header(path, &id) || id.game != game || id.donor != donor || id.program != program ||
+        id.attempt != attempt || id.nonce != nonce || strcmp(id.data, data) ||
+        !startup_window(&id, now, reader, note, room)) return false;
+    // The global recovery log is replaced on the next launch. Retain the
+    // time-qualified observation beside this game's attempt for comparison.
+    // Recovery is already complete: a diagnostic write must never block it.
+    struct stat st;
+    snprintf(path, sizeof path, "%s/layered-log.txt", data);
+    if (!lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size < 4 * 1024 * 1024) {
+        FILE *history = fopen(path, "a");
+        if (history) {
+            fprintf(history, "\nReturn " HEX " | donor " HEX " | %s\n", attempt, donor, note);
+            fclose(history);
+        }
+    }
+    return true;
 }
 
 /* Report replacement can leave its previous name or a temporary file. That
@@ -336,6 +398,32 @@ void iz_append_launch_recovery(const char *path, uint64_t game, IzDiagnosticLog 
     if (!description) return;
     snprintf(note, sizeof note, "Donor recovery: %s%s%s\n", description, *detail ? "\n" : "", detail);
     iz_append_diagnostic_note(view, note);
+}
+
+// Recheck a completed native request only when its report is explicitly
+// opened. This also covers a report written by an earlier BreRun version.
+// Never change the stored launch/recovery evidence or infer a game result.
+bool iz_review_native_startup(const char *path, uint64_t game, IzDiagnosticLog *view,
+                              int64_t now, IzStartupFaultReader reader) {
+    Identity id, disk;
+    char data[DIR_CAP], note[256];
+    if (!path || !view || !view->text || view->cropped || view->tail_unavailable ||
+        (game >> 56) != 4 || !identity(view->text, &id) || id.game != game || !id.native_epoch ||
+        !data_dir(path, game, IZ_LAST_LAUNCH_LOG, data) || strcmp(data, id.data) ||
+        !read_header(path, &disk) || disk.attempt != id.attempt || disk.nonce != id.nonce ||
+        disk.game != game || disk.program != id.program || disk.donor != id.donor ||
+        disk.native_epoch != id.native_epoch || strcmp(disk.data, data) ||
+        receipt(&id, NULL, 0, NULL) != IZ_RECOVERY_RESTORED) return false;
+    // A later failure in the launcher should not be attributed to the game.
+    // Restrict the window further if the receipt has a usable timestamp.
+    char record[DIR_CAP+48];
+    struct stat st;
+    snprintf(record, sizeof record, "%s/" RECEIPT, data);
+    if (lstat(record, &st) || !S_ISREG(st.st_mode)) return false;
+    if (st.st_mtime > 0 && (uint64_t)st.st_mtime >= id.native_epoch && st.st_mtime < now)
+        now = st.st_mtime;
+    if (!startup_window(&id, now, reader, note, sizeof note)) return false;
+    return iz_append_diagnostic_note(view, note);
 }
 
 // A candidate lives only between the foreground recovery worker and its joined

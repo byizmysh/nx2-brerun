@@ -23,11 +23,13 @@ test = r'''
 
 static uint64_t chosen = 0x0400000000010000ULL, need = 8192, free_bytes = 32u << 20;
 static bool free_unknown, started;
+static unsigned size_plans;
 static std::vector<Nup::Part> started_parts;
 
 extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
 namespace Extract {
-bool NupSize(const std::vector<Nup::Part>&, uint64_t& size, std::string&) {
+bool NupSize(const std::vector<Nup::Part>&, uint64_t& size, std::string&, IzNupCancel, void*) {
+    ++size_plans;
     size = need;
     return true;
 }
@@ -101,7 +103,10 @@ int main() {
     put("Games/parts/01", reinterpret_cast<const char*>(data + 120), sizeof data - 120);
     started = false;
     assert(iz_layered_plan_nup("Games/parts", "prepared/another", chosen, &bytes, error, sizeof error));
-    assert(iz_layered_unpack_nup("Games/parts", "prepared/ready", chosen, error, sizeof error));
+    const unsigned before = size_plans;
+    assert(iz_layered_start_checked_nup("Games/parts", "prepared/ready", chosen, bytes,
+                                        nullptr, nullptr, error, sizeof error));
+    assert(size_plans == before);
     assert(started && started_parts.size() == 2 && started_parts[0].size == 120 &&
            started_parts[1].size == sizeof data - 120);
     started = false;

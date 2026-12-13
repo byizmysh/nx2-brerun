@@ -1,4 +1,7 @@
 #include "layered/launch_observation.h"
+#include "layered/launch_recovery.h"
+#include <time.h>
+#include <utime.h>
 #include "layered/modsets.h"
 #include "diagnostic_log.h"
 #include <stdlib.h>
@@ -28,9 +31,119 @@ static void read_report(const char *path, char report[3072]) {
     assert(!fclose(f));
 }
 
+static int reports, answer;
+static int64_t first, last;
+static int fake_fault(char *text, size_t room, int64_t start, int64_t end) {
+    assert(first == start && last == end);
+    ++reports;
+    snprintf(text,room,"error 2168-0006");
+    return answer;
+}
+
+static void check_native(const char *data) {
+    char slot[256], path[256], report[3072], note[256];
+    char history[320], lines[3072];
+    snprintf(history,sizeof history,"%s/layered-log.txt",data);
+    snprintf(slot,sizeof slot,"%s/saves/slot-1",data);
+    snprintf(path,sizeof path,"%s/" IZ_LAST_LAUNCH_LOG,data);
+    const uint64_t game=UINT64_C(0x04008e001f098000), donor=UINT64_C(0x04009570209f8000);
+    LfsGame g={.kind=2,.title=game,.attempt=3,.recovery_nonce=42,.saves=slot,.data=data};
+    LfsPreview preview={.donor=donor,.sdsaves=true};
+    IzLaunchObservation sample={.valid=true,.hen_process=66,.event={.process_id=247,.program_id=0x44}};
+    const char *mods="Native request epoch 0000000000000111\nPrepared folder: bogus";
+    for (unsigned k=0;k<4;k++) {
+        g.kind=k==3 ? 1:2;
+        assert(iz_write_launch_observation(&g,&preview,donor,k?&sample:NULL,k?&sample:NULL,
+                                           "Launch status",mods,k!=1));
+        read_report(path,report);
+        const char *stamp=strstr(report,"\nNative request epoch ");
+        assert(stamp);
+        if (k!=2) {
+            assert(!iz_native_startup_note(slot,game,3,42,donor,donor,time(NULL),fake_fault,note,sizeof note));
+            continue;
+        }
+        assert(strstr(report,"Previous host") && !strstr(report,"Host sample: PID"));
+        first=strtoll(stamp+strlen("\nNative request epoch "),NULL,16);
+        assert(first>0 && first<=time(NULL));
+        assert(!iz_native_startup_note(slot,game,3,42,donor,donor,first-1,fake_fault,note,sizeof note));
+        assert(!iz_native_startup_note(slot,game,4,42,donor,donor,first+1,fake_fault,note,sizeof note));
+        assert(!iz_native_startup_note(slot,game,3,43,donor,donor,first+1,fake_fault,note,sizeof note));
+        assert(!iz_native_startup_note(slot,game,3,42,donor+1,donor+1,first+1,fake_fault,note,sizeof note));
+        FILE *log=fopen(history,"w");
+        assert(log && fputs("Earlier launch\n",log)>=0 && !fclose(log));
+        assert(!iz_native_startup_note(slot,game,3,43,donor,donor,first+1,fake_fault,note,sizeof note));
+        read_report(history,lines);
+        assert(!strcmp(lines,"Earlier launch\n"));
+        for (answer=-1;answer<=1;answer++) {
+            last=first+(answer==0?20:120);
+            assert(iz_native_startup_note(slot,game,3,42,donor,donor,answer==0?last:first+600,
+                                          fake_fault,note,sizeof note));
+            assert(strstr(note,answer<0?"unavailable":answer==0?"unconfirmed":"time match only"));
+            assert((strstr(note,"2168-0006")!=NULL)==(answer>0));
+        }
+    }
+    assert(reports==3);
+    read_report(history,lines);
+    assert(strstr(lines,"Earlier launch") && strstr(lines,"Return 0000000000000003 | donor 04009570209f8000"));
+    assert(strstr(lines,"unavailable") && strstr(lines,"unconfirmed") && strstr(lines,"time match only"));
+    assert(!unlink(history) && !symlink(path,history));
+    // A process exit inside the handoff leaves only the prepared report.
+    g.kind=2;
+    assert(iz_write_launch_observation(&g,&preview,donor,NULL,NULL,IZ_LAUNCH_READY,mods,true));
+    read_report(path,report);
+    assert(strstr(report,"Game outcome unconfirmed") && !strstr(report,"Horizon accepted"));
+    first=strtoll(strstr(report,"\nNative request epoch ")+strlen("\nNative request epoch "),NULL,16);
+    assert(first>0 && first<=time(NULL));
+    last=first+15;
+    answer=1;
+    assert(iz_native_startup_note(slot,game,3,42,donor,donor,last,fake_fault,note,sizeof note));
+    assert(reports==4 && strstr(note,"time match only"));
+
+    // Review an earlier confirmed recovery without relaunching the title.
+    IzDiagnosticLog view={.text=strdup(report)};
+    assert(!iz_review_native_startup(path,game,&view,last,fake_fault));
+    iz_record_recovery(slot,game,3,42,donor,donor,true,IZ_RECOVERY_RESTORING,NULL);
+    assert(!iz_review_native_startup(path,game,&view,last,fake_fault));
+    iz_record_recovery(slot,game,3,42,donor,donor,true,IZ_RECOVERY_RESTORED,NULL);
+    char receipt[300];
+    snprintf(receipt,sizeof receipt,"%s/last-layered-recovery.txt",data);
+    struct utimbuf times={.actime=last,.modtime=last};
+    assert(!utime(receipt,&times));
+    assert(!iz_review_native_startup(path,game+1,&view,last,fake_fault));
+    assert(!iz_review_native_startup(path,game,&view,first-1,fake_fault));
+    view.cropped=true;
+    assert(!iz_review_native_startup(path,game,&view,last,fake_fault));
+    view.cropped=false;
+    const size_t last_digit = strlen("Attempt ") + 15;
+    assert(view.text[last_digit]=='3');
+    view.text[last_digit]='4';
+    assert(!iz_review_native_startup(path,game,&view,last,fake_fault));
+    view.text[last_digit]='3';
+    assert(reports==4 && iz_review_native_startup(path,game,&view,last+300,fake_fault));
+    assert(reports==5 && strstr(view.text,"time match only") && strstr(view.text,"2168-0006"));
+    free(view.text);
+    char unchanged[3072];
+    read_report(path,unchanged);
+    assert(!strcmp(unchanged,report));
+    const uint64_t home=UINT64_C(0x010013c00e930000), program=UINT64_C(0x040013c00e930000);
+    preview.donor=home;
+    assert(iz_write_launch_observation(&g,&preview,program,NULL,NULL,IZ_LAUNCH_READY,mods,true));
+    read_report(path,report);
+    const char *epoch=strstr(report,"\nNative request epoch ");
+    assert(epoch);
+    first=strtoll(epoch+strlen("\nNative request epoch "),NULL,16);
+    last=first+5;
+    assert(iz_native_startup_note(slot,game,3,42,home,program,last,fake_fault,note,sizeof note));
+    assert(!iz_native_startup_note(slot,game,3,42,program,program,last,fake_fault,note,sizeof note));
+    assert(!iz_native_startup_note(slot,game,3,42,home,program+1,last,fake_fault,note,sizeof note));
+    assert(!iz_native_program_pair(home,program+1) && !iz_native_program_pair(home,home));
+    assert(!unlink(history));
+}
+
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 3);
     assert(!chdir(argv[1]));
+    check_native(argv[2]);
     char mods[IZ_MOD_REPORT_CAP], report[3072];
     const char *path = IZ_LAST_LAUNCH_LOG;
     FILE *f = fopen(path, "wb");
@@ -51,6 +164,16 @@ int main(int argc, char **argv) {
     assert(iz_write_launch_observation(&game,&preview,0x23,NULL,NULL,"Prepared.",mods,false));
     read_report(path, report);
     assert(strstr(report,"Game 0000000000000021") && strstr(report,"library/Game.nxbrerun"));
+    assert(!strstr(report, "Donor startup user:"));
+    LfsGame native = game;
+    native.kind = 2;
+    assert(iz_write_launch_observation(&native,&preview,0x23,NULL,NULL,"Prepared.",mods,false));
+    read_report(path, report);
+    assert(strstr(report, "Donor startup user: Startup user unknown"));
+    preview.startup_user = (LfsStartupUser){.read=1,.mode=1};
+    assert(iz_write_launch_observation(&native,&preview,0x23,NULL,NULL,"Prepared.",mods,false));
+    read_report(path, report);
+    assert(strstr(report, "Donor startup user: User required. Profile selection by Horizon is unconfirmed."));
     assert(strstr(report,"Requested slot: slot-3") && strstr(report,"История") && !strstr(report,"Switched"));
     iz_modsets_request_report(".", false, false, mods);
     assert(strstr(mods,"(last wins): 300") && strstr(mods,"Additional sets: ") && strlen(mods)<sizeof mods);

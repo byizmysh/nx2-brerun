@@ -27,6 +27,7 @@ typedef struct {
     uint32_t cover_size, flags;
     char display_version[NUP_DISPLAY_VERSION_SIZE];
     uint32_t package_version, parts;
+    char nup_index[NUP_INDEX_HEX_SIZE];
 } Record;
 typedef struct { char magic[8]; uint64_t key; uint32_t width, height; } ArtHeader;
 
@@ -128,9 +129,11 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
     const bool old_archive_routes = legacy || !memcmp(head.magic, "BRERIDX2", 8);
     const bool old_record = !memcmp(head.magic, "BRERIDX3", 8);
     const bool old_addons = old_archive_routes || old_record || !memcmp(head.magic, "BRERIDX4", 8);
-    if (!old_addons && memcmp(head.magic, "BRERIDX5", 8)) goto done;
+    const bool old_index = old_addons || !memcmp(head.magic, "BRERIDX5", 8);
+    if (!old_index && memcmp(head.magic, "BRERIDX6", 8)) goto done;
     /* v4 stores the part count in the four bytes that padded v3 records. */
-    const size_t record_size = legacy ? offsetof(Record, display_version) : sizeof(Record);
+    const size_t record_size = legacy ? offsetof(Record, display_version) :
+        old_index ? offsetof(Record, nup_index) : sizeof(Record);
     if (head.count > SIZE_MAX / sizeof(*list) || head.count > (LONG_MAX - sizeof(head)) / record_size ||
         !head.generation || fseek(file, 0, SEEK_END) ||
         ftell(file) != (long)(sizeof(head) + head.count * record_size) || fseek(file, sizeof(head), SEEK_SET)) goto done;
@@ -141,6 +144,9 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
         if (fread(&record, record_size, 1, file) != 1 ||
             !memchr(record.name, 0, sizeof(record.name)) || !memchr(record.title, 0, sizeof(record.title)) ||
             !memchr(record.display_version, 0, sizeof(record.display_version)) ||
+            !memchr(record.nup_index, 0, sizeof(record.nup_index)) ||
+            (record.nup_index[0] && (strlen(record.nup_index) != NUP_INDEX_HEX_SIZE - 1 ||
+             strspn(record.nup_index, "0123456789abcdef") != NUP_INDEX_HEX_SIZE - 1)) ||
             !iz_library_game_path(record.name) || (record.flags & ~ALL_FLAGS) ||
             ((record.flags & (NO_ADDONS | HAS_ADDONS)) && (old_addons || !(record.flags & NUP))) ||
             ((record.flags & NO_ADDONS) && (record.flags & HAS_ADDONS)) ||
@@ -172,6 +178,7 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
         strcpy(list[kept].name, record.name);
         strcpy(list[kept].title, record.title);
         strcpy(list[kept].display_version, record.display_version);
+        strcpy(list[kept].nup_index, record.nup_index);
         ++kept;
     }
     *entries = list;
@@ -182,6 +189,33 @@ done:
     fclose(file);
     if (!ok) free(list);
     return ok;
+}
+
+bool iz_library_prepared_revision(const char *relative, uint64_t title, const char *index) {
+    if ((title >> 56) != 4 || !index || strlen(index) != NUP_INDEX_HEX_SIZE - 1 ||
+        strspn(index, "0123456789abcdef") != NUP_INDEX_HEX_SIZE - 1) return false;
+    char expected[128];
+    int n = snprintf(expected, sizeof expected, IZ_INSTALL_FOLDER "/games/%016" PRIx64 "-%s", title, index);
+    return n > 0 && (size_t)n < sizeof expected && !strcasecmp(relative, expected);
+}
+
+/* Older indexes omitted the label of a directly readable prepared RomFS.
+ * Repair the first frame from the exact NUP revision already in memory.
+ * Leave the path, source type and shortcut identity of the folder intact. */
+static void cached_prepared_titles(IzLibraryEntry *games, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        IzLibraryEntry *folder = games + i;
+        if (!folder->loose || folder->layered_only || folder->title[0] ||
+            (folder->title_id >> 56) != 4 || folder->needs_exefs) continue;
+        for (size_t j = 0; j < count; ++j) {
+            const IzLibraryEntry *nup = games + j;
+            if (!nup->nup || nup->incomplete || !nup->title[0] || folder->title_id != nup->title_id ||
+                !iz_library_prepared_revision(folder->name, folder->title_id, nup->nup_index)) continue;
+            strcpy(folder->title, nup->title);
+            if (!folder->display_version[0]) strcpy(folder->display_version, nup->display_version);
+            break;
+        }
+    }
 }
 
 bool iz_library_cache_read(const char *dir, IzLibraryEntry **entries, size_t *count, uint64_t *generation) {
@@ -201,6 +235,7 @@ bool iz_library_cache_read(const char *dir, IzLibraryEntry **entries, size_t *co
         *generation = revision;
         loaded = true;
     }
+    if (loaded) cached_prepared_titles(*entries, *count);
     return loaded;
 }
 
@@ -307,7 +342,7 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
                                     bool (*current)(void *), void *context) {
     if (!*dir || *generation == UINT64_MAX) return false;
     char path[544], temporary[544];
-    const IndexHeader head = {{'B','R','E','R','I','D','X','5'}, *generation + 1, count};
+    const IndexHeader head = {{'B','R','E','R','I','D','X','6'}, *generation + 1, count};
     snprintf(path, sizeof(path), "%s/index.%u", dir, (unsigned)(head.generation % 2));
     snprintf(temporary, sizeof(temporary), "%s/index.tmp", dir);
     FILE *file = fopen(temporary, "wb");
@@ -327,6 +362,7 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
         strcpy(record.name, entry->name);
         strcpy(record.title, entry->title);
         strcpy(record.display_version, entry->display_version);
+        strcpy(record.nup_index, entry->nup_index);
         ok = fwrite(&record, sizeof(record), 1, file) == 1;
     }
     if (!publish(file, ok, temporary, path, current, context)) return false;

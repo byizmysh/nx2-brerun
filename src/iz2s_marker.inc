@@ -4,6 +4,7 @@ enum { MANIFEST_CONTAINER_LIMIT = 64 };
 
 typedef struct {
     FILE *file;
+    const char *format;
     unsigned char buffer[4096];
     size_t pos, size;
     int c;
@@ -132,7 +133,7 @@ static bool manifest_value(ManifestReader *r, unsigned depth) {
             manifest_space(r);
         }
         if (format) {
-            if (r->format_seen || !manifest_string(r, "iz2sciv.sd.v1", &r->format_seen) || !r->format_seen)
+            if (r->format_seen || !manifest_string(r, r->format, &r->format_seen) || !r->format_seen)
                 return false;
         } else if (!manifest_value(r, depth + 1)) return false;
         manifest_space(r);
@@ -142,10 +143,10 @@ static bool manifest_value(ManifestReader *r, unsigned depth) {
     }
 }
 
-static bool iz2s_marker(void) {
-    FILE *file = fopen(IZ2S_MARKER, "rb");
+static bool manifest_has_format(const char *path, const char *format) {
+    FILE *file = fopen(path, "rb");
     if (!file) return false;
-    ManifestReader r = {.file = file};
+    ManifestReader r = {.file = file, .format = format};
     manifest_next(&r);
     manifest_space(&r);
     const bool parsed = r.c == '{' && manifest_value(&r, 0) && r.format_seen;

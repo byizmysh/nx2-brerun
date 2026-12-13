@@ -230,6 +230,11 @@ bool nup_preview(NupSource source, NupPreview *preview) {
         toc_size > NUP_TOC_LIMIT || 48 + 64 * packages > toc_size ||
         !iz_span(toc, toc_size, data) || data > declared || declared < source.size) return false;
     *preview = (NupPreview){.size = source.size, .incomplete = declared > source.size};
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < 32; ++i) {
+        preview->index_digest[2 * i] = hex[header[24 + i] >> 4];
+        preview->index_digest[2 * i + 1] = hex[header[24 + i] & 15];
+    }
     if (!iz_span(toc, 48 + 64 * packages, source.size)) return preview->incomplete;
     unsigned char table[48 + 64 * NUP_PACKAGE_LIMIT];
     if (!source.read(source.user, toc, table, 48 + 64 * packages) ||

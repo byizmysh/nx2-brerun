@@ -24,12 +24,13 @@ typedef struct {
     bool settings_discard,settings_error,settings_exit,exit_requested;
 } Browser;
 enum { HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Up=8,HidNpadButton_Down=16,
-       HidNpadButton_StickLUp=32,HidNpadButton_StickLDown=64 };
+       HidNpadButton_StickLUp=32,HidNpadButton_StickLDown=64,HidNpadButton_Y=128 };
 enum { DIALOG_SETTINGS,DIALOG_OPTIONS,DIALOG_ROOM,DIALOG_EXEFS,DIALOG_REPORTED_MEMORY,DIALOG_LANGUAGE,
        DIALOG_CONFIRM_SETTINGS,LAYERED_SAVE_SWITCH_SETTINGS };
 static unsigned saves;
+static bool fail;
 static bool save_settings(const char *self,uint64_t id,bool switch1,const IzGameSettings *settings) {
-    (void)self;(void)id;assert(!switch1 && settings->direct_slot==8);++saves;return true;
+    (void)self;(void)id;assert(!switch1 && settings->direct_slot==8);++saves;return !fail;
 }
 #define iz_save_game_settings save_settings
 static void start_layered_work(Browser *b,const char *self,int action) {(void)b;(void)self;(void)action;}
@@ -40,7 +41,7 @@ a = browser.index('enum { GAME_SETTING_LANGUAGE')
 code += browser[a:browser.index(';', a) + 1] + '\n'
 for signature in ('static bool game_setting_visible(', 'static bool settings_dirty(',
                   'static unsigned min_room_for_settings(', 'static void confirm_game_settings(',
-                  'static void reset_game_setting(', 'static void update_game_settings('):
+                  'static void reset_game_setting(', 'static void finish_game_settings(', 'static void update_game_settings('):
     code += function(signature)
 code += r'''
 static void press(Browser *b, unsigned keys) {update_game_settings(b,"app",keys);}
@@ -61,11 +62,17 @@ int main(void) {
     launch_reset.game_setting=GAME_SETTING_RESET; press(&launch_reset,HidNpadButton_A);
     assert(!launch_reset.settings.dlc_enabled && launch_reset.settings.direct_slot==8);
     reset(&b,GAME_SETTING_NATIVE_NVN);assert(!b.settings.native_nvn);
-    press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_CONFIRM_SETTINGS && !saves);
-    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);assert(b.dialog==DIALOG_OPTIONS && !saves);
+    press(&b,HidNpadButton_Y);assert(b.dialog==DIALOG_OPTIONS && !saves && !settings_dirty(&b));
+    b.dialog=DIALOG_SETTINGS;press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_OPTIONS && !saves);
     b.dialog=DIALOG_SETTINGS;b.settings=b.original_settings;b.requested_room=b.settings.room;
-    reset(&b,GAME_SETTING_REPORTED);press(&b,HidNpadButton_B);press(&b,HidNpadButton_A);
+    reset(&b,GAME_SETTING_REPORTED);press(&b,HidNpadButton_B);
     assert(b.dialog==DIALOG_OPTIONS && saves==1 && b.settings.exefs_budget==800);
+    b.dialog=DIALOG_SETTINGS;fail=true;press(&b,HidNpadButton_B);
+    assert(b.dialog==DIALOG_CONFIRM_SETTINGS && b.settings_error && saves==2);
+    fail=false;press(&b,HidNpadButton_A);assert(b.dialog==DIALOG_OPTIONS && saves==3);
+    b.dialog=DIALOG_SETTINGS;b.settings.room=1;press(&b,HidNpadButton_B);
+    assert(b.dialog==DIALOG_CONFIRM_SETTINGS && saves==3);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);assert(b.dialog==DIALOG_OPTIONS && saves==3);
     b.dialog=DIALOG_SETTINGS;b.options_game=(Entry){.switch1=true};b.game_settings_title=UINT64_C(0x0100cd801ce5e000);
     b.settings.exefs_budget=0;reset(&b,GAME_SETTING_ROOM);assert(b.settings.room==544);
     b.settings.learned.enabled=true;reset(&b,GAME_SETTING_REPORTED);assert(b.settings.learned.enabled);

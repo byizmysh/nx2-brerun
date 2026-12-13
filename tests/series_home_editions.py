@@ -79,7 +79,7 @@ runner+='    }\n}\n'
 runner+=section(actions,'static void open_home_catalog(', 'static void open_mod_upload(')
 runner+='static bool key(Browser *b,const char *self,int keys){IzLayeredSession *l=&b->layered;\n'
 runner+=section(actions,'    if (l->screen == IZ_LFS_HOME_TITLES ||', '    if (l->screen == IZ_LFS_PATCHES)')
-runner+=section(actions,'    if (l->screen == IZ_LFS_HOME_CONFIRM) {','    }',actions.index('if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_StickL)'))+'    }\nreturn false;}\n'
+runner+=section(actions,'    if (l->screen == IZ_LFS_HOME_CONFIRM) {','    }')+'    }\nreturn false;}\n'
 main=r'''
 static void withdraw_record(IzHomePackRow row,uint64_t id,bool replace){
     char active[480],saved[512],replacement[512];

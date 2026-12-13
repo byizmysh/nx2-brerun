@@ -2,6 +2,8 @@
 #include <kaihen.h>
 #include <string.h>
 
+#include "startup_reports.inc"
+
 // The read-only status command was introduced with LayeredFS. Older build
 // SDKs can call the published wire layout from protocol 14.
 _Static_assert(sizeof(IzHostLaunchEvent) == 56, "kaiHEN launch status ABI");

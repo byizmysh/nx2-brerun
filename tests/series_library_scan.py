@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import shlex
+import sys
 import subprocess
 import tempfile
 
@@ -14,6 +15,9 @@ def select(start,stop):
 adapter=r'''
 #define _DEFAULT_SOURCE
 #include "library_cache.h"
+#include "shortcut_catalog.h"
+#include <inttypes.h>
+#include <openssl/sha.h>
 #include "archive_inventory.h"
 #include "layered/save_slot.h"
 #include <assert.h>
@@ -79,7 +83,9 @@ static void waitSingle(UEvent *e,uint64_t t){
 typedef struct {uint64_t title;char path[512];const char *stage,*reason;} IzLaunchError;
 typedef struct {
     Entry *items;size_t count,capacity,selected,first,library_column,cover_warm,scan_count;
-    bool library_cache_filtered,library_scan_complete,scanning,restore_game,card_ready,exit_requested,options_from_layered;
+    bool library_cache_filtered,library_scan_complete, shortcuts_refresh_pending,scanning,restore_game,card_ready,exit_requested,options_from_layered;
+    bool shortcut_launch,recovery_retry,nup_checking,settings_exit,transfer_refresh;
+    struct {int action;} layered_work;
     int profile_launch_return;
     struct { bool active; } layered_options;
     IzLibraryFocus launch_focus;
@@ -87,6 +93,7 @@ typedef struct {
     struct {bool wanted;unsigned recent_count,next_recent,generation;} card;
     struct {bool used;struct {void *pixels;} image;} covers[2];
     IzLaunchError launch_error;
+    Entry options_game;
     int view,save_return_view,dialog;const char *self;uint64_t cache_generation;
     bool show_all,switch_saves_active,archive_return,content_catalog,content_options;size_t library_first;double scroll,scroll_from,scroll_to;
     char path[512],save_root[512];
@@ -100,7 +107,11 @@ enum {DIALOG_NONE,DIALOG_DELETE,DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUN
 enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8,HidNpadButton_Minus=16,
     HidNpadButton_L=32,HidNpadButton_R=64,HidNpadButton_Left=128,HidNpadButton_Right=256,
     HidNpadButton_StickLLeft=512,HidNpadButton_StickLRight=1024,grid_up=2048,grid_down=4096,GAME_ROWS=2};
-enum {GAME_OPTION_MODS};
+enum {GAME_OPTION_MODS, NUP_INTENT_PLAY};
+static bool iz_read_game_layered_launch(const char *self,uint64_t id,bool *enabled) {
+    (void)self;(void)id;*enabled=false;return true;
+}
+static void open_nup_prepare(Browser *b,unsigned intent) {(void)b;(void)intent;abort();}
 static void show_game_options_page(Browser *b,bool tools,unsigned row){(void)b;(void)tools;(void)row;abort();}
 static void open_game_options(Browser *b,const Entry *e,bool opt){(void)b;(void)e;(void)opt;abort();}
 static void open_diagnostics(Browser *b,bool opt){(void)b;(void)opt;abort();}
@@ -156,12 +167,13 @@ static int scan_stat(const char *p,struct stat *st){assert_io();return stat(p,st
 #define stat(p,st) scan_stat(p,st)
 static bool has_extension(const char *name,const char *ext){(void)name;(void)ext;abort();}
 #define IZ_SAVE_SUFFIX "/save"
-static bool host_blocks_game(const Browser *b,const Entry *e){(void)b;(void)e;abort();}
+static bool host_blocks_game(const Browser *b,const Entry *e){assert(b->shortcut_launch && e->nup);return false;}
 static const char *display_name(const Entry *e){return e->name;}
 static void show_switch2_host_required(Browser *b,const char *label){(void)b;(void)label;abort();}
+static unsigned launches;
 static bool queue_direct(Browser *b,const char *self,const char *p,uint64_t id,const uint64_t profile[2]){
-    assert(!profile);
-    (void)b;(void)self;(void)p;(void)id;abort();
+    assert(!profile && b->shortcut_launch && self && id==1 && !strcmp(p,"sdmc:/Games/fresh.nup"));
+    ++launches; b->exit_requested=true; return true;
 }
 static void open_layered(Browser *b,const char *self,const char *p,const Entry *e,bool opt){
     (void)b;(void)self;(void)p;(void)e;(void)opt;abort();
@@ -397,7 +409,44 @@ int main(void){
     atomic_store(&deny_start,false);scan_begin(&b,&scan);finish(&b,&scan);assert(b.count==8);
     assert(!find_game(b.items,b.count,"Games/new.nup"));files_navigation(&b,&scan);save_navigation(&b,&scan);stop_library_scan(&b,&w);
     free(b.items);free(b.archive_excluded);free(b.archive_indices);
+    b=(Browser){.view=VIEW_LIBRARY,.self="fixture",.cache_generation=b.cache_generation};
+    index_count(8,b.cache_generation);
+    strcpy(b.cache_dir,"cache");
+    const unsigned dirs_before=opens, reads_before=rows;
+    strcpy(w.shortcut_path,"Games/fresh.nup");
+    scan_begin(&b,&scan);finish(&b,&scan);
+    assert(b.count==1 && !strcmp(b.items->name,"Games/fresh.nup"));
+    assert(!w.shortcut_path[0] && !b.library_scan_complete && !b.shortcuts_refresh_pending);
+    assert(opens==dirs_before && rows==reads_before+1);
+    strcpy(w.shortcut_path,"Games/missing.nup");
+    scan_begin(&b,&scan);finish(&b,&scan);assert(!b.count && !w.shortcut_path[0]);
+    strcpy(w.shortcut_path,"Games/../Games/fresh.nup");
+    scan_begin(&b,&scan);finish(&b,&scan);assert(!b.count);
+    assert(opens==dirs_before && rows==reads_before+1);
+    index_count(8,b.cache_generation);
+    scan_begin(&b,&scan);finish(&b,&scan);
+    assert(b.count==8 && b.library_scan_complete && b.shortcuts_refresh_pending);
+    stop_library_scan(&b,&w);
+    free(b.items);free(b.archive_excluded);
+    puts("Shortcut probe read one file, opened no library folders and kept the full index intact.");
+    test_shortcut_start();
 }
+'''
+shortcuts=(root/"src/shortcut_browser.inc").read_text().split("static void set_detail_list(")[0]
+launch=(root/"src/shortcut_start.inc").read_text().split("static const Cover *draw_shortcut_start(")[0]
+support=r'''
+typedef int NetworkTransfer;
+enum {DIALOG_NUP_PREPARE=40, DIALOG_LAYERED_WAIT, LAYERED_RESTORE, LAYERED_RETURN_SNAPSHOT,
+    LAYERED_RETURN_CHOICES,LAYERED_OPEN,LAYERED_DONORS,LAYERED_PREVIEW,LAYERED_LAUNCH,
+    GAME_OPTION_IZ2S,HidNpadButton_Plus=8192};
+static bool game_option_available(const Entry *e,int option){
+    return option==GAME_OPTION_IZ2S && e->title_id && !e->needs_exefs && !e->incomplete;
+}
+static bool update_dialog(Browser *b,Scan *s,NetworkTransfer *net,const char *self,u64 keys) {
+    assert(!keys && s && !net && self && b->layered_work.action==LAYERED_RESTORE);
+    b->dialog=DIALOG_NONE; b->transfer_refresh=true; return true;
+}
+#define sha256CalculateHash(dst,src,n) SHA256((const unsigned char*)(src),n,dst)
 '''
 settings=(root/"src/settings.c").read_text()
 save_path=settings[settings.index("static bool save_component("):settings.index("enum { CONFIG_LINE")]
@@ -411,7 +460,9 @@ code=(adapter+save_path+select("static size_t game_rows(", "static const char *v
       +select("static void switch_view(","static bool add_switch_save_folder(")
       +select("static void delete_save(","static bool delete_layered_romfs(")
       +select("static void back(",'\n#include "library_performance.h"')
-      +select("static bool update_archives(","static bool update_dialog(")+main)
+      +select("static bool update_archives(","static bool update_launch_error(")
+      +select("static bool game_is_switch2(","static bool host_blocks_game(")
+      +support+shortcuts+launch+(root/"tests/shortcut_start.c").read_text()+main)
 with tempfile.TemporaryDirectory() as temp:
     tmp=Path(temp); (tmp/"scanner.c").write_text(code)
     for edition in ("nx2-brerun","nx2-brerun-test"):
@@ -432,6 +483,8 @@ with tempfile.TemporaryDirectory() as temp:
         flags=["-DIZ_BRERUN_TEST_INSTALL"] if edition.endswith("-test") else []
         subprocess.run([os.environ.get("CC","cc"), "-O2", *shlex.split(os.environ.get("CFLAGS","")), *flags,"-std=gnu17","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-function",
                     "-ffunction-sections","-fdata-sections","-Isrc",tmp/"scanner.c","src/library_cache.c","src/archive_inventory.c","src/switch_archive.c",
+                    "src/shortcut_catalog.c",'-DIZ_SHORTCUT_ROOT="shortcuts"',"-lcrypto",
                     "-Wl,--gc-sections","-o",tmp/"scan"],cwd=root,check=True)
         subprocess.run([tmp/"scan"],cwd=card,check=True,timeout=20)
 print("Library, Files, and Saved Data passed blocked reads, directory navigation, partial lists, stale results, focus, filtering, retries and shutdown.")
+subprocess.run([sys.executable,root/"tests/prepared_romfs_title.py"],cwd=root,check=True)

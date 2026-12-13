@@ -68,6 +68,18 @@ int main(void) {
         }
     }
     file(active, original, sizeof original);
+    assert(iz_native_resource_plan(".", NULL, 0, &edit));
+    fault = RENAME_FIRST; renames = 0;
+    assert(!iz_native_resource_apply(".", NULL, 0, &edit));
+    assert(iz_native_resource_restore(".", &edit));
+    equals(active, original, sizeof original);
+    fault = RENAME_SECOND; renames = 0;
+    assert(iz_native_resource_apply(".", NULL, 0, &edit));
+    assert(!iz_native_resource_restore(".", &edit));
+    equals(backup, original, sizeof original);
+    fault = NORMAL;
+    assert(iz_native_resource_restore(".", &edit));
+    equals(active, original, sizeof original);
     assert(iz_native_resource_plan(".", replacement, sizeof replacement, &edit));
     assert(iz_native_resource_apply(".", replacement, sizeof replacement, &edit));
     // Failed rename during restoration remains retryable, with the original intact.

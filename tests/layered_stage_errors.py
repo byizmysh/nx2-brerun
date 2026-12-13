@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
     if (!strncmp(scenario, "clean", 5)) game.skip_user_mods = 1;
     if (!strcmp(scenario, "clean-external")) game.confirmed_paths = 1;
     FlowState state;
-    const int result = move_in(0x1000, 0x1000, &state);
+    const int result = move_in(0x1000, 0x1000, &state, false);
     if (!strncmp(scenario, "clean", 5) && (strcmp(state.slot, "slot") || state.folder != 0x1000)) abort();
     if (!strncmp(scenario,"host-",5) && grant.pid) abort();
     printf("%d\n%d\n%s\n", result, rollbacks, why);

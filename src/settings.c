@@ -38,9 +38,33 @@ bool iz_sibling_path(const char *self, const char *leaf, char *out, size_t capac
 }
 
 #include "install_layout.h"
-#define IZ2S_MARKER "sdmc:/iz2s/iz2sciv-sd-manifest.json"
-
 #include "iz2s_marker.inc"
+
+static int directory_entries(const char *path);
+
+static bool previous_iz2s_data(void) {
+    const char *const files[] = {
+        IZ2S_APP_ROOT "/library.cfg", IZ2S_APP_ROOT "/library.cfg.previous",
+        IZ2S_APP_ROOT "/menu.cfg", IZ2S_APP_ROOT "/.layered-language",
+        IZ2S_APP_ROOT "/.launch/layered.cfg", IZ2S_APP_ROOT "/.launch/layered.cfg.previous",
+    };
+    struct stat st;
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i)
+        if (!lstat(files[i], &st) || errno != ENOENT) return true;
+
+    const char *contents = IZ2S_APP_ROOT "/contents";
+    if (lstat(contents, &st)) return errno != ENOENT;
+    return !S_ISDIR(st.st_mode) || directory_entries(contents) != 0;
+}
+
+static bool use_legacy_iz2s_root(void) {
+    if (!manifest_has_format("sdmc:/iz2s/iz2sciv-sd-manifest.json", "iz2sciv.sd.v1")) return false;
+    const bool shared_menu = manifest_has_format("sdmc:/iz2s/addon/install.json", "iz2s.addon-install.v1") ||
+        manifest_has_format("sdmc:/iz2s-setup-manifest.json", "iz2s.stock-sd.v1");
+    // The 0.6 menu shares the kaiHEN app directory. Existing data on upgraded
+    // cards keeps the original profile, including when both roots have slots.
+    return !shared_menu || previous_iz2s_data();
+}
 
 const char *iz_install_root(void) {
 #ifdef __SWITCH__
@@ -50,7 +74,7 @@ const char *iz_install_root(void) {
         struct stat st;
         // An early call before SD mount must not freeze the default profile.
         if (stat("sdmc:/", &st) || !S_ISDIR(st.st_mode)) return KAIHEN_APP_ROOT;
-        const int detected = iz2s_marker() ? 2 : 1;
+        const int detected = use_legacy_iz2s_root() ? 2 : 1;
         int empty = 0;
         atomic_compare_exchange_strong(&layout, &empty, detected);
         selected = atomic_load(&layout);
@@ -58,7 +82,7 @@ const char *iz_install_root(void) {
     return selected == 2 ? IZ2S_APP_ROOT : KAIHEN_APP_ROOT;
 #else
     // Host filesystem tests switch between independent card layouts in one process.
-    return iz2s_marker() ? IZ2S_APP_ROOT : KAIHEN_APP_ROOT;
+    return use_legacy_iz2s_root() ? IZ2S_APP_ROOT : KAIHEN_APP_ROOT;
 #endif
 }
 
@@ -492,22 +516,24 @@ IzLearnedMemory iz_game_learned_memory(const char *self, uint64_t title) {
     return state;
 }
 
-static bool read_game_toggle_checked(FILE *file, const char *key, bool *setting) {
+static bool read_game_toggle_checked(FILE *file, const char *key, bool *setting, bool strict) {
     if (!file) return errno == ENOENT;
-    bool enabled = *setting;
+    bool enabled = *setting, valid = true;
     char line[CONFIG_LINE];
     for (const char *value; (value = next_value(file, key, line));) {
+        valid = true;
         if (!strcmp(value, "off")) enabled = false;
         else if (!strcmp(value, "on")) enabled = true;
+        else valid = !strict;
     }
-    const bool complete = !ferror(file);
+    const bool complete = valid && !ferror(file);
     if (fclose(file) || !complete) return false;
     *setting = enabled;
     return true;
 }
 
 static bool read_game_toggle(FILE *file, const char *key, bool fallback) {
-    read_game_toggle_checked(file, key, &fallback);
+    read_game_toggle_checked(file, key, &fallback, false);
     return fallback;
 }
 
@@ -515,7 +541,14 @@ bool iz_read_game_dlc(const char *self, uint64_t title, bool *enabled) {
     char folder[704];
     *enabled = default_game_settings.dlc_enabled;
     if (!iz_game_data_path(self, title, folder, sizeof folder)) return false;
-    return read_game_toggle_checked(open_config_folder(folder), "dlc", enabled);
+    return read_game_toggle_checked(open_config_folder(folder), "dlc", enabled, false);
+}
+
+bool iz_read_game_layered_launch(const char *self, uint64_t title, bool *enabled) {
+    char folder[704];
+    *enabled = false;
+    if (!iz_game_data_path(self, title, folder, sizeof folder)) return false;
+    return read_game_toggle_checked(open_config_folder(folder), "layered_launch", enabled, true);
 }
 
 bool iz_game_dlc(const char *self, uint64_t title) {
@@ -655,7 +688,7 @@ bool iz_finish_config(const char *path, const char *previous, const char *tempor
 }
 
 static bool write_game_config(const char *self, uint64_t title, bool switch1, const IzGameSettings *settings,
-                              const IzLearnedMemory *expected, const IzLearnedMemory *learned, unsigned direct_slot, const bool *dlc) {
+                              const IzLearnedMemory *expected, const IzLearnedMemory *learned, unsigned direct_slot, const bool *dlc, const bool *layered) {
     char folder[704], path[736], previous[736], temporary[736];
     if (!iz_app_data_prepare(self)) return false;
 #ifdef IZ_HAS_SWITCH1
@@ -693,6 +726,7 @@ static bool write_game_config(const char *self, uint64_t title, bool switch1, co
         if (fclose(existing)) ok = false;
     }
     if (file) {
+        if (ok && layered) ok = fprintf(file, "\nlayered_launch=%s\n", *layered ? "on" : "off") > 0;
         if (ok && dlc) ok = fprintf(file, "\ndlc=%s\n", *dlc ? "on" : "off") > 0;
         if (ok && direct_slot) ok = fprintf(file, "\ndirect_slot=%u\n", direct_slot) > 0;
         if (ok && !switch1 && learned) {
@@ -723,7 +757,7 @@ static atomic_flag game_config_busy = ATOMIC_FLAG_INIT;
 
 bool iz_update_game_learning(const char *self, uint64_t title, const IzLearnedMemory *expected, const IzLearnedMemory *next) {
     if (!expected->enabled || !next->enabled || !valid_learning(next) || atomic_flag_test_and_set(&game_config_busy)) return false;
-    const bool ok = write_game_config(self, title, false, NULL, expected, next, 0, NULL);
+    const bool ok = write_game_config(self, title, false, NULL, expected, next, 0, NULL, NULL);
     atomic_flag_clear(&game_config_busy);
     return ok;
 }
@@ -739,14 +773,21 @@ bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const
         (unsigned)settings->language >= IZ_LANGUAGE_COUNT) return false;
 
     if (atomic_flag_test_and_set(&game_config_busy)) return false;
-    const bool ok = write_game_config(self, title, switch1, settings, NULL, &settings->learned, 0, NULL);
+    const bool ok = write_game_config(self, title, switch1, settings, NULL, &settings->learned, 0, NULL, NULL);
     atomic_flag_clear(&game_config_busy);
     return ok;
 }
 
 bool iz_set_game_dlc(const char *self, uint64_t title, bool enabled) {
     if (atomic_flag_test_and_set(&game_config_busy)) return false;
-    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, 0, &enabled);
+    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, 0, &enabled, NULL);
+    atomic_flag_clear(&game_config_busy);
+    return ok;
+}
+
+bool iz_set_game_layered_launch(const char *self, uint64_t title, bool enabled) {
+    if (atomic_flag_test_and_set(&game_config_busy)) return false;
+    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, 0, NULL, &enabled);
     atomic_flag_clear(&game_config_busy);
     return ok;
 }
@@ -755,7 +796,7 @@ bool iz_select_direct_slot(const char *self, uint64_t title, unsigned slot) {
     char data[704];
     if (slot < 1 || slot > 9 || !iz_game_data_path(self, title, data, sizeof data) || !iz_direct_slots_ready(data)) return false;
     if (atomic_flag_test_and_set(&game_config_busy)) return false;
-    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, slot, NULL);
+    const bool ok = write_game_config(self, title, false, NULL, NULL, NULL, slot, NULL, NULL);
     atomic_flag_clear(&game_config_busy);
     return ok;
 }

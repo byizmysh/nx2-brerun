@@ -490,7 +490,85 @@
      // what the game may extend its saves to while it runs (0 = it doesn't)
 --- a/vendor/seedswap-dump/pkg.c
 +++ b/vendor/seedswap-dump/pkg.c
-@@ -691,7 +691,10 @@
+@@ -2,1 +2,2 @@
+ #include "pkg.h"
++#include "switch_archive.h"
+@@ -74,51 +75,19 @@
+-// HFS0: the partitions of a cartridge image. Returns the number of entries, -1 on damage.
+-static int read_hfs0(Pkg *p, uint64_t at, char names[][64], uint64_t *offs, uint64_t *sizes, int max) {
+-    uint8_t h[16];
+-    if (!rd(p, at, h, 16) || memcmp(h, "HFS0", 4)) return -1;
+-    uint32_t count = rd32(h + 4), strsize = rd32(h + 8);
+-    if (count > (uint32_t)max || strsize > 0x100000) return -1;
+-    size_t table = 0x40 * (size_t)count;
+-    uint8_t *t = malloc(table + strsize + 1);
+-    if (!t || !rd(p, at + 16, t, table + strsize)) {
+-        free(t);
+-        return -1;
+-    }
+-    t[table + strsize] = 0;
+-    uint64_t data = at + 16 + table + strsize;
+-    for (uint32_t i = 0; i < count; i++) {
+-        const uint8_t *r = t + 0x40 * i;
+-        uint32_t name_at = rd32(r + 16);
+-        if (name_at >= strsize) {
+-            free(t);
+-            return -1;
+-        }
+-        snprintf(names[i], 64, "%s", (const char *)t + table + name_at);
+-        offs[i] = data + rd64(r);
+-        sizes[i] = rd64(r + 8);
+-    }
+-    free(t);
+-    return (int)count;
+-}
+-
+-static bool read_xci(Pkg *p, uint64_t base, char *err, size_t errn) {
+-    uint8_t h[0x200];
+-    if (!rd(p, base, h, sizeof(h))) return false;
+-    uint64_t root = base + rd64(h + 0x130);
+-    static char names[PKG_MAX_ENTRIES][64];
+-    static uint64_t offs[PKG_MAX_ENTRIES], sizes[PKG_MAX_ENTRIES];
+-    int n = read_hfs0(p, root, names, offs, sizes, 8);
+-    int secure = -1;
+-    for (int i = 0; i < n; i++)
+-        if (!strcmp(names[i], "secure")) secure = i;
+-    if (secure < 0) {
+-        snprintf(err, errn, "The cartridge image has no readable \"secure\" partition; it is damaged or trimmed too far.");
+-        return false;
+-    }
+-    n = read_hfs0(p, offs[secure], names, offs, sizes, PKG_MAX_ENTRIES);
+-    if (n <= 0) {
+-        snprintf(err, errn, "The cartridge image's game partition is damaged.");
+-        return false;
+-    }
+-    for (int i = 0; i < n; i++) add_entry(p, names[i], offs[i], sizes[i]);
+-    return true;
++// HFS0: use the same bounded card reader as Transfers, USB and diagnostics.
++// Each reader owns its package, including concurrent cover and library scans.
++static bool card_read(void *ctx, uint64_t offset, void *data, size_t size) {
++    return rd(ctx, offset, data, size);
++}
++
++static bool card_entry(void *ctx, const char *name, uint64_t offset, uint64_t size) {
++    Pkg *p = ctx;
++    if (strlen(name) >= sizeof p->entries[0].name) return false;
++    for (int i = 0; i < p->count; ++i)
++        if (!strcmp(p->entries[i].name, name)) return false;
++    return add_entry(p, name, offset, size);
++}
++
++static bool read_xci(Pkg *p, char *err, size_t errn) {
++    if (iz_archive_parse_xci(card_read, p, p->size, card_entry, p)) return true;
++    snprintf(err, errn, "Invalid or incomplete XCI. Check the secure partition and the sequence of parts.");
++    return false;
+ }
+@@ -450,3 +419,3 @@
+         }
+-        if (!read_xci(p, base, err, errn)) goto fail;
++        if (!read_xci(p, err, errn)) goto fail;
+         p->kind = PKG_XCI;
+@@ -691,7 +660,10 @@
              for (int pass = 0; pass < 2; pass++) {
                  const PkgContent *c = pkg_meta_content(m, CONTENT_CONTROL, pass ? 0 : index);
                  int e = c ? pkg_content_entry(p, c) : -1;

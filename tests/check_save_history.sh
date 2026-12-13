@@ -34,3 +34,4 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -Wl,--wrap=open -Wl,--wrap=fsync -Wl,--wrap=renameat2 -o "$test_dir/export"
 mkdir "$test_dir/export-tree"
 (cd "$test_dir/export-tree" && "$test_dir/export")
+python3 "$project/tests/device_saves.py"

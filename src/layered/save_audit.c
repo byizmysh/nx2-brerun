@@ -266,24 +266,148 @@ bool iz_donor_save_audit_before(const char *slot, uint64_t donor, uint64_t attem
     return ok;
 }
 
-static bool complete_file(Audit *a, FILE *file, uint64_t donor, uint64_t attempt) {
-    char expected[128], actual[128];
-    const int n = snprintf(expected, sizeof expected, "BRERUN-DONOR-SAVE-AUDIT\t1\nDONOR\t%016llx\nATTEMPT\t%016llx\n",
-                           (unsigned long long)donor, (unsigned long long)attempt);
-    if (n <= 0 || n >= (int)sizeof expected || fread(actual, 1, (size_t)n, file) != (size_t)n || memcmp(actual, expected, (size_t)n))
-        return fail(a, "Donor audit evidence has a mismatched identity or header.");
-    if (fseek(file, 0, SEEK_END)) return fail(a, "Cannot check donor audit completeness.");
-    const long length = ftell(file);
-    if (length < 0) return fail(a, "Cannot read donor audit size.");
-    const size_t tail = (unsigned long)length < sizeof actual - 1 ? (size_t)length : sizeof actual - 1;
-    if (fseek(file, length - (long)tail, SEEK_SET) || fread(actual, 1, tail, file) != tail)
-        return fail(a, "Cannot read the donor audit footer.");
-    actual[tail] = 0;
-    const char *footer = strstr(actual, "\nEND\t");
-    if (!footer || footer[1 + strcspn(footer + 1, "\n")] != '\n' || footer[2 + strcspn(footer + 1, "\n")])
-        return fail(a, "Donor audit evidence is incomplete.");
-    rewind(file);
+// Compare complete save groups. Each digest includes the exact serialized
+// identity, every path, file size and content digest, in canonical order.
+typedef struct {
+    FsSaveDataInfo info;
+    unsigned char hash[32];
+    bool empty;
+} AuditGroup;
+
+typedef struct {
+    size_t count;
+    AuditGroup groups[AUDIT_SAVES];
+} AuditManifest;
+
+static bool audit_line(FILE *file, char *line, size_t capacity) {
+    return fgets(line, capacity, file) && strchr(line, '\n') != NULL;
+}
+
+static bool audit_fields(char *line, char **fields, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        fields[i] = line;
+        char *end = strpbrk(line, "\t\n");
+        if (!end || end == line || *end != (i + 1 == count ? '\n' : '\t')) return false;
+        *end = 0;
+        line = end + 1;
+    }
     return true;
+}
+
+static bool audit_hex(const char *text, size_t size) {
+    return strspn(text, "0123456789abcdef") == size && text[size] == 0;
+}
+
+static bool audit_number(const char *text, uint64_t max, uint64_t *value) {
+    if (!text[0] || (text[0] == '0' && text[1]) || text[strspn(text, "0123456789")]) return false;
+    errno = 0;
+    *value = strtoull(text, NULL, 10);
+    return !errno && *value <= max;
+}
+
+static bool audit_identity(char *line, uint64_t donor, FsSaveDataInfo *info) {
+    char *f[9];
+    uint64_t space, type, rank, index;
+    if (!audit_fields(line, f, 9) || strcmp(f[0], "SAVE") ||
+        !audit_hex(f[1], 16) || !audit_hex(f[2], 16) ||
+        !audit_number(f[3], UINT8_MAX, &space) || space != FsSaveDataSpaceId_User ||
+        !audit_number(f[4], UINT8_MAX, &type) || !audit_hex(f[5], 32) ||
+        !audit_number(f[6], UINT8_MAX, &rank) || !audit_number(f[7], UINT16_MAX, &index) ||
+        !audit_hex(f[8], 16)) return false;
+    info->application_id = strtoull(f[1], NULL, 16);
+    info->save_data_id = strtoull(f[2], NULL, 16);
+    info->save_data_space_id = space;
+    info->save_data_type = type;
+    info->uid.uid[0] = strtoull(f[5] + 16, NULL, 16);
+    f[5][16] = 0;
+    info->uid.uid[1] = strtoull(f[5], NULL, 16);
+    info->save_data_rank = rank;
+    info->save_data_index = index;
+    info->system_save_data_id = strtoull(f[8], NULL, 16);
+    return (info->application_id >> 12) == (donor >> 12);
+}
+
+static bool audit_entry(char *line, uint64_t *bytes) {
+    char *f[4];
+    const bool file = line[0] == 'F';
+    if (!audit_fields(line, f, file ? 4 : 2) || strcmp(f[0], file ? "F" : "D")) return false;
+    const char *path = f[file ? 3 : 1];
+    const size_t n = strlen(path);
+    if (n < 4 || n % 2 || n >= 2 * AUDIT_PATH || strncmp(path, "2f", 2) || !audit_hex(path, n))
+        return false;
+    if (file) {
+        uint64_t size;
+        if (!audit_number(f[1], INT64_MAX, &size) || !audit_hex(f[2], 64) || size > UINT64_MAX - *bytes)
+            return false;
+        *bytes += size;
+    }
+    return true;
+}
+
+static bool read_manifest(Audit *a, FILE *file, uint64_t donor, uint64_t attempt, AuditManifest *manifest) {
+    char expected[160], line[2 * AUDIT_PATH + 128];
+    const int n = snprintf(expected, sizeof expected,
+        "BRERUN-DONOR-SAVE-AUDIT\t1\nDONOR\t%016llx\nATTEMPT\t%016llx\nSCOPE\tUSER-SPACE-LOGICAL-FILES\n",
+        (unsigned long long)donor, (unsigned long long)attempt);
+    if (n <= 0 || n >= (int)sizeof expected || fread(line, 1, (size_t)n, file) != (size_t)n ||
+        memcmp(line, expected, (size_t)n))
+        return fail(a, "Donor audit evidence has a mismatched identity or header.");
+    char *fields[2];
+    uint64_t count, bytes = 0, entries = 0;
+    if (!audit_line(file, line, sizeof line) || !audit_fields(line, fields, 2) ||
+        strcmp(fields[0], "SAVES") || !audit_number(fields[1], AUDIT_SAVES, &count))
+        return fail(a, "Invalid donor save count in audit.");
+    manifest->count = count;
+    for (size_t i = 0; i < count; ++i) {
+        AuditGroup *group = manifest->groups + i;
+        if (!audit_line(file, line, sizeof line)) return fail(a, "Missing donor save identity in audit.");
+        Sha256Context sha;
+        sha256ContextCreate(&sha);
+        sha256ContextUpdate(&sha, line, strlen(line));
+        if (!audit_identity(line, donor, &group->info) ||
+            (i && save_order(&manifest->groups[i - 1].info, &group->info) >= 0))
+            return fail(a, "Invalid or duplicate donor save identity in audit.");
+        group->empty = true;
+        for (;;) {
+            if (!audit_line(file, line, sizeof line)) return fail(a, "Incomplete donor save group in audit.");
+            if (!strcmp(line, "ENDSAVE\n")) break;
+            sha256ContextUpdate(&sha, line, strlen(line));
+            if (++entries > AUDIT_ENTRIES || !audit_entry(line, &bytes))
+                return fail(a, "Invalid donor file or directory record in audit.");
+            group->empty = false;
+        }
+        sha256ContextGetHash(&sha, group->hash);
+    }
+    snprintf(expected, sizeof expected, "END\t%llu\t%llu\n",
+             (unsigned long long)entries, (unsigned long long)bytes);
+    if (!audit_line(file, line, sizeof line) || strcmp(line, expected) || fgetc(file) != EOF || ferror(file))
+        return fail(a, "Incomplete donor audit or inconsistent totals.");
+    return true;
+}
+
+static IzDonorAuditResult compare_manifests(const AuditManifest *old, const AuditManifest *now) {
+    size_t previous = 0;
+    bool added = false;
+    for (size_t i = 0; i < now->count; i++) {
+        const AuditGroup *group = &now->groups[i];
+        if (previous < old->count && !memcmp(old->groups[previous].hash, group->hash, sizeof group->hash)) {
+            ++previous;
+            continue;
+        }
+        const FsSaveDataInfo *info = &group->info;
+        if (added || !group->empty || now->count != old->count + 1 ||
+            info->save_data_type != FsSaveDataType_Account || !info->save_data_id ||
+            info->save_data_rank || info->save_data_index || info->system_save_data_id ||
+            (!info->uid.uid[0] && !info->uid.uid[1])) return IZ_DONOR_AUDIT_CHANGED;
+        for (size_t j = 0; j < old->count; ++j) {
+            const FsSaveDataInfo *prior = &old->groups[j].info;
+            if (prior->save_data_id == info->save_data_id ||
+                !memcmp(prior->uid.uid, info->uid.uid, sizeof info->uid.uid)) return IZ_DONOR_AUDIT_CHANGED;
+        }
+        added = true;
+    }
+    if (previous != old->count) return IZ_DONOR_AUDIT_CHANGED;
+    return added ? IZ_DONOR_AUDIT_EMPTY_ACCOUNT : IZ_DONOR_AUDIT_SAME;
 }
 
 IzDonorAuditResult iz_donor_save_audit_after(const char *slot, uint64_t donor, uint64_t attempt, char *detail, size_t capacity) {
@@ -294,31 +418,33 @@ IzDonorAuditResult iz_donor_save_audit_after(const char *slot, uint64_t donor, u
     char before[600], after[600], report[600];
     bool ok = donor && path_for(before, sizeof before, slot, attempt, "before") &&
               path_for(after, sizeof after, slot, attempt, "after") && path_for(report, sizeof report, slot, attempt, "result");
-    FILE *old = ok ? fopen(before, "rb") : NULL;
-    if (!old) { fail(audit, "The original donor audit baseline is missing or unreadable; comparison unavailable."); ok = false; }
-    if (ok) ok = complete_file(audit, old, donor, attempt);
     struct stat status;
+    AuditManifest *records = calloc(2, sizeof *records);
+    if (!records || !ok) ok = fail(audit, "Could not initialize the donor save comparison.");
+    if (ok && (lstat(before, &status) || !S_ISREG(status.st_mode)))
+        ok = fail(audit, "The original donor audit baseline is missing or invalid.");
+    FILE *old = ok ? fopen(before, "rb") : NULL;
+    if (ok && !old) ok = fail(audit, "Cannot open the original donor audit baseline.");
+    if (ok) ok = read_manifest(audit, old, donor, attempt, &records[0]);
+    if (old && fclose(old)) ok = fail(audit, "Cannot close donor audit baseline.");
     if (ok && lstat(after, &status)) {
         if (errno == ENOENT) ok = snapshot(audit, after, donor, attempt);
         else ok = fail(audit, "Cannot check the donor audit result on microSD.");
     } else if (ok && !S_ISREG(status.st_mode)) ok = fail(audit, "Donor audit result is not a regular file.");
     FILE *now = ok ? fopen(after, "rb") : NULL;
     if (ok && !now) ok = fail(audit, "Cannot read the completed donor audit result.");
-    if (ok) ok = complete_file(audit, now, donor, attempt);
-    bool same = true;
-    while (ok) {
-        unsigned char other[4096];
-        const size_t previous = fread(audit->buffer, 1, sizeof other, old);
-        const size_t current = fread(other, 1, sizeof other, now);
-        if (ferror(old) || ferror(now)) { ok = fail(audit, "Cannot compare the complete donor audit files."); break; }
-        if (previous != current || memcmp(audit->buffer, other, previous)) same = false;
-        if (!previous && !current) break;
-    }
-    if (old && fclose(old)) ok = fail(audit, "Cannot close donor audit baseline.");
+    if (ok) ok = read_manifest(audit, now, donor, attempt, &records[1]);
     if (now && fclose(now)) ok = fail(audit, "Cannot close donor audit result.");
-    const IzDonorAuditResult result = !ok ? IZ_DONOR_AUDIT_ERROR : same ? IZ_DONOR_AUDIT_SAME : IZ_DONOR_AUDIT_CHANGED;
-    if (ok && capacity) snprintf(detail, capacity, "%s: donor User-space save identities, directories and file bytes %s. Raw save images/journals were not compared.",
-                                same ? "SAME" : "CHANGED", same ? "match the pre-launch baseline" : "differ from the pre-launch baseline");
+    const IzDonorAuditResult result = ok ? compare_manifests(&records[0], &records[1]) : IZ_DONOR_AUDIT_ERROR;
+    free(records);
+    const bool same = result == IZ_DONOR_AUDIT_SAME;
+    if (ok && capacity) {
+        const char *description = same ? "SAME: all donor save identities and logical files match." :
+            result == IZ_DONOR_AUDIT_EMPTY_ACCOUNT ?
+            "CHANGED: one new empty account save. All previous donor save identities and logical files match." :
+            "CHANGED: the donor save list, directories or file contents differ.";
+        snprintf(detail, capacity, "%s Raw save images and journals were not compared.", description);
+    }
     /* Best-effort summary is additional evidence. The two immutable manifests
        are authoritative; an earlier report is never overwritten on recovery. */
     if (path_for(report, sizeof report, slot, attempt, "result")) {

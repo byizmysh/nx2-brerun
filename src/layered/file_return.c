@@ -4,6 +4,7 @@
 #endif
 #include "../install_layout.h"
 #include "file_return.h"
+#include "recovery_paths.h"
 #include "bridge.h"
 #include "launch_observation.h"
 #include "../library_cache.h"
@@ -27,7 +28,7 @@
 #define CONTENT "sdmc:/kaihen/contents"
 #define GAMES IZ_SHARED_DATA "/games"
 #define NATIVE IZ_SHARED_DATA "/native-switch"
-#define RECORD "sdmc:/nx2-flow/.brerun-file-return"
+#define RECORD IZ_LFS_FILE_RETURN
 #define NATIVE_NPDM_BACKUP ".brerun-memory.original"
 #define FLOW_NPDM_BACKUP "main.npdm.game.nx2"
 #define FLOW_NPDM_MARKER "main.npdm.nx2"
@@ -434,7 +435,7 @@ bool iz_return_new_home(const char *name, char home[256]) {
     return component(name) && join(home, 256, GAMES, name) && kind(home) == 0;
 }
 bool iz_return_pending(void) {
-    return kind(RECORD) != 0;
+    return kind(RECORD) != 0 || kind(IZ_PRIOR_FILE_RETURN) != 0;
 }
 static bool directory(const char *p) {
     return !mkdir(p, 0777) || (errno == EEXIST && kind(p) == 1);
@@ -625,8 +626,8 @@ static bool valid_image_target(const ReturnRecord *r) {
     // The title and import fingerprint must still match the selected prepared copy.
     return iz_layered_import_stage(parent, stage) && !strcmp(stage, r->home);
 }
-static bool read_record(ReturnRecord *r) {
-    return read_record_bytes(RECORD, r) &&
+static bool read_record(const char *path, ReturnRecord *r) {
+    return read_record_bytes(path, r) &&
            memchr(r->home, 0, sizeof r->home) && home_path(r->home, false) &&
            valid_image_target(r) && r->donor && (r->mask & 3) && !(r->mask >> PARTS) && r->serial < 10000 &&
            r->kept <= 1 && r->overlay <= 1;
@@ -760,7 +761,10 @@ static bool defer_return_for_open_donor(uint64_t donor, char *message, size_t si
 
 bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     ReturnRecord r;
-    if (!read_record(&r)) {
+    const int active_record = kind(RECORD), prior_record = kind(IZ_PRIOR_FILE_RETURN);
+    const char *path = active_record ? RECORD : IZ_PRIOR_FILE_RETURN;
+    if (!((active_record == 2 && !prior_record) || (!active_record && prior_record == 2)) ||
+        !read_record(path, &r)) {
         snprintf(msg, size, "Could not verify the file recovery record. Check the microSD before retrying.");
         return false;
     }
@@ -772,7 +776,7 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
     source_dir(at, r.donor);
     snprintf(held, sizeof held, "%s.kept", at);
     claim_name(claim, &r);
-    if (!sync_return_parent(RECORD)) goto blocked;
+    if (!sync_return_parent(path)) goto blocked;
     // Claim the entire source with one same-volume rename. The claim stays present until
     // we have durably finished, so a retry never mistakes the donor's returned mods for the game.
     const int staged = checked_kind(claim), active = checked_kind(at), kept = checked_kind(held);
@@ -811,9 +815,9 @@ bool iz_return_resume(IzRestoreExecutables restore, char *msg, size_t size) {
         if (r.nonce && !verify_return_proof(at, "donor", &r)) goto blocked;
     } else if (checked_kind(at) != 0 || checked_kind(held) != 0)
         goto blocked;
-    if (!sync_return_payload(&r, claim) || !record_matches(RECORD, &r) || unlink(RECORD)) goto blocked;
+    if (!sync_return_payload(&r, claim) || !record_matches(path, &r) || unlink(path)) goto blocked;
     // Keep ownership proof if a cut could still bring back the journal.
-    if (sync_return_parent(RECORD)) {
+    if (sync_return_parent(path)) {
         if (sealed) {
             for (unsigned i = 0; i < PARTS; ++i)
                 if (r.mask & (1U << i)) discard_part_proof(claim, &r, i, &proofs[i]);
@@ -892,7 +896,7 @@ bool iz_return_begin(uint64_t donor, const char *home, bool create, IzRestoreExe
     }
     // Bind both original directories before publishing the operation. A retry
     // must not grant ownership to whichever directory occupies a path later.
-    if (r.serial == 10000 || !directory("sdmc:/nx2-flow") ||
+    if (r.serial == 10000 || !directory("sdmc:/switch") || !directory(KAIHEN_APP_ROOT) ||
         !prepare_return_proof(at, "guest", &r) || (r.kept && !prepare_return_proof(held, "donor", &r)) ||
         !publish_record(RECORD, &r)) return false;
     return iz_return_resume(restore, msg, size);

@@ -19,23 +19,31 @@ static int regular(const char *path) {
 }
 static bool file_hash(const char *path, uint32_t *hash) {
     uint8_t buffer[4096];
+    struct stat s;
+    if (lstat(path, &s) || !S_ISREG(s.st_mode) || s.st_size < 0) return false;
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     size_t n;
+    uint64_t bytes = 0;
     uint32_t value = UINT32_C(2166136261);
-    while ((n = fread(buffer, 1, sizeof buffer, f)))
+    while ((n = fread(buffer, 1, sizeof buffer, f))) {
+        bytes += n;
         for (size_t i = 0; i < n; ++i) value = (value ^ buffer[i]) * UINT32_C(16777619);
-    bool ok = !ferror(f);
-    fclose(f);
+    }
+    bool ok = !ferror(f) && bytes == (uint64_t)s.st_size;
+    if (fclose(f)) ok = false;
     if (ok) *hash = value;
     return ok;
 }
-bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint32_t srs, uint32_t stack, uint32_t gpu, bool exact_gpu) {
+bool iz_native_resource_descriptor_valid(const uint8_t *native, size_t size, uint64_t donor) {
     if (!donor_snapshot_valid(native, size, donor)) return false;
     // Both checked policy sections must lie wholly outside the adjustable header.
     const uint32_t acid = donor_word(native + 0x78), alen = donor_word(native + 0x7c);
     const uint32_t aci = donor_word(native + 0x70), len = donor_word(native + 0x74);
-    if (acid < 0x80 || !alen || !(aci + len <= acid || acid + alen <= aci)) return false;
+    return acid >= 0x80 && alen && ((uint64_t)aci + len <= acid || (uint64_t)acid + alen <= aci);
+}
+bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint32_t srs, uint32_t stack, uint32_t gpu, bool exact_gpu) {
+    if (!iz_native_resource_descriptor_valid(native, size, donor)) return false;
     const bool grow_srs = srs > donor_word(native + 0x14) && !(srs % 4096);
     const bool grow_stack = stack > donor_word(native + 0x1c) && !(stack % 4096);
     // Zero lets the system choose the graphics allowance, including for Switch 1 titles.
@@ -48,9 +56,14 @@ bool iz_native_resource_sizes(uint8_t *native, size_t size, uint64_t donor, uint
 }
 bool iz_native_resource_plan(const char *stage, const uint8_t *native, size_t size, IzNativeResourceEdit *edit) {
     Paths p;
-    if (!paths(stage, &p) || regular(p.orig) != 0 || regular(p.temp) != 0) return false;
+    *edit = (IzNativeResourceEdit){0};
+    if ((native == NULL) != (size == 0) || !paths(stage, &p) || regular(p.orig) != 0 || regular(p.temp) != 0) return false;
     int present = regular(p.active);
     if (present < 0 || (present && !file_hash(p.active, &edit->previous))) return false;
+    if (!native) {
+        edit->mode = present ? IZ_NATIVE_DONOR_DEFAULTS : 0;
+        return true;
+    }
     edit->mode = present ? 1 : 2;
     edit->replacement = donor_checksum(native, size);
     return true;
@@ -58,6 +71,14 @@ bool iz_native_resource_plan(const char *stage, const uint8_t *native, size_t si
 bool iz_native_resource_apply(const char *stage, const uint8_t *native, size_t size, const IzNativeResourceEdit *edit) {
     Paths p;
     if (!paths(stage, &p)) return false;
+    uint32_t hash;
+    if (!native) {
+        if (size || edit->replacement || regular(p.orig) != 0 || regular(p.temp) != 0) return false;
+        if (!edit->mode) return regular(p.active) == 0;
+        return edit->mode == IZ_NATIVE_DONOR_DEFAULTS && file_hash(p.active, &hash) &&
+               hash == edit->previous && !rename(p.active, p.orig);
+    }
+    if (!size || (edit->mode != 1 && edit->mode != 2)) return false;
     int fd = open(p.temp, O_CREAT | O_EXCL | O_WRONLY, 0666);
     if (fd < 0) return false;
     size_t off = 0;
@@ -68,7 +89,6 @@ bool iz_native_resource_apply(const char *stage, const uint8_t *native, size_t s
     }
     bool ok = off == size && !fsync(fd);
     if (close(fd) || !ok) return false;
-    uint32_t hash;
     if (edit->mode == 1 && (regular(p.orig) != 0 || !file_hash(p.active, &hash) ||
                              hash != edit->previous || rename(p.active, p.orig))) return false;
     return regular(p.active) == 0 && !rename(p.temp, p.active);
@@ -78,8 +98,16 @@ bool iz_native_resource_restore(const char *stage, const IzNativeResourceEdit *e
     Paths p;
     if (!paths(stage, &p)) return false;
     int backup = regular(p.orig), active = regular(p.active), temp = regular(p.temp);
-    if (backup < 0 || active < 0 || temp < 0 || (backup && edit->mode != 1)) return false;
+    if (backup < 0 || active < 0 || temp < 0) return false;
     uint32_t hash;
+    if (edit->mode == IZ_NATIVE_DONOR_DEFAULTS) {
+        // A crash before the rename or after its reversal leaves the original in place.
+        // No other file is owned by this mode, even if a temporary file appears.
+        if (edit->replacement || temp || backup == active) return false;
+        return file_hash(backup ? p.orig : p.active, &hash) && hash == edit->previous &&
+               (!backup || !rename(p.orig, p.active));
+    }
+    if (edit->mode != 1 && (edit->mode != 2 || backup)) return false;
     if (edit->mode == 1 && !backup) {
         // Either the swap has not started yet or restoration already completed.
         if (!active || !file_hash(p.active, &hash) || hash != edit->previous) return false;

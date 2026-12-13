@@ -78,7 +78,11 @@ static bool visit_dump_part(const char *name, bool directory, uint64_t size, voi
         if (strncasecmp(name, dump->name, dump->base_length) || name[dump->base_length] != '.') return true;
         const char *suffix = name + dump->base_length + 1;
         if (!strncasecmp(suffix, "part", 4)) suffix += 4;
-        if (strlen(suffix) != dump->width || strspn(suffix, "0123456789") != dump->width) return true;
+        // Switch archives use the numeric index, including mixed .001/.02/.part3 sets.
+        // Keep the existing fixed-width naming convention for NUP files.
+        const size_t width = strspn(suffix, "0123456789");
+        if (!width || width > 4 || suffix[width] ||
+            (width != dump->width && !iz_archive_kind(dump->name, NULL))) return true;
         const unsigned part = (unsigned)strtoul(suffix, NULL, 10);
         if (part < dump->first || part - dump->first >= NUP_PART_LIMIT) {
             dump->read_error = EBADMSG;

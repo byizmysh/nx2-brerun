@@ -22,9 +22,9 @@ int main(int argc, char **argv) {
         ok = iz_mod_remove_review(argv[1],archive,true,&removal,why,sizeof why) &&
              iz_mod_remove(argv[1],&removal,why,sizeof why);
     }
-    else if (!std::strcmp(argv[2], "auto") || !std::strcmp(argv[2], "auto-stop")) {
+    else if (!std::strcmp(argv[2], "auto") || !std::strcmp(argv[2], "auto-stop") || !std::strcmp(argv[2], "upload")) {
         unsigned calls = 0;
-        const int result = iz_modarchive_auto(argv[1],archive,program,false,
+        const int result = iz_modarchive_auto(argv[1],archive,program,!std::strcmp(argv[2],"upload"),
             !std::strcmp(argv[2],"auto-stop") ? stop_import : nullptr,nullptr,&calls,why,sizeof why);
         std::printf("result %d\n",result); ok = result >= 0;
     } else if (!std::strcmp(argv[2], "auto-all")) {

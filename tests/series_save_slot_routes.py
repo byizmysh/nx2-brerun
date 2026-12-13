@@ -32,6 +32,7 @@ code = r'''
 static const char *fault;
 static char launched[256];
 static unsigned launches, recoveries;
+static uint64_t guest = TITLE, expected_language;
 static bool capture_audit, reject_after_audit;
 static uint64_t armGetSystemTick(void) { return 100; }
 static uint64_t randomGet64(void) { return 7; }
@@ -43,7 +44,7 @@ int __wrap_lstat(const char *path, struct stat *st) {
 void lfs_support(LfsSupport *out) { *out = (LfsSupport){.answered=1,.protocol=14,.usable=1}; }
 int lfs_put_back(char *msg, size_t room) { (void)msg; (void)room; ++recoveries; return 0; }
 bool iz_home_recover_game(const char *data, uint64_t title, char *error, size_t room) {
-    assert(*data && title == TITLE);
+    assert(*data && title == guest);
     (void)error; (void)room; return true;
 }
 int lfs_preview(const LfsGame *game, LfsPreview *preview) {
@@ -63,7 +64,10 @@ code += section(session, "static void find_launch_slots(", "bool iz_layered_impo
 code += section(session, "int iz_layered_start(", "const char *iz_layered_kind(")
 code += r'''
 int lfs_launch(const LfsGame *game, LfsPreview *preview, char *message, size_t room) {
+    assert(!game->prefer_running);  // the actual request must match the preview
     assert(game->chosen == preview->donor && game->recovery_nonce == 7);
+    assert(game->title == guest && game->language == expected_language);
+    assert(!!game->require_language == !!expected_language && !!game->require_user == (guest != TITLE));
     assert(!preview->pinned_launch_nonce);
     if (preview->sdsaves) assert(sd_slot_valid(game));
     if (capture_audit) {
@@ -125,6 +129,105 @@ static void check_launch_retry(IzLayeredSession *l, const char *app, const char 
     capture_audit = false;
 }
 
+static void check_guest(const char *app) {
+    guest = IZ_OCARINA_TITLE_ID;
+    const uint64_t donor = UINT64_C(0x0400ddb020648000);
+    IzLayeredSession l = {.settings={.slot=1,.mode=IZ_DONOR_TITLE,.donor=donor,.method=IZ_LAYERED_ENABLED,
+                                    .standin=IZ_STANDIN_ON,.sdsaves=true},
+                          .support={.usable=1,.protocol=14},.id=guest,.folder="prepared",
+                          .prepared_switch2=true,.metadata.kind=2};
+    IzLibrarySettings global = iz_load_library_settings();
+    global.language = IZ_LANGUAGE_RUSSIAN;
+    assert(iz_save_library_settings(&global));
+    IzGameSettings settings = iz_default_game_settings(donor, false);
+    settings.language = IZ_LANGUAGE_JAPANESE;
+    assert(iz_save_game_settings(app, donor, false, &settings));
+    settings = iz_default_game_settings(guest, false);
+    settings.language = IZ_LANGUAGE_DEFAULT;
+    assert(iz_save_game_settings(app, guest, false, &settings));
+    data_path(&l, app);
+    assert(iz_layered_prefer_running(&l));
+    l.settings.pinned_donor = true;
+    assert(!iz_layered_prefer_running(&l));
+    l.settings.pinned_donor = false;
+    l.settings.donor = guest;
+    assert(!iz_layered_prefer_running(&l));
+    l.settings.donor = donor;
+    iz_layered_preview(&l);
+    assert(l.preview.donor == donor);
+    for (unsigned i = 0; i < 2; ++i) {
+        global.language = i ? IZ_LANGUAGE_ENGLISH_US : IZ_LANGUAGE_RUSSIAN;
+        assert(iz_save_library_settings(&global));
+        expected_language = iz_game_language_code(global.language);
+        assert(expected_language && !iz_layered_start(&l, app, NULL, NULL));
+    }
+    for (int lang = IZ_LANGUAGE_SYSTEM; lang < IZ_LANGUAGE_DEFAULT; ++lang) {
+        settings.language = lang;
+        assert(iz_save_game_settings(app, guest, false, &settings));
+        expected_language = iz_game_language_code(lang);
+        assert(!!expected_language == (lang != IZ_LANGUAGE_SYSTEM));
+        assert(iz_game_language_code(iz_game_language(app, guest)) == expected_language);
+        assert(!iz_layered_start(&l, app, NULL, NULL));
+        assert(iz_game_language(app, donor) == IZ_LANGUAGE_JAPANESE);
+    }
+    assert(iz_game_direct_slot(app, guest) == 1);
+    assert(iz_layered_initial_slot(app, TITLE, l.data, 1, 0) == 1);
+    assert(iz_layered_initial_slot(app, guest, l.data, 1, 0) == 2);
+    assert(iz_layered_initial_slot(app, guest, l.data, 1, 2) == 3);
+    assert(iz_layered_initial_slot(app, guest, l.data, 7, 0) == 7);
+    char saves[512], first[512], second[512], child[640], audit[640];
+    snprintf(saves,sizeof saves,"%s/saves",l.data);
+    assert(!mkdir(saves,0777) || errno == EEXIST);
+    assert(iz_game_slot_path(l.data,1,first,sizeof first));
+    assert(iz_game_slot_path(l.data,2,second,sizeof second));
+    assert(!mkdir(first,0777) || errno == EEXIST);
+    snprintf(child,sizeof child,"%s/0123456789abcdef0123456789abcdef",first);
+    assert(!mkdir(child,0777));
+    snprintf(audit,sizeof audit,"%s/.brerun-donor-0000000000000001-before.tsv",first);
+    FILE *f = fopen(audit,"wb"); assert(f && !fclose(f));
+    snprintf(child,sizeof child,"%s/backups",l.data);
+    assert(!mkdir(child,0777) || errno == EEXIST);
+    assert(iz_game_slot_backups(first,child,sizeof child));
+    assert(!mkdir(child,0777));
+    assert(iz_layered_initial_slot(app,guest,l.data,1,0) == 2);
+    strcat(child,"/return-test");
+    assert(!mkdir(child,0777));
+    assert(iz_layered_initial_slot(app,guest,l.data,1,0) == 1);
+    assert(!rmdir(child));
+    assert(iz_layered_initial_slot(app,guest,l.data,1,0) == 2);
+    fault = first;
+    assert(iz_layered_initial_slot(app,guest,l.data,1,0) == 1);
+    fault = NULL;
+    snprintf(child,sizeof child,"%s/device",first);
+    assert(!mkdir(child,0777));
+    snprintf(child,sizeof child,"%s/device/device_save_data.sav",first);
+    f = fopen(child,"wb"); assert(f && fputs("progress",f) >= 0 && !fclose(f));
+    assert(iz_layered_initial_slot(app,guest,l.data,1,0) == 1);
+    assert(!unlink(child));
+    l.automatic_slot_from = 1;
+    l.settings.slot = 2;
+    l.settings.pinned_donor = true;
+    iz_layered_preview(&l);
+    const unsigned before = launches;
+    assert(!mkdir(second,0777));
+    assert(iz_layered_initial_slot(app,guest,l.data,1,0) == 3);
+    assert(iz_layered_start(&l,app,NULL,NULL) < 0 && launches == before);
+    assert(!rmdir(second));
+    iz_layered_preview(&l);
+    assert(!iz_layered_start(&l,app,NULL,NULL) && launches == before+1);
+    assert(!strcmp(launched,second) && !access(audit,F_OK) && iz_game_direct_slot(app,guest) == 1);
+    IzLayeredSettings stored;
+    assert(iz_layered_settings_load(l.data,&stored) == IZ_CONFIG_READY);
+    assert(stored.slot_selected && stored.slot == 2 && stored.pinned_donor && stored.donor == donor);
+    l.metadata.kind = 3;
+    assert(iz_layered_switch2_session(&l));
+    l.prepared_switch1 = true;
+    assert(!iz_layered_switch2_session(&l));
+    l.prepared_switch1 = false;
+    l.nsz = true;
+    assert(!iz_layered_switch2_session(&l));
+}
+
 int main(int argc, char **argv) {
     assert(argc == 3);
     const char *app = argv[1], *data = argv[2];
@@ -174,6 +277,7 @@ int main(int argc, char **argv) {
     assert(config && fputs("/slot=9\n",config) >= 0 && !fclose(config));
     check(&l, app, other, 0, "No SD profiles");
     assert(access(other, F_OK) && errno == ENOENT);
+    check_guest(app);
     return 0;
 }
 '''
@@ -231,3 +335,4 @@ with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
             assert (card/data/"saves/slot-1").exists()
             assert (card/fallback/"saves/slot-1").exists() == (variant == 0)
 print("Both SD layouts passed entry path variants, canonical slot choice, unchanged profiles and launch retry after an immutable donor audit.")
+print("Switch 2 system, global and per-game languages match Direct, with user selection independent of the donor.")

@@ -19,11 +19,15 @@ code = r'''
 typedef uint64_t u64;
 typedef struct { uint64_t title_id; bool switch1; char name[256],title[128]; } Entry;
 typedef struct { IzLayeredSession layered; Entry layered_entry,options_game;
+    Entry nup_entry;
+    char nup_source[512], nup_target[512];
+    int layered_parent, nup_intent;
     bool layered_recovery_tools, options_from_layered, diagnostic_ok;
     char diagnostic_nup[512]; const char* diagnostic_status; int diagnostic,dialog; unsigned history_slot; } Browser;
 enum { HidNpadButton_A=1,HidNpadButton_R=2,HidNpadButton_ZL=4,HidNpadButton_ZR=8,HidNpadButton_L=16,
-       HidNpadButton_X=32,DIAG_SUPPORT=21,DIAG_IMAGE,DIALOG_LAYERED,DIALOG_SAVE_HISTORY,DIALOG_DIAGNOSTICS };
-static unsigned refreshes, picks, checks;
+       HidNpadButton_X=32,HidNpadButton_Y=64,DIAG_SUPPORT=21,DIAG_PREPARE,DIALOG_LAYERED,DIALOG_SAVE_HISTORY,DIALOG_DIAGNOSTICS,DIALOG_NUP_PREPARE,NUP_INTENT_PLAY };
+static unsigned refreshes, picks, checks, direct;
+static void nup_play_direct_once(Browser *b,const char *self) { assert(b->nup_source[0] && *self); ++direct; }
 static void open_diagnostics(Browser *b,bool game) { assert(game); b->dialog=DIALOG_DIAGNOSTICS; }
 static bool update_diagnostics(Browser *b,const char *self,u64 keys) {
     assert(!strcmp(self,"app") && keys==HidNpadButton_A && b->layered_recovery_tools); ++checks;return true;
@@ -54,6 +58,8 @@ static bool iz_check_game_image(const char *source,bool loose,uint64_t id,const 
 '''
 code += function(actions, 'static Entry layered_game(')
 code += function(actions, 'static void layered_end_clean(IzLayeredSession *l) {')
+code += function(actions, 'static void layered_launch_error(IzLayeredSession *l) {')
+code += function(browser, 'static bool layered_error_can_play_direct(')
 code += function(actions, 'static bool layered_recovery_action(')
 code += function(browser, 'static bool return_from_recovery_tool(')
 code += function(browser, 'static bool diagnostic_image_path(')
@@ -63,8 +69,20 @@ int main(void) {
     Browser b={0}; IzLayeredSession *l=&b.layered;const char *app="app";char path[512];
     strcpy(b.layered_entry.name,"Archive.nsz");b.layered_entry.switch1=true;b.layered_entry.title_id=55;
     l->id=99;strcpy(l->name,"Chosen game");strcpy(l->path,"sdmc:/actual/Archive.nsz");l->support.usable=1;l->nsz=true;
+    l->screen=IZ_LFS_SETTINGS;
+    l->nsz=false;
+    l->prepared_switch2=true;
+    l->preview.donor_memory_error=1;
+    layered_launch_error(l);
+    assert(l->screen==IZ_LFS_DONOR_ERROR);
+    l->preview.content_changed=1;
+    layered_launch_error(l);
+    assert(l->screen==IZ_LFS_GAME_ERROR);
+    l->preview=(LfsPreview){0};
+    l->prepared_switch2=false;
+    l->nsz=true;
     l->screen=IZ_LFS_DONOR_ERROR;l->fallback_donor=44;
-    assert(layered_recovery_action(&b,app,HidNpadButton_R) && checks==1 && b.diagnostic==DIAG_IMAGE);
+    assert(layered_recovery_action(&b,app,HidNpadButton_R) && checks==1 && b.diagnostic==DIAG_PREPARE);
     assert(b.options_game.title_id==99 && b.options_game.switch1 && !strcmp(b.options_game.title,"Chosen game") && !l->fallback_donor);
     assert(diagnostic_image_path(&b,&b.options_game,path) && !strcmp(path,l->path));
     assert(return_from_recovery_tool(&b) && b.dialog==DIALOG_LAYERED && !b.layered_recovery_tools && l->screen==IZ_LFS_DONOR_ERROR);
@@ -89,6 +107,14 @@ int main(void) {
     l->preview.self=true;l->settings.self_slot=3;
     assert(layered_recovery_action(&b,app,HidNpadButton_ZL) && !b.history_slot && refreshes==2);
     assert(return_from_recovery_tool(&b));l->preview.self=false;
+    strcpy(l->folder,l->path);
+    l->preview.content_changed=1;
+    assert(!layered_recovery_action(&b,app,HidNpadButton_ZR));
+    assert(!layered_recovery_action(&b,app,HidNpadButton_Y));
+    b.layered_parent=DIALOG_NUP_PREPARE;b.nup_intent=NUP_INTENT_PLAY;b.nup_entry.title_id=l->id;
+    strcpy(b.nup_source,"sdmc:/Games/source.nup");strcpy(b.nup_target,l->path);
+    assert(layered_recovery_action(&b,app,HidNpadButton_Y) && direct==1);
+    l->preview.content_changed=0;
     l->fallback_donor=44;l->preview_ready=l->bits_ok=l->services_ok=true;
     assert(layered_recovery_action(&b,app,HidNpadButton_ZR) && l->screen==IZ_LFS_CLEAN_CONFIRM && !l->clean_once);
     assert(!l->fallback_donor && !l->preview_ready && !l->bits_ok && !l->services_ok && l->profile_slot==7 && l->settings.slot==2);
@@ -98,7 +124,7 @@ int main(void) {
     assert(layered_recovery_action(&b,app,HidNpadButton_R) && checks==2 && b.diagnostic==DIAG_SUPPORT);
     assert(return_from_recovery_tool(&b));
     assert(layered_recovery_action(&b,app,HidNpadButton_L) && picks==1);
-    l->screen=IZ_LFS_GAME_ERROR;l->id=0;l->path[0]=0;
+    l->screen=IZ_LFS_GAME_ERROR;l->id=0;l->path[0]=l->folder[0]=0;
     assert(!layered_recovery_action(&b,app,HidNpadButton_ZL) && !layered_recovery_action(&b,app,HidNpadButton_R) && !layered_recovery_action(&b,app,HidNpadButton_ZR));
     l->screen=IZ_LFS_MESSAGE;
     assert(!layered_recovery_action(&b,app,HidNpadButton_R));

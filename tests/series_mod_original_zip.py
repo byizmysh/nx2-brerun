@@ -4,7 +4,7 @@ import argparse, hashlib, os, shutil, subprocess, tempfile, zipfile
 
 repo = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--originals', type=Path, help='Optional folder of the six downloaded author ZIPs')
+parser.add_argument('--originals', type=Path, help='Optional folder of downloaded author ZIPs')
 args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='brerun-original-zips-') as tmp:
     root=Path(tmp); exe=root/'import'

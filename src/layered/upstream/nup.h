@@ -32,6 +32,7 @@ struct Info {
     std::string title;             // Empty when the container gives none.
     std::string publisher;
     std::string display_version;   // Of the newest update, or the game's.
+    std::string index_digest;      // Hexadecimal TOC digest from the superblock.
     std::vector<std::uint8_t> icon; // A JPEG; empty when there is none.
     std::vector<std::uint8_t> nacp; // The newest package's control data; empty when none gives it.
     bool container{};              // It begins as a container does (whatever else is wrong with it).
@@ -74,6 +75,7 @@ bool NamelessPart(const std::string& name);
 bool Read(const std::string& path, Info& out, std::string& error);
 /// The same of a container in parts.
 bool Read(const std::vector<Part>& parts, Info& out, std::string& error);
+std::string DigestHex(const std::uint8_t digest[32]);
 
 /// A container's bytes, whichever of its parts they are in (a whole file is one part).
 class Reader {
@@ -82,6 +84,7 @@ public:
     ~Reader();
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
+    std::uint64_t Size() const;
     bool ReadAt(std::uint64_t at, void* to, std::size_t size);
 
 private:

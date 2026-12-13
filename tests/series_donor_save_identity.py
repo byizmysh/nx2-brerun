@@ -17,6 +17,8 @@ def compile_harness(temp):
         source += function(CORE, f'static {"int" if name == "save_directory" else "bool"} {name}(')
     source += function(CORE, 'static void slot_dir_at(')
     source += section(CORE, 'enum { SAVE_DIGEST_SIZE', 'static bool legacy_digest_file(')
+    source += function(CORE, 'static FILE *legacy_open_regular(')
+    source += function(CORE, 'static bool legacy_digest_file(')
     source += function(CORE, 'static void copy_dir(')
     source += function(CORE, 'static void copy_in(')
     for name in ('native_save_tree_digest', 'save_tree_digest', 'copy_verified_save'):
@@ -46,7 +48,7 @@ def check(exe, temp, layout):
     card = temp/layout.replace('/', '-')
     data = Path('sdmc:')/layout/'contents/0100000000101000'
     slot = card/data/'saves/slot-1'
-    journal = card/'sdmc:/nx2-flow/.layered'
+    journal = card/'sdmc:/switch/nx2-brerun/.layered'
     backups = card/'sdmc:/nx2/.donor-saves/0100000000001000/current'
     roster = backups/'users'
     native = card/'native'
@@ -395,7 +397,7 @@ def check(exe, temp, layout):
         assert journal.read_bytes() == history and save_signatures() == untouched
         backup.write_bytes(original)
 
-    assert 'went back with' in run('recover', 'backup-changed-during-copy', status=1)
+    assert 'donor save restoration incomplete' in run('recover', 'backup-changed-during-copy', status=1)
     assert backup.read_bytes() == b'corrupt--2'
     assert journal.read_bytes() == history.replace(b'saves\t1\n', b'saves\t3\n')
     assert (native/'200').read_bytes() == b'after-play-2'
@@ -413,6 +415,23 @@ def check(exe, temp, layout):
     assert (native/'100').read_bytes() == b'original-1'
     assert hidden.read_bytes() == b'before-play-2' and unrelated.read_bytes() == b'other installation progress'
     hidden.rename(profile(slot, 2))
+
+    for fault, detail in (
+            ('restore-clean-failure', 'system save preparation failed, result 0x00001001'),
+            ('restore-create-failure', 'create system file failed, result 0x00001002'),
+            ('restore-open-failure', 'open system file failed, result 0x00001003'),
+            ('restore-write-failure', 'system write failed, result 0x00001004, offset 0, chunk 10, size 10'),
+            ('commit-error', 'system save commit failed, result 0x00000001')):
+        reset_saves()
+        after_play()
+        message = run('recover', fault, status=1)
+        assert detail in message and 'restoration incomplete (1 error)' in message, message
+        assert b'saves\t3\n' in journal.read_bytes() and received(2).is_file() and not returned(2).exists()
+        assert (native/'200').read_bytes() == b'after-play-2'
+        assert profile(backups, 2).read_bytes() == b'original-2'
+        assert profile(slot, 2).read_bytes() == b'after-play-2'
+        run('recover', 'never-write-first')
+        assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
 
     for fault in ('short-native-list', 'native-read-error', 'file-fsync-error', 'marker-fsync-error',
                   'cut-before-marker-fsync', 'corrupt-export', 'phase-fsync-error', 'corrupt-phase',

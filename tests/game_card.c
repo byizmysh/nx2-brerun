@@ -9,7 +9,15 @@
 #include <unistd.h>
 
 unsigned iz_game_direct_slot(const char *self,uint64_t id) {(void)self;(void)id;return 4;}
+bool iz_save_history_roots(const char *self, uint64_t id, bool sw1,
+        char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count) {
+    (void)self; (void)id; (void)sw1; strcpy(roots[0],"data"); *count = 1; return true;
+}
 bool iz_game_save_path(const char *self,uint64_t id,char *out,size_t cap) {(void)self;(void)id;snprintf(out,cap,"data/saves/direct/slot-4");return true;}
+static bool prefer_layered, pref_unavailable;
+bool iz_read_game_layered_launch(const char *self,uint64_t id,bool *enabled) {
+    (void)self;(void)id;*enabled=prefer_layered;return !pref_unavailable;
+}
 static IzLayeredSettings cfg;
 static bool saved = true, accessible = true;
 static int reads, lookups;
@@ -39,6 +47,15 @@ int main(void) {
     IzGameCardDetails d=read_card(nup);assert(strstr(d.route,"Direct") && strstr(d.route,"Slot 4") && d.slot==4 && d.direct && !reads && !lookups);
     d=read_card(g);assert(strstr(d.route,"slot 7") && strstr(d.route,"binding") && strstr(d.profile,"Story"));
     assert(strstr(d.mods,"Translation") && strstr(d.accounts,"Alex") && strstr(d.accounts,"bbbbbbbb") && lookups==1);
+    prefer_layered=true;
+    d=read_card(nup);assert(!d.direct && d.slot==7 && strstr(d.route,"LayeredFS"));
+    cfg.method=IZ_LAYERED_DIRECT;
+    d=read_card(nup);assert(!d.direct && strstr(d.route,"slot 7"));
+    cfg.method=IZ_LAYERED_ENABLED;
+    pref_unavailable=true;
+    d=read_card(nup);assert(!d.direct && !d.slot && strstr(d.route,"unavailable"));
+    pref_unavailable=false;
+
     cfg.donor=id;cfg.self_slot=0;d=read_card(g); assert(strstr(d.route,"system save") && !*d.accounts);
     cfg.self_slot=3;d=read_card(g);assert(strstr(d.route,"self slot 3") && strstr(d.accounts,"No SD profiles"));
     cfg.mode=IZ_DONOR_AUTO;cfg.self=true;d=read_card(g);assert(strstr(d.route,"Donor slot 7") && strstr(d.route,"own game: slot 3"));

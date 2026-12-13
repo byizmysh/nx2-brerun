@@ -109,7 +109,8 @@ class Migration(FtpTree):
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--workspace',type=Path,required=True);p.add_argument('--audit',type=Path,required=True);p.add_argument('--apply',action='store_true');a=p.parse_args()
  spec=importlib.util.spec_from_file_location('install',a.workspace/'outputs/nx2-brerun-0.9-deployment/install_ftp.py');api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
- api.MARKERS['nx2-flow'].add('.brerun-file-return');api.MARKERS['nx2-brerun-test']={'.layered-language'}
+ from recovery_guard import protect_installs
+ protect_installs(api)
  with (a.workspace/'outputs/nx2-brerun-0.9-deployment/.console-ftp.lock').open('a') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   ftp=api.connect();ftp.sock.settimeout(45)

@@ -9,12 +9,18 @@ static bool card_still_wanted(void *context) {
     return !atomic_load_explicit(&work->stop, memory_order_relaxed);
 }
 
+static void write_card_export(CardWorker *work);
+static void finish_card_export(Browser *b);
+static void queue_selected_detail(Browser *b, const Entry *game);
+
 static void card_worker_read(void *context) {
     CardWorker *work = context;
     for (;;) {
         waitSingle(waiterForUEvent(&work->wake), UINT64_MAX);
         if (atomic_load_explicit(&work->stopping, memory_order_acquire)) return;
-        if (work->reading_dates)
+        if (work->exporting)
+            write_card_export(work);
+        else if (work->reading_dates)
             iz_game_card_times(work->self, &work->request, &work->result, card_still_wanted, work, &work->times);
         else
             iz_game_card_read(work->self, &work->request, work->host_usable, work->host_id, history_profile_names, &work->result);
@@ -87,7 +93,10 @@ static bool update_game_card(Browser *b, const char *self, uint64_t now, bool id
         atomic_store_explicit(&work->stop, true, memory_order_relaxed);
     if (work->active && atomic_load_explicit(&work->done, memory_order_acquire)) {
         work->active = false;
-        if (work->wanted && work->request_generation == work->generation) {
+        if (work->exporting) {
+            finish_card_export(b);
+            work->exporting = false;
+        } else if (work->wanted && work->request_generation == work->generation) {
             b->card_details = work->result;
             if (work->reading_dates) b->card_details.times = work->times;
             b->card_ready = true;
@@ -98,6 +107,8 @@ static bool update_game_card(Browser *b, const char *self, uint64_t now, bool id
                 if (work->recent_count < IZ_CARD_RECENT_COUNT) ++work->recent_count;
             }
             if (cached) *cached = (IzRecentCard){.game=work->request, .details=b->card_details, .read_at=now};
+            if (b->card_details.times.modified.state != IZ_CARD_TIME_READING)
+                queue_selected_detail(b, &work->request);
             changed = true;
         }
     }

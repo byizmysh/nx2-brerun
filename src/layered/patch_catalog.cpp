@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "patch_catalog.h"
 #include "resource_io.hpp"
+#include "recovery_paths.h"
 #include <algorithm>
 #ifdef __SWITCH__
 extern "C" {
@@ -651,9 +652,7 @@ bool iz_patch_catalog_toggle(const char *data, const char *home, int i, char *me
     };
     if (!data || kind(data) != Kind::dir || !iz_patch_catalog_can_toggle(i))
         return fail("Choose a verified patch in the selected game's data folder.");
-    for (const char *path :
-         {"sdmc:/nx2-flow/.layered", "sdmc:/nx2-flow/.layered.previous", "sdmc:/nx2/.layered",
-          "sdmc:/nx2-relink/.layered", "sdmc:/nx2-flow/.brerun-file-return"})
+    for (const char *path : {IZ_LFS_RECORDS})
         if (kind(path) != Kind::missing)
             return fail("Finish the pending LayeredFS recovery before changing this selection.");
     const auto &selected = patches[static_cast<size_t>(i)];

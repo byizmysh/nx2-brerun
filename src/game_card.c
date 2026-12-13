@@ -76,8 +76,15 @@ static void direct_card(const char *self, uint64_t title, IzGameCardDetails *out
 void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_usable,
                        uint64_t host_title, void (*names)(IzSaveProfiles *), IzGameCardDetails *out) {
     *out = (IzGameCardDetails){0};
-    if (game->nup) { direct_card(self, game->title_id, out); return; }
     if (!game->title_id) { strcpy(out->route, "Save details need a game ID"); return; }
+    if (game->nup) {
+        bool layered;
+        if (!iz_read_game_layered_launch(self, game->title_id, &layered)) {
+            strcpy(out->route, "Launch method unavailable");
+            return;
+        }
+        if (!layered) { direct_card(self, game->title_id, out); return; }
+    }
     char data[IZ_HISTORY_PATH], defaults_dir[IZ_HISTORY_PATH];
     IzLayeredSettings cfg;
     bool saved;
@@ -89,8 +96,9 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
         cfg.slot = iz_load_library_settings().save_slot;
         if (game->switch1) { cfg.mode = IZ_DONOR_AUTO; cfg.donor = 0; cfg.self = false; }
     }
-    const bool direct_possible = !game->switch1 && !game->layered_only && !game->needs_exefs;
-    if (direct_possible && (cfg.method == IZ_LAYERED_DIRECT || (!host_usable && cfg.method == IZ_LAYERED_AUTO))) {
+    const bool direct_possible = !game->nup && !game->switch1 && !game->layered_only && !game->needs_exefs;
+    if (direct_possible && (cfg.method == IZ_LAYERED_DIRECT || (cfg.method == IZ_LAYERED_AUTO &&
+        (!host_usable || (game->loose && (game->title_id >> 56) == 4))))) {
         direct_card(self, game->title_id, out); return;
     }
     IzModSummary mods;
@@ -102,6 +110,8 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     } else strcpy(out->mods, mods.fallback ? "Mods: mods/ folder" : "Mods: none selected");
     if (mods.profile[0]) snprintf(out->profile, sizeof out->profile, "Matches profile: %s", mods.profile);
     unsigned slot = mods.slot > 0 ? (unsigned)mods.slot : cfg.slot;
+    if (!game->switch1 && !game->archive && !mods.slot && !cfg.slot_selected)
+        slot = iz_layered_initial_slot(self, game->title_id, data, slot, cfg.self_slot);
     uint64_t donor = iz_layered_configured_donor(&cfg, game->switch1, host_title);
     bool own = iz_layered_donor_is_self(donor, game->title_id);
     const bool may_run_direct = direct_possible && cfg.method == IZ_LAYERED_AUTO && !game->layered_prepared;
@@ -121,7 +131,7 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
         if (cfg.self_slot) snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: slot %u", slot, cfg.self_slot);
         else snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: system save", slot);
     } else snprintf(out->route, sizeof out->route, "LayeredFS  /  slot %u%s", slot, mods.slot ? " (mod profile binding)" : "");
-    if (!game->switch1 && !direct_possible && cfg.method == IZ_LAYERED_DIRECT)
+    if (!game->switch1 && !game->nup && !direct_possible && cfg.method == IZ_LAYERED_DIRECT)
         snprintf(out->route, sizeof out->route, "LayeredFS required  /  check launch method");
     if (slot) {
         out->slot = slot;

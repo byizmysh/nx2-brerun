@@ -8,6 +8,9 @@
 
 // UINT32_MAX means the catalogue supplied no information about that revision.
 typedef struct { uint32_t base, patch; } DonorRevision;
+// Evidence from this read only. An opened CodeFS with bad metadata is
+// different from a donor whose content is unavailable before launch.
+typedef struct { unsigned unavailable_storages; int opened; } IzDonorAccess;
 static int donor_revision_matches(DonorRevision seen, DonorRevision expected) {
     return (expected.base == UINT32_MAX || expected.base == seen.base) &&
            (expected.patch == UINT32_MAX || expected.patch == seen.patch);

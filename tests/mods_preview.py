@@ -25,13 +25,16 @@ browser=(repo/'src/browser.c').read_text();draw=(repo/'src/layered/draw.inc').re
 def part(s,a,b):
  i=s.index(a); return s[i:s.index(b,i)]
 helper=part(draw,'static void layered_text(', '/* Source notes may contain')
+helper+=part(draw,'static const char *layered_donor_name(', 'static void space_cell(')
 header=part(draw,'static void draw_layered(const Browser *b) {','    if (l->screen == IZ_LFS_RETURN_SELECT')
 header=header.replace('draw_layered(const Browser *b)','draw_mods(const ModFixture *b)')
 body=part(draw,'    if (l->screen == IZ_LFS_MODS_MENU)', '    if (l->screen == IZ_LFS_DUPLICATES)')
+body+=part(draw,'    if (l->screen == IZ_LFS_CHOOSE_DONOR) {', '    if (l->screen == IZ_LFS_CHOOSE_ARCHIVE) {')
 body+='    if (l->screen == IZ_LFS_SETTINGS) {\n'+part(draw,'    text(x, 217, iz_layered_kind(l)', '\n}')+'\n}\n'
 foot=part(browser,'        if (screen == IZ_LFS_MOD_DELETE)', '        if (screen == IZ_LFS_PREPARE_IMAGE)')
-foot+=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen != IZ_LFS_EXTRACTING')
+foot+=part(browser,'        if (screen == IZ_LFS_MODS_MENU)', '        if (screen == IZ_LFS_GAME_ERROR')
 foot+='if (screen == IZ_LFS_SETTINGS) { next=shortcut(next,"A","Open / change"); shortcut(next,"X","Save settings"); }\n'
+foot+='if (screen == IZ_LFS_CHOOSE_DONOR) { shortcut(next,"A","Select"); }\n'
 code='''#define main unused_preview_main
 #include "browser.c"
 #undef main
@@ -40,9 +43,16 @@ code='''#define main unused_preview_main
 #include "frame_copy.h"
 #include "save_history_draw.inc"
 #include "storage_draw.inc"
-typedef struct { IzLayeredSession layered; } ModFixture;
+#include "nup_prepare_draw.inc"
+typedef struct {
+    IzLayeredSession layered;
+    unsigned game_option;
+    Dialog layered_parent;
+    Entry options_game;
+    struct { bool active; } layered_options;
+} ModFixture;
 static int packs; static bool dirty;
-const char *iz_layered_kind(const IzLayeredSession *l) { (void)l; return "Switch 1 / LayeredFS"; }
+const char *iz_layered_kind(const IzLayeredSession *l) { return l->metadata.kind==2 ? "Switch 2 / LayeredFS" : "Switch 1 / LayeredFS"; }
 int iz_modsets_count(void) { return packs; }
 const char *iz_modset_name(int row) { return (const char*[]){"Russian translation", "HD textures", "Interface", "Music pack", "Controller icons", "High contrast", "Weather"}[row % 7]; }
 bool iz_modset_selected(int row) { return row != 1; }
@@ -90,6 +100,8 @@ int main(int argc,char **argv){
  }
  free(compact);b.brand=(Cover){0};
  for(int ru=0;ru<2;++ru){ui_set_console_language(ru?0x7572:0);
+ draw_shortcut_title(&b.brand,"The Legend of Zelda Ocarina of Time","Starting game");
+ save_image(argv[1],"iz2s-start",ru);
  b.dialog=DIALOG_NONE;b.transfer_status=IZ_TRANSFER_READY;draw(&b);save_image(argv[1],"library-actions",ru);
  b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=42;b.total=100;draw(&b);save_image(argv[1],"library-actions-transferring",ru);
  b.transfer_status=IZ_TRANSFER_READY;
@@ -122,7 +134,25 @@ int main(int argc,char **argv){
  b.dialog=DIALOG_STORAGE;b.storage.free_known=true;b.storage.available=UINT64_C(180)*1024*1024*1024;
  for(unsigned i=0;i<IZ_STORAGE_GROUPS;++i){b.storage.groups[i].bytes=(i+1)*UINT64_C(12345678);b.storage.groups[i].files=(i+1)*12;}
  draw_storage(&b);draw_footer(&b);save_image(argv[1],"storage",ru);
- b.content_options=true;b.game_option=GAME_OPTION_MODS;b.dialog=DIALOG_OPTIONS;draw(&b);save_image(argv[1],"game-content",ru);b.content_options=false;b.dialog=DIALOG_ARCHIVES;
+ b.options_game=rows[2];b.options_game.nup_addons=NUP_ADDONS_PRESENT;
+ b.game_option=GAME_OPTION_MODS;b.dialog=DIALOG_OPTIONS;draw(&b);save_image(argv[1],"game-content",ru);
+ b.dialog=DIALOG_NUP_PLAY;b.nup_play_cursor=NUP_PLAY_LAYERED;
+ draw_background(false);draw_nup_play(&b);draw_footer(&b);save_image(argv[1],"nup-play-options",ru);
+ b.dialog=DIALOG_OPTIONS;b.game_option=GAME_OPTION_LAUNCH;b.view=VIEW_LIBRARY;
+ b.options_game.title_id=UINT64_C(0x0400486024dec000);b.options_game.nup=true;
+ draw(&b);save_image(argv[1],"kaihen-options",ru);
+ b.iz2s_menu=true;b.shortcut_published=true;b.game_option=GAME_OPTION_IZ2S;
+ strcpy(b.shortcut_status,"Published to IZ2S · Unverified");
+ draw(&b);save_image(argv[1],"iz2s-shortcut",ru);
+ b.iz2s_menu=false;b.options_game=rows[2];
+ b.dialog=DIALOG_NUP_PREPARE;b.nup_entry=b.options_game;b.nup_intent=NUP_INTENT_PLAY;
+ b.nup_needed=UINT64_C(5368709120);b.nup_free=UINT64_C(16944988160);b.nup_free_known=true;b.nup_ready=true;
+ strcpy(b.nup_source,"sdmc:/Games/Zelda.nup");strcpy(b.nup_target,"sdmc:/nx2/games/0400000000030000");
+ draw_background(false);draw_nup_prepare(&b);draw_footer(&b);save_image(argv[1],"nup-prepare-and-play",ru);
+ b.nup_ready=false;b.nup_host_unavailable=true;b.nup_check_retry=true;
+ strcpy(b.nup_message,"LayeredFS is disabled in this session. Check kaihen/config/kaihen.ini.");
+ draw_background(false);draw_nup_prepare(&b);draw_footer(&b);save_image(argv[1],"nup-direct-fallback",ru);
+ b.options_game=rows[0];b.dialog=DIALOG_ARCHIVES;
  b.content_catalog=false;draw(&b);save_image(argv[1],"source-archives",ru);
  ModFixture m={0};m.layered.nsz=true;m.layered.settings_only=true;strcpy(m.layered.name,rows[0].title);strcpy(m.layered.data,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000");
  m.layered.screen=IZ_LFS_SETTINGS;m.layered.id=rows[0].title_id;m.layered.support.usable=true;
@@ -133,6 +163,28 @@ int main(int argc,char **argv){
  external.layered.metadata.kind=1;external.layered.settings.method=IZ_LAYERED_DIRECT;
  external.layered.support=(LfsSupport){.answered=1,.usable=1,.protocol=14,.ready_host_pid=5};
  draw_background(false);draw_mods(&external);mods_footer(&external);save_image(argv[1],"external-settings",ru);
+ ModFixture native=m;
+ native.layered.id=UINT64_C(0x04008E001F098000);
+ native.layered.nsz=false;native.layered.prepared_switch2=true;native.layered.metadata.kind=2;
+ native.layered.screen=IZ_LFS_CHOOSE_DONOR;native.layered.cursor=4;native.layered.donor_count=4;
+ strcpy(native.layered.name,"Sample Switch 2 game");
+ for(int i=0;i<4;i++){
+  native.layered.donors[i]=UINT64_C(0x0400000000001000)+0x1000*i;
+  snprintf(native.layered.donor_names[i],80,"Installed game %d",i+1);
+  native.layered.donor_users[i]=(LfsStartupUser){.read=i<3,.mode=i,.recommended=i==0,.current=i==0,.family=LFS_FAMILY_NATIVE};
+ }
+ native.layered.settings.mode=IZ_DONOR_TITLE;native.layered.settings.donor=native.layered.donors[0];
+ draw_background(false);draw_mods(&native);mods_footer(&native);save_image(argv[1],"native-donors",ru);
+ native.layered.donor_count=36;native.layered.cursor=7;
+ native.layered.donor_users[0].recommended=native.layered.donor_users[0].current=false;
+ native.layered.donor_users[0].low_memory=true;
+ native.layered.settings.pinned_donor=true;
+ const char *donors[]={"Hogwarts Legacy","Cyberpunk 2077: Ultimate Edition","The Witcher 3: Wild Hunt — Remastered","Donkey Kong Bananza","Current game","Another game"};
+ for(int i=0;i<6;i++)strcpy(native.layered.donor_names[i],donors[i]);
+ native.layered.donors[4]=UINT64_C(0x010013c00e930000);
+ native.layered.donor_users[4]=(LfsStartupUser){.current=1,.family=LFS_FAMILY_EDITION};
+ native.layered.donor_users[5]=(LfsStartupUser){.family=LFS_FAMILY_SWITCH1,.blocked=LFS_DONOR_PLATFORM};
+ draw_background(false);draw_mods(&native);mods_footer(&native);save_image(argv[1],"donor-catalog",ru);
  m.layered.screen=IZ_LFS_SAVED_DATA;m.layered.cursor=IZ_LAYERED_SLOT_ROW;
  draw_background(false);draw_mods(&m);mods_footer(&m);save_image(argv[1],"saved-data",ru);
  m.layered.settings.self=true;m.layered.cursor=IZ_LAYERED_SELF_SLOT_ROW;

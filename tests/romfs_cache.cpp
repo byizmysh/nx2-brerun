@@ -22,7 +22,7 @@ extern "C" int __wrap_fsync(int fd) {
         const ssize_t count = readlink(link, path, sizeof path - 1);
         if (count > 0) {
             path[count] = 0;
-            if (std::strstr(path, "/sdmc:/nx2-flow/test-state.tmp")) _exit(88);
+            if (std::strstr(path, "/sdmc:/switch/nx2-brerun/.layered.tmp")) _exit(88);
         }
     }
     struct stat status{};

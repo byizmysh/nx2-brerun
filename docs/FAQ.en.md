@@ -18,6 +18,7 @@ Mods, patches, game updates, save slots, transfers and installation in NX2 BreRu
 - [14. What should I do if a game, mod or save does not work?](#14-what-should-i-do-if-a-game-mod-or-save-does-not-work)
 - [15. How do I install NX2 BreRun in kaiHEN or IZ2S?](#15-how-do-i-install-nx2-brerun-in-kaihen-or-iz2s)
 - [16. How do I use USB and PC game sources?](#16-how-do-i-use-usb-and-pc-game-sources)
+- [17. How do I launch a Switch 2 NUP with LayeredFS?](#17-how-do-i-launch-a-switch-2-nup-with-layeredfs)
 
 ## 1. What is the difference between mods, patches and game updates?
 
@@ -35,7 +36,7 @@ For USB, put the original ZIP or 7z on a FAT32 or exFAT drive. Open **Mods → A
 
 For a browser upload, follow these steps.
 
-1. Highlight the game in the library and open **Y → Mods**, or use the **Game content** shortcut.
+1. Highlight the game in the library and open **Y → Mods**, or use **Game content** and select the highlighted **Mods** row.
 2. Select **Add mods → Network transfer**. The transfer screen shows the game, destination and current four-digit code.
 3. On a computer or phone on the same local network, open the exact **HTTP address shown by BreRun**, normally using port **38617**. Enter all four digits, including any leading zero.
 4. Select the original `.zip` or `.7z` archive. Select several archives to create a queue; one batch can contain up to 64 files.
@@ -189,7 +190,7 @@ Separate updates for NSP/NSZ are on by default. **A** toggles the update, **X** 
 ## 9. How do I use Direct loader slots for Switch 1 and Switch 2?
 
 1. Select the game and open **Y → Saved data**.
-2. Press **Y (Direct slot)**.
+2. On the Direct loader screen, press **Y (Direct slot)**. If a NUP opens the LayeredFS save settings, press **R (Direct saves)** first.
 3. Select **Slot 1–9** and press **A (Use slot)**.
 4. Return to the library. The Direct loader card shows the selected slot. Launch the game normally.
 
@@ -203,22 +204,28 @@ The path is:
 
 An application's own save cells are **inside** that BreRun slot. For example, a game may have `account.sav`, `option.sav` and several `slot_00`/`slot_01` directories. They belong together within one BreRun `slot-1`; they must not be mistaken for separate BreRun slots and redistributed individually.
 
-**Maintenance → Back up saved data** copies the selected Direct slot into a dated UTC directory under `backups/direct/slot-N/`. The LayeredFS **Slot history** operations below are a separate account-save mechanism; Direct slots do not automatically gain that complete history interface or the LayeredFS post-recovery snapshot workflow.
+**Advanced → Back up saved data** copies the selected Direct slot into a dated UTC directory under `backups/direct/slot-N/`. The LayeredFS **Slot history** operations below are a separate account-save mechanism; Direct slots do not automatically gain that complete history interface or the LayeredFS post-recovery snapshot workflow.
 
 Old flat `saves/direct/` data is not read as a fallback. It must be moved as a complete tree into `saves/direct/slot-1/` using a checked migration. A malformed/unreadable selector or a mixed/invalid Direct directory is refused rather than silently selecting another playthrough.
 
 ## 10. How do LayeredFS saves and history work?
 
-Open **Y → Launch and donor → Saved data**. This groups the regular **Slot**, **Save handling**, and **Import direct-loader save** controls.
+Open **Y → Saved data** for a game that defaults to LayeredFS. If a NUP opens the Direct loader save screen, press **R (LayeredFS saves)** to view its other route. The LayeredFS screen groups **Slot**, **Save handling**, and **Import direct-loader save**.
+
+On Switch 2, look for **Direct loader** or **LayeredFS** under the slot name. When Direct uses slot 1, a new LayeredFS playthrough normally starts in slot 2. BreRun picks a different unused number when possible. It keeps existing progress, snapshots, manual choices and mod profile bindings. Even if both modes show the same number, their files remain separate. LayeredFS can store a folder per player and a shared **device** folder. Switching modes does not move your Direct saves.
 
 - **Direct to SD card:** supported account saves are written to the selected SD slot during play. It requires the compatible save module and host route.
 - **Through donor:** the session uses the donor's storage and returns progress to the corresponding SD slot during recovery. Close the game and reopen the same BreRun installation to complete that recovery.
 - If **Allow its installed copy** is enabled, the installed game's system-save or separate-slot policy is shown in context. A system save and a BreRun SD slot are different destinations.
 - A bound mod profile can override the ordinary LayeredFS slot. The UI identifies that binding.
 
+On Switch 2, a game can also save data shared by everyone on the console. With **Direct to SD card**, BreRun keeps that data in `saves/slot-N/device/` when the game uses the shared save. Selecting another user changes the account folder within that slot. Selecting another slot changes both the account folders and the shared folder. Direct loader has a separate set of slots. Saving in one launch method never synchronizes the other.
+
+Save inside the game and wait for writing to finish before closing it. Reopen BreRun and let it reach the library after each LayeredFS session, including after a crash. This lets BreRun return staged game files, check the donor and take a snapshot of a populated slot. An empty slot has no game progress to back up.
+
 Press **X** to save launch settings. LayeredFS account trees use `saves/slot-N/<profile-UID>/`; their snapshots use `backups/slot-N/`. This format is deliberately separate from Direct loader files. Merely renaming a system-save container or a UID directory does not convert it to another format.
 
-Open **Y → Saved data → X (Slot history)** to work with LayeredFS history. **L / R** changes the viewed slot, **A** opens details and **Y (Actions)** exposes available operations for the selected entry.
+From the save-folder list, press **X (Slot history)** to work with LayeredFS history. Use **R (Browse save files)** or **R (Direct saves)** from a game's LayeredFS save settings to reach that list. **L / R** changes the viewed slot, **A** opens details and **Y (Actions)** exposes available operations for the selected entry.
 
 - Create a checked manual snapshot of the slot's profile files.
 - Name slots and snapshots, and pin recovery points that must be retained.
@@ -239,10 +246,10 @@ BreRun uses one of these data roots:
 
 | Card setup | Data root |
 | --- | --- |
-| Valid IZ2S card marker | `SD:/iz2s/modules/nx2-brerun/` |
-| No valid IZ2S card marker | `SD:/switch/nx2-brerun/` |
+| kaiHEN and fresh IZ2S 0.6 installations | `SD:/switch/nx2-brerun/` |
+| Existing IZ2S legacy profile | `SD:/iz2s/modules/nx2-brerun/` |
 
-The marker determines the data root even when the executable is opened through Homebrew Menu.
+IZ2S 0.6 shares the kaiHEN app directory. When an upgraded card still has its legacy IZ2SCiv manifest and BreRun data, both menus continue to use that profile. IZ2S keeps its own menu assets and preferences under `SD:/iz2s/`.
 
 ```text
 contents/<UPPERCASE 16-digit base TitleID>/
@@ -254,6 +261,7 @@ contents/<UPPERCASE 16-digit base TitleID>/
   profiles/presets/<Profile name>/...
   saves/direct/slot-1/...                   # Direct slots 1–9
   saves/slot-1/<profile-UID>/...             # LayeredFS slots 1–9
+  saves/slot-1/device/...                    # Switch 2 shared save, when used
   backups/direct/slot-1/<UTC timestamp>/...
   backups/slot-1/<snapshot>/...
   exefs_patches/...
@@ -294,7 +302,7 @@ Open **ZR → Transfers** from the library or Files. Enter the console's current
 
 For game archives, the HTTP receiver can split a large upload into FAT32-sized parts, normally up to 4000 MiB. This game-transfer feature does not split a mod ZIP/7z input. A generic FTP upload also does not automatically split it. Keep consecutively numbered parts together; gaps, ambiguous part sets and size mismatches are reported.
 
-**Maintenance → SD card storage** reports the source, import, prepared copy, resources, saves and snapshots. Review a prepared copy before reclaiming its space. **Keep prepared copy** protects a title; replacement defaults to **Keep both copies**. The new copy is verified before an eligible old one is removed. Original game dumps are retained.
+**Advanced → SD card storage** reports the source, import, prepared copy, resources, saves and snapshots. Review a prepared copy before reclaiming its space. **Keep prepared copy** protects a title; replacement defaults to **Keep both copies**. The new copy is verified before an eligible old one is removed. Original game dumps are retained.
 
 For a large resource selection, **Mods → More → Prepare full image → Save and prepare** can build a separate full RomFS image from the prepared game, update and selected resources. Enable **Whole RomFS** to use a verified compatible image. Cancellation preserves sources, and changed inputs invalidate the cache. This is an advanced preparation option with additional storage and verification cost, not a requirement for ordinary mod installation.
 
@@ -308,13 +316,13 @@ For a large resource selection, **Mods → More → Prepare full image → Save 
 
 **A donor recovery is pending.** Close the game and reopen the same BreRun installation before starting the donor, changing versions or moving folders. Diagnostic recovery actions recheck the recorded session; bypassing the journal is not part of the update workflow.
 
-**A game fails to start.** Open **Maintenance → Diagnostics** for that game. Inspect the last LayeredFS launch, preparation/recovery report, game log and previous log/crash report where available. **X** exports a viewed log/report. The failure screen can offer a source check, one clean launch, save history or another compatible donor. Reports distinguish preparation failure, submitted launch, matching host result and unconfirmed evidence.
+**A game fails to start.** Open **Advanced → Diagnostics** for that game. Inspect the last LayeredFS launch, preparation/recovery report, game log and previous log/crash report where available. **X** exports a viewed log/report. The failure screen offers the relevant log and, where applicable, a retry, another donor, or a one-time Direct loader launch for a NUP. Reports distinguish preparation failure, submitted launch, matching host result and unconfirmed evidence.
 
 A successful install, matching file hash, Build ID match or completed recovery is not itself proof of gameplay compatibility. Use the same account and selected slot, make a recognisable in-game save, close the game correctly, reopen BreRun for recovery where required, and load that progress again.
 
 ## 15. How do I install NX2 BreRun in kaiHEN or IZ2S?
 
-The release includes **`nx2-brerun-v0.99.nro`** and **`nx2-brerun-v0.99.zip`**. The NRO contains the save module, fonts and icons. A separate `standin.nso` is not required; existing external module files are left untouched.
+The release includes a standalone NRO and a kaiHEN ZIP. The NRO contains the save modules, fonts and icons. You can install it without a separate `standin.nso`.
 
 The ZIP supplies this one standard kaiHEN layout:
 
@@ -335,14 +343,14 @@ Extract it to the SD root with its paths intact. Licence texts and provenance ar
 
 The module still goes into the game's checked session copy when needed, just as before. Embedding it changes delivery, not its code, save format, donor recovery rules or required host capabilities. Normal Direct loader slots remain a separate save route.
 
-Install the NRO at the entry point you use:
+Use the destination for your menu.
 
 | Menu | Destination |
 | --- | --- |
-| kaiHEN / Homebrew Menu | `SD:/switch/nx2-brerun/nx2-brerun.nro` |
-| IZ2S | `SD:/iz2s/modules/nx2-brerun/launcher.nro` |
+| kaiHEN / Homebrew Menu / IZ2S 0.6 / DualBoot | `SD:/switch/nx2-brerun/nx2-brerun.nro` |
+| Legacy IZ2S 0.5 menu | `SD:/iz2s/modules/nx2-brerun/launcher.nro` |
 
-Create the application folder if needed. If an older IZ2S menu uses `nx2-brerun.nro` in that module folder, update that alias with the same bytes. If you keep multiple launcher entries, update the entries you use. For a manual IZ2S installation, copy the ZIP's `licenses/` folder beside that NRO as well.
+Create the application folder if needed. For a manual legacy IZ2S 0.5 installation, use the exact filename that your menu opens and keep the ZIP's `licenses/` folder beside the NRO.
 
 Before replacing the executable, close the game and reopen the current BreRun to complete donor recovery. Keep the previous NRO as a rollback copy, check the new file against `SHA256SUMS`, and verify the copy on the SD card. Replacing an NRO does not migrate old save layouts or merge playthroughs; see section 12.
 
@@ -364,3 +372,62 @@ Choose **− → Sources → Browse USB files**. **A** opens a folder, **B** goe
 For PC streaming, run [BreRun PC Server](../tools/brerun-server/README.md) on the same local network and choose a dedicated folder of prepared games. A prepared game has its complete `exefs/` and an image at `romfs.bin` or consecutive parts in `romfs.bin/`. If discovery fails, highlight **PC server (Experimental)** and press **Y · Server address**. Enter the private IPv4 address and port printed by the server.
 
 Keep the selected source available during play. A disconnected source can interrupt the game. If it freezes, close it from HOME and reopen BreRun to finish donor recovery.
+
+## 17. How do I launch a Switch 2 NUP with LayeredFS?
+
+1. Open BreRun from a compatible Switch 2 game. Highlight a native Switch 2 NUP or loose game in the SD library. On a Direct loader card press **ZL (Try LayeredFS)** for one launch. You can also press **Y**, then **X** on the first row. **A** keeps using your saved launch method.
+2. On the first visit, choose **Prepare & Play** after checking the required and available microSD space. BreRun keeps the original NUP and builds a separate ExeFS and RomFS folder. When a compatible donor cannot be selected, BreRun asks for a choice.
+3. To make LayeredFS the normal launch method for this title, choose **Use LayeredFS for this game** in **Play options**. Pressing **A** from the library uses that preference on later launches. The same menu offers **Use Direct loader for this game** to set it back.
+4. To open LayeredFS resources without starting the game, choose **Y → Mods**. If the prepared folder is missing, choose **Prepare & Open Mods**.
+
+Each method has its own save slots. A one-time launch preserves the saved default. **Saved data** opens the default route, and **R** switches between the Direct and LayeredFS views. Preparation includes the base game and its bundled updates. Use the Direct loader for DLC embedded in a NUP. After playing through LayeredFS, close the game from HOME and reopen BreRun to complete donor recovery.
+
+Different revisions of the same NUP can have separate prepared folders and share the title's save settings. Direct loader and LayeredFS can use the same loose native Switch 2 image. Their save slots remain separate.
+
+The donor list shows the titles reported by HOME, including unavailable games. Use **Left / Right** to change pages. Native Switch 2 games can use both Switch 2 games and verified **Nintendo Switch 2 Editions** as donors. **Automatic** prefers the compatible game you opened BreRun from. **Random compatible title** includes verified Editions in the pool. Both skip Editions known to have too little stack or system reserve. Select a donor by name to remember it for this game, or choose **Automatic** to clear that preference.
+
+To try a **Nintendo Switch 2 Edition** as the donor, open **LayeredFS settings → Donor** and choose the Edition by name. If you opened BreRun from that Edition, you can also choose **Current title**. HOME may list it under the original Switch 1 ID. BreRun shows it once and checks for the corresponding Switch 2 program again before launch. If you see **Edition not verified**, open BreRun from the installed Switch 2 Edition and check the list again. Compatibility depends on the donor and the game.
+
+Dimmed rows explain why a title cannot be selected. **Low stack or reserve** means the donor's original memory settings are below the game's request. **Recommended** indicates a compatible current host with sufficient reported stack and system reserve. It does not confirm that the game will start. If one donor works better, select it by name to remember it for this game.
+
+To compare attempts, open **Y → Advanced → Diagnostics**. The LayeredFS log keeps startup observations by attempt and donor after recovery. A system error reported during the same time window may belong to another application.
+
+If Direct loader reports a launch or memory error and **Y (Try LayeredFS)** appears, press **Y** to try the same game once. BreRun checks the game again before preparing it. If the console closed the application, reopen BreRun and press **ZL** on the game's card.
+
+### When do I choose a player?
+
+For Switch 2 LayeredFS, BreRun opens the system **Select a user** screen after preparation and before the launch request, including when you choose a different donor. Choose the player whose account save you want in the current slot. Canceling stops the launch and returns the staged files. If recovery is interrupted, reopen BreRun before starting either game.
+
+### How do I set the game language?
+
+Highlight the game and open **Y → Advanced → Language and performance → Language**. Choose a language, press **A**, then press **B** to save. **Global default** follows your library preference. **System** leaves the language up to the console and game. Both Direct loader and LayeredFS use the preference of the game you selected.
+
+Only translations included in the game are available. Some games remember an in-game language setting. Check that setting if the language stays the same. For LayeredFS, BreRun verifies a temporary language change before launch and restores the original file during recovery. If BreRun cannot prepare the selected language, check free space and the game files, or choose **System**.
+
+### Can I use one split image for both launch methods?
+
+Yes. Keep `exefs/` and `romfs.bin/` in the same game folder. Put the image parts inside `romfs.bin/` as `00`, `01`, and so on. Use up to 64 equal-sized parts. The last part can be shorter.
+
+For an older loose Switch 2 game with adjacent `romfs.bin.00`, `romfs.bin.01` files, the first LayeredFS launch moves the numbered files into the common directory on the same card. The game image is stored once. Keep the card inserted and reopen BreRun after closing the game. If conversion is interrupted, BreRun rolls back an unfinished move or verifies the completed directory. Leave the recovery record and all parts in place until recovery completes. A previous Direct loader build may require the older names.
+
+Loose Switch 2 games may lack the empty `subsdkN.stub` files that the built-in extractor normally supplies. When you launch through LayeredFS, BreRun adds missing placeholders for unused modules in `exefs/`. These keep unused donor modules out of the game and let BreRun find a free position for the save module. No files are added while browsing or using Direct loader. If you see an ExeFS conflict, check the original game folder before retrying. Do not remove any game modules.
+
+### What if the game is already on the microSD card?
+
+For a complete NUP on the card, select the game and use **ZL (Try LayeredFS) → Prepare & Play**. BreRun prepares ExeFS and writes the RomFS using the card's supported layout. It creates numbered parts if it cannot write the full image in one file. A supported complete archive with **Split archive** in its tools can also be split into a new folder directly on the card.
+
+For a prepared game, keep `exefs/` and the existing `romfs.bin` together. BreRun can read a supported complete image or numbered parts. If the game has older `romfs.bin.00`, `romfs.bin.01` siblings, its first LayeredFS launch checks and moves them into the shared layout.
+
+For a new archive upload, use **Transfers** in BreRun and select the whole archive in your browser. The receiver splits it when needed. For a prepared folder copied with ordinary FTP, send the complete image if it fits on the card or send the existing `romfs.bin/00`, `01`, and later parts. If a previous copy stopped early, retry from a complete source because missing data cannot be recovered by splitting.
+
+### How do I change settings or add a shortcut?
+
+On the main game and global settings pages, **B** saves ordinary changes and returns. **Y** discards your edits. Changes to automatic cleanup and external path access still require review. In LayeredFS settings, **X** saves and goes back one screen. When using IZ2S, press **Y** on a game and highlight **Show in IZ2S**. Press **A** to publish or refresh the shortcut, **X** to mark a version you tested, or **Y** to remove the shortcut only. The row is hidden when using stock kaiHEN.
+
+To see library details for pinned games, use an IZ2S launcher build that supports the BreRun details export. Open the BreRun library and let it finish loading, then return with **+ Launcher**. In IZ2S, choose **L3 → Appearance → List** and select a pinned game.
+
+Use **Y → Play options → Prepared copy → ZR (Verify RomFS)** for a full comparison with the original NUP. **B** cancels the comparison. A regular launch runs shorter file and metadata checks. When the full comparison confirms damage, **Rebuild prepared copy** keeps the old folder separately and rebuilds from the original NUP. If microSD cannot record the damage, the in-session block remains until BreRun closes.
+
+For **Delete duplicates**, BreRun verifies the prepared copy before removing a marked source. Sources with bundled DLC are kept. If a copy or its source changes during the check, BreRun can leave the original in place.
+
+With **Whole RomFS** enabled, microSD `romfs.bin` can benefit from faster reads on the compatible kaiHEN fork shipped with nx2-flow 0.7.5. The fork supplies the read optimization.

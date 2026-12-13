@@ -1,4 +1,5 @@
 #include "nso.h"
+#include "settings.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,6 +94,30 @@ static void run(unsigned calls, unsigned failure, uint64_t budget, bool success)
     assert(!live);
     __real_free(input);
 }
+static void large_bss(uint32_t offset, uint64_t budget, bool success) {
+    Nup nup;
+    NupFile file;
+    unsigned char *input = fixture(0, &nup, &file);
+    const uint32_t mod0 = iz_le32(input + 260);
+    iz_put32(input + 256 + mod0 + 12, offset);
+    Nx2Module module = {0};
+    Nx2Image image = {0};
+    IzExefsFailure detail = {0};
+    const char *reason = NULL;
+    allocation = fail_at = 0;
+    assert(iz_nso_prepare(&nup, &file, "main", budget, 64u << 20, &module, &image, &reason, &detail) == success);
+    const uint64_t expected = iz_nso_round_pages((uint64_t)mod0 + offset) + 2 * IZ_NSO_PAGE;
+    if (success) {
+        assert(image.image_size < 64u << 20);
+        assert(iz_nso_mapping_bytes(&module, &image) == expected);
+        iz_nso_close(&image);
+    } else {
+        assert(detail.check == IZ_EXEFS_CHECK_MAPPING && detail.required == expected && detail.available == budget);
+    }
+    assert(allocation == 2 && !live);
+    __real_free(input);
+}
+
 int main(void) {
     const unsigned counts[] = {0, 1, 165, 166, 1000, 43684};
     for (unsigned i = 0; i < sizeof counts / sizeof *counts; ++i) run(counts[i], 0, 64u << 20, true);
@@ -107,5 +132,9 @@ int main(void) {
     run(166, 0, 64u << 20, false);
     io_error = false;
     run(166, 0, 64u << 20, true);
+    const uint64_t max_budget = (uint64_t)IZ_EXEFS_MAX_MIB << 20;
+    large_bss(UINT32_C(0x80000000), max_budget, true);
+    large_bss(UINT32_C(0x80000000), 1880ull << 20, false);
+    large_bss(UINT32_MAX, max_budget, false);
     puts("NSO prefix: small/large modules, page boundary, bounded prefix, exact budget, every allocation failure, I/O failure and cleanup passed.");
 }

@@ -64,7 +64,7 @@ def read_image(path):
 def test(tmp):
     cc = ['cc','-std=gnu11','-O2','-Isrc','-ffunction-sections','-fdata-sections']
     objects = []
-    for src in ('external_cache','external_source','layered/external_image','pc_reader','nup','nup_lz4b','virtual_romfs','settings','layered/romfs_paths','layered/launch_recovery','layered/launch_observation','diagnostic_log','save_backup','layered/file_return','library_cache'):
+    for src in ('external_cache','external_source','layered/external_image','pc_reader','nup','nup_lz4b','virtual_romfs','settings','layered/romfs_paths','layered/launch_recovery','layered/launch_observation','diagnostic_log','save_backup','layered/file_return','library_cache','layered/native_resources'):
         obj = tmp/(Path(src).name+'.o')
         subprocess.run(cc+['-c','src/'+src+'.c','-o',obj],cwd=ROOT,check=True)
         objects.append(obj)

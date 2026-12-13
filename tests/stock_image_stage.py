@@ -9,10 +9,15 @@ from layered_stage_errors import ROOT, RUN, CORE, HARNESS, function, section
 def compile_stock_harness(tmp, cc):
     # Keep real journal, movement and owned image operations. Simulate the
     # console save service so the guest export and donor restore are distinguishable.
-    src = HARNESS[:HARNESS.index('static int flow_put_back(')]
+    src = '#define _GNU_SOURCE\n' + HARNESS[:HARNESS.index('static int flow_put_back(')]
     src += section(CORE, 'enum { SAVE_DIGEST_SIZE', '\ntypedef struct {')
     src += r'''
 #include "layered/launch_observation.h"
+#include <time.h>
+int iz_read_startup_fault(char *text,size_t room,int64_t first,int64_t last) {
+    (void)text;(void)room;(void)first;(void)last;abort();
+}
+#include "sd_rename.h"
 #include "layered/return_snapshot.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
@@ -38,7 +43,12 @@ static void sha256ContextGetHash(Sha256Context *sha, unsigned char *digest) {
     if (!SHA256_Final(digest, sha)) abort();
 }
 static unsigned char buf[128];
-#define FLOW_STATE "sdmc:/nx2-flow/test-state"
+#include "layered/recovery_paths.h"
+#include "layered/split_romfs.h"
+// Standard staging fixtures contain no sibling conversion. Never ignore a live record.
+bool iz_split_pending(void) { struct stat st;return !lstat(IZ_LFS_SPLIT_RECORD,&st) || errno!=ENOENT; }
+bool iz_split_restore(char *message,size_t size) { (void)message;(void)size;return !iz_split_pending(); }
+#define FLOW_STATE IZ_LFS_JOURNAL
 #define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
 #define SAVES_ROOT "saves"
 #define ROOT "sdmc:/nx2"
@@ -105,7 +115,10 @@ int __wrap_rename(const char *from, const char *to) {
         errno = EIO;
         return -1;
     }
+    if (cut_at("memory-planned") && strstr(to, "/.brerun-memory.original")) _Exit(81);
     const int result = __real_rename(from, to);
+    if (!result && cut_at("memory-parked") && strstr(to, "/.brerun-memory.original")) _Exit(82);
+    if (!result && cut_at("memory-returned") && strstr(from, "/.brerun-memory.original")) _Exit(83);
     if (!result && cut_at("stream-code-staged") && !strcmp(to, CONTENTS "/0000000000001000/exefs")) _Exit(85);
     if (!result && cut_at("stream-ini-staged") && !strcmp(to, CONTENTS "/0000000000001000/nx2.ini")) _Exit(86);
     if (!result && donor_return && cut_at("donor-returned")) _Exit(90);
@@ -168,7 +181,6 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
 }
 #define iz_layered_restore_game_sdk(...) (abort(),false)
 #define iz_layered_return_game_sdk(...) (abort(),false)
-#define iz_native_resource_restore(...) (abort(),false)
 '''
     src += section(RUN,'enum { FLOW_ROMFS_SOURCE_CAPACITY','#define FLOW_STATE_PREVIOUS')
     for name in ('exists','is_dir','listed_in','listed_path'):
@@ -193,6 +205,7 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     src += section(RUN,'typedef struct {\n    FlowState *state;','static bool copy_modset')
     src += 'static bool copy_modset(void *ctx,const char *path,bool flat) {abort();}\n'
     src += function(RUN, 'static int move_in(')
+    src += function(RUN, 'static bool stage_native_resources(')
     src += r'''
 int iz_stock_harness(const char *action,const char *home,const char *data) {
     if (!strcmp(action, "probe")) {
@@ -290,7 +303,10 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
     }
     FlowState state;
     const u64 donor = test_program("STAGE_DONOR", 0x1000);
-    int result=move_in(test_program("STAGE_PROGRAM", 0x1000),donor,&state);
+    const bool defaults=getenv("DONOR_DEFAULTS")!=NULL;
+    if (defaults) { game.kind=2; game.title=UINT64_C(0x04008e001f098000); game_srs_known=1; game_srs=4096; }
+    int result=move_in(test_program("STAGE_PROGRAM", 0x1000),donor,&state,defaults);
+    if (!result && defaults && !stage_native_resources(&state,NULL,0)) result=-1;
     if (!result && getenv("SAVE_EXCHANGE")) {
         state.donor = folder_of(donor);
         state.saves = state.save_roster = 1;
@@ -308,7 +324,7 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
 def check_running_recovery(tmp, exe, synthetic):
     sd = Path("sdmc:")
     home = sd / "guest"
-    state = sd / "nx2-flow/test-state"
+    state = sd / "switch/nx2-brerun/.layered"
     previous = state.with_name(state.name + ".previous")
     image = synthetic({"live-data": b"staged game"})
     close_notice = "The previous LayeredFS game is still open"
@@ -330,11 +346,13 @@ def check_running_recovery(tmp, exe, synthetic):
 
     probe_card = tmp / "recovery-journal-card"
     (probe_card / sd).mkdir(parents=True)
-    restore_log = sd / "nx2-flow/layered-restore.txt"
+    restore_log = sd / "switch/nx2-brerun/layered-restore.txt"
     assert "busy=0" in run(probe_card, "probe", home, sd)
     run(probe_card, "restore", home, sd)
     put(probe_card, restore_log, b"prior recovery log")
-    journals = (state, previous, sd / "nx2/.layered", sd / "nx2-relink/.layered")
+    journals = (state, previous, sd / "nx2/.layered", sd / "nx2-relink/.layered",
+                sd / "nx2-flow/.layered", sd / "nx2-flow/.layered.previous",
+                sd / "switch/nx2-brerun-test/.layered")
     for journal in journals:
         inject = {"JOURNAL_IO_ERROR": str(journal)}
         assert "busy=1" in run(probe_card, "probe", home, sd, **inject)
@@ -395,9 +413,22 @@ def check_running_recovery(tmp, exe, synthetic):
             assert (card / user_save).read_bytes() == b"recorded slot progress"
             assert (card / alternate_save).read_bytes() == b"alternate layout progress"
 
+        # A conflicting journal in another root must block all changes. Once only the
+        # historical BreRun record remains, resume in the NRO folder after the live check.
+        old_path = sd / 'nx2-flow' / journal.name
+        assert not (card / old_path).exists()
+        put(card, old_path, before)
+        run(card, "restore", home, alternate, 1, **staged, RECOVERY_MUST_NOT_TOUCH_SAVES="1")
+        assert (card / old_path).read_bytes() == before == (card / journal).read_bytes()
+        (card / journal).unlink()
+        assert close_notice in run(card, "restore", home, alternate, 1, **staged,
+                                   RUNNING_PROGRAM=donor, RECOVERY_MUST_NOT_TOUCH_SAVES="1")
+        assert (card / old_path).read_bytes() == before and not (card / state).exists()
         # A different program family or no observed application allows the same recovery to finish.
         running = "0400000000002888" if not i else "0"
         message = run(card, "restore", home, alternate, **staged, RUNNING_PROGRAM=running)
+        assert not (card / old_path).exists() and (card / restore_log).exists()
+        assert not (card / sd / "nx2-flow/layered-restore.txt").exists()
         assert close_notice not in message and not (card / state).exists() and not (card / previous).exists()
         assert b"\nrestored\n" in (card / receipt).read_bytes()
         assert (card / home / "exefs/main").read_bytes() == b"guest code"
@@ -462,7 +493,7 @@ def check_patch_copy_errors(tmp, exe, synthetic):
     home = sd/'guest'
     donor = sd/'kaihen/contents/0000000000001000'
     generated = sd/'kaihen/exefs_patches/nx2-flow'
-    journal = sd/'nx2-flow/test-state'
+    journal = sd/'switch/nx2-brerun/.layered'
     originals = {home/'romfs.bin': synthetic({'file': b'guest data'}),
                  donor/'romfs/keep': b'donor data', data/'saves/slot-1/profile': b'saved game',
                  generated.parent/'other-pack/ffff.ips': b'other pack'}
@@ -483,7 +514,7 @@ def check_patch_copy_errors(tmp, exe, synthetic):
     for path, contents in originals.items():
         (card/path).parent.mkdir(parents=True, exist_ok=True)
         (card/path).write_bytes(contents)
-    (card/journal.parent).mkdir()
+    (card/journal.parent).mkdir(parents=True, exist_ok=True)
 
     def run(action, expected=0, **env):
         result = subprocess.run([exe, action, home, data], cwd=card, capture_output=True, text=True,
@@ -537,7 +568,7 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
         card=tmp/('card-'+short); card.mkdir()
         sd=Path('sdmc:')
         data=sd/install/'contents/0100000000010000'; home=sd/'guest'
-        donor=sd/'kaihen/contents/0000000000001000'; state=card/sd/'nx2-flow/test-state'
+        donor=sd/'kaihen/contents/0000000000001000'; state=card/sd/'switch/nx2-brerun/.layered'
         cache=data/'.brerun-resource-cache-v1/active/romfs.bin'
         save='saves/slot-1'
         def put(path,contents):
@@ -586,6 +617,41 @@ def check_stock_launch(tmp,exe,synthetic,read_image):
             assert (card/donor/'romfs/donor.txt').read_bytes()==b'donor resource'
             assert (card/home/'exefs/main').read_bytes()==b'guest code'
             assert (card/data/save/'user/save').read_bytes()==b'progress'
+        # Separate processes exercise the real journal on both sides of each rename.
+        original=b"guest descriptor"
+        native_id='040012f028bc2000'
+        native=sd/'kaihen/contents'/native_id
+        defaults={'DONOR_DEFAULTS':'1','STAGE_PROGRAM':native_id,'STAGE_DONOR':native_id}
+        put(native/'exefs/main.npdm',b'donor descriptor')
+        put(home/'exefs/main.npdm',original)
+        for cut,rc in [('memory-planned',81),('memory-parked',82),('',0)]:
+            run('stage',rc,CUT=cut,**defaults)
+            journal=state.read_bytes()
+            line=next(x for x in journal.splitlines(True) if x.startswith(b'native_memory2\t'))
+            assert line.startswith(b'native_memory2\t3 ') and line.endswith(b' 00000000\n')
+            assert not list((card/native/'exefs').glob('main.npdm.srs.*'))
+            if cut=='memory-planned':
+                assert (card/native/'exefs/main.npdm').read_bytes()==original
+            else:
+                backup=card/native/'.brerun-memory.original'
+                assert backup.read_bytes()==original and not (card/native/'exefs/main.npdm').exists()
+                for bad in [line+line, line.replace(b' 00000000\n',b' 00000001\n')]:
+                    state.write_bytes(journal.replace(line,bad))
+                    run('restore',1)
+                    assert backup.read_bytes()==original and state.exists()
+                state.write_bytes(journal)
+                run('restore',83,CUT='memory-returned')
+                assert (card/native/'exefs/main.npdm').read_bytes()==original
+            run('restore')
+            assert not state.exists() and (card/home/'exefs/main.npdm').read_bytes()==original
+            assert (card/native/'exefs/main.npdm').read_bytes()==b'donor descriptor'
+            assert (card/data/save/'user/save').read_bytes()==b'progress'
+        (card/home/'exefs/main.npdm').unlink()
+        run('stage',**defaults)
+        assert b'native_memory2' not in state.read_bytes() and not (card/native/'exefs/main.npdm').exists()
+        run('restore')
+        assert not (card/home/'exefs/main.npdm').exists()
+        assert (card/native/'exefs/main.npdm').read_bytes()==b'donor descriptor'
         # An unconfirmed older host rejects selected resources, then uses its ordinary route after disabling them.
         run('stage',1,OLD='1')
         (card/data/'romfs/shared').unlink()

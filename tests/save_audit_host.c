@@ -130,7 +130,8 @@ int main(void) {
     before(5); assert(!unlink("donor-0/a")); assert(after(5) == IZ_DONOR_AUDIT_CHANGED);
     before(6); roster[0].uid.uid[0]++; assert(after(6) == IZ_DONOR_AUDIT_CHANGED);
     before(7); roster[2] = roster[0]; roster[2].save_data_id = 300; roster[2].uid.uid[0]++; roster_count++;
-    assert(after(7) == IZ_DONOR_AUDIT_CHANGED);
+    assert(after(7) == IZ_DONOR_AUDIT_EMPTY_ACCOUNT);
+    assert(strstr(detail,"new empty account save") && strstr(detail,"previous donor save identities"));
     fail_open = 1; assert(!iz_donor_save_audit_before("sdmc:/slot", donor, 8, detail, sizeof detail)); fail_open = 0;
     assert(strstr(detail, "read-only"));
     before(9); fail_read = 1; assert(after(9) == IZ_DONOR_AUDIT_ERROR); fail_read = 0;
@@ -142,6 +143,43 @@ int main(void) {
     roster_count = 0; before(12); assert(after(12) == IZ_DONOR_AUDIT_SAME);
     before(13); roster_count = 2; assert(after(13) == IZ_DONOR_AUDIT_CHANGED);
     assert(!iz_donor_save_audit_before("sdmc:/../wrong", donor, 14, detail, sizeof detail));
+    // The added user sorts before the existing one, as in the console report.
+    roster_count = 2; before(15); roster_count = 3; roster[2].uid.uid[1] = 1;
+    assert(after(15) == IZ_DONOR_AUDIT_EMPTY_ACCOUNT);
+    roster_count = 2; before(16); roster_count = 3; put("donor-0/z", "changed");
+    assert(after(16) == IZ_DONOR_AUDIT_CHANGED);
+    roster_count = 2; before(17); roster_count = 3; put("donor-2/zero", "");
+    assert(after(17) == IZ_DONOR_AUDIT_CHANGED);
+    assert(!unlink("donor-2/zero"));
+    roster_count = 2; before(18); roster_count = 3; assert(!mkdir("donor-2/empty",0700));
+    assert(after(18) == IZ_DONOR_AUDIT_CHANGED);
+    assert(!rmdir("donor-2/empty"));
+    roster_count = 2; before(19); roster_count = 3; roster[2].save_data_type = 3;
+    assert(after(19) == IZ_DONOR_AUDIT_CHANGED);
+    roster_count = 2; before(20); roster_count = 3; roster[2].save_data_type = 1;
+    roster[2].save_data_id = roster[0].save_data_id;
+    assert(after(20) == IZ_DONOR_AUDIT_CHANGED);
+    // Truncated captures, invalid rows, overflow and trailing data must never
+    // pass even if the damaged files are identical and retain an END line.
+    static const char *bad[] = {
+        "SAVES\t0\nEND\t0\t0\nextra\n", "SAVES\t0\nEND\t1\t0\n",
+        "SAVES\t1\nEND\t0\t0\n", "SAVES\t129\nEND\t0\t0\n",
+        "SAVES\t18446744073709551616\nEND\t0\t0\n", "SAVES\t0\nEND\t0\t0",
+        "SAVES\t1\nSAVE\tinvalid\nENDSAVE\nEND\t0\t0\n"
+    };
+    for (size_t i=0; i<sizeof bad/sizeof *bad; i++) {
+        const uint64_t attempt=100+i;
+        char data[512];
+        snprintf(data,sizeof data,"BRERUN-DONOR-SAVE-AUDIT\t1\nDONOR\t%016llx\nATTEMPT\t%016llx\n"
+                 "SCOPE\tUSER-SPACE-LOGICAL-FILES\n%s",(unsigned long long)donor,(unsigned long long)attempt,bad[i]);
+        evidence(path,sizeof path,attempt,"before"); put(path,data);
+        evidence(path,sizeof path,attempt,"after"); put(path,data);
+        assert(after(attempt)==IZ_DONOR_AUDIT_ERROR);
+    }
+    roster_count=2; before(21);
+    evidence(path,sizeof path,21,"after"); put(path,"truncated");
+    assert(after(21)==IZ_DONOR_AUDIT_ERROR);
+    puts("Empty account addition, simultaneous edits, empty files, directory changes and corrupted audits passed");
     assert(readonly_opens > 10);
     puts("donor audit: read-only account/device snapshots, canonical order, content/identity changes, immutable evidence and read/flush failures passed");
     return 0;

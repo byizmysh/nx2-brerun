@@ -908,53 +908,40 @@ static void ftp_cmd_PORT(struct FtpSession* session, const char* data) {
     }
 }
 
-// PASV <CRLF> | 227, 500, 501, 502, 421, 530
+// PASV <CRLF> | 227, 425, 500, 501, 502, 421, 530
 static void ftp_cmd_PASV(struct FtpSession* session, const char* data) {
     ftp_data_transfer_end(session);
-    int rc = ftp_socket_open(&session->pasv_sock, PF_INET, SOCK_STREAM, 0);
-
-    if (rc < 0) {
-        ftp_client_msg(session, 501, "open failed Syntax error in parameters or arguments, %s.", strerror(errno));
-    } else {
-        // Own the socket before any setup error can send a reply and close the session.
+    // A previous connection or another service may still own the next port.
+    // Bound the retries so one client cannot stall the server event loop.
+    for (unsigned attempt = 0; attempt < 16; ++attempt) {
+        if (ftp_socket_open(&session->pasv_sock, PF_INET, SOCK_STREAM, 0) < 0) {
+            break;
+        }
         session->data_connection = FTP_DATA_CONNECTION_PASSIVE;
         ftp_set_server_socket_options(&session->pasv_sock);
         ftp_socket_set_transfer_buffers(&session->pasv_sock);
-
-        // copy current over ip addr
         session->pasv_sockaddr = session->control_sockaddr;
         session->pasv_sockaddr.sin_port = htons(socket_bind_port());
 
-        rc = ftp_socket_bind(&session->pasv_sock, (struct sockaddr*)&session->pasv_sockaddr, sizeof(session->pasv_sockaddr));
-        if (rc < 0) {
-            ftp_client_msg(session, 501, "bind failed Syntax error in parameters or arguments, %s", strerror(errno));
-        } else {
-            rc = ftp_socket_listen(&session->pasv_sock, 1);
-            if (rc < 0) {
-                ftp_client_msg(session, 501, "listen failed Syntax error in parameters or arguments, %s.", strerror(errno));
-            } else {
-                size_t base_len = sizeof(session->pasv_sockaddr);
-                rc = ftp_socket_getsockname(&session->pasv_sock, (struct sockaddr*)&session->pasv_sockaddr, &base_len);
-                if (rc < 0) {
-                    ftp_client_msg(session, 501, "socket_getsockname failed Syntax error in parameters or arguments, %s.", strerror(errno));
-                } else {
-                    char ip_buf[16] = {0};
-                    const char* addr_s = inet_ntoa(session->control_sockaddr.sin_addr);
-                    for (int i = 0; addr_s[i]; i++) {
-                        ip_buf[i] = addr_s[i];
-                        if (ip_buf[i] == '.') {
-                            ip_buf[i] = ',';
-                        }
-                    }
-
-                    const unsigned port = ntohs(session->pasv_sockaddr.sin_port);
-                    ftp_client_msg(session, 227, "Entering Passive Mode (%s,%u,%u)", ip_buf, port >> 8, port & 0xFF);
-                    return;
-                }
-            }
+        if (ftp_socket_bind(&session->pasv_sock, (struct sockaddr*)&session->pasv_sockaddr, sizeof(session->pasv_sockaddr)) < 0 ||
+            ftp_socket_listen(&session->pasv_sock, 1) < 0) {
+            const int error = errno;
+            ftp_data_transfer_end(session);
+            if (error == EADDRINUSE || error == EINTR) continue;
+            break;
         }
-        ftp_data_transfer_end(session);
+        size_t base_len = sizeof(session->pasv_sockaddr);
+        if (ftp_socket_getsockname(&session->pasv_sock, (struct sockaddr*)&session->pasv_sockaddr, &base_len) < 0) {
+            ftp_data_transfer_end(session);
+            break;
+        }
+        const unsigned ip = ntohl(session->control_sockaddr.sin_addr.s_addr);
+        const unsigned port = ntohs(session->pasv_sockaddr.sin_port);
+        ftp_client_msg(session, 227, "Entering Passive Mode (%u,%u,%u,%u,%u,%u)",
+                       ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, port >> 8, port & 255);
+        return;
     }
+    ftp_client_msg(session, 425, "Cannot open passive data connection.");
 }
 
 // TYPE <SP> <type-code> <CRLF> | 200, 500, 501, 504, 421, 530

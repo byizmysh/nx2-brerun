@@ -15,6 +15,12 @@ module = (repo / "standin/standin.nso").read_bytes()
 expected = json.loads((repo / "standin/upstream.json").read_text())["binary"]
 assert len(module) == expected["bytes"] and hashlib.sha256(module).hexdigest() == expected["sha256"]
 (args.output / "brerun-standin.bin").write_bytes(module)
+device = (repo / "standin/switch2/device.nso").read_bytes()
+device_hash = hashlib.sha256(device).hexdigest()
+if device_hash != "39faff2a13dafecedb4173c504bf6a2728480e8ada0722188681a9d894cecef2":
+    raise ValueError("Unexpected Switch 2 save module")
+(args.output / "brerun-device.bin").write_bytes(device)
+print(f"Embedded Switch 2 device saves: {len(device)} bytes, SHA-256 {device_hash}")
 
 files = [(name, repo / name) for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES.txt",
                                         "standin/LICENSE", "standin/upstream.json", "assets/menu-icons/LICENSE")]

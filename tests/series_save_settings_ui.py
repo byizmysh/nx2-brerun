@@ -31,13 +31,14 @@ static IzLayeredSettings persisted;
 static bool save_layered_options(Browser *b) {
     ++writes; if (save_ok) persisted=b->layered.settings; return save_ok;
 }
-bool iz_layered_settings_read(const char *p, IzLayeredSettings *s) { (void)p;(void)s;assert(0);return false; }
+IzLayeredConfigStatus iz_layered_settings_load(const char *p, IzLayeredSettings *s) { (void)p;(void)s;assert(0);return IZ_CONFIG_ERROR; }
 static void layered_settings_changed(IzLayeredSession *l) { ++changed;l->preview_ready=false;l->preview=(LfsPreview){0}; }
 static void layered_pick_donor(Browser *b, const char *s) { (void)b;(void)s;assert(0); }
 static void start_layered_work(Browser *b,const char *s,int a) { (void)b;(void)s;(void)a;++jobs; }
 static bool host_blocks_game(Browser *b,int *e) { (void)b;(void)e;assert(0);return false; }
 static void show_switch2_host_required(Browser *b,const char *n) { (void)b;(void)n;assert(0); }
 static void layered_request_start(Browser *b,const char *s) { (void)b;(void)s;assert(0); }
+static void layered_back(Browser *b) { iz_layered_back(&b->layered); }
 '''
 code += section(session, 'void iz_layered_show(', 'void iz_layered_choose_archive(')
 code += section(source, 'static void layered_note(', 'static bool save_mod_edits(')
@@ -91,8 +92,8 @@ static void check(bool switch1) {
     press(&b,HidNpadButton_A);summary(l,"SD card · Slot 1 · installed copy");
     l->settings.self_slot=3;l->preview_ready=true;l->preview.self=true;
     summary(l,"SD card · Slot 3 · installed copy");
-    press(&b,HidNpadButton_X);assert(l->screen==IZ_LFS_MESSAGE && persisted.self_slot==3 && persisted.slot==1);
-    assert(iz_layered_back(l) && l->screen==IZ_LFS_SAVED_DATA && l->cursor==IZ_LAYERED_SELF_SLOT_ROW);
+    press(&b,HidNpadButton_X);assert(l->screen==IZ_LFS_SETTINGS && persisted.self_slot==3 && persisted.slot==1);
+    iz_layered_show(l,IZ_LFS_SAVED_DATA);l->cursor=IZ_LAYERED_SELF_SLOT_ROW;
     save_ok=false;press(&b,HidNpadButton_X);assert(l->screen==IZ_LFS_MESSAGE && strstr(l->message,"Could not save"));
     assert(iz_layered_back(l));save_ok=true;
     l->nsz=false;l->settings.method=IZ_LAYERED_DIRECT;summary(l,"Direct-loader save");
@@ -128,7 +129,7 @@ static void external_options(void) {
     summary(l,"SD card · Slot 2");
     press(&b,grid_down);assert(l->cursor==IZ_LAYERED_SLOT_ROW);
     press(&b,HidNpadButton_X);assert(persisted.slot==2 && persisted.method==IZ_LAYERED_DIRECT);
-    assert(iz_layered_back(l) && iz_layered_back(l) && l->cursor==IZ_LAYERED_SAVED_DATA_ROW);
+    assert(l->screen==IZ_LFS_SETTINGS && l->cursor==IZ_LAYERED_SAVED_DATA_ROW);
     l->settings.gpu_mib=96; l->cursor=IZ_LAYERED_GPU_ROW;
     press(&b,HidNpadButton_A);assert(!l->settings.gpu_mib && l->cursor==IZ_LAYERED_DONOR_ROW);
 }

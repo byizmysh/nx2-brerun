@@ -7,11 +7,23 @@ static void recovery_interrupted(Browser *b, const char *self, const char *reaso
     snprintf(b->layered.support.why, sizeof b->layered.support.why, "%.*s",
              (int)sizeof b->layered.support.why - 1, reason);
     iz_layered_log_support(self, &b->layered.support);
+    // Startup restores the previous dialog before it reports a failure.
+    // Keep the library usable and the pending warning visible on every boot.
+    // An explicit retry stays on the same row, including per-game Diagnostics.
+    if (b->dialog == DIALOG_NONE || b->dialog == DIALOG_LAUNCH_ERROR) return;
+    if (b->dialog != DIALOG_DIAGNOSTICS) open_diagnostics(b, false);
+    b->diagnostic = DIAG_RECOVERY;
+    b->diagnostic_ok = false;
+    b->diagnostic_status = ui_label("Recovery failed. Keep the donor closed and check the restore log above.");
+}
+
+static bool open_pending_recovery(Browser *b) {
+    if (!b->recovery_retry || b->dialog != DIALOG_NONE || b->view != VIEW_LIBRARY) return false;
     open_diagnostics(b, false);
     b->diagnostic = DIAG_RECOVERY;
     b->diagnostic_ok = false;
-    b->diagnostic_status = ui_label("Check the restore log. Press A to retry.");
-    notice(b, reason);
+    b->diagnostic_status = ui_label("Keep the donor closed. Press A to retry or B to return to the library.");
+    return true;
 }
 
 static void retry_previous_recovery(Browser *b, const char *self) {

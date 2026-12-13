@@ -1,0 +1,73 @@
+--- source/standin.c
++++ source/standin.c
+@@ -323,3 +323,3 @@
+ // path: the game's slot of saves, one folder per user in it), the game's own
+-// account saves are served from that folder instead, and the title's saves
++// account and device saves are served from that folder instead, and the title's saves
+ // are never touched.
+@@ -337,3 +337,3 @@
+ //
+-// Other save data (device, cache, BCAT, temporary, another program's) and
++// Other save data (cache, BCAT, temporary, another program's) and
+ // everything else go to fsp-srv as before. The tool no longer swaps the
+@@ -352,3 +352,5 @@
+ #define SAVE_SLOTS 192
+-#define SAVE_USERS 8
++#include "device_save.h"
++#define SAVE_ACCOUNTS 8
++#define SAVE_USERS (SAVE_ACCOUNTS + 1)
+ #define SAVE_NONE 0x7D402u  // 2002-1002, the file system's "not there"
+@@ -396,15 +398,19 @@
+     saveTake();
+-    int at = -1;
+-    for (u32 k = 0; k < save_user_count; k++)
+-        if (save_users[k].lo == lo && save_users[k].hi == hi) at = (int)k;
+-    if (at < 0 && save_user_count < SAVE_USERS) {
+-        at = (int)save_user_count++;
+-        char* p = save_users[at].prefix;
+-        u32 n = 0;
+-        for (; standinSaves.dir[n] && n < sizeof standinSaves.dir - 1; n++) p[n] = standinSaves.dir[n];
+-        p[n++] = '/';
+-        for (int half = 0; half < 2; half++)
+-            for (int shift = 60; shift >= 0; shift -= 4) p[n++] = "0123456789abcdef"[((half ? lo : hi) >> shift) & 15];
+-        p[n] = 0;
+-        save_users[at].lo = lo, save_users[at].hi = hi, save_users[at].ready = 0;
++    // The ninth entry belongs to the slot itself, even with eight profiles.
++    const int account = (lo | hi) != 0;
++    int at = account ? -1 : SAVE_ACCOUNTS;
++    if (account) {
++        for (u32 k = 0; k < save_user_count; ++k)
++            if (save_users[k].lo == lo && save_users[k].hi == hi) at = (int)k;
++        if (at < 0 && save_user_count < SAVE_ACCOUNTS) at = (int)save_user_count;
++    }
++    if (at >= 0 && !save_users[at].prefix[0]) {
++        if (!brerun_save_root(save_users[at].prefix, sizeof save_users[at].prefix,
++                               standinSaves.dir, sizeof standinSaves.dir, lo, hi)) {
++            saveGive();
++            return -1;
++        }
++        if (account) ++save_user_count;
++        save_users[at].lo = lo;
++        save_users[at].hi = hi;
+     }
+@@ -416,3 +422,5 @@
+         if (R_FAILED(rc) && rc != 0x402) return -1;
++        saveTake();
+         save_users[at].ready = 1;
++        saveGive();
+     }
+@@ -484,6 +492,3 @@
+
+-/// Whether what follows a request's header opens the account save of a user:
+-/// the space (1, the user's), then the save's attribute: the program at 0 (the
+-/// game itself: none, or its own id), the user at 8, its kind at 0x20 (1, an
+-/// account's), its rank and index at 0x21 and 0x22 (none).
++/// Only this game's own account or shared device save belongs in the slot.
+ static int saveAsked(const u8* raw, u64* lo, u64* hi) {
+@@ -492,4 +497,4 @@
+     *lo = rd64(attr + 8), *hi = rd64(attr + 16);
+-    return raw[0] == 1 && attr[0x20] == 1 && !attr[0x21] && !attr[0x22] && !attr[0x23] && (*lo | *hi) &&
+-           (!program || !standinSaves.title || program == standinSaves.title);
++    return brerun_save_kind(standinSaves.title, program, raw[0], attr[0x20], attr[0x21],
++                             attr[0x22] | ((unsigned)attr[0x23] << 8), *lo, *hi) != 0;
+ }

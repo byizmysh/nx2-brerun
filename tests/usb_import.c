@@ -132,6 +132,31 @@ int main(int argc, char **argv) {
     assert(import(&f,destination) == 0);
     check_file("Games/Switch1/New/New.nsp",&f);
 
+    // Prefixed XCI, with HEAD spanning the two USB files.
+    unsigned char card[0x1300] = {0};
+    memcpy(card + 0x1100, "HEAD", 4);
+    card[0x1131] = 2;
+    unsigned char *root = card + 0x1200;
+    memcpy(root, "HFS0", 4);
+    root[4] = 1; root[8] = 7; root[24] = 0x60;
+    memcpy(root + 0x50, "secure", 7);
+    unsigned char *secure = root + 0x57;
+    memcpy(secure, "HFS0", 4);
+    secure[4] = 1; secure[8] = 9; secure[24] = 4;
+    memcpy(secure + 0x50, "main.nca\0NCA0", 13);
+    f = (Fixture){.names = {"Card.xci.001", "Card.xci.02"}, .sizes = {0x1102, sizeof card - 0x1102},
+                  .count = 2, .data = card, .size = sizeof card, .fail_at = 0x1102};
+    assert(import(&f,destination) == EIO && access("Games/Switch1/Card", F_OK));
+    f.fail_at = UINT64_MAX;
+    f.count = 3; f.names[2] = "Card.xci.part002"; f.sizes[2] = 100;
+    assert(import(&f,destination) == EBADMSG && access("Games/Switch1/Card", F_OK));
+    f.count = 2;
+    secure[24] = 8; // inside the physical file but outside the secure partition
+    assert(import(&f,destination) == EBADMSG && access("Games/Switch1/Card", F_OK));
+    secure[24] = 4;
+    assert(import(&f,destination) == 0 && !strcmp(destination, "Games/Switch1/Card"));
+    check_file("Games/Switch1/Card/Card.xci",&f);
+
     FILE *nup = fopen(argv[1], "rb");
     assert(nup && !fseek(nup,0,SEEK_END));
     const long length = ftell(nup);

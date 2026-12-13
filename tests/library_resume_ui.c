@@ -15,7 +15,7 @@ typedef IzLibraryEntry Entry;
 typedef uint64_t u64;
 enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES };
 enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES, DIALOG_LAYERED_WAIT, DIALOG_LAYERED,
-       DIALOG_GAME_LOG, DIALOG_NUP_PREPARE, DIALOG_EXTERNAL_SOURCES };
+       DIALOG_GAME_LOG, DIALOG_NUP_PREPARE, DIALOG_EXTERNAL_SOURCES, DIALOG_DIAGNOSTICS };
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
        HidNpadButton_Minus=16, HidNpadButton_L=32, HidNpadButton_R=64, HidNpadButton_Left=128,
        HidNpadButton_Right=256, HidNpadButton_StickLLeft=512, HidNpadButton_StickLRight=1024,
@@ -27,7 +27,7 @@ typedef struct {
     uint64_t scroll_started, cache_generation;
     double scroll, scroll_to, scroll_from;
     int view, dialog, host_platform, save_return_view;
-    bool library_cache_filtered, library_scan_complete, restore_game, exit_requested, scanning, switch_saves_active, show_all;
+    bool library_cache_filtered, library_scan_complete, shortcuts_refresh_pending, restore_game, exit_requested, scanning, switch_saves_active, show_all;
     char path[512], save_path[512], save_root[512], cache_dir[512], return_game[512];
     char notice[256], switch_keys[512];
     const char *self;
@@ -37,12 +37,16 @@ typedef struct {
     IzArchiveExcluded *archive_excluded;
     bool archive_return, content_catalog;
     unsigned game_option;
-    bool profile_picker_returned, options_from_layered;
+    bool profile_picker_returned, shortcut_launch, options_from_layered, direct_launch_retry, direct_retry_has_profile, direct_error_log;
+    uint64_t direct_retry_profile[2];
+    Entry options_game;
+    unsigned diagnostic;
+    char diagnostic_nup[512];
     int layered_parent, profile_launch_return;
     Entry layered_entry;
     IzLayeredSession layered;
     struct { bool refresh_donors, active; } layered_options;
-    struct { Entry entry; bool settings_only; char path[512]; } layered_work;
+    struct { Entry entry; bool settings_only; unsigned settings_section; char path[512]; } layered_work;
 } Browser;
 typedef struct { void *coordinator; } Scan;
 static const char sd_root[] = "sdmc:/";
@@ -52,7 +56,19 @@ static bool cached_profile = true;
 typedef struct { uint64_t uid[2]; } AccountUid;
 typedef struct { unsigned mode; } PselUiSettings;
 typedef int Result;
-enum { PselUiMode_UserSelector, LAYERED_OPEN = 10, GAME_OPTION_MODS };
+typedef int s32;
+enum { AccountServiceType_Application };
+static int local_users, account_opens;
+static Result accountInitialize(int mode) { assert(mode==AccountServiceType_Application); ++account_opens; return 0; }
+static void accountExit(void) { assert(account_opens==1); --account_opens; }
+static Result accountListAllUsers(AccountUid *users, int capacity, int *n) {
+    assert(capacity==8 && account_opens==1);
+    *n=local_users;
+    users[0]=(AccountUid){{7,42}};
+    return local_users<0;
+}
+bool iz_confirm_launch_profile(const uint64_t profile[2]) { return profile[0]==7 && profile[1]==42; }
+enum { PselUiMode_UserSelector, LAYERED_OPEN = 10, GAME_OPTION_MODS, NUP_INTENT_PLAY, DIAG_LAUNCH_LOG };
 #define R_SUCCEEDED(rc) (!(rc))
 #define R_FAILED(rc) ((rc) != 0)
 static bool accountUidIsValid(const AccountUid *user) { return user->uid[0] || user->uid[1]; }
@@ -112,6 +128,15 @@ static void layered_request_start(Browser *b, const char *app) { (void)b; (void)
 #define open_diagnostics(...) abort()
 static void scan_begin(Browser *b, Scan *scan) { assert(scan); b->scanning = true; }
 static void invalidate_library_scan(void *work) { (void)work; }
+
+static void open_nup_prepare(Browser *b, unsigned intent) {
+    assert(intent==NUP_INTENT_PLAY && b->options_game.nup);
+    b->dialog = DIALOG_NUP_PREPARE;
+}
+static void open_diagnostic_log(Browser *b, const char *app, const Entry *game) {
+    assert(app && game == &b->options_game);
+    b->dialog = DIALOG_GAME_LOG;
+}
 
 #include "resume_controller.inc"
 
@@ -236,13 +261,13 @@ int main(int argc, char **argv) {
     b.dialog = DIALOG_NONE;
     b.options_from_layered = true;
     assert(browse(&b, &scan, self, HidNpadButton_A) && b.dialog == DIALOG_LAUNCH_ERROR);
-    assert(!dismiss_error(&b, 0) && b.dialog == DIALOG_LAUNCH_ERROR);
-    assert(dismiss_error(&b, HidNpadButton_B) && b.dialog == DIALOG_NONE);
+    assert(!update_launch_error(&b, self, 0) && b.dialog == DIALOG_LAUNCH_ERROR);
+    assert(update_launch_error(&b, self, HidNpadButton_B) && b.dialog == DIALOG_NONE);
     const Entry intact = b.items[b.selected];
     b.items[b.selected].incomplete = true;
     b.options_from_layered = true;
     assert(browse(&b, &scan, self, HidNpadButton_A) && b.dialog == DIALOG_LAUNCH_ERROR);
-    assert(dismiss_error(&b, HidNpadButton_A) && b.dialog == DIALOG_NONE);
+    assert(update_launch_error(&b, self, HidNpadButton_A) && b.dialog == DIALOG_NONE);
     b.items[b.selected] = intact;
 
     // A failed direct request issued from a dialog returns to that exact
@@ -252,7 +277,7 @@ int main(int argc, char **argv) {
         b.dialog = parents[i];
         assert(!queue_direct(&b, self, "sdmc:/Games/retry.nup", intact.title_id, NULL));
         assert(b.dialog == DIALOG_LAUNCH_ERROR && !b.exit_requested);
-        assert(dismiss_error(&b, HidNpadButton_B) && b.dialog == parents[i]);
+        assert(update_launch_error(&b, self, HidNpadButton_B) && b.dialog == parents[i]);
     }
     puts("Launch errors return to the originating screen; a fresh game ignores previous options context.");
     free(b.items);
@@ -368,6 +393,21 @@ int main(int argc, char **argv) {
     unsigned picks_before = picker_calls;
     assert(!browse(&b, &scan, self, HidNpadButton_A) && b.exit_requested);
     assert(picker_calls == picks_before);
+    // A cached launcher user cannot choose for another player on a shared console.
+    b.shortcut_launch=true;
+    picker_mode=0;
+    for (local_users=-1; local_users<=2; ++local_users) {
+        b.exit_requested=false;
+        const unsigned calls=picker_calls;
+        assert(queue_direct(&b,self,"sdmc:/Games/shared.nup",games[0].title_id,NULL));
+        assert(!account_opens && picker_calls==calls+(local_users!=1));
+    }
+    picker_mode=2;
+    b.exit_requested=false;
+    const unsigned before_cancel=queue_calls;
+    assert(!queue_direct(&b,self,"sdmc:/Games/shared.nup",games[0].title_id,NULL));
+    assert(!b.exit_requested && before_cancel==queue_calls && !account_opens);
+    puts("Shortcut profiles passed for single, multiple, absent, unreadable and canceled selection.");
     // Games that select their own user must not open another profile picker.
     startup_account = 0;
     cached_profile = false;

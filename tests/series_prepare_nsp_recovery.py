@@ -211,6 +211,10 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     archive = pfs0([('program.nca', nca_fixture())])
     (card / 'Games/test.nsp').write_bytes(archive)
     (card / 'Games/test.xci').write_bytes(xci_fixture())
+    prefixed = bytes(4096) + xci_fixture()
+    (card / 'Games/prefix.xci').write_bytes(prefixed)
+    (card / 'Games/parts.xci.001').write_bytes(prefixed[:0x1102])
+    (card / 'Games/parts.xci.02').write_bytes(prefixed[0x1102:])
     (card / 'Games/split.nsp.001').write_bytes(archive[:1234])
     (card / 'Games/split.nsp.02').write_bytes(archive[1234:])
     (card / 'prod.keys').write_text('header_key=' + '00'*32 + '\nkey_area_key_application_00=' + '00'*16 + '\n')
@@ -225,15 +229,24 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     legacy = subprocess.run([str(exe), 'Games/test.nsp', 'prepared/game', 'prod.keys', 'ready', 'unused'],
                             cwd=card, capture_output=True, text=True)
     assert legacy.returncode == 0 and legacy.stdout.strip() == 'ready', (legacy.returncode, legacy.stdout, legacy.stderr)
-    for source, target in [('Games/test.xci', 'prepared/xci'), ('Games/split.nsp.001', 'prepared/split')]:
+    for source, target in [('Games/test.xci', 'prepared/xci'), ('Games/split.nsp.001', 'prepared/split'),
+                           ('Games/prefix.xci', 'prepared/prefix'), ('Games/parts.xci.001', 'prepared/parts')]:
         r = subprocess.run([str(exe), source, target, 'prod.keys', 'normal', 'unused'], cwd=card, capture_output=True, text=True)
         assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
-        assert (card / target / 'exefs/main').read_bytes()[:4] == b'NSO0'
+        for item in ('exefs/main', 'romfs.bin'):
+            assert (card / target / item).read_bytes() == (card / 'prepared/game' / item).read_bytes()
         assert (card / target / '.brerun-ready-v2').exists()
     # A cut after romfs fsync leaves owned work. The retry must report its exact path.
     def run(source='Games/test.nsp', dest='prepared/game', mode='normal', confirmed='unused', env=None):
         return subprocess.run([str(exe), source, dest, 'prod.keys', mode, confirmed],
                               cwd=card, env=env, capture_output=True, text=True)
+
+    # A complete-looking NCA outside the declared secure partition must not be used.
+    damaged = bytearray(xci_fixture())
+    struct.pack_into('<Q', damaged, 0x218, 16)
+    (card / 'Games/broken.xci').write_bytes(damaged)
+    assert run('Games/broken.xci', 'prepared/bad').returncode != 0
+    assert not (card / 'prepared/bad/.brerun-ready-v2').exists()
 
     work_target = 'prepared/interrupted'
     env = os.environ.copy(); env['BRERUN_TEST_CUT_ROMFS'] = '1'

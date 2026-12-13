@@ -52,6 +52,26 @@ static inline unsigned iz_game_slot_number(const char *leaf) {
         ? (unsigned)(leaf[5] - '0') : 0;
 }
 
+/* Shared data belongs to a native LayeredFS slot, its snapshot or its
+ * unpublished restore tree. Direct slots and Switch 1 stay account-only. */
+static inline bool iz_device_save_tree(const char *path) {
+    for (const char *p = path; p && *p; ) {
+        if (!strncmp(p, "contents/04", 11) && strspn(p + 9, "0123456789abcdefABCDEF") == 16) {
+            const char *suffix = p + 25;
+            if (!strncmp(suffix, "/saves/", 7)) return iz_game_slot_number(suffix + 7) != 0;
+            if (!strncmp(suffix, "/backups/slot-", 14))
+                return suffix[14] >= '1' && suffix[14] <= '9' && suffix[15] == '/';
+            if (!strncmp(suffix, "/.restore-", 10)) {
+                const char *leaf = strchr(suffix + 10, '/');
+                return leaf && (!strcmp(leaf, "/tmp") || !strcmp(leaf, "/ready"));
+            }
+        }
+        p = strchr(p, '/');
+        if (p) ++p;
+    }
+    return false;
+}
+
 static inline bool iz_direct_slot_path(const char *data, unsigned slot, char *out, size_t capacity) {
     if (!data || !*data || slot < 1 || slot > 9) return false;
     int n = snprintf(out, capacity, "%s/saves/direct/slot-%u", data, slot);

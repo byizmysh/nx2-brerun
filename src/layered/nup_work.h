@@ -20,6 +20,23 @@ namespace IzNupWork {
 constexpr char receipt_name[] = ".brerun-nup-intent";
 constexpr char magic[] = "BreRun NUP work 1";
 
+inline std::string title_name(uint64_t title) {
+    char name[17];
+    std::snprintf(name, sizeof name, "%016llx", static_cast<unsigned long long>(title & ~UINT64_C(0xfff)));
+    return name;
+}
+
+inline std::string version_name(uint64_t title, const std::string& index) {
+    return title_name(title) + "-" + index;
+}
+
+inline bool version_name_matches(const std::string& path, uint64_t title, const std::string& index) {
+    const std::string leaf = path.substr(path.find_last_of('/') + 1);
+    if (leaf.size() != 81 || leaf[16] != '-' ||
+        leaf.find_first_not_of("0123456789abcdef", 17) != std::string::npos) return true;
+    return leaf == version_name(title, index);
+}
+
 struct Receipt {
     char magic[24];
     char destination[512];

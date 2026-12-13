@@ -18,7 +18,7 @@ typedef struct {
     uint64_t title, save, journal, bytes;
     int kind, aspace;
     unsigned romfs_parts;  // 0 for a whole file or a loose tree
-    char name[128], version[32];
+    char name[128], version[32], nup_index[65];
 } IzLayeredMetadata;
 
 typedef struct {
@@ -32,7 +32,7 @@ typedef struct {
 } IzSwitchCopy;
 
 typedef struct {
-    bool running, finished, cancelled;
+    bool running, finished, cancelled, romfs_mismatch;
     uint64_t done, total;
     char stage[128], error[384], recovery[512];
 } IzLayeredProgress;
@@ -52,6 +52,8 @@ typedef struct {
     bool whole, ask, self, ngc, sdsaves;
     IzStandinPreference standin;
     unsigned gpu_mib;  // Zero selects automatic graphics memory.
+    bool pinned_donor;  // An explicit Switch 2 choice made in the current donor menu.
+    bool slot_selected; // Preserve a chosen LayeredFS number even when the slot is empty.
 } IzLayeredSettings;
 
 static inline uint64_t iz_layered_configured_donor(const IzLayeredSettings *settings, bool switch1, uint64_t host) {
@@ -70,6 +72,7 @@ extern "C" {
 int iz_layered_external_options_metadata(const IzExternalSource *, const IzExternalGame *, IzExternalOptions *);
 bool iz_layered_external_folder(const char *cache, const IzExternalGame *game, IzLayeredMetadata *metadata);
 bool iz_layered_split_image(const char *path, uint64_t *size);
+bool iz_layered_check_romfs(const char *folder, const char *romfs_source, const IzLayeredMetadata *metadata);
 bool iz_layered_folder(const char *path, IzLayeredMetadata *metadata);
 bool iz_layered_switch_folder(const char *path, const char *romfs_source, IzLayeredMetadata *metadata);
 /* A rollback-compatible receipt for newly prepared ExeFS files. Legacy folders have no receipt. */
@@ -78,6 +81,21 @@ bool iz_layered_inventory_verify(const char *path, char *error, size_t error_siz
 bool iz_layered_incomplete_preparation(const char *path);
 /* Resolve the recorded input of a completed NUP preparation, while its source still exists. */
 bool iz_layered_source_nup(const char *folder, uint64_t title, char *out, size_t capacity);
+bool iz_layered_prepared_nup(const char *source, const char *folder, uint64_t title, IzLayeredMetadata *metadata);
+typedef bool (*IzNupCancel)(void *context);
+bool iz_layered_check_nup(const char *source, const char *destination, uint64_t title, uint64_t *bytes,
+                          IzNupCancel cancelled, void *context, char *error, size_t error_size);
+bool iz_layered_start_checked_nup(const char *source, const char *destination, uint64_t title, uint64_t bytes,
+                                  IzNupCancel cancelled, void *context, char *error, size_t error_size);
+bool iz_layered_verify_nup_romfs(const char *source, const char *folder, uint64_t title, char *error, size_t error_size);
+bool iz_layered_romfs_blocked(const char *folder);
+void iz_layered_remember_nup_damage(const char *folder);
+bool iz_layered_nup_rebuildable(const char *source, const char *folder, uint64_t title);
+bool iz_layered_retain_damaged_nup(const char *source, const char *folder, uint64_t title,
+                                  char *retained, size_t capacity, char *error, size_t error_size);
+bool iz_layered_verify_nup_duplicate(const char *source, const char *root, uint64_t title, const char *index);
+bool iz_layered_nup_target(const char *source, const char *root, uint64_t title, char *out, size_t capacity);
+bool iz_layered_nup_copy_ready(const char *root, uint64_t title, const char *index);
 bool iz_layered_recoverable_nup(const char *source, const char *destination, uint64_t title);
 bool iz_layered_retire_published_nup(const char *source, const char *destination, uint64_t title,
                                     char *retained_path, size_t retained_size,
@@ -119,6 +137,8 @@ void iz_layered_poll(IzLayeredProgress *progress);
 void iz_layered_cancel(void);
 void iz_layered_clear(void);
 void iz_layered_stop(void);
+typedef enum { IZ_CONFIG_ERROR = -1, IZ_CONFIG_MISSING, IZ_CONFIG_READY } IzLayeredConfigStatus;
+IzLayeredConfigStatus iz_layered_settings_load(const char *directory, IzLayeredSettings *settings);
 bool iz_layered_settings_read(const char *directory, IzLayeredSettings *settings);
 bool iz_layered_settings_write(const char *directory, const IzLayeredSettings *settings);
 uint64_t iz_layered_slot_size(const char *path);
