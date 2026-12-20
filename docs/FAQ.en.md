@@ -269,10 +269,10 @@ BreRun uses one of these data roots:
 
 | Card setup | Data root |
 | --- | --- |
-| kaiHEN and fresh IZ2S 0.6 installations | `SD:/switch/nx2-brerun/` |
+| Fresh kaiHEN or IZ2S installation | `SD:/switch/nx2-brerun/` |
 | Existing IZ2S legacy profile | `SD:/iz2s/modules/nx2-brerun/` |
 
-IZ2S 0.6 shares the kaiHEN app directory. When an upgraded card still has its legacy IZ2SCiv manifest and BreRun data, both menus continue to use that profile. IZ2S keeps its own menu assets and preferences under `SD:/iz2s/`.
+IZ2S 0.6.0 and later share the kaiHEN app directory. When an upgraded card still has its legacy IZ2SCiv manifest and BreRun data, both menus continue to use that profile. IZ2S keeps its own menu assets and preferences under `SD:/iz2s/`.
 
 ```text
 contents/<UPPERCASE 16-digit base TitleID>/
@@ -345,6 +345,8 @@ A successful install, matching file hash, Build ID match or completed recovery i
 
 ## 15. How do I install NX2 BreRun in kaiHEN or IZ2S?
 
+For Switch 2, use [IZ2S 0.6.0 or later](https://github.com/byizmysh/IZ2S-Platform) or [kaiHEN 20261208 or later](https://github.com/SeanHeuc/kaihen). The same BreRun download works with both.
+
 The release includes a standalone NRO and a kaiHEN ZIP. The NRO contains the save modules, fonts and icons. You can install it without a separate `standin.nso`.
 
 The ZIP supplies this one standard kaiHEN layout:
@@ -366,14 +368,7 @@ Extract it to the SD root with its paths intact. Licence texts and provenance ar
 
 The module still goes into the game's checked session copy when needed, just as before. Embedding it changes delivery, not its code, save format, donor recovery rules or required host capabilities. Normal Direct loader slots remain a separate save route.
 
-Use the destination for your menu.
-
-| Menu | Destination |
-| --- | --- |
-| kaiHEN / Homebrew Menu / IZ2S 0.6 / DualBoot | `SD:/switch/nx2-brerun/nx2-brerun.nro` |
-| Legacy IZ2S 0.5 menu | `SD:/iz2s/modules/nx2-brerun/launcher.nro` |
-
-Create the application folder if needed. For a manual legacy IZ2S 0.5 installation, use the exact filename that your menu opens and keep the ZIP's `licenses/` folder beside the NRO.
+For a manual installation on either platform, create `SD:/switch/nx2-brerun/` if necessary and copy the NRO to `SD:/switch/nx2-brerun/nx2-brerun.nro`. If you upgraded from an older IZ2S installation, keep your [existing data folder](#11-where-is-game-data-stored).
 
 Before replacing the executable, close the game and reopen the current BreRun to complete donor recovery. Keep the previous NRO as a rollback copy, check the new file against `SHA256SUMS`, and verify the copy on the SD card. Replacing an NRO does not migrate old save layouts or merge playthroughs; see section 12.
 

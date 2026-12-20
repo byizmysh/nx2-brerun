@@ -39,7 +39,7 @@ Press **Y** for **Game options**. Start with **Launch settings**, **Saved data**
 
 ## Install on Switch 2
 
-Use [IZ2S 0.6.0](https://github.com/byizmysh/IZ2S-Platform) or [kaiHEN 20261208](https://github.com/SeanHeuc/kaihen). Both use the same BreRun package.
+For Switch 2, use [IZ2S 0.6.0 or later](https://github.com/byizmysh/IZ2S-Platform) or [kaiHEN 20261208 or later](https://github.com/SeanHeuc/kaihen). The same BreRun download works with both.
 
 1. Download the ZIP or NRO from [Releases](https://github.com/byizmysh/nx2-brerun/releases/latest) and verify it against `SHA256SUMS`.
    - **ZIP** — extract the archive to the microSD root. It includes the NRO and its adjacent `licenses/` folder.
@@ -49,7 +49,7 @@ Use [IZ2S 0.6.0](https://github.com/byizmysh/IZ2S-Platform) or [kaiHEN 20261208]
 
 ### Existing IZ2S data
 
-Existing cards with a legacy IZ2SCiv manifest keep their BreRun profile in `SD:/iz2s/modules/nx2-brerun/` when it already holds settings or game data. A fresh kaiHEN or IZ2S 0.6 installation uses `SD:/switch/nx2-brerun/`. Game data stays under `contents/<TitleID>/` in the selected root. An older IZ2S 0.5 menu may still use `SD:/iz2s/modules/nx2-brerun/launcher.nro` as its executable entry.
+Existing cards with a legacy IZ2SCiv manifest keep their BreRun profile in `SD:/iz2s/modules/nx2-brerun/` when it already holds settings or game data. A fresh installation on either supported platform uses `SD:/switch/nx2-brerun/`. Game data stays under `contents/<TitleID>/` in the selected root.
 
 ### Updating an existing installation
 
@@ -149,7 +149,7 @@ WinRAR's volume option creates an archive. If the original NUP is inside a multi
 
 | Card layout | Default location for new saves |
 | --- | --- |
-| **kaiHEN and fresh IZ2S 0.6** | `SD:/switch/nx2-brerun/contents/<TitleID>/saves/direct/slot-1/` |
+| **Fresh kaiHEN or IZ2S installation** | `SD:/switch/nx2-brerun/contents/<TitleID>/saves/direct/slot-1/` |
 | **Existing IZ2S legacy profile** | `SD:/iz2s/modules/nx2-brerun/contents/<TitleID>/saves/direct/slot-1/` |
 
 `<TitleID>` is the uppercase, 16-digit base game ID, shared by the direct loader, Switch 1 settings, saves and mod tools. The hardware-test build uses `nx2-brerun-test` in place of `nx2-brerun`. Each game has one canonical directory; old game-data paths are not used. Back up and migrate older layouts before launching their games.

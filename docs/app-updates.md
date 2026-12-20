@@ -1,5 +1,7 @@
 # Updating NX2 BreRun
 
+For Switch 2, use [IZ2S 0.6.0 or later](https://github.com/byizmysh/IZ2S-Platform) or [kaiHEN 20261208 or later](https://github.com/SeanHeuc/kaihen). The same BreRun download works with both.
+
 Open **Global settings** with the right stick button, then choose **Y · Updates**. Network checks only run on request. Launching the library or a game does not check for releases.
 
 ## Install from GitHub
