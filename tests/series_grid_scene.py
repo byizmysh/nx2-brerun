@@ -16,7 +16,7 @@ repo=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--font-dir',type=Path)
 reference=parser.add_mutually_exclusive_group()
-reference.add_argument('--reference',type=Path,help='directory containing the reference browser.c')
+reference.add_argument('--reference',type=Path,help='directory containing the reference browser.c and ui_labels.h')
 reference.add_argument('--reference-tag',default='v0.9.5',help='local Git tag to compare (default: v0.9.5)')
 args=parser.parse_args()
 frames=240
@@ -28,8 +28,13 @@ def library(work,assets,original):
     if original:
         include=work/'before'
         include.mkdir()
-        original_file=(args.reference/'browser.c').read_bytes() if args.reference else subprocess.check_output(
-            ['git','show',args.reference_tag+':src/browser.c'],cwd=repo)
+        # Keep the reference renderer and its locale API from the same revision.
+        def reference_file(name):
+            if args.reference:
+                return (args.reference/name).read_bytes()
+            return subprocess.check_output(['git','show',args.reference_tag+':src/'+name],cwd=repo)
+        original_file=reference_file('browser.c')
+        (include/'ui_labels.h').write_bytes(reference_file('ui_labels.h'))
         # Both host labels now use teal. Match just this color in the legacy
         # renderer so the text, position and every glyph are still compared.
         original_file=original_file.replace(

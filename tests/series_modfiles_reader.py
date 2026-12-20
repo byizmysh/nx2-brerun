@@ -234,7 +234,7 @@ with tempfile.TemporaryDirectory() as work:
             second/'profiles/presets/Story/selection.txt': '/slot=3\nTranslation\nTextures\n',
             second/'mods/Translation/about.txt': 'Verified translation',
             second/'mods/Translation/romfs/menu.bin': 'translation',
-            second/'mods/Translation/romfs/Text-Ω.bin': 'second file',
+            second/'mods/Translation/romfs/Ω-text.bin': 'second file',
             second/'mods/Textures/romfs/menu.bin': 'textures',
         }
         for path, content in fixtures.items():
