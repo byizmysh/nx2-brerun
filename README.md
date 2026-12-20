@@ -434,6 +434,18 @@ Use a clean output directory. `./build.sh --release` writes a versioned NRO and 
 
 The build checks the unchanged upstream save module, embeds it and prepares the external `licenses/` directory, generates the font atlas and converts `assets/icon.png` into the NRO icons. It verifies all embedded resources in the finished read-only segment. No dumps, keys or firmware files are needed. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant. The older two-layout ZIP/IZA tools are not used by this release build.
 
+## Credits and notices
+
+- **Game launching and storage.** [nx2-relink](https://github.com/Olmectron/nx2-relink) provides the direct runtime. [nx2-flow](https://github.com/Olmectron/nx2-flow) contributed the archive reader, split-file naming, add-on handling, diagnostics, save fixes, indexed SD cache and parts of the Switch 1 Direct runtime. [nx2-layered](https://github.com/Olmectron/nx2-layered) supplies shared LayeredFS and donor helpers. Thanks to [Olmectron](https://github.com/Olmectron), ptichalouf, cosminneamtiu and hellmew for their work on these features.
+- **Switch 1 imports and saves.** NX BreRun provides the importer, including archive-reading code from [SeedSwap](https://github.com/Hinoaaaaaf212/SeedSwap). The bundled SD save module comes from [Olmectron's kaiHEN fork](https://github.com/Olmectron/kaihen/tree/b1f31b5a5b137275051c458d2bb230d4fda53cb5/standin).
+- **USB and FTP.** The USB reader uses [FatFs](licenses/common/FatFs.txt) by ChaN. The FTP server builds on [ftpsrv](https://github.com/TotalJustice/ftpsrv) by TotalJustice.
+- **Console libraries and tools.** [ounce-devkit](https://github.com/ouncebrew/ounce-devkit) and [devkitPro](https://devkitpro.org/) provide the build environment. The devkitA64 toolchain supplies the GCC and Newlib runtimes. The console SDK includes libounce, libnx, a notice for mimalloc, and the OunceVK graphics stack with Mesa.
+- **Packaging and artwork.** [IZ2S Platform](https://github.com/byizmysh/IZ2S-Platform) provides the original packaging and validation tools. Pillow generates the launcher icon and font atlas at build time. The menu icons come from [Lucide](https://github.com/lucide-icons/lucide) and its contributors.
+- **Game data, archives and fonts.** Zstandard, LZ4 and zlib handle compressed data. BreRun uses minizip for ZIP files and [libarchive](https://github.com/libarchive/libarchive) for 7z files. stb_image decodes covers. Noto Sans and Noto Sans CJK supply the menu glyphs.
+- **Shaders.** The [Maxwell shader compiler](https://github.com/DCNick3/shader-compiler-rs) uses sirit, SPIRV-Headers, Boost, range-v3 and fmt. The full build also uses [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross).
+
+See the [component inventory](THIRD_PARTY_NOTICES.md) and [third-party license texts](THIRD_PARTY_LICENSES.txt) for individual credits and terms.
+
 ## License
 
-The original NX2 BreRun code is available under the GNU General Public License, version 2 only (`GPL-2.0-only`). Third-party components retain their respective licenses. The kaiHEN ZIP includes the licence and third-party notices in `switch/nx2-brerun/licenses/`. [GPLv2](LICENSE) · [Component inventory](THIRD_PARTY_NOTICES.md) · [Retained notices](THIRD_PARTY_LICENSES.txt)
+The original NX2 BreRun code is licensed under the [GNU General Public License, version 2 only](LICENSE) (`GPL-2.0-only`). Third-party code, libraries and fonts retain their respective licenses.
