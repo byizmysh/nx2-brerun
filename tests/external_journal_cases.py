@@ -19,7 +19,7 @@ def check_external_recovery(tmp, executable):
     for name, value in sorted(files.items()):
         digest.update(name.encode() + bytes(1) + hashlib.sha256(value).digest())
     sd = Path('sdmc:')
-    home = sd / 'nx2-flow/.brerun-external-v1' / f'{title:016X}' / digest.hexdigest()
+    home = sd / 'switch/nx2-brerun/.brerun-external-v1' / f'{title:016X}' / digest.hexdigest()
     data = sd / 'switch/nx2-brerun/contents' / f'{title:016X}'
     donor = sd / 'kaihen/contents/0000000000001000'
     journal = sd / 'switch/nx2-brerun/.layered'

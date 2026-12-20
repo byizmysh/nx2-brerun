@@ -197,13 +197,22 @@ static bool walk(Audit *a, FsFileSystem *fs, const char *path, unsigned depth) {
     return ok;
 }
 
-static bool snapshot(Audit *a, const char *path, uint64_t donor, uint64_t attempt) {
+static bool snapshot(Audit *a, const char *path, uint64_t donor, uint64_t attempt, bool recovery) {
     struct stat status;
     if (!lstat(path, &status) || errno != ENOENT) return fail(a, "Donor audit evidence already exists or cannot be checked: %.160s.", path);
     char pending[640];
     if (snprintf(pending, sizeof pending, "%s.tmp", path) >= (int)sizeof pending)
         return fail(a, "Donor audit path is too long.");
     int fd = open(pending, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    // Never adopt or overwrite interrupted evidence. A failed post-session read
+    // must not permanently prevent comparing against an intact baseline.
+    for (unsigned retry = 1; recovery && fd < 0 && errno == EEXIST && retry <= 8; ++retry) {
+        if (lstat(pending, &status) || !S_ISREG(status.st_mode))
+            return fail(a, "Cannot verify the unfinished donor audit on microSD.");
+        const int n = snprintf(pending, sizeof pending, "%s.retry-%u.tmp", path, retry);
+        if (n < 0 || (size_t)n >= sizeof pending) return fail(a, "Donor audit retry path is too long.");
+        fd = open(pending, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    }
     if (fd < 0) return fail(a, "Cannot create donor audit on microSD (errno %d).", errno);
     a->output = fdopen(fd, "wb");
     if (!a->output) { close(fd); return fail(a, "Cannot open the donor audit stream."); }
@@ -248,21 +257,10 @@ static bool snapshot(Audit *a, const char *path, uint64_t donor, uint64_t attemp
         ok = false;
     }
     a->output = NULL;
+    if (ok && (!lstat(path, &status) || errno != ENOENT))
+        ok = fail(a, "The donor audit destination changed during capture. Keep both records.");
     if (ok && rename(pending, path)) ok = fail(a, "Cannot finalize donor audit on microSD (errno %d).", errno);
     /* A failed capture retains .tmp evidence; it never becomes the baseline. */
-    return ok;
-}
-
-bool iz_donor_save_audit_before(const char *slot, uint64_t donor, uint64_t attempt, char *error, size_t capacity) {
-    if (capacity) error[0] = 0;
-    Audit *audit = calloc(1, sizeof *audit);
-    if (!audit) { if (capacity) snprintf(error, capacity, "Not enough memory to audit donor saves."); return false; }
-    audit->error = error; audit->capacity = capacity;
-    char before[600];
-    bool ok = donor && path_for(before, sizeof before, slot, attempt, "before");
-    if (!ok) fail(audit, "Invalid donor save audit identity or microSD path.");
-    else ok = snapshot(audit, before, donor, attempt);
-    free(audit);
     return ok;
 }
 
@@ -385,6 +383,32 @@ static bool read_manifest(Audit *a, FILE *file, uint64_t donor, uint64_t attempt
     return true;
 }
 
+bool iz_donor_save_audit_before(const char *slot, uint64_t donor, uint64_t attempt, char *error, size_t capacity) {
+    if (capacity) error[0] = 0;
+    Audit *audit = calloc(1, sizeof *audit);
+    if (!audit) { if (capacity) snprintf(error, capacity, "Not enough memory to audit donor saves."); return false; }
+    audit->error = error; audit->capacity = capacity;
+    char before[600];
+    bool ok = donor && path_for(before, sizeof before, slot, attempt, "before");
+    if (!ok) fail(audit, "Invalid donor save audit identity or microSD path.");
+    else ok = snapshot(audit, before, donor, attempt, false);
+    // Check exactly what recovery will read before committing to a launch.
+    // This rereads the small SD manifest only, never the system saves.
+    if (ok) {
+        struct stat st;
+        AuditManifest *index = calloc(1, sizeof *index);
+        FILE *file = index && !lstat(before, &st) && S_ISREG(st.st_mode) ? fopen(before, "rb") : NULL;
+        if (!file) ok = fail(audit, "Could not reopen the donor audit baseline. Check the microSD card.");
+        else {
+            ok = read_manifest(audit, file, donor, attempt, index);
+            if (fclose(file)) ok = fail(audit, "Could not close the verified donor audit baseline.");
+        }
+        free(index);
+    }
+    free(audit);
+    return ok;
+}
+
 static IzDonorAuditResult compare_manifests(const AuditManifest *old, const AuditManifest *now) {
     size_t previous = 0;
     bool added = false;
@@ -428,7 +452,7 @@ IzDonorAuditResult iz_donor_save_audit_after(const char *slot, uint64_t donor, u
     if (ok) ok = read_manifest(audit, old, donor, attempt, &records[0]);
     if (old && fclose(old)) ok = fail(audit, "Cannot close donor audit baseline.");
     if (ok && lstat(after, &status)) {
-        if (errno == ENOENT) ok = snapshot(audit, after, donor, attempt);
+        if (errno == ENOENT) ok = snapshot(audit, after, donor, attempt, true);
         else ok = fail(audit, "Cannot check the donor audit result on microSD.");
     } else if (ok && !S_ISREG(status.st_mode)) ok = fail(audit, "Donor audit result is not a regular file.");
     FILE *now = ok ? fopen(after, "rb") : NULL;

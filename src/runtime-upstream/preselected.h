@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Olmectron
-// From nx2-flow v0.6.5, compatibility work originally contributed by ptichalouf.
+// From upstream v0.6.5, compatibility work originally contributed by ptichalouf.
 // See THIRD_PARTY_LICENSES.txt for the license text.
 // Fallback for appletOE IApplicationFunctions::PopLaunchParameter(PreselectedUser).
-// On Switch 2 (and across chained launches in a single nx2-flow session), am's one-shot
+// On Switch 2 (and across chained launches in a single launcher session), am's one-shot
 // LaunchParameterKind_PreselectedUser (kind 2) may already be consumed or absent, causing
 // PopLaunchParameter(2) to return 0x480 (am::ResultNotAvailable) and the game SDK to pass
 // AccountUid {0, 0} to acc:u0::GetProfile -> 0x60a -> abort / black screen.

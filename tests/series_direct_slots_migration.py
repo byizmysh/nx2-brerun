@@ -29,7 +29,7 @@ class Card:
         if self.mutations==self.cut:raise Cut()
 def put(root,path,b):
     p=root/path.lstrip('/');p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b)
-def guard(card):assert not card.path('/nx2-flow/.layered').exists(),'donor pending'
+def guard(card):assert not card.path('/switch/nx2-brerun/.layered').exists(),'donor pending'
 def setup(root):
  for r in m.ROOTS:(root/r[1:]).mkdir(parents=True)
  put(root,'/switch/nx2-brerun-test/brerun-test-install.json',b'{"version":"0.9.0-195"}')
@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-slot-migration-') as tmp:
    m.Migration(ftp,audit,guard).apply();m.Migration(Card(card),audit,guard).finish();continue
   if scenario=='changed':put(card,z+'/saves/direct/account.sav',b'new progress')
   if scenario=='backup':(audit/'backup/0/account.sav').write_bytes(b'changed backup')
-  if scenario=='donor':put(card,'/nx2-flow/.layered',b'pending')
+  if scenario=='donor':put(card,'/switch/nx2-brerun/.layered',b'pending')
   if scenario=='wrong-version':put(card,'/switch/nx2-brerun-test/brerun-test-install.json',b'{"version":"0.9.0-194"}')
   if scenario=='configuration':put(card,z+'/loader.cfg',b'direct_slot=3\n')
   if scenario=='foreign-owner':put(card,z+'/.direct-slots-195/owner',b'someone else')

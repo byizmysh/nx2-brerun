@@ -23,13 +23,13 @@ with tempfile.TemporaryDirectory() as scratch:
     subprocess.run(['c++','-std=c++17',*flags,'src/layered/modsets.cpp',*objects,'-Wl,--gc-sections','-Wl,--wrap=fsync','-o',exe],cwd=repo,check=True)
     for install in ['iz2s/modules/nx2-brerun','switch/nx2-brerun']:
         data = tmp/install/'nsz-game'
-        profile = data/'profiles/presets'/'История'
+        profile = data/'profiles/presets'/'Story ★'
         profile.mkdir(parents=True)
         cfg = data/'profiles/selection.txt'
-        config = '/slot=3\nTexture\nПеревод\nExtras\n'
+        config = '/slot=3\nTexture\nText pack ★\nExtras\n'
         cfg.write_text(config)
         (profile/cfg.name).write_text(config)
-        for name in ['Texture','Перевод','Extras']:
+        for name in ['Texture','Text pack ★','Extras']:
             (data/'mods'/name/'romfs').mkdir(parents=True)
         (data/'saves/slot-3').mkdir(parents=True)
         (data/'sdmc:'/install/'contents/04008E001F098000/saves/slot-1').mkdir(parents=True)

@@ -4,9 +4,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "direct_performance.h"
+#include "menu_keys.h"
 
 /* Publish a completed config file on FAT, retaining a recovery copy between renames. */
 bool iz_finish_config(const char *path, const char *previous, const char *temporary, bool active, bool ok);
+/* For checked settings that can recover from a damaged primary after a successful write. */
+bool iz_finish_config_retained(const char *path, const char *previous, const char *temporary, bool active, bool ok);
 
 #define IZ_SPORTS_RESORT_TITLE_ID UINT64_C(0x04008e001f098000)
 #define IZ_OCARINA_TITLE_ID UINT64_C(0x0400486024dec000)
@@ -16,6 +20,7 @@ enum {
     IZ_ROOM_MAX_MIB = 3072,
     IZ_ROOM_OVERHEAD_MIB = 168,
     IZ_EXEFS_MIN_MIB = 96,
+    IZ_EXEFS_AUTO_MAX_MIB = 1024,
     IZ_EXEFS_MAX_MIB = IZ_ROOM_MAX_MIB - IZ_ROOM_OVERHEAD_MIB,
     IZ_REPORTED_MIN_MIB = 2048,
     IZ_REPORTED_MAX_MIB = 12288,
@@ -53,7 +58,10 @@ typedef enum {
 typedef struct {
     IzGameLanguage language;
     unsigned save_slot;
-    bool auto_clean, progress_screens;
+    bool auto_clean, progress_screens, overlay_sidebar, remember_overlay;
+    bool in_game_menu, show_hud;
+    unsigned menu_keys;
+    bool layered1, layered2, route_error;
 } IzLibrarySettings;
 
 typedef struct {
@@ -63,9 +71,11 @@ typedef struct {
 
 typedef struct {
     IzLearnedMemory learned;
-    unsigned room, exefs_budget, reported_mib, direct_slot;
+    BrPerformance performance;
+    unsigned room, exefs_budget, reported_mib, direct_slot, hud;
     IzGameLanguage language;
     bool native_nvn, dlc_enabled;
+    unsigned menu_override, hud_override;
 } IzGameSettings;
 
 bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);
@@ -87,6 +97,7 @@ bool iz_title_data_path(const char *self, uint64_t title, const char *prefix, co
 bool iz_find_import_keys(const char *self, char *, size_t);
 bool iz_game_data_path(const char *self, uint64_t title, char *, size_t);
 bool iz_game_save_path(const char *self, uint64_t title, char *, size_t);
+bool iz_switch1_reserved_slots(const char *self, uint64_t title, unsigned *reserved);
 unsigned iz_game_direct_slot(const char *self, uint64_t title);
 bool iz_select_direct_slot(const char *self, uint64_t title, unsigned slot);
 bool iz_save_child_path(const char *root, const char *parent, const char *name, bool layered, char *, size_t);
@@ -104,16 +115,33 @@ unsigned iz_step_reported_mib(unsigned current, int delta);
 unsigned iz_game_exefs_budget(const char *self, uint64_t title);
 unsigned iz_room_for_exefs(unsigned room, unsigned budget);
 bool iz_game_dlc(const char *self, uint64_t title);
+bool iz_read_nup_launch(const char *self, uint64_t title, bool *enabled, bool *custom);
+bool iz_reset_nup_launch(const char *self, uint64_t title);
 bool iz_read_game_layered_launch(const char *self, uint64_t title, bool *enabled);
 bool iz_set_game_layered_launch(const char *self, uint64_t title, bool enabled);
 bool iz_read_game_dlc(const char *self, uint64_t title, bool *enabled);
 bool iz_set_game_dlc(const char *self, uint64_t title, bool enabled);
+bool iz_save_direct_tuning(const char *,uint64_t,const BrPerformance *,unsigned);
+BrPerformance iz_game_performance(const char *self, uint64_t title);
+unsigned iz_game_hud(const char *self, uint64_t title);
 bool iz_game_native_nvn(const char *self, uint64_t title);
 IzGameLanguage iz_game_language(const char *self, uint64_t title);
 IzGameLanguage iz_switch1_game_language(const char *self, uint64_t title);
 IzGameSettings iz_default_game_settings(uint64_t title, bool switch1);
 IzGameSettings iz_load_game_settings(const char *self, uint64_t title, bool switch1);
 bool iz_save_game_settings(const char *self, uint64_t title, bool switch1, const IzGameSettings *);
+// Startup visibility and the last selected display mode are independent.
+enum { IZ_INHERIT, IZ_FORCE_ON, IZ_FORCE_OFF };
+typedef struct { bool menu, panel; unsigned mode, keys; } IzOverlayStartup;
+static inline bool iz_overlay_enabled(unsigned choice,bool inherited) {
+    return choice==IZ_FORCE_ON || (choice!=IZ_FORCE_OFF && inherited);
+}
+IzOverlayStartup iz_overlay_startup(const char *self, uint64_t title);
+bool iz_overlay_sidebar(void);
+bool iz_overlay_start(const char *self, uint64_t title, unsigned mode);
+bool iz_overlay_remember(void);
+void iz_overlay_request(unsigned mode, int sidebar);
+int iz_overlay_flush(void);
 bool iz_layered_progress_screens(void);
 IzLibrarySettings iz_load_library_settings(void);
 bool iz_save_library_settings(const IzLibrarySettings *);

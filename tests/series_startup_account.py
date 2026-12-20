@@ -71,7 +71,7 @@ typedef unsigned char u8;
 typedef struct { char name[64]; } NacpLanguageEntry;
 static struct {
     struct {
-        u8 startup_user_account, startup_user_account_option, user_account_switch_lock, titles_data_format;
+        u8 startup_user_account, startup_user_account_option, user_account_switch_lock, titles_data_format, logo_handling;
         struct {
             NacpLanguageEntry lang[16];
             struct { u32 buffer_size; u8 buffer[256]; } compressed_data;
@@ -96,8 +96,10 @@ int main(void) {
         ctl->nacp.startup_user_account=i==3?255:i;
         ctl->nacp.startup_user_account_option=0x40;
         ctl->nacp.user_account_switch_lock=1;
+        ctl->nacp.logo_handling=i;
         name_and_user_of(7,name,sizeof name,&user);
         assert(!strcmp(name,"Donor") && reads==source+1 && user.read);
+        assert(user.logo==br_logo_policy(i));
         assert(user.options==0x40 && user.switch_lock==1 && !strcmp(lfs_startup_user_label(user),labels[i]));
     }
     ctl->nacp.titles_data_format=1;

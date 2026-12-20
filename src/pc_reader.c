@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Read-only NXN1 client, compatible with nx2-flow's pc_switch.cpp and the
+// Read-only NXN1 client, compatible with the upstream pc_switch.cpp and the
 // nx2-usb-romfs reference server. All wire integers are little endian.
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE

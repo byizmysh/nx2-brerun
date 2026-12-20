@@ -15,6 +15,7 @@ static unsigned menu_icon_color(IzMenuIcon icon) {
         [MENU_ICON_TRASH] = 0xd89ba3, [MENU_ICON_CHECK] = 0x8fc7a9,
         [MENU_ICON_X] = 0xc0a5ba, [MENU_ICON_CHEVRON_RIGHT] = 0x9dacc0,
         [MENU_ICON_DOWNLOAD] = 0x8cbed6, [MENU_ICON_ROCKET] = 0x9ab7e1,
+        [MENU_ICON_VOLUME_2] = 0xd5a8bf,
     };
     return icon >= 0 && icon < MENU_ICON_COUNT ? colors[icon] : MUTED;
 }

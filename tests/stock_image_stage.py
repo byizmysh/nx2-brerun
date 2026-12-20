@@ -9,7 +9,7 @@ from layered_stage_errors import ROOT, RUN, CORE, HARNESS, function, section
 def compile_stock_harness(tmp, cc):
     # Keep real journal, movement and owned image operations. Simulate the
     # console save service so the guest export and donor restore are distinguishable.
-    src = '#define _GNU_SOURCE\n' + HARNESS[:HARNESS.index('static int flow_put_back(')]
+    src = '#define _GNU_SOURCE\n' + HARNESS[:HARNESS.index('static int br_lfs_put_back(')]
     src += section(CORE, 'enum { SAVE_DIGEST_SIZE', '\ntypedef struct {')
     src += r'''
 #include "layered/launch_observation.h"
@@ -21,9 +21,10 @@ int iz_read_startup_fault(char *text,size_t room,int64_t first,int64_t last) {
 #include "layered/return_snapshot.h"
 #include "layered/prepared_romfs.h"
 #include "layered/modsets.h"
+#include "sd_entry_count.h"
 #include "layered/patch_catalog.h"
 #undef PATCHES
-#define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"
+#define PATCHES IZ_LFS_PATCH_ROOT
 #include "external_cache.h"
 #include "layered/external_image.h"
 // Host capability is simulated; the INI writer, journal and file restoration are real.
@@ -48,8 +49,8 @@ static unsigned char buf[128];
 // Standard staging fixtures contain no sibling conversion. Never ignore a live record.
 bool iz_split_pending(void) { struct stat st;return !lstat(IZ_LFS_SPLIT_RECORD,&st) || errno!=ENOENT; }
 bool iz_split_restore(char *message,size_t size) { (void)message;(void)size;return !iz_split_pending(); }
-#define FLOW_STATE IZ_LFS_JOURNAL
-#define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
+#define BR_LFS_STATE IZ_LFS_JOURNAL
+#define BR_LFS_STATE_PREVIOUS BR_LFS_STATE ".previous"
 #define SAVES_ROOT "saves"
 #define ROOT "sdmc:/nx2"
 #define STATE ROOT "/.layered"
@@ -58,7 +59,17 @@ bool iz_split_restore(char *message,size_t size) { (void)message;(void)size;retu
 #define stand_in_out(...) true
 #define stand_in_recover(...) (abort(),false)
 #define swap_out(...) (abort(),-1)
-#define iz_layered_language_restore(...) true
+static bool recovery_boundary(void) {
+    // Change the card state after the first donor check but before replay.
+    if (getenv("REPLACE_JOURNAL") && rename(BR_LFS_STATE ".next", BR_LFS_STATE)) abort();
+    if (getenv("LOSE_JOURNAL") && rename(BR_LFS_STATE, BR_LFS_STATE ".hidden")) abort();
+    if (getenv("EXTERNAL_APPEARS")) {
+        FILE *file=fopen(IZ_EXTERNAL_LFS_LOCK, "wb");
+        if (!file || fputs("other",file)<0 || fclose(file)) abort();
+    }
+    return true;
+}
+#define iz_layered_language_restore(...) recovery_boundary()
 #define iz_return_resume(...) (abort(),false)
 #define card_saves_for(...) (getenv("DIRECT") != NULL)
 static char recovery_save_warning[300];
@@ -94,7 +105,7 @@ size_t __wrap_fwrite(const void *data, size_t size, size_t count, FILE *file) {
         ssize_t n = readlink(fd, path, sizeof path - 1);
         if (n <= 0) abort();
         path[n] = 0;
-        if (!strstr(path, "/exefs_patches/nx2-flow/") || !strstr(path, ".ips.brerun-part")) abort();
+        if (!strstr(path, "/exefs_patches/nx2-brerun/") || !strstr(path, ".ips.brerun-part")) abort();
         size_t partial = count / 2;
         if (__real_fwrite(data, 1, partial, file) != partial) abort();
         errno = !strcmp(fault, "full") ? ENOSPC : EIO;
@@ -123,7 +134,7 @@ int __wrap_rename(const char *from, const char *to) {
     if (!result && cut_at("stream-ini-staged") && !strcmp(to, CONTENTS "/0000000000001000/nx2.ini")) _Exit(86);
     if (!result && donor_return && cut_at("donor-returned")) _Exit(90);
     if (!result && cut_at("journal-replaced") &&
-        !strcmp(from, FLOW_STATE ".tmp") && !strcmp(to, FLOW_STATE))
+        !strcmp(from, BR_LFS_STATE ".tmp") && !strcmp(to, BR_LFS_STATE))
         _Exit(91);
     if (!result && cut_at("receipt-completed") &&
         strstr(from, "/last-layered-recovery.txt.tmp") && strstr(to, "/last-layered-recovery.txt")) {
@@ -138,19 +149,19 @@ int __wrap_rename(const char *from, const char *to) {
 }
 int __real_remove(const char *path);
 int __wrap_remove(const char *path) {
-    if (cut_at("previous-remove-denied") && !strcmp(path, FLOW_STATE_PREVIOUS)) {
+    if (cut_at("previous-remove-denied") && !strcmp(path, BR_LFS_STATE_PREVIOUS)) {
         errno = EIO;
         return -1;
     }
     const int result = __real_remove(path);
-    if (!result && cut_at("previous-cleared") && !strcmp(path, FLOW_STATE_PREVIOUS)) _Exit(92);
-    if (!result && cut_at("journal-cleared") && !strcmp(path, FLOW_STATE)) {
+    if (!result && cut_at("previous-cleared") && !strcmp(path, BR_LFS_STATE_PREVIOUS)) _Exit(92);
+    if (!result && cut_at("journal-cleared") && !strcmp(path, BR_LFS_STATE)) {
         if (!completed_return_committed) abort();
         _Exit(93);
     }
     return result;
 }
-#define flow_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
+#define br_lfs_check_direct_saves(...) ((void)snprintf(recovery_save_warning,sizeof recovery_save_warning,"%s",getenv("WARN") ? "Save audit unavailable." : ""))
 int __real_lstat(const char *path, struct stat *info);
 int __wrap_lstat(const char *path, struct stat *info) {
     const char *card_error = getenv("JOURNAL_IO_ERROR");
@@ -182,7 +193,7 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
 #define iz_layered_restore_game_sdk(...) (abort(),false)
 #define iz_layered_return_game_sdk(...) (abort(),false)
 '''
-    src += section(RUN,'enum { FLOW_ROMFS_SOURCE_CAPACITY','#define FLOW_STATE_PREVIOUS')
+    src += section(RUN,'enum { BR_LFS_ROMFS_SOURCE_CAPACITY','#define BR_LFS_STATE_PREVIOUS')
     for name in ('exists','is_dir','listed_in','listed_path'):
         src += function(CORE,'static int '+name+'(')
     src += function(CORE,'static bool clear_state(')
@@ -196,13 +207,13 @@ static int swap_out_dir_mode(u64 donor, const char *slot, const char *root, Save
     src += function(CORE,'static int put_back_at(')
     src += function(CORE,'static int put_back(')
     for declaration in ('static bool switch_romfs_source(','static int state_write(','static int state_read(','static bool record_swap_phase(',
-                        'static int move_back(','static int flow_clear_state(','static bool flow_home_ready(',
-                        'static int flow_restore_files(','static void flow_record_recovery(','static int flow_recover(','static int flow_put_back(','static int stage_error('):
+                        'static int move_back(','static int br_lfs_clear_state(','static bool br_lfs_home_ready(',
+                        'static int br_lfs_restore_files(','static void br_lfs_record_recovery(','static int br_lfs_recover(','static int br_lfs_put_back(','static int stage_error('):
         src += function(RUN,declaration)
     src += section(RUN,'static int launch_recorded(void)', '\nstatic bool restore_returned_exefs(')
     for declaration in ('static bool restore_returned_exefs(', 'static int check_recovery_journals(', 'int lfs_put_back('):
         src += function(RUN,declaration)
-    src += section(RUN,'typedef struct {\n    FlowState *state;','static bool copy_modset')
+    src += section(RUN,'typedef struct {\n    BrLaunchState *state;','static bool copy_modset')
     src += 'static bool copy_modset(void *ctx,const char *path,bool flat) {abort();}\n'
     src += function(RUN, 'static int move_in(')
     src += function(RUN, 'static bool stage_native_resources(')
@@ -221,7 +232,7 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
                 return 1;
             }
         } else {
-            if (flow_recover(getenv("ROLLBACK")!=NULL,&pending)) return 1;
+            if (br_lfs_recover(getenv("ROLLBACK")!=NULL,&pending,NULL)) return 1;
             iz_queue_return_snapshot(pending.nonce ? &pending : NULL);
         }
         bool show=iz_take_return_snapshot_offer(&offer);
@@ -301,7 +312,7 @@ int iz_stock_harness(const char *action,const char *home,const char *data) {
         printf("%d\n%s\n%s\n",p,iz_recovery_description(p) ? iz_recovery_description(p) : "legacy",detail);
         return 0;
     }
-    FlowState state;
+    BrLaunchState state;
     const u64 donor = test_program("STAGE_DONOR", 0x1000);
     const bool defaults=getenv("DONOR_DEFAULTS")!=NULL;
     if (defaults) { game.kind=2; game.title=UINT64_C(0x04008e001f098000); game_srs_known=1; game_srs=4096; }
@@ -350,9 +361,19 @@ def check_running_recovery(tmp, exe, synthetic):
     assert "busy=0" in run(probe_card, "probe", home, sd)
     run(probe_card, "restore", home, sd)
     put(probe_card, restore_log, b"prior recovery log")
-    journals = (state, previous, sd / "nx2/.layered", sd / "nx2-relink/.layered",
-                sd / "nx2-flow/.layered", sd / "nx2-flow/.layered.previous",
+    foreign = sd / "nx2-flow/.layered"
+    journals = (state, previous, foreign, sd / "nx2/.layered", sd / "nx2-relink/.layered",
                 sd / "switch/nx2-brerun-test/.layered")
+    put(probe_card, foreign, b"partial")
+    assert "busy=1" in run(probe_card, "probe", home, sd)
+    message = run(probe_card, "restore", home, sd, 1)
+    assert "launcher that last used the donor" in message and "Reopen NX2-flow" not in message
+    assert "SD:/nx2-flow/.layered" in message and "SD:/switch/nx2-brerun/.layered" not in message
+    assert "Cannot check local recovery" in run(probe_card, "restore", home, sd, 1, JOURNAL_IO_ERROR=str(state))
+    assert (probe_card / foreign).read_bytes() == b"partial"
+    assert (probe_card / restore_log).read_bytes() == b"prior recovery log"
+    (probe_card / foreign).unlink()
+    assert "busy=0" in run(probe_card, "probe", home, sd)
     for journal in journals:
         inject = {"JOURNAL_IO_ERROR": str(journal)}
         assert "busy=1" in run(probe_card, "probe", home, sd, **inject)
@@ -394,6 +415,15 @@ def check_running_recovery(tmp, exe, synthetic):
         assert b"saves\t1\n" in before
 
         assert "busy=1" in run(card, "probe", home, data)
+        claim = f"nx2-flow layered 1\nhome\tother\nfolder\t{donor}\n".encode()
+        put(card, foreign, claim)
+        message = run(card, "restore", home, data, 1, RECOVERY_MUST_NOT_TOUCH_SAVES="1")
+        assert "Two recovery records" in message and "check both launchers" in message
+        assert "SD:/nx2-flow/.layered" in message and "Reopen NX2-flow" not in message
+        assert (card / foreign).read_bytes() == claim and (card / journal).read_bytes() == before
+        assert (card / held / "romfs/donor.txt").read_bytes() == b"donor original"
+        assert (card / user_save).read_bytes() == b"recorded slot progress"
+        (card / foreign).unlink()
         message = run(card, "restore", home, data, 1, JOURNAL_IO_ERROR=str(journals[-1]),
                       RECOVERY_MUST_NOT_TOUCH_SAVES="1")
         assert "Could not check the LayeredFS recovery journals" in message
@@ -413,22 +443,19 @@ def check_running_recovery(tmp, exe, synthetic):
             assert (card / user_save).read_bytes() == b"recorded slot progress"
             assert (card / alternate_save).read_bytes() == b"alternate layout progress"
 
-        # A conflicting journal in another root must block all changes. Once only the
-        # historical BreRun record remains, resume in the NRO folder after the live check.
-        old_path = sd / 'nx2-flow' / journal.name
-        assert not (card / old_path).exists()
-        put(card, old_path, before)
+        # A record from the other BreRun installation must block recovery.
+        conflict = sd / 'switch/nx2-brerun-test' / journal.name
+        put(card, conflict, before)
         run(card, "restore", home, alternate, 1, **staged, RECOVERY_MUST_NOT_TOUCH_SAVES="1")
-        assert (card / old_path).read_bytes() == before == (card / journal).read_bytes()
-        (card / journal).unlink()
+        assert (card / conflict).read_bytes() == before == (card / journal).read_bytes()
+        (card / conflict).unlink()
         assert close_notice in run(card, "restore", home, alternate, 1, **staged,
                                    RUNNING_PROGRAM=donor, RECOVERY_MUST_NOT_TOUCH_SAVES="1")
-        assert (card / old_path).read_bytes() == before and not (card / state).exists()
+        assert (card / journal).read_bytes() == before
         # A different program family or no observed application allows the same recovery to finish.
         running = "0400000000002888" if not i else "0"
         message = run(card, "restore", home, alternate, **staged, RUNNING_PROGRAM=running)
-        assert not (card / old_path).exists() and (card / restore_log).exists()
-        assert not (card / sd / "nx2-flow/layered-restore.txt").exists()
+        assert (card / restore_log).exists()
         assert close_notice not in message and not (card / state).exists() and not (card / previous).exists()
         assert b"\nrestored\n" in (card / receipt).read_bytes()
         assert (card / home / "exefs/main").read_bytes() == b"guest code"
@@ -470,6 +497,16 @@ def check_running_recovery(tmp, exe, synthetic):
             put(card, source / "romfs.bin", image)
             put(card, parked / "romfs/donor.txt", b"legacy donor original")
             put(card, user_save, b"do not replace")
+            for broken in (record.rstrip()+b" unreadable\n", record.replace(b"fixture",b".."),
+                           record.replace(b" 1\n",b" 1 0000000000003000 1 4 garbage\n")):
+                put(card, legacy, broken)
+                run(card, "restore", original, data, 1)
+                assert (card / legacy).read_bytes() == broken
+                assert (card / source / "exefs/main").read_bytes() == b"legacy guest code"
+                assert (card / source / "romfs.bin").read_bytes() == image
+                assert (card / parked / "romfs/donor.txt").read_bytes() == b"legacy donor original"
+                assert (card / user_save).read_bytes() == b"do not replace"
+            put(card, legacy, record)
             message = run(card, "restore", original, data, 1, RUNNING_PROGRAM="0100000000003002")
             assert close_notice in message and (card / legacy).read_bytes() == record
             assert (card / source / "exefs/main").read_bytes() == b"legacy guest code"
@@ -492,7 +529,7 @@ def check_patch_copy_errors(tmp, exe, synthetic):
     data = sd/'switch/nx2-brerun/contents/0100000000010000'
     home = sd/'guest'
     donor = sd/'kaihen/contents/0000000000001000'
-    generated = sd/'kaihen/exefs_patches/nx2-flow'
+    generated = sd/'kaihen/exefs_patches/nx2-brerun'
     journal = sd/'switch/nx2-brerun/.layered'
     originals = {home/'romfs.bin': synthetic({'file': b'guest data'}),
                  donor/'romfs/keep': b'donor data', data/'saves/slot-1/profile': b'saved game',
@@ -554,6 +591,10 @@ def check_patch_copy_errors(tmp, exe, synthetic):
         assert {file.name:file.read_bytes() for file in (card/generated).iterdir()} == patches
         run('restore', PUBLIC_RECOVERY='1')
         restored()
+    run('stage')
+    assert (card/journal).read_bytes().startswith(b'nx2-brerun layered 1\n')
+    run('restore', PUBLIC_RECOVERY='1')
+    restored()
     # A pre-existing host patch directory is never taken over by this attempt.
     (card/generated).mkdir()
     foreign = card/generated/'existing.ips'

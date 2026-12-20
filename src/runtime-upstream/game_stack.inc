@@ -1,4 +1,4 @@
-// Main-thread stack policy adapted from nx2-flow 0.7.1 (b2bf2ba881).
+// Main-thread stack policy adapted from upstream 0.7.1 (b2bf2ba881).
 // Failure to provide a required larger stack stops launch; it never silently
 // continues with a stack already known to be too small.
 #include <stdlib.h>

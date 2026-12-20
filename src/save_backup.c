@@ -4,6 +4,7 @@
 #include "save_backup.h"
 #include "save_history.h"
 #include "sd_rename.h"
+#include "sd_entry_count.h"
 #include "layered/save_slot.h"
 #include "settings.h"
 
@@ -182,35 +183,8 @@ static bool snapshot_copy_file(const char *source, const char *target, unsigned 
     return ok;
 }
 
-#ifndef __SWITCH__
-static int count_real_entry(const struct dirent *entry) {
-    return strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..");
-}
-#endif
-
-/* The console's filesystem service reports the count independently of the
- * C directory iterator. A silently shortened listing is not a complete save. */
 static bool expected_entry_count(const char *path, uint64_t *count) {
-#ifdef __SWITCH__
-    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
-    FsDir dir;
-    if (!sd || strncmp(path, "sdmc:/", 6) ||
-        R_FAILED(fsFsOpenDirectory(sd, path + 5, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)))
-        return false;
-    s64 total = -1;
-    Result rc = fsDirGetEntryCount(&dir, &total);
-    fsDirClose(&dir);
-    if (R_FAILED(rc) || total < 0) return false;
-    *count = (uint64_t)total;
-#else
-    struct dirent **items = NULL;
-    int total = scandir(path, &items, count_real_entry, NULL);
-    if (total < 0) return false;
-    for (int i = 0; i < total; ++i) free(items[i]);
-    free(items);
-    *count = (uint64_t)total;
-#endif
-    return true;
+    return br_sd_entry_count(path, count);
 }
 
 DIR *iz_open_save_directory(const char *path, uint64_t *remaining) {
@@ -233,7 +207,9 @@ const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *com
  * cannot silently produce a published partial tree. No symbolic links or
  * special files are accepted anywhere inside an account tree. */
 static bool snapshot_tree(const char *source, const char *target, unsigned char *left,
-                          unsigned char *right, unsigned depth, bool copy, bool *has_files) {
+                          unsigned char *right, unsigned depth, bool copy, bool *has_files);
+static bool snapshot_pass(const char *source,const char *target,unsigned char *left,unsigned char *right,
+                          unsigned depth,bool copy,bool *has_files,bool union_root) {
     struct stat root;
     if (!depth || lstat(source, &root) || !S_ISDIR(root.st_mode)) return false;
     uint64_t remaining;
@@ -257,7 +233,7 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
         } else ok = false;
     }
     if (closedir(dir)) ok = false;
-    if (!ok || copy) return ok;
+    if (!ok || copy || union_root) return ok;
     if (lstat(target, &root) || !S_ISDIR(root.st_mode)) return false;
     dir = iz_open_save_directory(target, &remaining);
     if (!dir) return false;
@@ -272,6 +248,11 @@ static bool snapshot_tree(const char *source, const char *target, unsigned char 
     }
     if (closedir(dir)) ok = false;
     return ok;
+}
+
+static bool snapshot_tree(const char *source,const char *target,unsigned char *left,unsigned char *right,
+                          unsigned depth,bool copy,bool *has_files) {
+    return snapshot_pass(source,target,left,right,depth,copy,has_files,false);
 }
 
 static bool snapshot_accounts(const char *slot, const char *stage, unsigned char *left,
@@ -385,15 +366,21 @@ static bool write_restore_receipt(const char *path, const char *leaf) {
     return ok;
 }
 
-static unsigned read_restore_receipt(const char *attempt, unsigned *slot) {
+/* -1 is an I/O failure, zero means this is not a recognized receipt. */
+static int read_restore_receipt(const char *attempt, unsigned *slot) {
     char path[PATH_SIZE], raw[sizeof RESTORE_RECEIPT_V2 + 2];
     struct stat st;
-    if (lstat(attempt, &st) || !S_ISDIR(st.st_mode) || !join(path, attempt, RESTORE_STAGE_RECEIPT)) return 0;
+    if (lstat(attempt, &st) || !join(path, attempt, RESTORE_STAGE_RECEIPT)) return -1;
+    if (!S_ISDIR(st.st_mode)) return 0;
     FILE *f = snapshot_open_read(path);
-    if (!f) return 0;
+    if (!f) {
+        if (lstat(path, &st)) return errno == ENOENT ? 0 : -1;
+        return S_ISREG(st.st_mode) ? -1 : 0;
+    }
     const size_t count = fread(raw, 1, sizeof raw, f), prefix = sizeof RESTORE_RECEIPT_V2 - 1;
-    const bool read = !ferror(f) && feof(f) && count == prefix + 2;
-    if (fclose(f) || !read || raw[prefix] < '1' || raw[prefix] > '9' || raw[prefix + 1] != '\n') return 0;
+    const bool failed = ferror(f) || (count < sizeof raw && !feof(f));
+    if (fclose(f) || failed) return -1;
+    if (count != prefix + 2 || raw[prefix] < '1' || raw[prefix] > '9' || raw[prefix + 1] != '\n') return 0;
     unsigned version = 0;
     if (!memcmp(raw, RESTORE_RECEIPT_V2, prefix)) version = 2;
     else if (!memcmp(raw, RESTORE_RECEIPT_V1, prefix)) version = 1;
@@ -463,39 +450,57 @@ static bool save_tree_digest(const char *tree, char digest[65], unsigned proof_e
     return ok;
 }
 
-typedef enum { RESTORE_UNRECOGNIZED, RESTORE_INCOMPLETE, RESTORE_PREPARED } RestoreStage;
+typedef enum { RESTORE_IO_ERROR, RESTORE_UNRECOGNIZED, RESTORE_INCOMPLETE, RESTORE_PREPARED } RestoreStage;
 
 static RestoreStage restore_stage(const char *attempt, unsigned version, char ready[PATH_SIZE]) {
     char tmp[PATH_SIZE];
     struct stat st;
     uint64_t count;
-    if (!expected_entry_count(attempt, &count)) return RESTORE_UNRECOGNIZED;
+    if (!expected_entry_count(attempt, &count)) return RESTORE_IO_ERROR;
     if (count == 1) return RESTORE_INCOMPLETE;
     if (count != 2 || !join(tmp, attempt, "tmp")) return RESTORE_UNRECOGNIZED;
     if (!lstat(tmp, &st)) return S_ISDIR(st.st_mode) ? RESTORE_INCOMPLETE : RESTORE_UNRECOGNIZED;
-    return errno == ENOENT && version == 2 && join(ready, attempt, RESTORE_READY) &&
-           !lstat(ready, &st) && S_ISDIR(st.st_mode) ? RESTORE_PREPARED : RESTORE_UNRECOGNIZED;
+    if (errno != ENOENT) return RESTORE_IO_ERROR;
+    if (version != 2 || !join(ready, attempt, RESTORE_READY)) return RESTORE_UNRECOGNIZED;
+    if (lstat(ready, &st)) return errno == ENOENT ? RESTORE_UNRECOGNIZED : RESTORE_IO_ERROR;
+    return S_ISDIR(st.st_mode) ? RESTORE_PREPARED : RESTORE_UNRECOGNIZED;
 }
 
-bool iz_save_restore_work_left(const char *root, unsigned slot, IzSaveRestoreWork *out) {
+bool iz_save_slot_committed(const char *slot) {
+    return !snapshot_marker_may_exist(slot, import_publication.file) &&
+           !snapshot_marker_may_exist(slot, restore_publication.file);
+}
+
+/* Never treat a shortened directory listing as permission to delete a slot. */
+bool iz_save_restore_scan(const char *root, unsigned slot, IzSaveRestoreWork *out) {
+    uint64_t remaining;
     *out = (IzSaveRestoreWork){0};
-    DIR *dir = opendir(root);
+    DIR *dir = iz_open_save_directory(root, &remaining);
     if (!dir) return false;
-    struct dirent *entry;
-    while ((entry = readdir(dir))) {
+    bool complete = true;
+    while (complete) {
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &complete);
+        if (!entry) break;
         const char *name = entry->d_name;
         char attempt[PATH_SIZE], ready[PATH_SIZE];
         unsigned destination = 0;
-        if (!numbered_stage_name(name, RESTORE_STAGE_PREFIX) || !join(attempt, root, name)) continue;
-        const unsigned version = read_restore_receipt(attempt, &destination);
+        if (!numbered_stage_name(name, RESTORE_STAGE_PREFIX)) continue;
+        if (!join(attempt, root, name)) { complete = false; break; }
+        const int version = read_restore_receipt(attempt, &destination);
+        if (version < 0) { complete = false; break; }
         if (!version || (out->slot && destination != slot)) continue;
         const RestoreStage state = restore_stage(attempt, version, ready);
-        if (state == RESTORE_UNRECOGNIZED || (out->slot == slot && state != RESTORE_PREPARED)) continue;
+        if (state == RESTORE_IO_ERROR) { complete = false; break; }
+        if (state == RESTORE_UNRECOGNIZED) continue;
+        if (out->slot == slot && state != RESTORE_PREPARED) continue;
         strcpy(out->name, name);
         out->slot = destination;
-        if (destination == slot && state == RESTORE_PREPARED) break;
     }
-    return !closedir(dir) && out->slot;
+    if (closedir(dir) || !complete) {
+        *out = (IzSaveRestoreWork){0};
+        return false;
+    }
+    return true;
 }
 
 #ifndef __SWITCH__
@@ -615,24 +620,27 @@ IzSaveBackupResult iz_confirm_import_save(const char *source, const char *slot, 
     return commit_import_publication(source, slot, root, prefix, proof.name, proof.digest);
 }
 
-static bool find_prepared_import(const char *source, const char *slot, const char *root, const char *prefix,
+typedef enum { SAVE_LOOKUP_ERROR, SAVE_LOOKUP_EMPTY, SAVE_LOOKUP_READY } SaveLookup;
+
+static SaveLookup find_prepared_import(const char *source, const char *slot, const char *root, const char *prefix,
                                  const char (*users)[33], size_t count, char stage[PATH_SIZE], SavePublication *proof) {
     uint64_t remaining;
     DIR *dir = iz_open_save_directory(root, &remaining);
-    if (!dir) return false;
+    if (!dir) return SAVE_LOOKUP_ERROR;
     bool complete = true, found = false;
     while (complete) {
         const struct dirent *entry = iz_next_save_entry(dir, &remaining, &complete);
         if (!entry) break;
+        if (found) continue;  // Finish counting without verifying the same payload again.
         const char *name = entry->d_name;
         if (!numbered_stage_name(name, prefix) || !join(stage, root, name) ||
             !read_save_publication(&import_publication, prefix, stage, source, slot, proof) ||
             strcmp(proof->name, name) || !verify_import_publication(source, stage, slot, prefix, users, count, proof))
             continue;
         found = true;
-        break;
     }
-    return !closedir(dir) && found;
+    if (closedir(dir) || !complete) return SAVE_LOOKUP_ERROR;
+    return found ? SAVE_LOOKUP_READY : SAVE_LOOKUP_EMPTY;
 }
 
 static bool seal_import(const char *stage, const char *source, const char *slot, const char *digest) {
@@ -665,7 +673,9 @@ IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, con
     char root[PATH_SIZE], prefix[32], stage[PATH_SIZE], digest[65];
     SavePublication proof;
     if (!import_paths(slot, root, prefix)) return IZ_SAVE_BACKUP_ERROR;
-    if (find_prepared_import(source, slot, root, prefix, users, count, stage, &proof)) {
+    const SaveLookup lookup = find_prepared_import(source, slot, root, prefix, users, count, stage, &proof);
+    if (lookup == SAVE_LOOKUP_ERROR) return IZ_SAVE_BACKUP_ERROR;
+    if (lookup == SAVE_LOOKUP_READY) {
 #ifndef __SWITCH__
         // A v161 writer could leave a readable receipt before its file flush.
         // Re-flush it before relying on the directory entry on a POSIX host.
@@ -815,23 +825,34 @@ static bool seal_legacy_restore(const char *source, const char *ready, const cha
 
 static bool resume_restore(const char *source, const char *root, const char *leaf, const char *target,
                            const char *digest, IzSaveBackupResult *result, char retry_name[IZ_RESTORE_NAME_SIZE]) {
-    if (!iz_layered_slot_number(leaf)) return false;
-    DIR *dir = opendir(root);
-    if (!dir) return false;
-    bool found = false;
-    struct dirent *entry;
-    while ((entry = readdir(dir))) {
-        char attempt[PATH_SIZE], ready[PATH_SIZE], marker[PATH_SIZE];
+    const unsigned destination = iz_layered_slot_number(leaf);
+    if (!destination) return false;
+    uint64_t remaining;
+    DIR *dir = iz_open_save_directory(root, &remaining);
+    // Only a complete negative search permits creating a new copy.
+    if (!dir) { *result = IZ_SAVE_BACKUP_ERROR; return true; }
+    bool complete = true, found = false, marked = false;
+    char attempt[PATH_SIZE], ready[PATH_SIZE], marker[PATH_SIZE], proof_path[PATH_SIZE];
+    while (complete) {
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &complete);
+        if (!entry) break;
+        if (found || !numbered_stage_name(entry->d_name, RESTORE_STAGE_PREFIX)) continue;
+        if (!join(attempt, root, entry->d_name)) { complete = false; break; }
         unsigned slot = 0;
-        if (!numbered_stage_name(entry->d_name, RESTORE_STAGE_PREFIX) || !join(attempt, root, entry->d_name) ||
-            read_restore_receipt(attempt, &slot) != 2 || slot != iz_layered_slot_number(leaf) ||
-            restore_stage(attempt, 2, ready) != RESTORE_PREPARED || !join(marker, attempt, RESTORE_STAGE_RECEIPT))
-            continue;
-        char proof_path[PATH_SIZE], actual[65];
+        const int version = read_restore_receipt(attempt, &slot);
+        if (version < 0) { complete = false; break; }
+        if (version != 2 || slot != destination) continue;
+        const RestoreStage state = restore_stage(attempt, version, ready);
+        if (state == RESTORE_IO_ERROR) { complete = false; break; }
+        if (state != RESTORE_PREPARED) continue;
+        if (!join(marker, attempt, RESTORE_STAGE_RECEIPT) || !join(proof_path, ready, RESTORE_PUBLICATION)) {
+            complete = false;
+            break;
+        }
+        char actual[65];
         struct stat st;
         SavePublication proof;
-        if (!join(proof_path, ready, RESTORE_PUBLICATION)) continue;
-        const bool marked = !lstat(proof_path, &st);
+        marked = !lstat(proof_path, &st);
         if (marked) {
             if (!read_save_publication(&restore_publication, RESTORE_STAGE_PREFIX, ready, source, target, &proof) || strcmp(proof.name, entry->d_name) ||
                 !save_tree_digest(source, actual, 0)) continue;
@@ -842,7 +863,7 @@ static bool resume_restore(const char *source, const char *root, const char *lea
             if (strcmp(proof.digest, actual) ||
                 !save_tree_digest(ready, actual, 1) || strcmp(proof.digest, actual)) continue;
         } else {
-            if (errno != ENOENT) continue;
+            if (errno != ENOENT) { complete = false; break; }
             unsigned char *buffers = malloc(2 * BUFFER_SIZE);
             bool has_files = false;
             const bool matches = buffers &&
@@ -855,15 +876,19 @@ static bool resume_restore(const char *source, const char *root, const char *lea
             continue;
         }
         found = true;
-        *result = marked || seal_legacy_restore(source, ready, proof_path, target, attempt, root, digest) ?
-            publish_prepared_restore(ready, target, attempt, root) : IZ_SAVE_BACKUP_ERROR;
-        if (*result == IZ_SAVE_BACKUP_ERROR) report_restore_retry(attempt, ready, target, retry_name);
-        else if (*result == IZ_SAVE_BACKUP_DONE)
-            finish_restore_publication(source, target, attempt, ready, marker, root);
-        break;
     }
-    closedir(dir);
-    return found || *result == IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
+    if (closedir(dir) || !complete) {
+        *result = IZ_SAVE_BACKUP_ERROR;
+        return true;
+    }
+    if (!found) return *result == IZ_SAVE_BACKUP_INVALID_SNAPSHOT;
+    // Publishing moves the ready tree. Do not do it while enumerating its parent.
+    *result = marked || seal_legacy_restore(source, ready, proof_path, target, attempt, root, digest) ?
+        publish_prepared_restore(ready, target, attempt, root) : IZ_SAVE_BACKUP_ERROR;
+    if (*result == IZ_SAVE_BACKUP_ERROR) report_restore_retry(attempt, ready, target, retry_name);
+    else if (*result == IZ_SAVE_BACKUP_DONE)
+        finish_restore_publication(source, target, attempt, ready, marker, root);
+    return true;
 }
 
 IzSaveBackupResult iz_copy_save_accounts_new(const char *source, const char *root, const char *leaf, bool allow_copy,
@@ -966,6 +991,8 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
     }
     return IZ_SAVE_BACKUP_ERROR;
 }
+
+#include "direct_restore.inc"
 
 IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]) {
     out[0] = 0;
@@ -1338,3 +1365,19 @@ bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t ca
            iz_game_layout_prepare(out);
 }
 #endif
+
+IzSaveBackupResult iz_save_stage_home(const char *data,unsigned number,IzStageHomeSave pass,void *context) {
+    char target[PATH_SIZE],parent[PATH_SIZE],stage[PATH_SIZE];
+    struct stat status;
+    if (!data || !pass || !iz_game_layout_prepare(data) ||
+        !iz_game_slot_path(data,number,target,sizeof target) || !lstat(target,&status) || errno!=ENOENT ||
+        !save_parent_directory(target,parent) || !create_staging_directory(stage,parent,".home-copy-"))
+        return IZ_SAVE_BACKUP_ERROR;
+    if (!pass(context,stage,false) || !sync_prepared_save(stage,parent) ||
+        !pass(context,stage,true) || !publish_new_directory(stage,target)) {
+        clear_save_stage(stage);
+        return IZ_SAVE_BACKUP_ERROR;
+    }
+    return sync_save_directory(parent) && sync_save_directory(data) ?
+        IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
+}

@@ -30,6 +30,11 @@ def library(work,assets,original):
         include.mkdir()
         original_file=(args.reference/'browser.c').read_bytes() if args.reference else subprocess.check_output(
             ['git','show',args.reference_tag+':src/browser.c'],cwd=repo)
+        # Both host labels now use teal. Match just this color in the legacy
+        # renderer so the text, position and every glyph are still compared.
+        original_file=original_file.replace(
+            b'view_title, b->view == VIEW_LIBRARY && switch1_host ? GOLD : TEAL,',
+            b'view_title, TEAL,')
         (include/'browser.c').write_bytes(original_file)
     generated=work/('original-present' if original else 'current-present')
     generated.mkdir()

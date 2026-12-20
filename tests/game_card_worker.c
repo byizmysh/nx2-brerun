@@ -22,7 +22,7 @@ typedef int Result;
 enum { DIALOG_NONE, DIALOG_SETTINGS, DIALOG_OPTIONS, GAME_OPTION_IZ2S };
 typedef struct {
     Thread thread; UEvent wake; atomic_bool done,stop,stopping;
-    bool started,unavailable,wanted,active,host_usable,reading_dates,exporting;
+    bool started,unavailable,wanted,active,host_usable,reading_dates,exporting,layered1;
     IzShortcutDetail detail;
     bool reuse_details, exported;
     IzRecentCard *recent; unsigned recent_count,next_recent;
@@ -33,6 +33,7 @@ typedef struct { CardWorker card; Entry *items; unsigned selected,count; int dia
     bool library,card_ready; IzGameCardDetails card_details;
     IzShortcuts *detail_list; uint64_t details_due;
     Entry options_game; char shortcut_status[112];
+    struct { bool layered1; } original_global_settings;
     struct { struct {bool usable;} support; } layered; uint64_t host_program_id;
 } Browser;
 static bool fail;

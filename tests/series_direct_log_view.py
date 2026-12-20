@@ -23,6 +23,68 @@ harness = r"""
 
 int main(int argc, char **argv) {
     assert(argc == 4);
+    IzDiagnosticLog ldn={.text=strdup("[ipc] ldn:u (handle 820) type 4 command 3: kernel 0, result c2cb, from sdk+38\n")};
+    assert(iz_wireless_note(&ldn));
+    assert(iz_wireless_report(&ldn,0x444,0x987,"1.2.3"));
+    assert(strstr(ldn.text,"2203-0097") && strstr(ldn.text,"0000000000000987") &&
+           strstr(ldn.text,"1.2.3") && !strstr(ldn.text,"handle"));
+    free(ldn.text);
+    ldn=(IzDiagnosticLog){.text="[ipc] test (handle 404) type 4 command 9: kernel 0, result c2cb, from sdk\n"
+        "[ipc] ldn:u (handle 824) type 4 command 2: kernel 0, result c2cb0, from sdk\n"
+        "[applet] the SDK reports why the game ends (result c2cb)"};
+    assert(!iz_wireless_note(&ldn));
+    ldn.text="[applet] the SDK reports why the game ends (result C2CB): end\n";
+    assert(iz_wireless_note(&ldn));
+    ldn.tail_unavailable=true;
+    assert(!iz_wireless_note(&ldn));
+    ldn=(IzDiagnosticLog){0};
+    assert(iz_wireless_report(&ldn,0,0,"\nFake") && strstr(ldn.text,"No readable") && !strstr(ldn.text,"Fake"));
+    free(ldn.text);
+    char trace[512]="[call] _ZN5movie12VideoDecoder\n[call] _ZN2nn5audio19OpenDefaultAudioOut\n"
+        "[call] _ZN2nn5audio20AppendAudioOutBuffer\n[nvn] 256 pictures shown in 4300 ms\n";
+    IzDiagnosticLog media={.text=trace,.cropped=true};
+    assert(!iz_direct_media_note(&media));
+    strcat(trace,"[nvn] 256 pictures shown in 4300 ms\n");
+    assert(iz_direct_media_note(&media));
+    media.tail_unavailable=true;
+    assert(!iz_direct_media_note(&media));
+    media.tail_unavailable=false;
+    strcat(trace,"[call] _ZN2nn5audio13StartAudioOut\n");
+    assert(!iz_direct_media_note(&media));
+    media.text="[movie] VP9 SDK output FA66F\n[media] state=no-start\n";
+    assert(strstr(iz_direct_media_note(&media),"Retry Direct"));
+    char both[384]="[movie] VP9 transfer failed at setup rc=200f3, restoring SDK\n"
+                   "[movie] VP9 SDK output FA66F\n[media] state=no-start\n";
+    media.text=both;
+    assert(strstr(iz_direct_media_note(&media),"200F3, FA66F") && strstr(iz_direct_media_note(&media),"Switch 1 host"));
+    strcat(both,"[media] state=read-error\n");
+    assert(strstr(iz_direct_media_note(&media),"RomFS"));
+    strcat(both,"[media] state=released\n");
+    assert(!iz_direct_media_note(&media));
+    strcat(both,"[movie] VP9 format=3 mode=2 methods=7ff transfer=0\n[movie] VP9 SDK output FA66F\n[media] state=no-start\n");
+    assert(strstr(iz_direct_media_note(&media),"Retry Direct"));
+    media.text="[movie] VP9 transfer failed at setup\n[media] state=no-start\n";
+    assert(strstr(iz_direct_media_note(&media),"hardware transfer"));
+    media.text="[movie] VP9 transfer failed at setup\n[media] state=read-error\n";
+    assert(strstr(iz_direct_media_note(&media),"RomFS"));
+    media.text="[movie] VP9 transfer failed at setup\n[media] state=released\n";
+    assert(!iz_direct_media_note(&media));
+    media.text="[movie] VP9 transfer texture delivered\n[media] state=no-start\n";
+    assert(strstr(iz_direct_media_note(&media),"reached the player"));
+    char failed[]="[video] VP9 first output failed rc=fa66f action=end-of-stream\n"
+                  "[media] state=no-start\n";
+    media.text=failed;
+    assert(strstr(iz_direct_media_note(&media),"FA66F"));
+    media.text="[video] VP9 first output failed rc=fa66f action=end-of-stream";
+    assert(!iz_direct_media_note(&media));
+    media.text="[video] VP9 first output failed rc=fa66f action=end-of-stream\n[media] state=read-error\n";
+    assert(strstr(iz_direct_media_note(&media),"RomFS"));
+    media.text="[movie] VP9 first frame copied to player\n[media] state=no-start\n";
+    assert(strstr(iz_direct_media_note(&media),"reached the player"));
+    media.text="[movie] VP9 failed at packet after 1 frames\n";
+    assert(strstr(iz_direct_media_note(&media),"decoding failed"));
+    media.text="[movie] VP9 failed at packet after 1 frames\n[media] state=read-error\n";
+    assert(strstr(iz_direct_media_note(&media),"RomFS"));
     if (!strcmp(argv[1], "profile")) {
         IzDiagnosticLog view = {0};
         const char *error = NULL;

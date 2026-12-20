@@ -1,10 +1,13 @@
 """Block real cover scheduling on a fixture read while navigating and invalidating the catalog."""
 from pathlib import Path
+import base64
 import subprocess
 import sys
+import os
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+stb = os.environ.get("IZ2S_STB_INCLUDE",root.parents[2]/"modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor")
 browser = (root / "src/browser.c").read_text()
 worker = (root / "src/cover_worker.inc").read_text()
 def extract(start, end):
@@ -14,7 +17,7 @@ worker_type = extract("typedef struct {\n    Thread thread;\n    UEvent wake;", 
 cover_type = extract("typedef struct {\n    char name[512];\n    uint64_t key;", "typedef struct {\n    IzGameCardDetails card_details;")
 preamble = r'''
 #define _POSIX_C_SOURCE 200809L
-#include "library_cache.h"
+#include "folder_art.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -64,6 +67,10 @@ typedef struct {
     CoverWorker cover_worker;
     CachedCovers cached_covers;
 } Browser;
+static BrCards br_cards;
+static BrFolderPage folder_page;
+static struct { unsigned row,group_count,scope; const char *groups[6]; } card_tools;
+static atomic_int folders_started;
 static pthread_t ui;
 static atomic_int started, reads, disk_reads, writes;
 static atomic_bool release, release_cache, repaired;
@@ -73,15 +80,24 @@ static unsigned block_key;
 static _Thread_local bool archive_reader;
 static bool real_disk;
 bool __real_iz_library_cover_read(const char *, uint64_t, Cover *);
+bool __real_iz_library_cover_exists(const char *, uint64_t);
 bool __real_iz_library_cover_write(const char *, uint64_t, const Cover *);
 static void pause_ms(long ms) {struct timespec n={ms/1000,(ms%1000)*1000000}; nanosleep(&n,NULL);}
 static void assert_worker(void) { assert(!pthread_equal(pthread_self(),ui)); }
-void cover_clear(Cover *cover) { free(cover->pixels); *cover=(Cover){0}; }
 static void put_pixels(Cover *out, unsigned char byte) {
     out->pixels=malloc(4); assert(out->pixels); memset(out->pixels,byte,4); out->width=out->height=1;
 }
+bool __wrap_br_folder_read(const char *dir,unsigned scope,const char *name,Cover *out) {
+    assert_worker();
+    atomic_fetch_add(&folders_started,1);
+    while (!atomic_load(&release)) pause_ms(1);
+    assert(!strcmp(dir,"cards"));
+    if (!strcmp(name,"missing")) return false;
+    put_pixels(out,name[0]+scope);
+    return true;
+}
 bool __wrap_iz_library_cover_exists(const char *dir, uint64_t key) {
-    assert_worker(); (void)dir; return key!=4 && key!=5;
+    assert_worker(); return real_disk ? __real_iz_library_cover_exists(dir,key) : key!=4 && key!=5;
 }
 bool __wrap_iz_library_cover_read(const char *dir,uint64_t key,Cover *out) {
     assert_worker(); (void)dir; ++disk_reads;
@@ -102,7 +118,7 @@ bool __wrap_iz_library_cover_write(const char *dir,uint64_t key,const Cover *out
     assert_worker(); assert(*dir && key && out->pixels && archive_reader); ++writes;
     return !real_disk || __real_iz_library_cover_write(dir,key,out);
 }
-static bool read_game_cover(const char *keys,const Entry *e,const char *path,Cover *out) {
+static bool read_original_cover(const char *keys,const Entry *e,const char *path,Cover *out) {
     assert_worker(); assert(!strcmp(keys,"keys") && strstr(path,e->name));
     archive_reader=true; ++reads; ++started;
     while (!atomic_load(&release)) pause_ms(1);
@@ -375,6 +391,58 @@ static void fallback(const char *path) {
     close_browser(&b);
 }
 
+static void custom_recovery(const char *path) {
+    Entry list[24]={0}; Browser b=catalog(list,path);
+    b.count=1;
+    strcpy(br_cards.dir,path);
+    BrCard row={.id=2,.cover=UINT64_C(0xe33a5fb58d1fbf8c)};
+    list[0].title_id=row.id;
+    br_card_apply(&(BrCards){.rows=&row,.count=1},list);
+    // Older versions could write a fallback under this PNG's custom key.
+    const uint64_t legacy_key=UINT64_C(0xf4e3ed4fc008bd4f);
+    unsigned char wrong[]={42,42,42,255};
+    assert(__real_iz_library_cover_write(path,legacy_key,&(Cover){wrong,1,1}));
+    assert(list[0].art_key!=legacy_key);
+    reset_fixture(0);
+    atomic_store(&release,true);
+    int before=writes, opened=reads;
+    queue_cover(&b,list,true); ready(&b.cover_worker);
+    assert(!take_cover(&b) && writes==before && reads==opened);
+    assert(!load_next_cover(&b,false)); batch_ready(&b.cached_covers);
+    assert(!load_next_cover(&b,false)); ready(&b.cover_worker);
+    assert(take_cover(&b));
+    const CoverSlot *s=find_cover(&b,list);
+    assert(s && s->image.pixels[0]==(unsigned char)list[0].art_key && s->retry_at);
+    uint64_t revision=s->revision;
+    assert(reads==opened+1);
+    // Keep the original visible on repeated failures without opening the game.
+    for (int i=0;i<3;i++) {
+        atomic_store(&clock_ns,s->retry_at);
+        assert(!load_next_cover(&b,false));
+        assert(find_cover(&b,list)==s && b.cover_worker.busy);
+        ready(&b.cover_worker);
+        assert(!take_cover(&b) && s->retry_at>atomic_load(&clock_ns));
+        assert(s->revision==revision && writes==before && reads==opened+1);
+    }
+    Cover cached={0};
+    assert(writes==before && !__real_iz_library_cover_read(path,list[0].art_key,&cached));
+    char tmp[544],image[544];
+    snprintf(tmp,sizeof tmp,"%s/restored.png",path);
+    snprintf(image,sizeof image,"%s/art-%016llx.img",path,(unsigned long long)row.cover);
+    assert(!rename(tmp,image));
+    assert(!load_next_cover(&b,false) && !b.cover_worker.busy);
+    atomic_store(&clock_ns,s->retry_at);
+    assert(!load_next_cover(&b,false)); ready(&b.cover_worker);
+    assert(take_cover(&b));
+    s=find_cover(&b,list);
+    assert(s && s->image.pixels[0]==255 && !s->retry_at && s->revision!=revision);
+    assert(writes==before+1 && __real_iz_library_cover_read(path,list[0].art_key,&cached));
+    assert(cached.pixels[0]==255 && reads==opened+1);
+    cover_clear(&cached);
+    close_browser(&b);
+    puts("PASS legacy custom cache ignored, temporary fallback replaced after source recovery");
+}
+
 static double elapsed(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
     return 1000.*t.tv_sec + t.tv_nsec/1000000.;
@@ -412,20 +480,75 @@ static void benchmark(const char *path) {
     printf("PC median of nine hot 8-cover pages, 4 ms UI poll, OS file cache: %.1f ms serial, %.1f ms batched.\n",serial[4],batched[4]);
 }
 
+static void collection_pages(void) {
+    Browser b={0};
+    strcpy(br_cards.dir,"cards");
+    card_tools.group_count=6;
+    char title[48]="Alpha";
+    card_tools.groups[0]=title;
+    card_tools.groups[1]="Bravo"; card_tools.groups[2]="Charlie";
+    card_tools.groups[3]="Delta"; card_tools.groups[4]="Echo";
+    card_tools.groups[5]="missing";
+    card_tools.row=BR_GROUP;
+    atomic_store(&release,false);
+    assert(!tick_folder_page(&b,true)); wait_for(&folders_started,1);
+    strcpy(title,"Zeta");
+    for (int i=0;i<200;++i) assert(!tick_folder_page(&b,true));
+    assert(!strcmp(b.cover_worker.folder,"Alpha") && folders_started==1);
+    atomic_store(&release,true); ready(&b.cover_worker);
+    assert(!tick_folder_page(&b,true)); // a renamed collection no longer owns this result
+    assert(!folder_page.tiles[BR_GROUP].image.pixels);
+    ready(&b.cover_worker); assert(tick_folder_page(&b,true));
+    assert(folder_page.tiles[BR_GROUP].image.pixels[0]=='Z');
+    ready(&b.cover_worker);
+    card_tools.row=9;
+    assert(!tick_folder_page(&b,true)); // discard previous page, start Echo
+    ready(&b.cover_worker); assert(tick_folder_page(&b,true));
+    assert(folder_page.tiles[0].image.pixels[0]=='E');
+    ready(&b.cover_worker);
+    for (int i=0;i<200;++i) assert(!tick_folder_page(&b,true));
+    assert(folders_started==5 && !b.cover_worker.busy && !b.next_cover);
+    assert(folder_page.tiles[1].checked && !folder_page.tiles[1].image.pixels);
+    card_tools.row=5;
+    atomic_store(&release,false);
+    assert(!tick_folder_page(&b,true));
+    wait_for(&folders_started,6);
+    uint64_t generation=folder_page.generation;
+    card_tools.scope=BR_FAVORITES;
+    // The title and visible position are identical in the other section.
+    assert(!tick_folder_page(&b,true) && folder_page.generation!=generation);
+    atomic_store(&release,true); ready(&b.cover_worker);
+    assert(!tick_folder_page(&b,true));
+    assert(!folder_page.tiles[BR_GROUP].image.pixels);
+    ready(&b.cover_worker);
+    assert(tick_folder_page(&b,true));
+    assert(folder_page.tiles[BR_GROUP].image.pixels[0]=='Z'+BR_FAVORITES);
+    card_tools.scope=BR_SWITCH1;
+    assert(!tick_folder_page(&b,true) && !folder_page.tiles[BR_GROUP].image.pixels);
+    assert(!tick_folder_page(&b,false));
+    ready(&b.cover_worker); assert(!take_cover(&b));
+    assert(!folder_page.visible && !b.next_cover && !b.cover_worker.folder[0]);
+    stop_cover_worker(&b.cover_worker);
+}
+
 int main(int argc, char **argv) {
-    assert(argc>=2); legacy(); fail_create=0; real_disk=true;
+    assert(argc>=2); legacy(); fail_create=0; collection_pages(); real_disk=true;
     race_available_cover(argv[1],true); race_available_cover(argv[1],false);
     cold_archive(argv[1]); hot_page(argv[1]); move_and_invalidate(argv[1]); fallback(argv[1]);
+    custom_recovery(argv[1]);
     if (argc>2) benchmark(argv[1]);
 
 }
 '''
 code = (preamble + worker_type + cover_type + fakes + extract("static const CoverSlot *find_cover(", "static void cover_pixels(")
-        + extract("static bool has_cover_source(", '#include "cover_worker.inc"') + worker + main)
+        + "\n#define BR_CARD_UI 1\n" + extract("enum CoverSource {", '#ifndef IZ_PREVIEW') + '\n#undef BR_CARD_UI\n' + worker + main)
 with tempfile.TemporaryDirectory() as temp:
     path=Path(temp); (path/"test.c").write_text(code)
-    subprocess.run(["cc","-O2","-std=gnu17","-Wall","-Wextra","-Werror","-pthread","-ffunction-sections","-Wl,--gc-sections","-Isrc",path/"test.c",
-                    "src/library_cache.c","-Wl,--wrap=iz_library_cover_read","-Wl,--wrap=iz_library_cover_write",
+    (path/"restored.png").write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+sL9sAAAAASUVORK5CYII="))
+    subprocess.run(["cc","-O2","-std=gnu17","-Wall","-Wextra","-Werror","-pthread","-ffunction-sections","-Wl,--gc-sections","-Isrc","-isystem",stb,path/"test.c",
+                    "src/library_cache.c","src/folder_art.c","src/library_cards.c","src/cover.c",
+                    "-Wl,--wrap=br_folder_read","-Wl,--wrap=iz_library_cover_read","-Wl,--wrap=iz_library_cover_write",
                     "-Wl,--wrap=iz_library_cover_exists","-o",path/"check"],
                    cwd=root,check=True)
     subprocess.run([path/"check",path,*sys.argv[1:]],check=True,timeout=10)

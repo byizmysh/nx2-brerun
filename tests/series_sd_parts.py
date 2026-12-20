@@ -85,6 +85,34 @@ with tempfile.TemporaryDirectory(prefix="brerun-sd-parts-") as temporary:
     assert restored.read_bytes() == data and bytes(result.sha256) == hashlib.sha256(data).digest()
     assert all(path.exists() for path in parts)
 
+    nup = work / "game.nup"
+    nup.write_bytes(data)
+    sequence=[]
+    dest=work / "nup-parts"
+    result=split(nup,dest,cb=lambda _,n,t: sequence.append((n,t)) or True)
+    assert result.status==OK and sequence==sorted(sequence) and sequence[-1]==(3*len(data),)*2
+    nup0=dest/"game.nup.001"
+    assert not lib.iz_archive_create(os.fsencode(nup0)) # never route this to the Switch 1 importer
+    assert join(nup0,work/"roundtrip.nup").status==OK and (work/"roundtrip.nup").read_bytes()==data
+    for stage in (1,2):
+        def stop_check(_,done,total):
+            return done<=stage*len(data)
+        for func,src in ((split,nup),(join,nup0)):
+            out=work/f"cancel-{func.__name__}-{stage}"
+            assert func(src,out,cb=stop_check).status==INTERRUPTED and not out.exists()
+    for i, pattern in enumerate(("a.nup.{}", "a.{}.nup", "a.nu{}", "a.nup.part{}","a.nup.{}")):
+        d=work/f"case{i}"
+        d.mkdir()
+        names=[d/pattern.format(s) for s in (("aa","ab","ac") if i==4 else ("0","1","2"))]
+        for j,p in enumerate(names):
+            p.write_bytes(data[j*4096:(j+1)*4096])
+        assert join(names[0],d/"whole.nup").status==OK and (d/"whole.nup").read_bytes()==data
+        names[1].unlink()
+        assert join(names[0],d/"bad.nup").status==INVALID and not (d/"bad.nup").exists()
+    (dest/"game.nup.02").write_bytes(data)
+    assert join(nup0,work/"dupe.nup").status==INVALID
+    print("NUP: six naming layouts, gaps, ambiguous numbering and cancellation in each verification pass passed.")
+
     collision = work / "collision"
     collision.mkdir()
     foreign = collision / "foreign.txt"

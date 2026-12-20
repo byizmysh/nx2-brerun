@@ -11,10 +11,18 @@ parser.add_argument("--switch1-source", type=Path)
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
 args.output.mkdir(parents=True, exist_ok=True)
+overlay32 = (repo / "standin/arm32/overlay.nso").read_bytes()
+if hashlib.sha256(overlay32).hexdigest() != "be39e84518508c3839f38caf7bcca1f105fe6d65aec6d4042b858258f00bcd48":
+    raise ValueError("Unexpected ARM32 overlay")
+(args.output / "brerun-ovl32.bin").write_bytes(overlay32)
 module = (repo / "standin/standin.nso").read_bytes()
 expected = json.loads((repo / "standin/upstream.json").read_text())["binary"]
 assert len(module) == expected["bytes"] and hashlib.sha256(module).hexdigest() == expected["sha256"]
 (args.output / "brerun-standin.bin").write_bytes(module)
+addon = (repo / "standin/addons/provider.nso").read_bytes()
+if hashlib.sha256(addon).hexdigest() != "006660786f9a2a27a4bc0038049f48844237069772047710cbb9e3d14c11139f":
+    raise ValueError("Unexpected Switch 2 add-on provider")
+(args.output / "brerun-addon.bin").write_bytes(addon)
 device = (repo / "standin/switch2/device.nso").read_bytes()
 device_hash = hashlib.sha256(device).hexdigest()
 if device_hash != "39faff2a13dafecedb4173c504bf6a2728480e8ada0722188681a9d894cecef2":

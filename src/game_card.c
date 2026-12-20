@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 // Missing settings follow the launcher's defaults. An inaccessible or malformed
@@ -60,17 +61,108 @@ static void card_accounts(const char *path, unsigned slot, void (*names)(IzSaveP
     snprintf(out, 128, "Slot %u profiles: %s%s%s", slot, labels[0], count == 2 ? ", " : "", count == 2 ? labels[1] : "");
 }
 
-static void direct_card(const char *self, uint64_t title, IzGameCardDetails *out) {
-    out->direct = true;
-    out->slot = iz_game_direct_slot(self, title);
-    if (!out->slot || !iz_game_save_path(self, title, out->slot_path, sizeof out->slot_path)) {
-        out->slot = 0;
+// Keep the card scan shallow and bounded. Empty profile folders are made
+// by some games even if the player never writes a save. The import worker
+// checks the complete tree before it can copy anything.
+static bool profile_has_data(const char *profile, bool *found) {
+    DIR *d=opendir(profile);
+    if (!d) return false;
+    bool valid=false;
+    for (unsigned n=0;n<3;n++) {
+        errno=0;
+        const struct dirent *e=readdir(d);
+        if (!e) { valid=!errno; break; }
+        if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+        char path[IZ_HISTORY_PATH];
+        int length=snprintf(path,sizeof path,"%s/%s",profile,e->d_name);
+        struct stat st;
+        valid=length>0 && length<(int)sizeof path && !lstat(path,&st) &&
+              (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode));
+        if (valid) *found=true;
+        break;
+    }
+    return !closedir(d) && valid;
+}
+
+static bool slot_has_profile(const char *slot) {
+    DIR *d=opendir(slot);
+    if (!d) return false;
+    bool complete=false,found=false;
+    char uids[8][33];
+    unsigned count=0;
+    // At most eight profiles, device, dot, dot-dot and the end marker.
+    for (unsigned n=0;n<12;n++) {
+        errno=0;
+        const struct dirent *e=readdir(d);
+        if (!e) { complete=!errno; break; }
+        const char *name=e->d_name;
+        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
+        if (strlen(name)==32 && strspn(name,"0123456789abcdefABCDEF")==32) {
+            if (count>=8) break;
+            bool duplicate=false;
+            for (unsigned k=0;k<count;k++) if (!strcasecmp(uids[k],name)) duplicate=true;
+            if (duplicate) break;
+            memcpy(uids[count++],name,33);
+        } else if (strcmp(name,"device") || !iz_device_save_tree(slot)) break;
+        // An unrecognized root entry, including a pending snapshot marker,
+        // disqualifies this slot even if an earlier profile contained data.
+        char path[IZ_HISTORY_PATH];
+        int length=snprintf(path,sizeof path,"%s/%s",slot,name);
+        struct stat st;
+        if (length<1 || length>=(int)sizeof path || lstat(path,&st) || !S_ISDIR(st.st_mode) ||
+            (!found && !profile_has_data(path,&found))) break;
+    }
+    return !closedir(d) && complete && found;
+}
+
+// Card worker only. A hint never authorizes a copy. The save worker will
+// re-open the title, enumerate profiles and re-check the empty destination.
+static bool direct_first_play(const char *current) {
+    const char *suffix=strstr(current,"/saves/direct/slot-");
+    if (!suffix || suffix==current || suffix-current>=IZ_HISTORY_PATH) return false;
+    char data[IZ_HISTORY_PATH],path[IZ_HISTORY_PATH];
+    memcpy(data,current,suffix-current);
+    data[suffix-current]=0;
+    struct stat st;
+    if (snprintf(path,sizeof path,"%s/saves/direct",data)>=(int)sizeof path) return false;
+    if (!lstat(path,&st)) {
+        if (!S_ISDIR(st.st_mode)) return false;
+        DIR *direct=opendir(path);
+        if (!direct) return false;
+        bool empty=true;
+        errno=0;
+        struct dirent *entry;
+        while ((entry=readdir(direct))) {
+            if (strcmp(entry->d_name,".") && strcmp(entry->d_name,"..")) { empty=false; break; }
+        }
+        int error=errno;
+        if (closedir(direct) || error || !empty) return false;
+    } else if (errno!=ENOENT) return false;
+    for (unsigned i=1;i<=9;i++) {
+        if (!iz_game_slot_path(data,i,path,sizeof path) || lstat(path,&st) || !S_ISDIR(st.st_mode)) continue;
+        if (slot_has_profile(path)) return true;
+    }
+    return false;
+}
+
+void iz_game_card_direct(const char *self, uint64_t title, IzGameCardDetails *out) {
+    *out = (IzGameCardDetails){.direct=true,.route_known=true};
+    // Resolve once. Slot discovery may check both installations on SD.
+    // Always use the same path for the label, import hint and timestamps.
+    if (iz_game_save_path(self,title,out->slot_path,sizeof out->slot_path)) {
+        const char *leaf=strrchr(out->slot_path,'/');
+        if (leaf && (size_t)(leaf-out->slot_path)>=13 && !memcmp(leaf-13,"/saves/direct",13))
+            out->slot=iz_game_slot_number(leaf+1);
+    }
+    if (!out->slot) {
+        out->slot_path[0]=0;
         strcpy(out->route, "Direct save slot unavailable");
         return;
     }
     snprintf(out->route, sizeof out->route, "Direct loader  /  Slot %u", out->slot);
-    strcpy(out->accounts, "Choose a slot in Saved data");
-    strcpy(out->mods, "RomFS sets apply to LayeredFS");
+    out->offer_import=direct_first_play(out->slot_path);
+    strcpy(out->accounts, out->offer_import ? "Copy a LayeredFS save on first play" : "Choose a slot in Saved data");
+    strcpy(out->mods, "RomFS mods supported");
 }
 
 void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_usable,
@@ -83,7 +175,7 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
             strcpy(out->route, "Launch method unavailable");
             return;
         }
-        if (!layered) { direct_card(self, game->title_id, out); return; }
+        if (!layered) { iz_game_card_direct(self, game->title_id, out); return; }
     }
     char data[IZ_HISTORY_PATH], defaults_dir[IZ_HISTORY_PATH];
     IzLayeredSettings cfg;
@@ -93,14 +185,20 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     if (!saved) {
         if (!iz_app_data_path(self, ".launch", defaults_dir, sizeof defaults_dir) ||
             !card_config(defaults_dir, &cfg, &saved)) { strcpy(out->route, "Default save settings unavailable"); return; }
-        cfg.slot = iz_load_library_settings().save_slot;
+        const IzLibrarySettings library=iz_load_library_settings();
+        cfg.slot=library.save_slot;
+        if (game->loose && !game->layered_only && (game->title_id>>56)==4 && cfg.method==IZ_LAYERED_AUTO) {
+            if (library.route_error) { strcpy(out->route,"Launch method unavailable"); return; }
+            if (library.layered2) cfg.method=IZ_LAYERED_ENABLED;
+        }
         if (game->switch1) { cfg.mode = IZ_DONOR_AUTO; cfg.donor = 0; cfg.self = false; }
     }
     const bool direct_possible = !game->nup && !game->switch1 && !game->layered_only && !game->needs_exefs;
     if (direct_possible && (cfg.method == IZ_LAYERED_DIRECT || (cfg.method == IZ_LAYERED_AUTO &&
         (!host_usable || (game->loose && (game->title_id >> 56) == 4))))) {
-        direct_card(self, game->title_id, out); return;
+        iz_game_card_direct(self, game->title_id, out); return;
     }
+    out->route_known = true;
     IzModSummary mods;
     if (!iz_modsets_summary(data, &mods)) { strcpy(out->route, "LayeredFS save and mod settings unavailable"); return; }
     if (mods.count) {

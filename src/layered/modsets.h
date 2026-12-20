@@ -24,6 +24,7 @@ int iz_modsets_inspect_roots(const char *data, const char *fallback, IzVisitModD
                              char *error, size_t capacity);
 // Counts selected roots, including an active Atmosphere resource folder.
 int iz_modsets_enabled(const char *data);
+bool iz_mod_resource_path(const char *relative);
 
 static inline bool iz_modset_flat_metadata(const char *name) {
     return !strcasecmp(name, "about.txt") || !strcasecmp(name, "Code") ||

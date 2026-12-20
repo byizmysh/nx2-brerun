@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-7z-') as tmp:
         return p.stdout
     bodies={}
     for method,solid in [('LZMA2',True),('LZMA2',False),('LZMA',True),('Copy',False),('BZip2',True),('Deflate',True),('PPMd',True)]:
-        case=root/(method+str(solid));files={'Pack/romfs/UI/text':b'model'*30000,'Pack/romfs/Язык.dat':b'UTF-8',
+        case=root/(method+str(solid));files={'Pack/romfs/UI/text':b'model'*30000,'Pack/romfs/Text-Ω.dat':b'UTF-8',
                                           'Pack/romfs/empty':b'','README.md':b'Author notes','Pack/about.txt':b'Example'}
         body=make(files,method,solid);bodies[method]=body;original=put(case,body,'Tex.7Z')
         protected={case/'saves/slot-1/progress':b'save',case/'profiles/selection.txt':b'Other\n'}
@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-7z-') as tmp:
         assert 'result 1' in run(case,name='Tex.7Z')
         assert original.read_bytes()==body
         assert (case/'mods/Tex/romfs/UI/text').read_bytes()==files['Pack/romfs/UI/text']
-        assert (case/'mods/Tex/romfs/Язык.dat').read_bytes()==b'UTF-8'
+        assert (case/'mods/Tex/romfs/Text-Ω.dat').read_bytes()==b'UTF-8'
         assert (case/'mods/Tex/romfs/empty').stat().st_size==0
         assert all(p.read_bytes()==b for p,b in protected.items())
         receipt=(case/'mods/Tex/.brerun-resource-id').read_bytes()

@@ -11,11 +11,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "save_backup.h"
 typedef IzLibraryEntry Entry;
 typedef uint64_t u64;
 enum { VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES };
 enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DELETE, DIALOG_OPTIONS, DIALOG_ARCHIVES, DIALOG_LAYERED_WAIT, DIALOG_LAYERED,
-       DIALOG_GAME_LOG, DIALOG_NUP_PREPARE, DIALOG_EXTERNAL_SOURCES, DIALOG_DIAGNOSTICS };
+       DIALOG_GAME_LOG, DIALOG_NUP_PREPARE, DIALOG_EXTERNAL_SOURCES, DIALOG_DIAGNOSTICS, DIALOG_SAVE_BACKUP };
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8,
        HidNpadButton_Minus=16, HidNpadButton_L=32, HidNpadButton_R=64, HidNpadButton_Left=128,
        HidNpadButton_Right=256, HidNpadButton_StickLLeft=512, HidNpadButton_StickLRight=1024,
@@ -33,6 +34,7 @@ typedef struct {
     const char *self;
     IzLaunchError launch_error;
     IzLibraryFocus launch_focus;
+    uint64_t return_member;
     size_t *archive_indices, archive_count, archive_cursor, archive_excluded_count;
     IzArchiveExcluded *archive_excluded;
     bool archive_return, content_catalog;
@@ -40,6 +42,12 @@ typedef struct {
     bool profile_picker_returned, shortcut_launch, options_from_layered, direct_launch_retry, direct_retry_has_profile, direct_error_log;
     uint64_t direct_retry_profile[2];
     Entry options_game;
+    bool recovery_retry,card_ready,backup_queued;
+    struct { bool wanted;Entry key; } card;
+    struct { bool offer_import;char accounts[128]; } card_details;
+    IzDirectBackups direct_backups;
+    uint64_t import_offered[32];
+    unsigned import_offer_next;
     unsigned diagnostic;
     char diagnostic_nup[512];
     int layered_parent, profile_launch_return;
@@ -351,6 +359,22 @@ int main(int argc, char **argv) {
     free(b.items);
     assert(chosen_profiles == queue_calls && !picker_calls);
 
+    {
+        Entry title={.title_id=UINT64_C(0x0400000000010000),.nup=true,.name="Games/test.nup"};
+        Browser fresh={.view=VIEW_LIBRARY,.card_ready=true,.recovery_retry=true};
+        fresh.card.wanted=true;
+        fresh.card.key=title;
+        fresh.card_details.offer_import=true;
+        assert(!offer_layered_copy(&fresh,&title));
+        fresh.recovery_retry=false;
+        ++fresh.card.key.source_key;
+        assert(!offer_layered_copy(&fresh,&title));
+        fresh.card.key=title;
+        assert(offer_layered_copy(&fresh,&title) && fresh.backup_queued && fresh.direct_backups.offer);
+        fresh.backup_queued=false;
+        fresh.card_details.offer_import=true;
+        assert(!offer_layered_copy(&fresh,&title));
+    }
     // Execute the actual RomFS open -> direct queue -> library return path.
     // Before the fix it kept browsing with exit_requested and next-load armed.
     Entry games[2] = {
@@ -417,5 +441,28 @@ int main(int argc, char **argv) {
     assert(queue_direct(&b, self, "sdmc:/Games/self-select.nup", games[0].title_id, NULL));
     assert(picker_calls == before_picker && chosen_profiles == before_profiles);
     puts("Direct RomFS/NUP exit immediately; absent profile selects before queue; cancel leaves Switch 1 donor opening independent.");
+    assert(!iz_library_game_path("Games/a.parts.brerun-pending/a.nup.001"));
+    assert(iz_library_game_path("Games/a.parts/a.nup.001"));
+    Browser multi = {.view=VIEW_LIBRARY, .count=2, .selected=1, .items=calloc(2,sizeof(Entry))};
+    assert(multi.items);
+    for (unsigned i=0; i<2; ++i) {
+        multi.items[i]=(Entry){.switch1=true,.collection=true,.arm32=(i==1),.bytes=8192,
+                             .title_id=UINT64_C(0x0100000000010000)+i*65536};
+        strcpy(multi.items[i].name,"Games/collection.xci");
+        snprintf(multi.items[i].title,sizeof multi.items[i].title,"Game %u",i);
+    }
+    strcpy(multi.cache_dir,cache);
+    remember_launch_focus(&multi, "sdmc:/Games/collection.xci");
+    write_index(cache,multi);
+    b=reopen();
+    assert(!b.items[0].arm32 && b.items[b.selected].arm32);
+    assert(b.count==2 && b.items[b.selected].collection && b.items[b.selected].title_id==UINT64_C(0x0100000000020000));
+    Browser reordered={.count=2,.items=calloc(2,sizeof(Entry)),.library_scan_complete=true};
+    assert(reordered.items);
+    reordered.items[0]=b.items[1];reordered.items[1]=b.items[0];
+    publish(&b,reordered);
+    assert(b.items[b.selected].title_id==UINT64_C(0x0100000000020000));
+    free(b.items);
+    puts("Multi-game XCI: focus follows the selected Title ID through restart and reordering.");
     return 0;
 }

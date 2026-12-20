@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #define FTP_VFS_HEADER "mod_ftp_vfs.h"
 #include "vendor/ftpsrv/ftpsrv_vfs.h"
+#include "mod_ftp.h"
+#include "direct_ips.h"
+#include <stdatomic.h>
 #include <errno.h>
 #include <ctype.h>
 #include <fcntl.h>
@@ -12,7 +15,27 @@
 #include <unistd.h>
 
 static char roots[3][IZ_MOD_FTP_PATH], transactions[IZ_MOD_FTP_PATH];
-static const char *const names[] = {"mods", "downloads", "atmosphere"};
+static const char *const mod_names[] = {"mods", "downloads", "atmosphere"};
+static const char *const ips_names[] = {"ips"};
+static const char *const *names;
+static int root_count;
+static bool ips_only;
+static char received_ips[IZ_IPS_LIMIT][768];
+static atomic_uint completed;
+unsigned iz_ips_ftp_count(void) { return atomic_load(&completed); }
+const char *iz_ips_ftp_path(unsigned i) { return i<iz_ips_ftp_count() ? received_ips[i] : NULL; }
+static size_t ips_file_limit(const char *path) {
+    const char *name=strrchr(path,'/');
+    if (!name || strlen(path)>=sizeof received_ips[0]) return 0;
+    ++name;
+    const char *ext=strrchr(name,'.');
+    if (!ext || ext==name) return 0;
+    if (!strcasecmp(ext,".pchtxt")) return 512u*1024;
+    if (strcasecmp(ext,".ips") && strcasecmp(ext,".ips32")) return 0;
+    const size_t n=(size_t)(ext-name);
+    if (n<2 || n>64 || n%2 || strspn(name,"0123456789abcdefABCDEF")!=n || strspn(name,"0")==n) return 0;
+    return 16u*1024*1024;
+}
 static unsigned generation;
 static struct FtpVfsFile *writers[4];
 static void release_writer(struct FtpVfsFile *f) { for (unsigned i=0;i<4;++i) if(writers[i]==f) writers[i]=NULL; }
@@ -52,10 +75,10 @@ static int mapping(const char *path, char out[IZ_MOD_FTP_PATH], bool modifying, 
     if (!path[1]) { if (modifying) goto invalid; out[0] = 0; return 3; }
     const char *leaf = path + 1;
     size_t n = strcspn(leaf, "/");
-    unsigned which;
-    for (which = 0; which < 3; ++which)
+    int which;
+    for (which = 0; which < root_count; ++which)
         if (n == strlen(names[which]) && !strncasecmp(leaf, names[which], n)) break;
-    if (which == 3 || !roots[which][0]) goto invalid;
+    if (which == root_count || !roots[which][0]) goto invalid;
     leaf += n; if (*leaf == '/') ++leaf;
     if (modifying && !*leaf) goto invalid;
     strcpy(out, roots[which]);
@@ -130,11 +153,21 @@ static bool recover_transaction(const char *dir) {
     return remove_transaction(dir);
 }
 bool iz_mod_ftp_vfs_open(const char *data, const char *atmosphere) {
-    if (!data || !*data || !atmosphere || !*atmosphere || strlen(atmosphere) >= sizeof roots[2]) return false;
-    if (!join(roots[0], data, names[0]) || !join(roots[1], data, names[1]) ||
-        !join(transactions, data, ".brerun-mod-upload-v1")) return false;
-    strcpy(roots[2], atmosphere);
-    if (!directory_path(roots[0], true) || !directory_path(roots[1], true) || !directory_path(transactions, true)) return false;
+    if (!data || !*data || writers_active()) return false;
+    ips_only = atmosphere == NULL;
+    names = ips_only ? ips_names : mod_names;
+    root_count = ips_only ? 1 : 3;
+    atomic_store(&completed,0);
+    if (ips_only) {
+        if (!join(roots[0], data, "downloads/ips") ||
+            !join(transactions, data, ".brerun-ips-upload-v1")) return false;
+    } else {
+        if (!*atmosphere || strlen(atmosphere) >= sizeof roots[2] ||
+            !join(roots[0], data, names[0]) || !join(roots[1], data, names[1]) ||
+            !join(transactions, data, ".brerun-mod-upload-v1") || !directory_path(roots[1],true)) return false;
+        strcpy(roots[2], atmosphere);
+    }
+    if (!directory_path(roots[0], true) || !directory_path(transactions, true)) return false;
     DIR *d = opendir(transactions); if (!d) return false;
     bool ok = true;
     for (;;) {
@@ -162,6 +195,12 @@ int ftp_vfs_open(struct FtpVfsFile *file, const char *path, enum FtpVfsOpenMode 
         if (!writers[i]) slot=i;
     }
     if (slot==4) { errno=EBUSY; return -1; }
+    if (ips_only) {
+        unsigned reserved=iz_ips_ftp_count();
+        for (unsigned i=0;i<4;++i) reserved+=writers[i]!=NULL;
+        file->remaining=ips_file_limit(file->target);
+        if (!file->remaining || existing || reserved>=IZ_IPS_LIMIT) { errno=EACCES; return -1; }
+    }
     writers[slot]=file;
     char record[IZ_MOD_FTP_PATH], payload[IZ_MOD_FTP_PATH];
     for (unsigned i = 0; i < 4096; ++i) {
@@ -187,7 +226,12 @@ int ftp_vfs_open(struct FtpVfsFile *file, const char *path, enum FtpVfsOpenMode 
     return -1;
 }
 int ftp_vfs_read(struct FtpVfsFile *f, void *b, size_t n) { size_t got = fread(b, 1, n, f->fd); return ferror(f->fd) ? -1 : (int)got; }
-int ftp_vfs_write(struct FtpVfsFile *f, const void *b, size_t n) { return fwrite(b, 1, n, f->fd) == n ? (int)n : -1; }
+int ftp_vfs_write(struct FtpVfsFile *f, const void *b, size_t n) {
+    if (ips_only && n>f->remaining) { errno=EFBIG; return -1; }
+    if (fwrite(b,1,n,f->fd)!=n) return -1;
+    if (ips_only) f->remaining-=n;
+    return (int)n;
+}
 int ftp_vfs_seek(struct FtpVfsFile *f, const void *b, size_t n, size_t off) {
     (void)b; (void)n;
     if (f->transaction[0]) { errno = ENOTSUP; return -1; }
@@ -207,9 +251,15 @@ int ftp_vfs_finish(struct FtpVfsFile *f) {
     char backup[IZ_MOD_FTP_PATH], payload[IZ_MOD_FTP_PATH];
     if (!ok || !join(backup, f->transaction, "backup") || !join(payload, f->transaction, "payload")) return -1;
     int old = kind(f->target);
+    if (ips_only && (old || iz_ips_ftp_count()>=IZ_IPS_LIMIT || f->remaining==ips_file_limit(f->target))) return -1;
     if (old < 0 || old == 2 || (old && rename(f->target, backup))) return -1;
     if (rename(payload, f->target)) { if (old) rename(backup, f->target); return -1; }
     if (!remove_transaction(f->transaction)) return -1;
+    if (ips_only) {
+        unsigned i=iz_ips_ftp_count();
+        strcpy(received_ips[i],f->target);
+        atomic_store(&completed,i+1);
+    }
     f->transaction[0] = 0;
     release_writer(f);
     return 0;
@@ -233,7 +283,7 @@ int ftp_vfs_opendir(struct FtpVfsDir *d, const char *path) {
     return d->fd ? 0 : -1;
 }
 const char *ftp_vfs_readdir(struct FtpVfsDir *d, struct FtpVfsDirEntry *e) {
-    if (d->synthetic >= 0) return d->synthetic < 3 ? names[d->synthetic++] : NULL;
+    if (d->synthetic >= 0) return d->synthetic < root_count ? names[d->synthetic++] : NULL;
     while ((e->entry = readdir(d->fd))) {
         const char *n = e->entry->d_name;
         if (strcmp(n, ".") && strcmp(n, "..") && visible(n)) return n;
@@ -244,10 +294,10 @@ int ftp_vfs_closedir(struct FtpVfsDir *d) { int rc = d->fd ? closedir(d->fd) : 0
 int ftp_vfs_isdir_open(struct FtpVfsDir *d) { return d->fd != NULL || d->synthetic >= 0; }
 int ftp_vfs_dirlstat(struct FtpVfsDir *d, const struct FtpVfsDirEntry *e, const char *p, struct stat *s) { (void)d; (void)e; return ftp_vfs_lstat(p,s); }
 int ftp_vfs_mkdir(const char *p) { char n[IZ_MOD_FTP_PATH]; return mapping(p,n,true,true) < 0 ? -1 : mkdir(n,0777); }
-int ftp_vfs_unlink(const char *p) { if(writers_active()){errno=EBUSY;return -1;} char n[IZ_MOD_FTP_PATH]; return mapping(p,n,true,false) < 0 ? -1 : unlink(n); }
-int ftp_vfs_rmdir(const char *p) { if(writers_active()){errno=EBUSY;return -1;} char n[IZ_MOD_FTP_PATH]; return mapping(p,n,true,false) < 0 ? -1 : rmdir(n); }
+int ftp_vfs_unlink(const char *p) { if(ips_only || writers_active()){errno=EBUSY;return -1;} char n[IZ_MOD_FTP_PATH]; return mapping(p,n,true,false) < 0 ? -1 : unlink(n); }
+int ftp_vfs_rmdir(const char *p) { if(ips_only || writers_active()){errno=EBUSY;return -1;} char n[IZ_MOD_FTP_PATH]; return mapping(p,n,true,false) < 0 ? -1 : rmdir(n); }
 int ftp_vfs_rename(const char *a, const char *b) {
-    if(writers_active()){errno=EBUSY;return -1;}
+    if(ips_only || writers_active()){errno=EBUSY;return -1;}
     char x[IZ_MOD_FTP_PATH], y[IZ_MOD_FTP_PATH];
     if (mapping(a,x,true,false) < 0 || mapping(b,y,true,true) < 0 || kind(y) != 0) { errno = EEXIST; return -1; }
     return rename(x,y);

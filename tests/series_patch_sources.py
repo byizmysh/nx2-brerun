@@ -112,8 +112,8 @@ int main(void){
     (legacy/notes).write_text(row('Old alias','must not be used'))
     eq('absent')
     (a/notes).write_text(row('First','A') + row('First','A',digest.upper()) + '\r\n' +
-                          row('Пакет','https://invalid.example/source').replace('\n','\r\n'))
-    records = ['First\tA','Пакет\thttps://invalid.example/source']
+                          row('Pack Ω','https://invalid.example/source').replace('\n','\r\n'))
+    records = ['First\tA','Pack Ω\thttps://invalid.example/source']
     eq('match',records)
     eq('match',records,name='Fixture/'+filename)
     # Identical local bytes can have different title-specific records in the other layout.

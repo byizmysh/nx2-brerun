@@ -11,9 +11,9 @@ exe=Path(sys.argv[1]).resolve()
 a='0123456789abcdef0123456789abcdef'
 b='fedcba9876543210fedcba9876543210'
 publication_proof = '.brerun-restore-publication'
-files={f'{a}/.hidden':bytes(range(256))*513, f'{a}/глава/進行 100%.bin':b'\x00\xff',
-       f'{b}/пустой файл.bin':b'', f'{b}/chapter/save.bin':b'player two\x00'}
-empty=f'{b}/пустая папка'
+files={f'{a}/.hidden':bytes(range(256))*513, f'{a}/Chapter-Ω/進行 100%.bin':b'\x00\xff',
+       f'{b}/Empty file Ω.bin':b'', f'{b}/chapter/save.bin':b'player two\x00'}
+empty=f'{b}/Empty folder Ω'
 
 def inventory(root):
     return {f.relative_to(root).as_posix(): hashlib.sha256(f.read_bytes()).digest() if f.is_file() else None

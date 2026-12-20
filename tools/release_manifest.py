@@ -24,7 +24,7 @@ COMMON_LICENSES = (
 )
 SWITCH1_LICENSES = (
     "Boost-BSL-1.0.txt", "LZ4-BSD-2-Clause.txt", "Maxwell-shader-compiler-MPL-2.0.md",
-    "SPIRV-Cross.txt", "SPIRV-Headers-MIT.txt", "dav1d-BSD-2-Clause.txt",
+    "SPIRV-Cross.txt", "SPIRV-Headers-MIT.txt",
     "fmt-MIT.rst", "range-v3-BSL-1.0.txt", "sirit-BSD-3-Clause.txt",
 )
 JSON_LIMIT = 128 * 1024

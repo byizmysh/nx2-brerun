@@ -60,8 +60,8 @@ int main(int argc, char **argv) {
     unsigned char data[FILE_BYTES];
     for (size_t i = 0; i < sizeof data; ++i) data[i] = pattern(i);
     assert(f_mount(&fs, "", 1) == FR_OK);
-    assert(f_mkdir("/Папка;#=1") == FR_OK);
-    write_file("/Папка;#=1", "Дамп.nup.001", "raw", 3);
+    assert(f_mkdir("/Folder-Ω;#=1") == FR_OK);
+    write_file("/Folder-Ω;#=1", "Dump-Ω.nup.001", "raw", 3);
     assert(f_mkdir("/Games") == FR_OK);
     assert(f_mkdir("/Dumps") == FR_OK);
     write_file("/Dumps", "Test.nsp.001", "raw", 3);
@@ -231,7 +231,7 @@ static bool found_file(const char *folder, const char *name, uint64_t size, void
     return true;
 }
 static bool raw_entry(const char *name, bool directory, uint64_t bytes, void *ctx) {
-    assert(!directory && bytes == 3 && !strcmp(name, "Дамп.nup.001"));
+    assert(!directory && bytes == 3 && !strcmp(name, "Dump-Ω.nup.001"));
     ++*(unsigned *)ctx;
     return true;
 }
@@ -379,7 +379,7 @@ int main(int argc, char **argv) {
     assert(iz_usb_source_open(&source) == ENODEV);
     faults = 0;
     unsigned raw_files = 0;
-    assert(!iz_usb_list_directory("/Папка;#=1", raw_entry, NULL, &raw_files));
+    assert(!iz_usb_list_directory("/Folder-Ω;#=1", raw_entry, NULL, &raw_files));
     assert(raw_files == 1 && !held);
     assert(iz_usb_list_directory("/../Games", raw_entry, NULL, &raw_files) == EINVAL);
     assert(iz_usb_list_directory("/missing", raw_entry, NULL, &raw_files) == ENOENT && !held);

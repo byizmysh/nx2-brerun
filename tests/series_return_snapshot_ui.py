@@ -31,6 +31,7 @@ code = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "display_text.h"
 #include "layered/return_snapshot.h"
 typedef uint64_t u64;
 enum { HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_Y=4,

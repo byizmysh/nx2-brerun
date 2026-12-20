@@ -118,7 +118,47 @@ static void large_bss(uint32_t offset, uint64_t budget, bool success) {
     __real_free(input);
 }
 
+static void auto_room(void) {
+    Nup nup;
+    NupFile file;
+    unsigned char *in = fixture(0, &nup, &file);
+    Nx2Module module = {0};
+    Nx2Image image = {0};
+    IzExefsFailure detail = {0};
+    const char *why = NULL;
+    const uint64_t limit = (uint64_t)IZ_EXEFS_AUTO_MAX_MIB << 20;
+    IzModuleRoom room = {.available = 216u << 20};
+    // A small synthetic file with a large, page-aligned final segment.
+    // The test checks decoded size without a large archive on disk.
+    allocation = fail_at = 0;
+    const unsigned data = 97u << 20;
+    iz_put32(in + 48 + 4, data);
+    iz_put32(in + 260, data);
+    assert(iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
+    assert(image.image_size > (96u << 20));
+    iz_nso_close(&image);
+    assert(!live);
+    assert(!iz_nso_prepare_sized(&nup, &file, "main", room.available, 96u << 20, &module, &image, &why, &detail, NULL));
+    assert(!live && detail.check == IZ_EXEFS_CHECK_SEGMENTS);
+    room.previous = 100u << 20;
+    assert(!iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
+    assert(!live && detail.check == IZ_EXEFS_CHECK_WORKSPACE && detail.required > room.available);
+    room.available = detail.required;
+    assert(iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
+    iz_nso_close(&image);
+    allocation = 0;
+    file.size = file.stored = limit;
+    assert(!iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
+    assert(detail.check == IZ_EXEFS_CHECK_WORKSPACE && !allocation && !live);
+    ++file.size;
+    assert(!iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
+    assert(detail.check == IZ_EXEFS_CHECK_FILE && !allocation && !live);
+    __real_free(in);
+    puts("PASS 97 MiB module in Auto, manual cap, cumulative reserve, retry, upper bound and cleanup");
+}
+
 int main(void) {
+    auto_room();
     const unsigned counts[] = {0, 1, 165, 166, 1000, 43684};
     for (unsigned i = 0; i < sizeof counts / sizeof *counts; ++i) run(counts[i], 0, 64u << 20, true);
     assert(iz_nso_prefix_bytes(165) == 4096 && iz_nso_prefix_bytes(166) == 8192);

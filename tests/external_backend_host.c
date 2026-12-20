@@ -198,6 +198,9 @@ int main(void) {
     assert(prepare(IZ_EXTERNAL_USB, NULL, &selected, out) == ENOTSUP);
     assert(access(IZ_EXTERNAL_CACHE_PARENT, F_OK) == -1 && errno == ENOENT);
     fault = OK;
+    assert(symlink(".", "sdmc:/switch") == 0);
+    assert(prepare(IZ_EXTERNAL_USB, NULL, &selected, out) == ENOTDIR && !unlink("sdmc:/switch"));
+    assert(!mkdir("sdmc:/switch", 0700));
     assert(symlink(".", IZ_EXTERNAL_CACHE_PARENT) == 0);
     assert(prepare(IZ_EXTERNAL_USB, NULL, &selected, out) == ENOTDIR && unlink(IZ_EXTERNAL_CACHE_PARENT) == 0);
     fault = CANCEL_IN_READ;
@@ -268,7 +271,7 @@ int main(void) {
     strcpy(path, out);
     path[strlen(path) - 1] = 'G';
     assert(!iz_external_cache_path(path, id));
-    assert(!iz_external_cache_path("sdmc:/nx2-flow/.brerun-external-v1/../saved", id));
+    assert(!iz_external_cache_path(IZ_EXTERNAL_CACHE_ROOT "/../saved", id));
     snprintf(path, sizeof path, "%s/extra", out);
     put(path, 0);
     assert(iz_external_cache_verify(out, id) != 0);
@@ -282,10 +285,9 @@ int main(void) {
     snprintf(oldfile, sizeof oldfile, "%s.old", path);
     assert(rename(path, oldfile) == 0 && symlink(oldfile, path) == 0);
     assert(iz_external_cache_verify(out, id) != 0 && unlink(path) == 0 && rename(oldfile, path) == 0);
-    const char *other = !strcmp(IZ_EXTERNAL_CACHE_PREFIX, IZ_EXTERNAL_CACHE_ROOT) ? IZ_EXTERNAL_CACHE_PREFIX "-test"
-                                                                                  : IZ_EXTERNAL_CACHE_PREFIX;
-    snprintf(path, sizeof path, "%s%s", other, out + strlen(IZ_EXTERNAL_CACHE_ROOT));
-    assert(rename(IZ_EXTERNAL_CACHE_ROOT, other) == 0 && iz_external_cache_verify(path, id) == 0);
-    puts("External browse, exact source selection, integrity, cancellation, journal guards and both cache roots "
-         "passed.");
+    assert(!strncmp(out, KAIHEN_APP_ROOT "/", sizeof KAIHEN_APP_ROOT));
+    assert(iz_external_cache_contains(out));
+    assert(!iz_external_cache_contains(IZ_EXTERNAL_CACHE_ROOT "-other/invalid"));
+    assert(!iz_external_cache_path("sdmc:/switch/foreign/.brerun-external-v1/invalid",id));
+    puts("External browse, source selection, integrity, cancellation, journal guards and cache recovery passed.");
 }

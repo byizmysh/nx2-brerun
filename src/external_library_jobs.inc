@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "usb_source.h"
+#include "external_pc.h"
 #include "usb_import.h"
 #include "game_account.h"
 #include "usb_prepare.h"
@@ -85,6 +86,8 @@ static bool usb_browse_row(const char *name, bool directory, uint64_t bytes, voi
 }
 
 static bool usb_collect_archive(const char *folder, const char *name, uint64_t bytes, void *ctx) {
+    ExternalLibraryJob *owner = ctx;
+    if (owner->kind == IZ_EXTERNAL_PC && !iz_usb_nup_candidate(name) && !br_external_image(name)) return true;
     if (!iz_usb_dump_candidate(name)) return true;
     char path[IZ_EXT_PATH];
     const int size = snprintf(path, sizeof path, "%s/%s", strcmp(folder, "/") ? folder : "", name);
@@ -105,13 +108,23 @@ static void usb_copy_progress(void *ctx, uint64_t copied, uint64_t total) {
     atomic_store(&job->copied, copied);
 }
 
+static int open_dump_source(ExternalLibraryJob *job, IzExternalSource *src) {
+    return job->kind == IZ_EXTERNAL_PC ?
+        iz_pc_source_open(src, job->endpoint, external_cancelled, job, job->resolved) :
+        iz_usb_source_open_cancellable(src, external_cancelled, job);
+}
+static int close_dump_source(ExternalLibraryJob *job, IzExternalSource *src) {
+    if (job->kind == IZ_EXTERNAL_PC) { iz_pc_source_close(src); return 0; }
+    return iz_usb_source_close(src);
+}
+
 static int usb_copy_dump(ExternalLibraryJob *job) {
     IzExternalSource source = {0};
-    int result = iz_usb_source_open_cancellable(&source, external_cancelled, job);
+    int result = open_dump_source(job, &source);
     if (result) return result;
     result = iz_usb_import_dump(&source, job->file_path, job->copy_name, job->copy_bytes, "sdmc:/Games",
                                 external_cancelled, usb_copy_progress, job, job->local_folder);
-    const int close_result = iz_usb_source_close(&source);
+    const int close_result = close_dump_source(job, &source);
     return result ? (close_result ? close_result : result) : 0;
 }
 
@@ -141,7 +154,7 @@ static int usb_check_game(ExternalLibraryJob *job) {
                               job->copy_name);
     if (size < 0 || (size_t)size >= sizeof path) return ENAMETOOLONG;
     IzExternalSource usb = {0};
-    int result = iz_usb_source_open_cancellable(&usb, external_cancelled, job);
+    int result = open_dump_source(job, &usb);
     if (result) return result;
     IzUsbDumpReader *reader = NULL;
     NupSource source;
@@ -157,7 +170,10 @@ static int usb_check_game(ExternalLibraryJob *job) {
             if (!result) {
                 job->chosen.title = title;
                 job->startup_account = iz_nup_startup_account(&nup, layers, count);
-                int written = snprintf(job->local_folder, sizeof job->local_folder, "usb:/%016llx%s",
+                int written = job->kind == IZ_EXTERNAL_PC ?
+                    snprintf(job->local_folder, sizeof job->local_folder, "pc:/%s/%016llx%s",
+                             job->resolved, (unsigned long long)title, path) :
+                    snprintf(job->local_folder, sizeof job->local_folder, "usb:/%016llx%s",
                                        (unsigned long long)title, path);
                 if (written < 0 || (size_t)written >= sizeof job->local_folder) result = ENAMETOOLONG;
             }
@@ -165,7 +181,7 @@ static int usb_check_game(ExternalLibraryJob *job) {
         nup_close(&nup);
     }
     iz_usb_nup_reader_close(reader);
-    const int close_result = iz_usb_source_close(&usb);
+    const int close_result = close_dump_source(job, &usb);
     return close_result ? close_result : result;
 }
 
@@ -239,7 +255,7 @@ static void external_worker(void *ctx) {
         }
     } else {
         job->result = iz_external_browse(job->kind, job->endpoint, external_cancelled, external_found,
-                                         job->kind == IZ_EXTERNAL_USB ? usb_collect_archive : NULL,
+                                         usb_collect_archive,
                                          job, &job->invalid, job->resolved);
         if (job->collect_error) job->result = job->collect_error;
         if (!job->result && job->kind == IZ_EXTERNAL_PC && !job->resolved[0]) job->result = EHOSTUNREACH;
@@ -289,7 +305,7 @@ static int external_start(ExternalLibrary *ext, const IzExternalGame *game, IzPa
     job->preparing = game && !options_only && !file;
     if (game) job->chosen = *game;
     if (job->kind == IZ_EXTERNAL_PC) {
-        strcpy(job->endpoint, game ? ext->resolved : ext->pc_address);
+        strcpy(job->endpoint, (game || file) ? ext->resolved : ext->pc_address);
         if (!iz_network_acquire()) {
             free(job);
             return ENETDOWN;
@@ -323,10 +339,16 @@ static void external_remember(ExternalLibrary *ext) {
     if (ext->selected < ext->count) {
         const IzExternalGame *game = &ext->items[ext->selected];
         focus->title = game->title;
+        focus->bytes = game->image_bytes;
+        focus->npdm_bytes = game->npdm_bytes;
+        focus->parts = game->parts;
+        focus->kind = game->kind;
         strcpy(focus->folder, game->folder);
     } else {
+        const UsbFileRow *file = &ext->archives.rows[ext->selected - ext->count];
         focus->title = 0;
-        strcpy(focus->folder, ext->archives.rows[ext->selected - ext->count].name);
+        focus->bytes = file->bytes;
+        strcpy(focus->folder, file->name);
     }
     strcpy(focus->endpoint, ext->resolved);
 }
@@ -343,10 +365,13 @@ static void external_adopt(ExternalLibrary *ext, ExternalLibraryJob *job) {
     strcpy(ext->resolved, job->resolved);
     ext->selected = 0;
     const ExternalLibraryFocus *focus = &ext->focus[job->kind];
+    // USB paths can be reused by a different drive. Match the metadata
+    // already collected by this scan without reading the image again.
     if (strcmp(focus->endpoint, ext->resolved)) return;
     if (!focus->title) {
         for (size_t i = 0; i < ext->archives.count; ++i) {
-            if (!strcmp(ext->archives.rows[i].name, focus->folder)) {
+            const UsbFileRow *file = &ext->archives.rows[i];
+            if (file->bytes == focus->bytes && !strcmp(file->name, focus->folder)) {
                 ext->selected = ext->count + i;
                 break;
             }
@@ -354,7 +379,10 @@ static void external_adopt(ExternalLibrary *ext, ExternalLibraryJob *job) {
         return;
     }
     for (size_t i = 0; i < ext->count; i++) {
-        if (ext->items[i].title == focus->title && !strcmp(ext->items[i].folder, focus->folder)) {
+        const IzExternalGame *game = &ext->items[i];
+        if (game->title == focus->title && game->kind == focus->kind && game->parts == focus->parts &&
+            game->image_bytes == focus->bytes && game->npdm_bytes == focus->npdm_bytes &&
+            !strcmp(game->folder, focus->folder)) {
             ext->selected = i;
             break;
         }

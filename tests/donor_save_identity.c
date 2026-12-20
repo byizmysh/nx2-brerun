@@ -57,11 +57,11 @@ static void sha256ContextGetHash(Sha256Context *sha, unsigned char *digest) { as
 #define R_FAILED(rc) ((rc) != 0)
 #define R_SUCCEEDED(rc) ((rc) == 0)
 #define CONTENTS "sdmc:/kaihen/contents"
-#define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"
+#define PATCHES IZ_LFS_PATCH_ROOT
 #define SAVES_ROOT "sdmc:/nx2"
 #define OLD_ROOT "sdmc:/nx2-relink"
 #include "layered/recovery_paths.h"
-#define FLOW_STATE IZ_LFS_JOURNAL
+#define BR_LFS_STATE IZ_LFS_JOURNAL
 #define FS_MAX_PATH 0x301
 static const u64 donor = UINT64_C(0x0100000000001000);
 static FsSaveDataInfo accounts[3];
@@ -122,6 +122,10 @@ static const char second_backup[] = SAVES_ROOT "/.donor-saves/0100000000001000/c
 
 FILE *__real_fopen(const char *path, const char *mode);
 FILE *__wrap_fopen(const char *path, const char *mode) {
+    if (scenario("journal-read-error") && !strcmp(path,BR_LFS_STATE ".tmp") && mode[0]=='r') {
+        errno=EIO;
+        return NULL;
+    }
     if (scenario("baseline-card-full") && !strcmp(mode, "wb") &&
         strstr(path, "/.original-v1.pending-") && ends_with(path, "/00000000000000000000000000000002/progress")) {
         errno = ENOSPC;
@@ -158,7 +162,7 @@ int __wrap_rename(const char *from, const char *to) {
 
 int __real_remove(const char *path);
 int __wrap_remove(const char *path) {
-    if (staging_saves && sd_committed && scenario("previous-retained") && !strcmp(path, FLOW_STATE ".previous")) {
+    if (staging_saves && sd_committed && scenario("previous-retained") && !strcmp(path, BR_LFS_STATE ".previous")) {
         errno = EIO;
         return -1;
     }
@@ -186,6 +190,15 @@ int __wrap_fsync(int fd) {
         return -1;
     }
     if (fresh && scenario("corrupt-export")) assert(pwrite(fd, "!", 1, 0) == 1);
+    if (phase && scenario("changed-home")) {
+        // Syntactically valid but unrelated to this launch. Parsing just the phase
+        // and donor/slot cannot tell that the SD write changed a different field.
+        char data[1024]={0};
+        FILE *file=__real_fopen(path,"r");
+        assert(file && fread(data,1,sizeof data-1,file)>0 && !fclose(file));
+        const char *entry=strstr(data,"home\tsdmc:/game\n");
+        assert(entry && pwrite(fd,"x",1,entry-data+11)==1);
+    }
     if (phase && scenario("corrupt-phase")) {
         char data[512] = {0};
         FILE *file = __real_fopen(path, "r");
@@ -288,7 +301,7 @@ static Result fsdevCommitDevice(const char *device) {
         return 0;
     }
     assert((expect_sd_commit || staging_saves) && !strcmp(device, "sdmc"));
-    FILE *journal = fopen(FLOW_STATE, "r");
+    FILE *journal = fopen(BR_LFS_STATE, "r");
     assert(journal);
     unsigned phase = 0, started = 0;
     for (char line[512]; fgets(line, sizeof line, journal);) {
@@ -395,7 +408,7 @@ static void fsFileClose(FsFile *file) { *file = NULL; }
 #define iz_native_resource_restore(...) (abort(),false)
 #define iz_paths_cleanup(...) (abort(),false)
 #define iz_prepared_stock_move(...) (abort(),false)
-#define flow_check_direct_saves(...) ((void)0)
+#define br_lfs_check_direct_saves(...) ((void)0)
 typedef struct { s64 journal_size; } FsSaveDataExtraData;
 static Result fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(FsSaveDataExtraData *out, size_t size,
                                                                  FsSaveDataSpaceId space, u64 id) {
@@ -409,6 +422,14 @@ static Result fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(FsSaveDataExtra
 
 int main(int argc, char **argv) {
     assert(argc == 4);
+    char base[224], user_path[256];
+    FsSaveDataInfo check_user={0};
+    memset(base,'x',sizeof base);
+    base[223]=0;
+    assert(!user_dir(user_path,sizeof user_path,base,&check_user));
+    base[222]=0;
+    assert(user_dir(user_path,sizeof user_path,base,&check_user));
+    assert(strlen(user_path)==255 && user_path[222]=='/');
     const char *action = argv[1];
     const char *data = argv[2];
     fault = argv[3];
@@ -438,7 +459,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(action, "stage")) {
         game.data = data;
-        FlowState s = {.folder=donor, .donor=donor, .content_restored=1};
+        BrLaunchState s = {.folder=donor, .donor=donor, .content_restored=1};
         strcpy(s.home, "sdmc:/game");
         assert(snprintf(s.slot, sizeof s.slot, "%s/saves/slot-1", data) < (int)sizeof s.slot);
         assert(snprintf(second_game_save, sizeof second_game_save, "%s/00000000000000000000000000000002/progress", s.slot) <
@@ -452,13 +473,17 @@ int main(int argc, char **argv) {
         assert(commit_swap_phase(&s));
         return 0;
     }
+    if (!strcmp(action, "probe")) {
+        BrLaunchState current;
+        return state_read(&current)!=1;
+    }
     assert(!strcmp(action, "recover"));
-    FlowState s;
+    BrLaunchState s;
     if (state_read(&s) != 1) return 1;
-    expect_sd_commit = (s.save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && (s.saves == 1 || s.saves == FLOW_SAVE_EXPORTS_READY)) ||
+    expect_sd_commit = (s.save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && (s.saves == 1 || s.saves == BR_LFS_SAVE_EXPORTS_READY)) ||
                        (s.save_roster >= SAVE_ROSTER_VERIFIED_PREPARATION && s.saves == 2 && s.save_started);
     const char *step = "";
-    const int result = flow_restore_files(&s, &step);
+    const int result = br_lfs_restore_files(&s, &step);
     assert(!result || strstr(step, "donor saves") || strstr(step, "A system save changed"));
-    return result != 0 || flow_clear_state() != 0;
+    return result != 0 || br_lfs_clear_state() != 0;
 }

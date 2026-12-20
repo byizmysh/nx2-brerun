@@ -29,6 +29,11 @@ static void nup_prepare_worker(void *user) {
     } else if (b->nup_verifying) {
         iz_layered_verify_nup_romfs(b->nup_source, b->nup_target, b->nup_entry.title_id,
                                     b->nup_message, sizeof b->nup_message);
+    } else if (b->nup_starting && b->nup_unready) {
+        if (!b->nup_retirable ||
+            (!iz_layered_finish_nup(b->nup_source, b->nup_target, b->nup_entry.title_id,
+                                    b->nup_message, sizeof b->nup_message) && !b->nup_message[0]))
+            snprintf(b->nup_message, sizeof b->nup_message, "Could not verify the interrupted folder. All files were kept.");
     } else if (b->nup_starting) {
         if (!iz_layered_start_checked_nup(b->nup_source, b->nup_target, b->nup_entry.title_id,
                                           b->nup_needed, nup_prepare_stopped, b,
@@ -213,7 +218,7 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
                 if (b->nup_cancel_requested) iz_layered_cancel();
             } else if (b->nup_verifying) {
                 b->nup_verifying = false;
-            } else b->nup_ready = true;
+            } else b->nup_ready = !b->nup_unready;
         } else if (!start) {
             if (b->nup_checked_target[0])
                 snprintf(b->nup_target, sizeof b->nup_target, "%s", b->nup_checked_target);
@@ -335,9 +340,9 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
         nup_prepare_begin(b, NUP_RETIRE);
         return true;
     }
-    if ((keys & HidNpadButton_A) && b->nup_retirable) {
-        b->nup_ready = b->nup_back_requested = false;
-        nup_prepare_begin(b, NUP_RETIRE);
+    if (b->nup_unready && b->nup_retirable && (keys & (HidNpadButton_A | HidNpadButton_ZR))) {
+        b->nup_ready = b->nup_back_requested = b->nup_cancel_requested = false;
+        nup_prepare_begin(b, (keys & HidNpadButton_A) ? NUP_START : NUP_RETIRE);
         return true;
     }
     if (b->nup_success || b->nup_existing) {
@@ -361,34 +366,37 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
 
 
 static void open_nup_play(Browser *b, const char *self) {
-    b->nup_play_error = !iz_read_game_layered_launch(self, b->options_game.title_id, &b->nup_layered_default);
-    b->nup_play_cursor = b->nup_layered_default ? NUP_PLAY_LAYERED : NUP_PLAY_DIRECT;
+    b->nup_play_error = !iz_read_nup_launch(self, b->options_game.title_id, &b->nup_layered_default,&b->nup_custom);
+    b->nup_play_cursor = NUP_PLAY_DEFAULT;
     b->dialog = DIALOG_NUP_PLAY;
 }
 
 static bool update_nup_play(Browser *b, const char *self, u64 keys) {
     if (keys & HidNpadButton_B) b->dialog = DIALOG_OPTIONS;
     else if (keys & grid_up) {
-        if (b->nup_play_cursor == NUP_PLAY_DIRECT) return false;
+        if (b->nup_play_cursor == NUP_PLAY_DEFAULT) return false;
         --b->nup_play_cursor;
     } else if (keys & grid_down) {
         if (b->nup_play_cursor + 1 == NUP_PLAY_COUNT) return false;
         ++b->nup_play_cursor;
-    } else if (keys & HidNpadButton_A) {
+    } else if ((keys & HidNpadButton_A) || (keys==HidNpadButton_Y &&
+               b->nup_play_cursor==NUP_PLAY_DEFAULT && b->nup_custom && !b->nup_play_error)) {
         const Entry *game = &b->options_game;
         switch (b->nup_play_cursor) {
-            case NUP_PLAY_DIRECT: {
-                char path[512];
-                if (join_path(path, view_path(b), game->name)) queue_direct(b, self, path, game->title_id, NULL);
-                else notice(b, "The NUP source path is too long.");
-                break;
-            }
-            case NUP_PLAY_LAYERED: open_nup_prepare(b, NUP_INTENT_PLAY); break;
             case NUP_PLAY_DEFAULT: {
-                bool current;
-                b->nup_play_error = !iz_read_game_layered_launch(self, game->title_id, &current) ||
-                    !iz_set_game_layered_launch(self, game->title_id, !current);
-                if (!b->nup_play_error) b->nup_layered_default = !current;
+                bool current,custom;
+                if (!iz_read_nup_launch(self, game->title_id, &current,&custom)) {
+                    b->nup_play_error = true;
+                } else if (b->nup_play_error || current!=b->nup_layered_default || custom!=b->nup_custom) {
+                    // A retry or a changed preference only refreshes the displayed choice.
+                    b->nup_layered_default = current;
+                    b->nup_custom=custom;
+                    b->nup_play_error = false;
+                } else {
+                    const bool written=keys==HidNpadButton_Y ? iz_reset_nup_launch(self,game->title_id) :
+                        iz_set_game_layered_launch(self,game->title_id,!current);
+                    b->nup_play_error=!written || !iz_read_nup_launch(self,game->title_id,&b->nup_layered_default,&b->nup_custom);
+                }
                 break;
             }
             case NUP_PLAY_SETTINGS: open_nup_prepare(b, NUP_INTENT_SETTINGS); break;

@@ -135,6 +135,7 @@ int iz_external_prepare_measured(IzExternalKind kind, const char *endpoint, IzEx
         rc = iz_external_measure(&source, game, kind == IZ_EXTERNAL_PC, speed);
         if (!rc && kind == IZ_EXTERNAL_PC) speed->link = active_pc_link();
     }
+    if (!rc) rc = ensure_directory("sdmc:/switch");
     if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_PARENT);
     if (!rc) rc = ensure_directory(IZ_EXTERNAL_CACHE_ROOT);
     if (!rc) rc = iz_external_cache_cancellable(&source, game->folder, game->title, IZ_EXTERNAL_CACHE_ROOT, out, capacity, cancel, ctx);

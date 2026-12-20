@@ -82,6 +82,9 @@ static bool shortcut_waiting(const Browser *b) {
     if (b->dialog != DIALOG_LAYERED_WAIT) return false;
     switch (b->layered_work.action) {
         case LAYERED_RESTORE: case LAYERED_RETURN_SNAPSHOT: case LAYERED_RETURN_CHOICES:
+#ifdef IZ_DIRECT_ENGINE
+        case LAYERED_DIRECT_INSPECT: return !b->layered_work.nsp.writing;
+#endif
         case LAYERED_OPEN: case LAYERED_DONORS: case LAYERED_PREVIEW: case LAYERED_LAUNCH:
             return true;
         default: return false;

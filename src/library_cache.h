@@ -2,16 +2,22 @@
 #define IZ_LIBRARY_CACHE_H
 
 #include "cover.h"
+#include "display_text.h"
 #include "nup.h"
 #include <stdint.h>
 
 typedef struct {
     char name[512];
-    char title[128], display_version[NUP_DISPLAY_VERSION_SIZE];
+    char alias[128];
+    uint64_t source_art, custom_art;  /* Display only. Never written to the discovery index. */
+    // A non-terminated 16-byte Switch version needs a separate terminator in RAM.
+    char title[128], display_version[NUP_DISPLAY_VERSION_SIZE+1];
     uint64_t bytes, title_id, cover_offset, source_key, art_key;
     uint32_t cover_size, package_version, parts;
     bool directory, loose, needs_exefs, nup, split, incomplete, archive, layered_only, switch1, layered_prepared;
-    bool switch2_edition;
+    bool switch2_edition, collection, arm32;
+    uint32_t manual_rank; // Derived only from the presentation database.
+    bool favorite, hidden; /* UI flags, not part of the index. */
     NupAddonStatus nup_addons;
     char nup_index[NUP_INDEX_HEX_SIZE];
 } IzLibraryEntry;
@@ -19,6 +25,7 @@ typedef struct {
 typedef struct {
     char path[512];
     uint32_t offset;   /* Vertical position of the selected card within the grid. */
+    uint64_t member;   /* Base Title ID when an XCI path is shared. */
 } IzLibraryFocus;
 
 extern const char *const iz_library_roots[];
@@ -27,6 +34,7 @@ bool iz_library_game_path(const char *relative_path);
 bool iz_library_prepared_revision(const char *relative_path, uint64_t title, const char *index);
 uint64_t iz_library_archive_tag(const char *name);
 bool iz_library_update_file(const char *path);
+bool iz_library_addon_file(const char *path);
 bool iz_library_switch1_import_dir(const char *relative_path);
 size_t iz_library_filter_switch1(IzLibraryEntry *, size_t count);
 bool iz_library_cache_open(const char *self, char path[512]);

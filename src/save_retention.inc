@@ -61,6 +61,11 @@ static bool auto_name(const char *name) {
            strspn(name + 17, "0123456789") == 3;
 }
 
+bool iz_save_retired_snapshot_name(const char *name) {
+    static const char prefix[] = ".retired-";
+    return name && !strncmp(name, prefix, sizeof prefix - 1) && auto_name(name + sizeof prefix - 1);
+}
+
 static bool snapshot_marker(const char *path, const char *suffix, const char *signature, bool create) {
     char marker[PATH_SIZE];
     if (!retention_path(marker, path, suffix)) return false;
@@ -127,14 +132,15 @@ static bool disposable(const char *path) {
 static bool only_account_dirs(const char *path) {
     struct stat st;
     if (lstat(path, &st) || !S_ISDIR(st.st_mode)) return false;
-    DIR *dir = opendir(path);
+    // Account comparison intentionally ignores unrelated root files. Require a
+    // complete independent listing before declaring an entire tree disposable.
+    uint64_t remaining;
+    DIR *dir = iz_open_save_directory(path, &remaining);
     if (!dir) return false;
     bool ok = true;
     while (ok) {
-        errno = 0;
-        struct dirent *entry = readdir(dir);
-        if (!entry) { ok = errno == 0; break; }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
+        if (!entry) break;
         char child[PATH_SIZE];
         ok = snapshot_root(path, entry->d_name) && join(child, path, entry->d_name) &&
              !lstat(child, &st) && S_ISDIR(st.st_mode);
@@ -157,6 +163,17 @@ static void trim_duplicate(const char *folder, const char *latest, const char *n
     bool has_files = false;
     if (!snapshot_accounts(old, latest, buffers, buffers + BUFFER_SIZE, false, &has_files, NULL) || !has_files ||
         !disposable(old) || !publish_new_directory(old, hidden)) return;
+    // The old folder may have changed between the comparison and its rename.
+    // Recheck the exact tree now parked for removal. A failed check restores
+    // its original name only if that name is still free.
+    struct stat status;
+    has_files = false;
+    if (!only_account_dirs(hidden) || !marked_auto(latest, false) || iz_save_snapshot_unconfirmed(latest) ||
+        !snapshot_accounts(hidden, latest, buffers, buffers + BUFFER_SIZE, false, &has_files, NULL) || !has_files ||
+        !disposable(old) || !lstat(old, &status) || errno != ENOENT) {
+        publish_new_directory(hidden, old);
+        return;
+    }
     /* On interruption the verified survivor remains visible. Hide the retired
      * tree before unlinking, so a partially deleted generation cannot be restored. */
     if (remove_save_contents(hidden, MAX_DEPTH + 1) && !rmdir(hidden) &&
@@ -167,15 +184,15 @@ static void retain_verified_duplicates(const char *slot, const char *folder, con
     if (!auto_name(name)) return;
     unsigned keep = iz_save_retention(slot);
     if (!keep) return;
-    DIR *dir = opendir(folder);
+    uint64_t remaining;
+    DIR *dir = iz_open_save_directory(folder, &remaining);
     if (!dir) return;
     RetentionItem *items = NULL;
     size_t count = 0, capacity = 0;
     bool ok = true;
     while (ok) {
-        errno = 0;
-        struct dirent *e = readdir(dir);
-        if (!e) { ok = errno == 0; break; }
+        const struct dirent *e = iz_next_save_entry(dir, &remaining, &ok);
+        if (!e) break;
         if (!auto_name(e->d_name) || !strcmp(e->d_name, name)) continue;
         char path[PATH_SIZE];
         struct stat st;

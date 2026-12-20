@@ -44,6 +44,7 @@ PREAMBLE = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #include <openssl/sha.h>
+#include "display_text.h"
 #include "layered/file_return.h"
 #include "layered/save_slot.h"
 #include "layered/loose_exefs.h"
@@ -51,11 +52,12 @@ PREAMBLE = r'''
 #include "sd_rename.h"
 #include "settings.h"
 #include "embedded_assets.h"
+#include "layered/addon_catalog.h"
 typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define FS_MAX_PATH 0x301
-typedef struct { const char *saves, *data, *home, *external, *romfs_source; u64 title, attempt, content_bytes; int standin, sdsaves, kind; } LfsGame;
+typedef struct { const char *saves, *data, *home, *external, *romfs_source; u64 title, attempt, content_bytes; int standin, sdsaves, kind; const IzAddonCatalog *addons; } LfsGame;
 uint64_t iz_probe_exefs_title(const char *home) {
     return !strcmp(home,"sdmc:/nx2-relink/zelda") ? UINT64_C(0x0400486024dec000) : 0;
 }
@@ -241,10 +243,21 @@ HARNESS = r'''
 static u8 original[0x20000];
 static size_t original_size;
 static char error[512];
+static u8 overlay_fixture[BR_OVERLAY32_BYTES];
+const uint8_t *iz_embedded_overlay32(size_t *size) {
+    *size = sizeof overlay_fixture;
+    return overlay_fixture;
+}
 static u8 embedded_fixture[0x20000];
 static size_t embedded_size;
 static u8 device_fixture[0x20000];
 static size_t device_size;
+static u8 addon_fixture[0x20000];
+static size_t addon_size;
+const uint8_t *iz_embedded_addon_standin(size_t *size) {
+    *size = addon_size;
+    return addon_fixture;
+}
 const uint8_t *iz_embedded_device_standin(size_t *size) {
     *size = device_size;
     return device_fixture;
@@ -336,12 +349,18 @@ static void check_loose_native(void) {
     expected_service_donor=42;
 }
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 5);
+    FILE *ovl = fopen(argv[4],"rb"); assert(ovl);
+    assert(fread(overlay_fixture,1,sizeof overlay_fixture,ovl)==sizeof overlay_fixture);
+    assert(fgetc(ovl)==EOF && !ferror(ovl) && !fclose(ovl));
     check_prelaunch_gate();
     FILE *f = fopen(argv[1], "rb"); assert(f);
     original_size = fread(original, 1, sizeof original, f);
     assert(original_size > 0x100 && original_size < sizeof original && !ferror(f));
     assert(!fclose(f));
+    f=fopen(argv[3],"rb"); assert(f);
+    addon_size=fread(addon_fixture,1,sizeof addon_fixture,f);
+    assert(addon_size == 39373 && !ferror(f) && !fclose(f));
     f=fopen(argv[2],"rb"); assert(f);
     device_size=fread(device_fixture,1,sizeof device_fixture,f);
     assert(device_size>0x100 && device_size<sizeof device_fixture && !ferror(f) && !fclose(f));
@@ -358,6 +377,29 @@ int main(int argc, char **argv) {
     LfsGame game = {.saves="sdmc:/games/example/saves/slot-1", .data="sdmc:/games/example",
         .title=0x0100000000001000ULL, .attempt=1, .home="stage", .standin=1, .sdsaves=1, .kind=1};
     G = &game;
+    IzAddonCatalog catalog;
+    const char *path = "sdmc:/games/example/aoc/0400000000011002/romfs.bin";
+    const u64 guest = 0x0400000000010000ULL;
+    assert(iz_addon_catalog(game.data, guest, &catalog) && !catalog.count);
+    assert(!mkdir("sdmc:/games/example/aoc",0700));
+    assert(!mkdir("sdmc:/games/example/aoc/0400000000011002",0700));
+    assert(!mkdir("sdmc:/games/example/aoc/0400000000021001",0700));
+    assert(!iz_addon_catalog(game.data, guest, &catalog));
+    u64 header[] = {80,512,12,524,24,548,12,560,32,512};
+    f=fopen(path,"wb"); assert(f && fwrite(header,1,80,f)==80 && !fflush(f) && !ftruncate(fileno(f),592) && !fclose(f));
+    assert(iz_addon_catalog(game.data, guest, &catalog) && catalog.count==1 && catalog.ids[0]==2);
+    LfsGame bundle = {.home=game.data, .title=guest, .kind=2, .addons=&catalog};
+    G=&bundle;
+    assert(sd_module_load(true,error,sizeof error) && sd_module_size==addon_size);
+    u8 *record = memmem(sd_module, sd_module_size, "NX2STANDIN-AOC1",16);
+    assert(record); record+=16;
+    assert(!strcmp((char *)record, "/games/example/aoc") && !memcmp(record+512,&guest,8));
+    assert(sd_word(record+520)==1 && record[528]==2 && !record[529]);
+    addon_fixture[35000]^=1;
+    assert(!sd_module_load(true,error,sizeof error));
+    addon_fixture[35000]^=1;
+    assert(!truncate(path,591) && !iz_addon_catalog(game.data,guest,&catalog));
+    G=&game;
     assert(sd_slot_valid(&game));
     const char *bad_paths[] = {"sdmc:/games/../example/saves/slot-1", "sdmc:/games/example/saves/slot-0",
         "sdmc:/games/example/saves/slot-10", "sdmc:/games/example/saves/slot-1/x", "saves/slot-1",
@@ -470,6 +512,14 @@ int main(int argc, char **argv) {
     assert(sd_free_slot("stage")==5);
     G=&original_game;
     assert(sd_free_slot("stage")==9);
+    assert(arm32_overlay("stage",false,error,sizeof error) && absent("stage/exefs/subsdk9"));
+    overlay_fixture[12345]^=1;
+    assert(!arm32_overlay("stage",true,error,sizeof error) && absent("stage/exefs/subsdk9"));
+    overlay_fixture[12345]^=1;
+    assert(arm32_overlay("stage",true,error,sizeof error) && !absent("stage/exefs/subsdk9"));
+    assert(stand_in_out("stage/exefs","home") && sd_free_slot("stage")==9);
+    assert(absent("stage/exefs/subsdk9") && !absent("stage/exefs/subsdk9.stub"));
+    puts("ARM32 overlay: read-only preview, corrupted module, staging and full restoration passed.");
     G=&game;
     assert(!rename("stage/exefs/subsdk5.stub","stage/exefs/subsdk5.stub.nx2"));
     assert(sd_free_slot("stage")<0);
@@ -555,14 +605,14 @@ def main():
     donors = (ROOT / "src/layered/upstream/lfs_donor.h").read_text()
     helpers = [stand_in_helpers(), function(donors, "switch2_program")]
     helpers += [function(RUN, name) for name in
-                ("sd_word", "sd_device_game", "sd_module_load", "sd_slot_valid", "sd_free_slot", "sd_prepare_slot", "sd_preflight", "standin_planned", "card_saves_planned", "card_saves_for", "sd_inject")]
+                ("sd_word", "sd_device_game", "sd_module_load", "sd_slot_valid", "sd_free_slot", "sd_prepare_slot", "sd_preflight", "standin_planned", "card_saves_planned", "card_saves_for", "stage_session_module", "arm32_overlay", "sd_inject")]
     with tempfile.TemporaryDirectory(prefix="brerun-sd-launcher-") as temp:
         folder = pathlib.Path(temp)
         src = folder / "test.c"
         config = RUN[RUN.index('static const char sd_save_magic'):RUN.index('static bool sd_standin_available')]
         gate_start = RUN.index('    if (card_saves_for(donor)) {',
                                RUN.index('report_step = "Verifying the selected save slot and donor backup";'))
-        gate = RUN[gate_start:RUN.index('    FlowState s;', gate_start)]
+        gate = RUN[gate_start:RUN.index('    BrLaunchState s;', gate_start)]
         src.write_text(PREAMBLE + config + "\n".join(helpers) + PRELAUNCH + gate + PRELAUNCH_END + HARNESS)
         subprocess.run(["cc", "-D_GNU_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation",
                         "-fsanitize=address,undefined", "-g", "-ffunction-sections", "-fdata-sections",
@@ -572,7 +622,7 @@ def main():
         # LeakSanitizer cannot run under the desktop sandbox's ptrace monitor.
         # Address and undefined-behavior checks remain enabled.
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
-        subprocess.run([str(folder / "test"), str(module), str(ROOT / "standin/switch2/device.nso")],
+        subprocess.run([str(folder / "test"), str(module), str(ROOT / "standin/switch2/device.nso"), str(ROOT / "standin/addons/provider.nso"), str(ROOT / "standin/arm32/overlay.nso")],
                        cwd=folder, env=env, check=True)
 
 

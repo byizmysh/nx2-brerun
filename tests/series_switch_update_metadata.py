@@ -41,6 +41,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-update-metadata-') as name:
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <errno.h>
 static bool ends_with(const char *s, const char *suffix) {
     return strlen(s)>=strlen(suffix) && !strcasecmp(s+strlen(s)-strlen(suffix),suffix);
 }
@@ -59,8 +60,8 @@ static bool read_control(Pkg *p, int entry, PkgControl *out) {
     code += section(package, 'const PkgMeta *pkg_meta(', '// ---- control data')
     code += section(package, 'bool pkg_control(', 'void pkg_control_free(')
     code += 'void pkg_control_free(PkgControl *c) { free(c->icon); c->icon=NULL; }\n'
-    code += section(importer, 'static void read_archive_preview(', 'static bool import_dump(')
-    selection = section(importer, '    const int update_status =', '    if (update_status < 0)')
+    code += section(importer, 'static bool iz_select_member(', 'static bool import_dump(')
+    selection = section(importer, '    const bool inspect =', '    if (update_status < 0)')
     code += 'static int selected_update(IzNszImport *job, char update[512]) {\n' + selection + 'return update_status;\n}\n'
     code += r'''
 #define IZ_HAS_SWITCH1
@@ -70,7 +71,11 @@ void r129_iz_nsz_import(void *arg) {
     job->succeeded=true;
 }
 '''
-    code += section(launch, 'static bool switch1_archive_preview(', 'bool iz_queue_switch1(')
+    code += section(launch, 'static bool switch1_update_file(', 'bool iz_queue_switch1(')
+    browser = (repo / 'src/browser.c').read_text()
+    code += 'typedef struct {\n' + section(browser, '    char cache_dir[512], switch_keys', '    CoverSlot covers') + '} Browser;\n'
+    code += 'static bool iz_switch1_import_member(const char *s, uint64_t m, char *out, uint64_t *t, unsigned char *f) { (void)m; (void)f; (void)s; (void)out; (void)t; return false; }\n'
+    code += section(browser, 'static void read_switch_content(Browser *b) {', 'static void open_switch_content(')
     code += r'''
 static void init_pkg(Pkg *p, int type, char *version) {
     memset(p,0,sizeof *p);p->meta_count=p->count=1;p->user=version;
@@ -117,6 +122,27 @@ int main(void) {
     }
     Pkg base,patch;char base_version[32]="1.0.0",patch_version[32]="1.3.0";
     init_pkg(&base,META_APPLICATION,base_version);init_pkg(&patch,META_PATCH,patch_version);
+    // A card can contain applications, patches and DLC in arbitrary order.
+    static Pkg collection;
+    collection.meta_count=4;
+    collection.metas[0]=base.metas[0];
+    collection.metas[1]=patch.metas[0];
+    collection.metas[2]=base.metas[0];collection.metas[2].title_id+=0x10000;
+    collection.metas[3]=patch.metas[0];collection.metas[3].other_id+=0x10000;
+    collection.metas[3].title_id+=0x10000;
+    IzSwitchArchivePreview catalog={0};
+    assert(!iz_select_member(&collection,0,&catalog));
+    assert(catalog.member_count==2 && catalog.members[0]==base.metas[0].title_id &&
+           catalog.members[1]==base.metas[0].title_id+0x10000);
+    assert(!iz_select_member(&collection,0x0100000000030000ULL,NULL));
+    collection.metas[2].title_id=catalog.members[0];
+    assert(!iz_select_member(&collection,catalog.members[0],NULL));
+    collection.metas[2].title_id=catalog.members[1];
+    assert(iz_select_member(&collection,catalog.members[1],NULL));
+    assert(pkg_meta(&collection,META_APPLICATION,0)==&collection.metas[2]);
+    assert(pkg_meta(&collection,META_PATCH,0)==&collection.metas[3]);
+    assert(!pkg_meta(&collection,META_APPLICATION,1) && !pkg_meta(&collection,META_PATCH,1));
+    puts("Collection preview, duplicate/foreign IDs and second title metadata isolation passed.");
     IzSwitchArchivePreview info=inspect(&base,&patch,true);
     assert(info.update_version==196608 && !info.embedded_update);
     assert(!strcmp(info.update_display_version,"1.3.0"));
@@ -145,11 +171,45 @@ int main(void) {
     assert(selected_update(&job,found)==0);
     info.inspect_updates=true;assert(selected_update(&job,found)==1);
     assert(!strcmp(found,"games/title.nsp.update.nsp"));
+    info.inspect_path="games/another.nsp";
+    assert(selected_update(&job,found)==1 && !strcmp(found,info.inspect_path));
     bool enabled=true;assert(iz_archive_updates_enabled(path,&enabled)&&!enabled);
     job.preview=NULL;assert(selected_update(&job,found)==0);
     assert(iz_switch1_update_preview("sdmc:/Games/title.nsp","keys",&info) && saw_all_updates && !saw_cover);
     assert(iz_switch1_archive_preview("sdmc:/Games/title.nsp","keys",true,&info) && !saw_all_updates && saw_cover);
     assert(!iz_switch1_update_preview("sdmc:/Games/title.nsp","",&info));
+    Browser card={.switch_update_source="sdmc:/Test.nsz", .switch_keys="fixture"};
+    assert(!mkdir("sdmc:",0700));
+    read_switch_content(&card);
+    assert(card.switch_update_toggle && !card.switch_update_name[0] && card.switch_update_enabled);
+    assert(iz_archive_set_updates_enabled(card.switch_update_source,false));
+    f=fopen("sdmc:/Test.nsz.update.nsz","wb");assert(f);fputs("PFS0",f);assert(!fclose(f));
+    read_switch_content(&card);
+    assert(card.switch_update_toggle && !card.switch_update_enabled && !strcmp(card.switch_update_name,"Test.nsz.update.nsz"));
+    assert(iz_archive_set_updates_enabled(card.switch_update_source,true));
+    read_switch_content(&card);
+    assert(card.switch_update_toggle && card.switch_update_enabled && !card.switch_update_imported);
+    assert(!rename("sdmc:/Test.nsz.update.nsz","sdmc:/Test.nsz.update.nsz.002"));
+    read_switch_content(&card);
+    assert(card.switch_update_toggle && !card.switch_update_name[0]);
+    f=fopen("sdmc:/Test.nsz.update.cfg","wb");assert(f);fputs("bad",f);assert(!fclose(f));
+    read_switch_content(&card);
+    assert(!card.switch_update_toggle && card.switch_update_error[0]);
+    strcpy(card.switch_update_source,"sdmc:/Test.xci");
+    read_switch_content(&card);
+    assert(!card.switch_update_toggle);
+    assert(!mkdir("sdmc:/Games",0700) && !mkdir("sdmc:/Games/.packages",0700));
+    strcpy(card.switch_update_source,"sdmc:/Games/Test [0100000000010000][v0].nsz");
+    f=fopen("sdmc:/Games/.packages/Test [0100000000010800][v1].nsz","wb");assert(f);fputs("PFS0",f);assert(!fclose(f));
+    read_switch_content(&card);
+    assert(card.switch_update_toggle && card.switch_update_enabled && !card.switch_update_error[0]);
+    assert(!strcmp(card.switch_update_name,".packages/Test [0100000000010800][v1].nsz"));
+    assert(iz_archive_set_updates_enabled(card.switch_update_source,true));
+    read_switch_content(&card);
+    assert(card.switch_update_toggle && card.switch_update_enabled && card.switch_update_bytes==4);
+    f=fopen("sdmc:/Games/.packages/Test [0100000000010800][v2].nsz","wb");assert(f);fputs("PFS0",f);assert(!fclose(f));
+    read_switch_content(&card);
+    assert(card.switch_update_toggle && strstr(card.switch_update_name,"[v2]") && !card.switch_update_error[0]);
     puts("Patch display version, package revision, embedded/separate updates, missing/corrupt/foreign control, bounded strings, read-only off-update inspection and unchanged launch selection passed.");
 }
 '''

@@ -12,6 +12,7 @@ const char *iz_exefs_check_label(IzExefsCheck check) {
         case IZ_EXEFS_CHECK_FILE: return "Module file size";
         case IZ_EXEFS_CHECK_SEGMENTS: return "Decoded module segments";
         case IZ_EXEFS_CHECK_MAPPING: return "Module staging";
+        case IZ_EXEFS_CHECK_WORKSPACE: return "Temporary module memory";
         case IZ_EXEFS_CHECK_TOTAL: return "Combined module mappings";
         default: return "";
     }

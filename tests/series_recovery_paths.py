@@ -24,8 +24,10 @@ def original(card):
         raise RuntimeError('old')
 
 
-api = SimpleNamespace(Stop=RuntimeError, MARKERS={'nx2-flow': set()}, check_donor=original)
+api = SimpleNamespace(Stop=RuntimeError, MARKERS={}, check_donor=original)
 protect_installs(api)
+assert '.layered' in api.MARKERS['nx2-flow']
+assert 'nx2-flow/.layered' in GAME_RECOVERY_JOURNALS
 card = Card()
 api.check_donor(card)
 for folder in ('nx2-brerun', 'nx2-brerun-test'):

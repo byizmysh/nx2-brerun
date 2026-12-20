@@ -2,14 +2,32 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(repo / "tools"))
+from runtime_safety import remove_fault_test
 upstream = Path(os.environ.get("NX2_RELINK_SOURCE", Path.home() / ".local/opt/nx2-relink-0.1.12"))
 with tempfile.TemporaryDirectory(prefix="brerun-lookup-") as temporary:
     work = Path(temporary)
     subprocess.run(["python3", repo / "adapt_runtime.py", upstream, work / "runtime"], check=True)
     loader = (work / "runtime/loader.c").read_text()
+    assert 'faulttest' not in loader and 'nx2_net_watch();' in loader
+    assert '__libnx_exception_handler' in loader
+    probe=work/"drift.c"
+    probe.write_text(loader)
+    remove_fault_test(probe)
+    assert probe.read_text()==loader
+    for changed in ("faulttest", '        FILE *test = fopen(NX2_F("faulttest"), "rb");\n        }\n'):
+        probe.write_text(changed)
+        try:
+            remove_fault_test(probe)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Unexpected self-test was accepted")
+        assert probe.read_text()==changed
     start = loader.index("    manual_lookup_two_args =")
     selection = loader[start:loader.index(";", start) + 1]
     start = loader.index("    if (plt[i].target == (void *)unresolved)")

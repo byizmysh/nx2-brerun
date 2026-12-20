@@ -88,9 +88,12 @@ inline bool card_spelling(const std::string &parent, const std::string &leaf) {
 }
 inline bool write_all(int fd, const void *buf, size_t size) {
     const auto *p = static_cast<const unsigned char *>(buf);
+    unsigned interrupted = 0;
     while (size) {
         const auto written = write(fd, p, size);
-        if (written <= 0) return false;
+        if (written < 0 && errno == EINTR && interrupted++ < 8) continue;
+        if (written <= 0 || static_cast<size_t>(written) > size) return false;
+        interrupted = 0;
         p += written; size -= static_cast<size_t>(written);
     }
     return true;

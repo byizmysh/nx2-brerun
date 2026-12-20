@@ -105,6 +105,10 @@ with tempfile.TemporaryDirectory(prefix="brerun-pc-server-") as name:
             discover(port)
             generation = verify_game(client, port, cache, game)
             check_io_errors(share, port)
+            (share / "test.nup.001").write_bytes(b"01234")
+            (share / "test.nup.002").write_bytes(b"56789x")
+            subprocess.run([client, f"192.168.2.7:{port}", "--split-nup"], check=True, timeout=10)
+            print("Split NUP over TCP: part boundary, EOF, cancellation passed.")
             interrupted = cleanup.enter_context(subprocess.Popen(
                 [client, f"192.168.2.7:{port}", "--wait-for-disconnect"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,

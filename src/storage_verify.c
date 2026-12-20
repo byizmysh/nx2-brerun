@@ -1,4 +1,5 @@
 #include "storage_verify.h"
+#include "switch1/romfs_inventory.h"
 #include "layered/bridge.h"
 #include "layered/prepared_state.h"
 #include <dirent.h>
@@ -10,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { CHUNK = 64 * 1024, PATH_CAP = 512, IMAGE_PARTS = 64 };
+enum { CHUNK = 64 * 1024, PATH_CAP = 512 };
 typedef struct {
     char base[PATH_CAP];
     unsigned count, next;
@@ -248,61 +249,68 @@ static bool image_open(Image *s, const char *root, bool siblings) {
     struct stat st;
     if (!child(s->base, root, "romfs.bin"))
         return false;
-    int rc = lstat(s->base, &st);
-    if (!rc && S_ISREG(st.st_mode)) {
+    if (!br_romfs_inventory(root, s->base, &st, &s->count)) return false;
+    if (s->count) {
+        if (!siblings) return false;
+        s->kind = SIBLINGS;
+    } else if (S_ISDIR(st.st_mode)) {
+        s->kind = DIRECTORY;
+        if (!br_romfs_part_count(s->base, true, &s->count)) return false;
+    } else {
         s->kind = WHOLE;
         s->count = 1;
-        return st.st_size > 0;
+        return true;
     }
-    if (rc ? errno != ENOENT || !siblings : !S_ISDIR(st.st_mode))
-        return false;
-    s->kind = rc ? SIBLINGS : DIRECTORY;
-    DIR *d = opendir(rc ? root : s->base);
-    if (!d)
-        return false;
-    bool parts[IMAGE_PARTS] = {0}, ok = true;
-    unsigned highest = 0;
-    for (;;) {
-        errno = 0;
-        struct dirent *e = readdir(d);
-        if (!e) {
-            if (errno)
-                ok = false;
-            break;
-        }
-        const char *leaf = e->d_name;
-        if (dot(leaf))
-            continue;
-        if (s->kind == SIBLINGS) {
-            if (strncmp(leaf, "romfs.bin.", 10))
-                continue;
-            leaf += 10;
-        }
-        if (strlen(leaf) != 2 || strspn(leaf, "0123456789") != 2) {
-            ok = false;
-            break;
-        }
-        unsigned ix = (leaf[0] - '0') * 10 + leaf[1] - '0';
-        if (ix >= (s->kind == SIBLINGS ? 16u : IMAGE_PARTS)) {
-            ok = false;
-            break;
-        }
-        char p[PATH_CAP];
-        if (!child(p, rc ? root : s->base, e->d_name) || lstat(p, &st) || !S_ISREG(st.st_mode) || st.st_size < 1) {
-            ok = false;
-            break;
-        }
-        parts[ix] = true;
-        if (ix > highest)
-            highest = ix;
-    }
-    if (closedir(d) || !ok)
-        return false;
-    s->count = highest + 1;
-    for (unsigned i = 0; i < s->count; ++i)
-        if (!parts[i])
+    for (unsigned i = 0; i < s->count; ++i) {
+        char path[PATH_CAP];
+        int n = snprintf(path, sizeof path, "%s%c%02u", s->base, s->kind == DIRECTORY ? '/' : '.', i);
+        if (n < 0 || (size_t)n >= sizeof path || lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0)
             return false;
+    }
     return true;
+}
+
+// A newly imported image has already passed a full readback. When staging the
+// very same file, check its identity and every part again. This stamp is never
+// stored on disk or used by maintenance, cleanup or interrupted-work recovery.
+static uint64_t stamp_bytes(uint64_t state, const void *data, size_t count) {
+    const unsigned char *p = data;
+    while (count--) state = (state ^ *p++) * UINT64_C(1099511628211);
+    return state;
+}
+
+uint64_t iz_storage_fresh_image(const char *imported, uint64_t title, uint64_t size) {
+    Image image = {0};
+    if (!title || !size || !imported || !dir_path(imported) || !image_open(&image, imported, false)) return 0;
+    uint64_t stamp = stamp_bytes(UINT64_C(14695981039346656037), imported, strlen(imported));
+    stamp = stamp_bytes(stamp, &title, sizeof title);
+    unsigned char sample[4096];
+    for (unsigned i = 0; i < image.count; ++i) {
+        char path[PATH_CAP];
+        if (image.kind == WHOLE) strcpy(path, image.base);
+        else {
+            const int n = snprintf(path, sizeof path, "%s/%02u", image.base, i);
+            if (n <= 0 || (size_t)n >= sizeof path) return 0;
+        }
+        FILE *file = regular(path);
+        if (!file) return 0;
+        struct stat st;
+        bool ok = !fstat(fileno(file), &st) && st.st_size > 0 && (uint64_t)st.st_size <= size;
+        if (ok) {
+            uint64_t info[] = {i, image.kind, st.st_dev, st.st_ino, st.st_size, st.st_mtime};
+            stamp = stamp_bytes(stamp, info, sizeof info);
+            size -= st.st_size;
+            const size_t n = (uint64_t)st.st_size < sizeof sample ? (size_t)st.st_size : sizeof sample;
+            const off_t last = st.st_size - (off_t)n;
+            const off_t positions[] = {0, last / 2, last};
+            for (int j = 0; ok && j < (last ? 3 : 1); ++j) {
+                ok = !fseeko(file, positions[j], SEEK_SET) && fread(sample, 1, n, file) == n && !ferror(file);
+                if (ok) stamp = stamp_bytes(stamp, sample, n);
+            }
+        }
+        if (fclose(file) || !ok) return 0;
+    }
+    return size ? 0 : stamp;
 }
 
 /* Return equally sized logical chunks even when the two layouts split files at different offsets. */
@@ -334,7 +342,8 @@ static bool image_read(Image *s, unsigned char *out, size_t *got) {
     return true;
 }
 
-static bool check_images(Check *c, const char *imported, const char *prepared, bool borrowed, uint64_t expected_size) {
+static bool check_images(Check *c, const char *imported, const char *prepared, bool borrowed,
+                         uint64_t expected_size, uint64_t title, uint64_t fresh) {
     Image from = {0}, to = {0};
     if (!image_open(&from, imported, true))
         return false;
@@ -345,6 +354,13 @@ static bool check_images(Check *c, const char *imported, const char *prepared, b
         struct stat st;
         if (!child(p, prepared, "romfs.bin") || !lstat(p, &st) || errno != ENOENT)
             return false;
+        if (fresh) {
+            if (fresh != iz_storage_fresh_image(imported, title, expected_size)) {
+                strcpy(c->r->message, "The verified RomFS changed or became unreadable. Check the SD card and retry.");
+                return false;
+            }
+            return advance(c, 0);
+        }
     } else if (!image_open(&to, prepared, false))
         return false;
     bool ok = true;
@@ -367,7 +383,7 @@ static bool check_images(Check *c, const char *imported, const char *prepared, b
     return ok && (!expected_size || image_bytes == expected_size);
 }
 
-static void verify_contents(const char *imported, const char *prepared, uint64_t title, bool staged,
+static void verify_contents(const char *imported, const char *prepared, uint64_t title, bool staged, uint64_t fresh,
                             IzStorageProgress progress, void *context, IzKitCheck *r) {
     *r = (IzKitCheck){0};
     char info[PATH_CAP];
@@ -417,7 +433,7 @@ static void verify_contents(const char *imported, const char *prepared, uint64_t
         strcpy(r->message, "Prepared program files differ from the import, or contain extra files.");
     if (ok && !staged)
         ok = iz_layered_inventory_verify(prepared, r->message, sizeof r->message);
-    if (ok && !(ok = check_images(&c, imported, prepared, r->borrowed, expected_image)) && !r->message[0])
+    if (ok && !(ok = check_images(&c, imported, prepared, r->borrowed, expected_image, title, fresh)) && !r->message[0])
         strcpy(r->message, "Game data is unreadable, incomplete or differs from the import.");
     free(c.buffers);
     r->verified = ok;
@@ -433,14 +449,15 @@ void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t 
     const size_t n = strlen(prefix);
     const bool valid = !strncmp(prepared, prefix, n) && strlen(prepared + n) == 16 &&
                        strspn(prepared + n, "0123456789abcdef") == 16;
-    verify_contents(imported, valid ? prepared : "", title, false, progress, context, result);
+    verify_contents(imported, valid ? prepared : "", title, false, 0, progress, context, result);
 }
 
-void iz_storage_verify_staged(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
+void iz_storage_verify_staged(const char *imported, const char *prepared, uint64_t title, uint64_t fresh,
+                              IzStorageProgress progress,
                               void *context, IzKitCheck *result) {
     static const char prefix[] = IZ_SWITCH_STAGE_ROOT "/.nsz-preparing-";
     const size_t n = sizeof prefix - 1;
     const bool valid = !strncmp(prepared, prefix, n) && prepared[n] &&
                        prepared[n + strspn(prepared + n, "0123456789")] == 0;
-    verify_contents(imported, valid ? prepared : "", title, true, progress, context, result);
+    verify_contents(imported, valid ? prepared : "", title, true, fresh, progress, context, result);
 }

@@ -60,6 +60,79 @@ static bool profile_ipc_reply(const char *line, size_t length, const char *servi
            log_line_starts(fields + sizeof type4 - 1, room - (sizeof type4 - 1), reply);
 }
 
+// Prefer the most recent complete writer sample, including in a clipped log.
+// Older Direct logs only record first calls. A presentation counter alone
+// cannot tell us whether the player saw an image or heard anything.
+const char *iz_direct_media_note(const IzDiagnosticLog *log) {
+    if (!log || !log->text || log->tail_unavailable) return NULL;
+    static const char prefix[] = "[media] state=";
+    static const char ended[] = "[video] VP9 first output failed rc=fa66f action=end-of-stream";
+    static const char failed[] = "[movie] VP9 failed at ";
+    static const char copied[] = "[movie] VP9 first frame copied to player";
+    static const char setup[] = "[movie] VP9 transfer failed at setup rc=200f3, restoring SDK";
+    bool transfer_failed = false, sdk_failed = false, setup_refused = false;
+    bool ended_movie = false, failed_vp9 = false, copied_vp9 = false;
+    const char *last = NULL;
+    for (const char *line = log->text; line && *line;) {
+        const char *end = strchr(line, '\n');
+        if (!end) break;
+        if (log_line_starts(line, (size_t)(end-line), prefix))
+            last = line + sizeof prefix - 1;
+        if ((size_t)(end-line) == sizeof ended-1 && !memcmp(line, ended, sizeof ended-1))
+            ended_movie = true;
+        if (log_line_starts(line, (size_t)(end-line), failed)) failed_vp9 = true;
+        if (log_line_starts(line, (size_t)(end-line), copied) ||
+            log_line_starts(line, (size_t)(end-line), "[movie] VP9 transfer texture delivered")) copied_vp9 = true;
+        // Match both failures within one decoder attempt, even in a clipped log.
+        if (log_line_starts(line, (size_t)(end-line), "[movie] VP9 format="))
+            transfer_failed = sdk_failed = setup_refused = false;
+        if (log_line_starts(line, (size_t)(end-line), "[movie] VP9 transfer failed")) {
+            transfer_failed = true;
+            sdk_failed = false;
+            setup_refused = (size_t)(end-line) == sizeof setup-1 && !memcmp(line, setup, sizeof setup-1);
+        }
+        if (log_line_starts(line, (size_t)(end-line), "[movie] VP9 SDK output FA66F")) sdk_failed = true;
+        line = end + 1;
+    }
+    if (setup_refused && sdk_failed && last && !strncmp(last, "no-start\n", 9))
+        return "VP9 failed (200F3, FA66F). Try a Switch 1 host or use LayeredFS.";
+    if (transfer_failed && (!last || (strncmp(last, "read-error\n", 11) &&
+                                     strncmp(last, "released\n", 9) && strncmp(last, "started\n", 8))))
+        return "VP9 hardware transfer failed. Check [movie] or try a Switch 1 host.";
+    if (sdk_failed && last && !strncmp(last, "no-start\n", 9))
+        return "VP9 output failed (FA66F). Retry Direct once on the same host.";
+    if (failed_vp9 && (!last || strncmp(last, "read-error\n", 11)))
+        return "Software VP9 decoding failed. See the [movie] entry for the last step.";
+    if (copied_vp9 && last && !strncmp(last, "no-start\n", 9))
+        return "A VP9 frame reached the player. No AudioOut start observed.";
+    if (ended_movie && (!last || !strncmp(last, "no-start\n", 9) ||
+                         !strncmp(last, "observing\n", 10) || !strncmp(last, "released\n", 9) ||
+                         !strncmp(last, "started\n", 8)))
+        return "VP9 first frame failed (FA66F). Direct requested an early end to the movie.";
+    if (last) {
+        static const struct { const char *key, *note; } notes[] = {
+            {"read-error", "A RomFS read failed or returned fewer bytes than requested."},
+            {"start-error", "AudioOut returned an error on start. Check the first result and error count."},
+            {"placeholder", "The movie fallback copied a dark frame. This does not confirm playback."},
+            {"append-pending", "Audio buffer submitted. No return observed while frames continued."},
+            {"append-rejected", "AudioOut rejected the submitted buffers. No start observed."},
+            {"no-start", "Audio buffer accepted. No AudioOut start observed while frames continued."}
+        };
+        const size_t n = strcspn(last, "\n");
+        for (size_t i = 0; i < sizeof notes / sizeof *notes; ++i)
+            if (n == strlen(notes[i].key) && !memcmp(last, notes[i].key, n)) return notes[i].note;
+        return NULL;
+    }
+    const char *video=strstr(log->text,"[call] _ZN5movie12VideoDecoder");
+    const char *audio=video ? strstr(video,"[call] _ZN2nn5audio19OpenDefaultAudioOut") : NULL;
+    const char *append=audio ? strstr(audio,"[call] _ZN2nn5audio20AppendAudioOutBuffer") : NULL;
+    if (!append || strstr(log->text,"[call] _ZN2nn5audio13StartAudioOut") ||
+        strstr(append,"\n[call] ")) return NULL;
+    const char *frames=strstr(append,"\n[nvn] 256 pictures shown in ");
+    if (!frames || !strstr(frames+1,"\n[nvn] 256 pictures shown in ")) return NULL;
+    return "Frames submitted after a video audio buffer request. No AudioOut start recorded.";
+}
+
 bool iz_diagnostic_profile_failure(const IzDiagnosticLog *log) {
     if (!log || !log->text || log->tail_unavailable) return false;
     static const char applet[] = "[ipc] appletOE (handle ", account[] = "[ipc] acc:u0 (handle ";
@@ -223,6 +296,72 @@ bool iz_append_diagnostic_note(IzDiagnosticLog *log, const char *note) {
     if (pos && text[pos-1] != '\n') text[pos++] = '\n';
     memcpy(text + pos, note, extra + 1);
     log->text = text;
+    measure_log(log);
+    return true;
+}
+
+// Read-only local play diagnostics. Inspect complete result records only.
+// Game paths, command arguments, addresses and arbitrary log text are not
+// evidence of an error and must not be copied into the comparison report.
+const char *iz_wireless_note(const IzDiagnosticLog *log) {
+    if (!log || !log->text || log->tail_unavailable) return NULL;
+    const char *line=log->text;
+    while (*line) {
+        const char *end=strchr(line,'\n');
+        if (!end) break;
+        size_t len=(size_t)(end-line);
+        if (len && line[len-1]=='\r') --len;
+        if (len>0 && len<512) {
+            char record[512];
+            memcpy(record,line,len);
+            record[len]=0;
+            const bool wireless=log_line_starts(record,len,"[ipc] ldn:u (handle ") ||
+                                log_line_starts(record,len,"[ipc] ldn:s (handle ");
+            const bool applet=log_line_starts(record,len,"[applet] the SDK reports why the game ends (result ");
+            const char *digits=wireless ? strstr(record,": kernel 0, result ") :
+                               applet ? strstr(record,"(result ") : NULL;
+            if (digits) {
+                digits+=wireless?strlen(": kernel 0, result "):strlen("(result ");
+                size_t n=strspn(digits,"0123456789ABCDEFabcdef");
+                if (n && n<=8 && (wireless?(digits[n]==',' || !digits[n]):digits[n]==')') &&
+                    strtoul(digits,NULL,16)==((97u<<9)|203u)) return "2203-0097 in game log. See Diagnostics / Local wireless play.";
+            }
+            if (!strcmp(record,"[error] 2203-0097") || !strcmp(record,"Error Code: 2203-0097"))
+                return "2203-0097 in game log. See Diagnostics / Local wireless play.";
+        }
+        line=end+1;
+    }
+    return NULL;
+}
+
+bool iz_wireless_report(IzDiagnosticLog *log,uint64_t title,uint64_t host,const char *version) {
+    const char *result=iz_wireless_note(log) ? "Game log contains 2203-0097 (local wireless play)." :
+        !log->text ? "No readable Direct game log." :
+        log->tail_unavailable || log->cropped ? "Incomplete game log. Local play status unknown." :
+        "No 2203-0097 record found. A successful connection is not confirmed.";
+    char game[24]="Unknown",owner[24]="Unknown",build[40]="Unknown";
+    if (title) snprintf(game,sizeof game,"%016llX",(unsigned long long)title);
+    if (host) snprintf(owner,sizeof owner,"%016llX",(unsigned long long)host);
+    if (version && *version) {
+        size_t n=strnlen(version,sizeof build);
+        if (n<sizeof build && strspn(version,"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.+-_ ")==n)
+            memcpy(build,version,n+1);
+    }
+    char *report=malloc(1024);
+    if (!report) return false;
+    int n=snprintf(report,1024,
+        "%s\n\nSelected game    %s\nLibrary version  %s\nCurrent host     %s\n\n"
+        "On both consoles\n"
+        "1. Compare game IDs and the enabled update in Game content.\n"
+        "2. Use the same host title for this test. Check Current host above.\n"
+        "3. Choose local wireless in the game. Create a room, then join it.\n"
+        "4. If joining fails, close the room and retry with the other console hosting.\n\n"
+        "This report reads the local log only. It cannot verify the other console.\n"
+        "The current host and library entry may differ from the last run.\n",
+        result,game,build,owner);
+    if (n<0 || n>=1024) { free(report); return false; }
+    free(log->text);
+    *log=(IzDiagnosticLog){.text=report};
     measure_log(log);
     return true;
 }

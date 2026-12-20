@@ -23,12 +23,12 @@ typedef struct {
     bool parts_running,parts_finished,parts_pending_exists,parts_join,parts_allow_large,show_all;
     bool transfer_refresh;
     unsigned parts_name_index,parts_size_index;
-    uint64_t parts_shown;
+    uint64_t parts_shown, parts_total;
     int dialog;
     char parts_target[512],path[512];
     IzSdPartsResult parts_result;
     atomic_bool parts_stop,parts_done;
-    atomic_uint_fast64_t parts_progress;
+    atomic_uint_fast64_t parts_progress, parts_verified_size;
 } Browser;
 static const uint64_t sd_part_sizes[] = {1,2,3,4};
 static int begins,names;

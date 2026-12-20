@@ -19,11 +19,13 @@ from release_manifest import read_manifest, validate_manifest, verify_payload
 CONTROL = '.nx2-brerun-update'
 OWNER = b'NX2 BreRun offline updater v1\n'
 BUFFER = 1024 * 1024
+# This updater is also distributed as a standalone zipapp without the FTP tools.
+EXTERNAL_OWNER = 'nx2-flow'
 GAME_RECOVERY_JOURNALS = (
+    f'{EXTERNAL_OWNER}/.layered',
     *(f'switch/{folder}/{file}' for folder in ('nx2-brerun', 'nx2-brerun-test')
       for file in ('.layered', '.layered.previous', '.brerun-file-return', '.layered-language', '.brerun-romfs-parts')),
     'nx2-brerun-test/.layered-language',
-    'nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
     'nx2/.layered', 'nx2-relink/.layered', 'nx2-brerun/.layered-language',
 )
 
@@ -227,8 +229,11 @@ def require_game_recovery_clear(root, operation, repair_files=None):
     for name in GAME_RECOVERY_JOURNALS:
         try:
             (root/name).lstat()
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             continue
+        if name == f'{EXTERNAL_OWNER}/.layered':
+            raise ValueError(f'Game recovery is pending ({name}). Reopen {EXTERNAL_OWNER} to finish recovery '
+                             f'and then retry the {operation}.')
         if repair_files is not None and matches_installed_launcher(root, repair_files):
             return
         raise ValueError(f'Game recovery is pending ({name}). Reopen the current BreRun on the console, '

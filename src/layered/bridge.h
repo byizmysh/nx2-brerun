@@ -24,6 +24,7 @@ typedef struct {
 typedef struct {
     uint64_t title, bytes;
     char name[128];
+    bool selects_user, arm32;
 } IzLayeredArchiveEntry;
 
 typedef struct {
@@ -49,7 +50,7 @@ typedef enum { IZ_STANDIN_AUTO, IZ_STANDIN_ON, IZ_STANDIN_OFF } IzStandinPrefere
 typedef struct {
     uint64_t donor;
     unsigned mode, method, slot, self_slot;
-    bool whole, ask, self, ngc, sdsaves;
+    bool whole, ask, self, ngc, sdsaves, overlay32;
     IzStandinPreference standin;
     unsigned gpu_mib;  // Zero selects automatic graphics memory.
     bool pinned_donor;  // An explicit Switch 2 choice made in the current donor menu.
@@ -96,6 +97,7 @@ bool iz_layered_retain_damaged_nup(const char *source, const char *folder, uint6
 bool iz_layered_verify_nup_duplicate(const char *source, const char *root, uint64_t title, const char *index);
 bool iz_layered_nup_target(const char *source, const char *root, uint64_t title, char *out, size_t capacity);
 bool iz_layered_nup_copy_ready(const char *root, uint64_t title, const char *index);
+bool iz_layered_finish_nup(const char *source, const char *destination, uint64_t title, char *error, size_t error_size);
 bool iz_layered_recoverable_nup(const char *source, const char *destination, uint64_t title);
 bool iz_layered_retire_published_nup(const char *source, const char *destination, uint64_t title,
                                     char *retained_path, size_t retained_size,
@@ -105,6 +107,9 @@ bool iz_layered_replace_switch(const char *folder, IzStorageProgress progress, v
 bool iz_layered_switch_pinned(uint64_t title);
 bool iz_layered_set_switch_pinned(uint64_t title, bool pinned);
 bool iz_layered_archive(const char *path);
+struct IzSwitchArchive;
+int iz_layered_stream_games(const char *path, const char *keys, IzLayeredArchiveEntry *titles, size_t capacity,
+                            char *error, size_t error_size, struct IzSwitchArchive *stream);
 int iz_layered_archive_games(const char *path, const char *keys, IzLayeredArchiveEntry *titles, size_t capacity,
                             char *error, size_t error_size);
 bool iz_layered_switch_size(const char *path, uint64_t romfs_size, uint64_t *bytes);
@@ -129,7 +134,7 @@ bool iz_layered_copy_usb_romfs(const char *source, const char *destination, cons
 bool iz_layered_recover_archive(const char *path, const char *destination, const char *keys, uint64_t selected_title,
                                  const char *confirmed, char *error, size_t error_size);
 bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
-                             const char *name, const char *replace, uint64_t reclaim, char *error, size_t error_size);
+                             const char *name, const char *replace, uint64_t reclaim, uint64_t fresh, char *error, size_t error_size);
 bool iz_layered_recover_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
                                const char *name, const char *replace, uint64_t reclaim, const char *confirmed,
                                char *error, size_t error_size);

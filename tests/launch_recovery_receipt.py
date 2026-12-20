@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import zlib
 
 
 def check_launch_receipts(tmp, exe, synthetic):
@@ -92,7 +93,19 @@ def check_launch_receipts(tmp, exe, synthetic):
             put(other/record,(card/data/record).read_bytes())
             put(other/receipt,(card/data/receipt).read_bytes())
             phase(1,other)
-            put(state,original.replace(str(data).encode(),str(other).encode()))
+            changed=original.replace(str(data).encode(),str(other).encode())
+            assert changed!=original
+            put(state,changed)
+            run('restore',rc=1)
+            assert (card/state).read_bytes()==changed
+            phase(2)
+            phase(1,other)
+            # Even a complete journal from the other layout cannot certify
+            # this install's launch. Seal the file-only case independently.
+            crc=next(line for line in changed.splitlines(True) if line.startswith(b'record_crc32\t'))
+            assert changed.endswith(b'saves\t0\n')
+            payload=changed.replace(crc,b'').replace(binding,b'')
+            put(state,changed.replace(crc,f'record_crc32\t{zlib.crc32(payload):08x}\n'.encode()))
             run('restore')
             phase(2)
             phase(1,other)

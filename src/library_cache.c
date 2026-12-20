@@ -1,6 +1,7 @@
 #include "install_layout.h"
 #include "library_cache.h"
 #include "switch_archive.h"
+#include "archive_tag.h"
 #include "settings.h"
 #include "usb_prepare.h"
 
@@ -16,10 +17,10 @@
 #include <unistd.h>
 
 const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/" IZ_INSTALL_FOLDER,
-    "nx2-flow/games", IZ_INSTALL_FOLDER "/games", "nx2", "switch/" IZ_INSTALL_FOLDER, "switch/nx2-relink", NULL};
+    IZ_INSTALL_FOLDER "/games", "nx2", "switch/" IZ_INSTALL_FOLDER, "switch/nx2-relink", NULL};
 
 enum { NUP = 1, LOOSE = 2, NEEDS_EXEFS = 4, SPLIT = 8, INCOMPLETE = 16, ARCHIVE = 32, LAYERED_ONLY = 64,
-       SWITCH1 = 128, SWITCH2_EDITION = 256, LAYERED_PREPARED = 512, NO_ADDONS = 1024, HAS_ADDONS = 2048, ALL_FLAGS = 4095 };
+       SWITCH1 = 128, SWITCH2_EDITION = 256, LAYERED_PREPARED = 512, NO_ADDONS = 1024, HAS_ADDONS = 2048, COLLECTION = 4096, ARM32 = 8192, FULL_VERSION = 16384, ALL_FLAGS = 32767 };
 typedef struct { char magic[8]; uint64_t generation, count; } IndexHeader;
 typedef struct {
     char name[512], title[128];
@@ -39,13 +40,7 @@ bool iz_library_switch1_import_dir(const char *relative_path) {
 }
 
 uint64_t iz_library_archive_tag(const char *name) {
-    for (const char *tag = strchr(name, '['); tag; tag = strchr(tag + 1, '[')) {
-        const char *end = strchr(tag + 1, ']');
-        if (!end || end - tag != 17 || strspn(tag + 1, "0123456789abcdefABCDEF") != 16) continue;
-        const uint64_t title = strtoull(tag + 1, NULL, 16);
-        if ((title >> 56) == 1 || (title >> 56) == 4) return title;
-    }
-    return 0;
+    return iz_archive_title_tag(name);
 }
 
 bool iz_library_update_file(const char *path) {
@@ -58,6 +53,15 @@ bool iz_library_update_file(const char *path) {
     return (iz_library_archive_tag(leaf) & 0xfff) == 0x800;
 }
 
+bool iz_library_addon_file(const char *path) {
+    const char *leaf=strrchr(path,'/');
+    leaf=leaf ? leaf+1 : path;
+    uint64_t id=iz_library_archive_tag(leaf);
+    if ((id>>56)!=1 || !(id&0xfff) || (id&0xfff)==0x800) return false;
+    IzArchiveKind kind=iz_archive_kind(leaf,NULL);
+    return kind==IZ_ARCHIVE_NSP || kind==IZ_ARCHIVE_NSZ;
+}
+
 static bool better_switch1_card(const IzLibraryEntry *entries, size_t count, const IzLibraryEntry *current) {
     const uint64_t base = current->title_id & ~UINT64_C(0xfff);
     if (base >> 56 != 1 || (current->loose && iz_usb_sd_romfs_path(current->name))) return false;
@@ -65,6 +69,9 @@ static bool better_switch1_card(const IzLibraryEntry *entries, size_t count, con
         const IzLibraryEntry *entry = &entries[i];
         if (!entry->switch1 || entry->needs_exefs || entry->incomplete ||
             (entry->title_id & ~UINT64_C(0xfff)) != base) continue;
+        // An update may repeat its base ID and has no import state of its
+        // own. Only launchable sources may replace a card after a rescan.
+        if (iz_library_update_file(entry->name) || iz_library_addon_file(entry->name)) continue;
         if (!current->switch1 || current->needs_exefs || current->incomplete) return true;
         const bool candidate_nsz = iz_archive_kind(entry->name, NULL) == IZ_ARCHIVE_NSZ;
         const bool current_nsz = iz_archive_kind(current->name, NULL) == IZ_ARCHIVE_NSZ;
@@ -77,7 +84,7 @@ size_t iz_library_filter_switch1(IzLibraryEntry *entries, size_t count) {
     size_t kept = 0;
     for (size_t i = 0; i < count; ++i) {
         const IzLibraryEntry *entry = &entries[i];
-        if (iz_library_update_file(entry->name)) continue;
+        if (iz_library_update_file(entry->name) || iz_library_addon_file(entry->name)) continue;
         if (entry->loose && iz_library_switch1_import_dir(entry->name)) continue;
         if ((entry->switch1 || entry->archive || entry->loose) && better_switch1_card(entries, count, entry))
             continue;
@@ -111,7 +118,9 @@ bool iz_library_game_path(const char *name) {
     if (!root || strpbrk(name, "\\:\t\r\n")) return false;
     while (*name) {
         const size_t n = strcspn(name, "/");
-        if (!n || name[0] == '.') return false;
+        static const char pending[] = ".brerun-pending";
+        if (!n || name[0] == '.' || (n >= sizeof pending - 1 &&
+            !strncasecmp(name+n-(sizeof pending-1),pending,sizeof pending-1))) return false;
         name += n;
         if (*name && !*++name) return false;
     }
@@ -130,7 +139,8 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
     const bool old_record = !memcmp(head.magic, "BRERIDX3", 8);
     const bool old_addons = old_archive_routes || old_record || !memcmp(head.magic, "BRERIDX4", 8);
     const bool old_index = old_addons || !memcmp(head.magic, "BRERIDX5", 8);
-    if (!old_index && memcmp(head.magic, "BRERIDX6", 8)) goto done;
+    const bool old_identity = old_index || !memcmp(head.magic, "BRERIDX6", 8) || !memcmp(head.magic, "BRERIDX7", 8);
+    if (!old_identity && memcmp(head.magic, "BRERIDX8", 8)) goto done;
     /* v4 stores the part count in the four bytes that padded v3 records. */
     const size_t record_size = legacy ? offsetof(Record, display_version) :
         old_index ? offsetof(Record, nup_index) : sizeof(Record);
@@ -141,14 +151,17 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
     size_t kept = 0;
     for (size_t i = 0; i < head.count; ++i) {
         Record record = {0};
-        if (fread(&record, record_size, 1, file) != 1 ||
-            !memchr(record.name, 0, sizeof(record.name)) || !memchr(record.title, 0, sizeof(record.title)) ||
-            !memchr(record.display_version, 0, sizeof(record.display_version)) ||
+        if (fread(&record, record_size, 1, file) != 1) goto done;
+        const bool prepared_dlc = (record.flags & LOOSE) && (record.flags & HAS_ADDONS) &&
+            !(record.flags & SWITCH2_EDITION) && (record.title_id >> 56) == 4;
+        if (!memchr(record.name, 0, sizeof(record.name)) || !memchr(record.title, 0, sizeof(record.title)) ||
+            ((memchr(record.display_version, 0, sizeof record.display_version)==NULL) !=
+                ((record.flags & FULL_VERSION)!=0)) ||
             !memchr(record.nup_index, 0, sizeof(record.nup_index)) ||
             (record.nup_index[0] && (strlen(record.nup_index) != NUP_INDEX_HEX_SIZE - 1 ||
              strspn(record.nup_index, "0123456789abcdef") != NUP_INDEX_HEX_SIZE - 1)) ||
             !iz_library_game_path(record.name) || (record.flags & ~ALL_FLAGS) ||
-            ((record.flags & (NO_ADDONS | HAS_ADDONS)) && (old_addons || !(record.flags & NUP))) ||
+            ((record.flags & (NO_ADDONS | HAS_ADDONS)) && (old_addons || (!(record.flags & NUP) && !prepared_dlc))) ||
             ((record.flags & NO_ADDONS) && (record.flags & HAS_ADDONS)) ||
             ((record.flags & NUP) && (record.flags & (LOOSE | ARCHIVE | LAYERED_ONLY))) ||
             ((record.flags & ARCHIVE) && (record.flags & LOOSE)) ||
@@ -158,6 +171,10 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
         // Games/Switch1. Their program ID was not cached: let the automatic
         // startup scan reclassify these rows, preserving positive Switch 2 IDs.
         const IzArchiveKind kind = iz_archive_kind(record.name, NULL);
+        if ((record.flags & ARM32) && ((record.title_id >> 56) != 1 || (record.title_id & 0xfff) ||
+            (record.flags & (NUP | SWITCH2_EDITION)) || !(record.flags & (SWITCH1 | LOOSE)))) goto done;
+        if ((record.flags & COLLECTION) && (!(record.flags & SWITCH1) || kind != IZ_ARCHIVE_XCI ||
+            (record.title_id >> 56) != 1 || (record.title_id & 0xfff))) goto done;
         if (old_archive_routes && (record.flags & ARCHIVE) &&
             (kind == IZ_ARCHIVE_XCI || kind == IZ_ARCHIVE_NSP) &&
             (record.title_id >> 56) != 4 && (iz_library_archive_tag(record.name) >> 56) != 4) continue;
@@ -165,19 +182,20 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
         if (record.parts > 10000) goto done;
         list[kept] = (IzLibraryEntry){.bytes = record.bytes, .title_id = record.title_id, .cover_offset = record.cover_offset,
             /* Show legacy cards immediately and refresh their metadata during the next scan. */
-            .source_key = legacy && (record.flags & NUP) ? 0 : record.source_key,
+            .source_key = old_identity && (record.flags & NUP) ? 0 : record.source_key,
             .art_key = record.art_key, .cover_size = record.cover_size,
             .package_version = record.package_version, .parts = record.parts,
             .nup = record.flags & NUP, .loose = record.flags & LOOSE, .needs_exefs = record.flags & NEEDS_EXEFS,
             .split = record.flags & SPLIT, .incomplete = record.flags & INCOMPLETE,
             .archive = record.flags & ARCHIVE, .layered_only = record.flags & LAYERED_ONLY,
-            .switch1 = record.flags & SWITCH1, .layered_prepared = record.flags & LAYERED_PREPARED,
-            .switch2_edition = record.flags & SWITCH2_EDITION,
+            .collection = record.flags & COLLECTION, .switch1 = record.flags & SWITCH1, .layered_prepared = record.flags & LAYERED_PREPARED,
+            .switch2_edition = record.flags & SWITCH2_EDITION, .arm32 = record.flags & ARM32,
             .nup_addons = record.flags & HAS_ADDONS ? NUP_ADDONS_PRESENT :
                           record.flags & NO_ADDONS ? NUP_ADDONS_NONE : NUP_ADDONS_UNKNOWN};
         strcpy(list[kept].name, record.name);
         strcpy(list[kept].title, record.title);
-        strcpy(list[kept].display_version, record.display_version);
+        memcpy(list[kept].display_version,record.display_version,sizeof record.display_version);
+        list[kept].display_version[sizeof record.display_version]=0;
         strcpy(list[kept].nup_index, record.nup_index);
         ++kept;
     }
@@ -257,10 +275,10 @@ typedef struct {
     uint32_t checksum;
 } FocusRecord;
 
-static uint32_t focus_checksum(const FocusRecord *record) {
+static uint32_t focus_checksum(const FocusRecord *record, size_t length) {
     const unsigned char *bytes = (const unsigned char *)record;
     uint32_t sum = UINT32_C(2166136261);
-    for (size_t i = 0; i < offsetof(FocusRecord, checksum); ++i)
+    for (size_t i = 0; i < length; ++i)
         sum = (sum ^ bytes[i]) * UINT32_C(16777619);
     return sum;
 }
@@ -270,9 +288,18 @@ static bool read_focus_slot(const char *dir, unsigned slot, FocusRecord *out) {
     snprintf(path, sizeof path, "%s/focus.%u", dir, slot);
     FILE *file = fopen(path, "rb");
     if (!file) return false;
-    const bool ok = fread(out, sizeof *out, 1, file) == 1 && fgetc(file) == EOF && !ferror(file) &&
-        !memcmp(out->magic, "BREFC001", 8) && out->revision && (out->revision & 1) == slot &&
-        out->checksum == focus_checksum(out) && memchr(out->focus.path, 0, sizeof out->focus.path) &&
+    *out = (FocusRecord){0};
+    const size_t size = fread(out, 1, sizeof *out, file);
+    const size_t old_end = offsetof(FocusRecord, focus.offset) + sizeof out->focus.offset;
+    bool valid = size == sizeof *out && !memcmp(out->magic, "BREFC002", 8) &&
+        out->checksum == focus_checksum(out, offsetof(FocusRecord, checksum));
+    if (size == old_end + sizeof(uint32_t) && !memcmp(out->magic, "BREFC001", 8)) {
+        uint32_t old_checksum;
+        memcpy(&old_checksum, (unsigned char *)out + old_end, sizeof old_checksum);
+        valid = old_checksum == focus_checksum(out, old_end);
+    }
+    const bool ok = valid && fgetc(file) == EOF && !ferror(file) && out->revision && (out->revision & 1) == slot &&
+        memchr(out->focus.path, 0, sizeof out->focus.path) &&
         (out->focus.path[0] ? iz_library_game_path(out->focus.path) : out->focus.offset == 0);
     fclose(file);
     return ok;
@@ -297,10 +324,11 @@ bool iz_library_focus_read(const char *dir, IzLibraryFocus *out) {
 
 static bool publish_focus(const char *dir, uint64_t revision, const IzLibraryFocus *focus) {
     FocusRecord record = {.revision = revision};
-    memcpy(record.magic, "BREFC001", sizeof record.magic);
+    memcpy(record.magic, "BREFC002", sizeof record.magic);
     strcpy(record.focus.path, focus->path);
     record.focus.offset = focus->offset;
-    record.checksum = focus_checksum(&record);
+    record.focus.member = focus->member;
+    record.checksum = focus_checksum(&record, offsetof(FocusRecord, checksum));
     char path[544], temporary[544];
     snprintf(path, sizeof path, "%s/focus.%u", dir, (unsigned)(record.revision & 1));
     snprintf(temporary, sizeof temporary, "%s/focus.tmp", dir);
@@ -315,7 +343,7 @@ uint64_t iz_library_focus_write(const char *dir, const IzLibraryFocus *focus) {
         !iz_library_game_path(focus->path)) return 0;
     FocusRecord old = {0};
     if (latest_focus(dir, &old) && (old.revision == UINT64_MAX ||
-        (old.focus.offset == focus->offset && !strcmp(old.focus.path, focus->path)))) return 0;
+        (old.focus.offset == focus->offset && old.focus.member == focus->member && !strcmp(old.focus.path, focus->path)))) return 0;
     const uint64_t revision = old.revision + 1;
     return publish_focus(dir, revision, focus) ? revision : 0;
 }
@@ -323,7 +351,7 @@ uint64_t iz_library_focus_write(const char *dir, const IzLibraryFocus *focus) {
 void iz_library_focus_cancel(const char *dir, uint64_t revision, const IzLibraryFocus *expected) {
     FocusRecord record = {0};
     if (!revision || !latest_focus(dir, &record) || record.revision != revision ||
-        record.focus.offset != expected->offset || strcmp(record.focus.path, expected->path)) return;
+        record.focus.member != expected->member || record.focus.offset != expected->offset || strcmp(record.focus.path, expected->path)) return;
     const unsigned slot = (unsigned)(revision & 1);
     FocusRecord previous = {0};
     IzLibraryFocus empty = {0};
@@ -342,7 +370,7 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
                                     bool (*current)(void *), void *context) {
     if (!*dir || *generation == UINT64_MAX) return false;
     char path[544], temporary[544];
-    const IndexHeader head = {{'B','R','E','R','I','D','X','6'}, *generation + 1, count};
+    const IndexHeader head = {{'B','R','E','R','I','D','X','8'}, *generation + 1, count};
     snprintf(path, sizeof(path), "%s/index.%u", dir, (unsigned)(head.generation % 2));
     snprintf(temporary, sizeof(temporary), "%s/index.tmp", dir);
     FILE *file = fopen(temporary, "wb");
@@ -351,17 +379,24 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
     for (size_t i = 0; ok && i < count; ++i) {
         const IzLibraryEntry *entry = &entries[i];
         Record record = {.bytes = entry->bytes, .title_id = entry->title_id, .cover_offset = entry->cover_offset,
-            .source_key = entry->source_key, .art_key = entry->art_key, .cover_size = entry->cover_size,
+            .source_key = entry->source_key, .art_key = entry->custom_art ? entry->source_art : entry->art_key, .cover_size = entry->cover_size,
             .package_version = entry->package_version, .parts = entry->parts,
             .flags = (entry->nup ? NUP : 0) | (entry->loose ? LOOSE : 0) | (entry->needs_exefs ? NEEDS_EXEFS : 0) |
                      (entry->split ? SPLIT : 0) | (entry->incomplete ? INCOMPLETE : 0) |
                      (entry->archive ? ARCHIVE : 0) | (entry->layered_only ? LAYERED_ONLY : 0) |
                      (entry->switch1 ? SWITCH1 : 0) | (entry->switch2_edition ? SWITCH2_EDITION : 0) |
-                     (entry->layered_prepared ? LAYERED_PREPARED : 0) |
+                     (entry->layered_prepared ? LAYERED_PREPARED : 0) | (entry->collection ? COLLECTION : 0) | (entry->arm32 ? ARM32 : 0) |
                      (entry->nup_addons == NUP_ADDONS_PRESENT ? HAS_ADDONS : entry->nup_addons == NUP_ADDONS_NONE ? NO_ADDONS : 0)};
+        if (!memchr(entry->name,0,sizeof entry->name) ||
+            !memchr(entry->title,0,sizeof entry->title) ||
+            !memchr(entry->nup_index,0,sizeof entry->nup_index)) { ok=false; break; }
         strcpy(record.name, entry->name);
         strcpy(record.title, entry->title);
-        strcpy(record.display_version, entry->display_version);
+        size_t length=0;
+        while (length<sizeof entry->display_version && entry->display_version[length]) ++length;
+        if (length>sizeof record.display_version) { ok=false; break; }
+        if (length==sizeof record.display_version) record.flags|=FULL_VERSION;
+        memcpy(record.display_version,entry->display_version,length);
         strcpy(record.nup_index, entry->nup_index);
         ok = fwrite(&record, sizeof(record), 1, file) == 1;
     }

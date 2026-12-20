@@ -26,6 +26,14 @@ bool nup_lz4b_open(NupLz4b *, NupLz4bRead, void *context,
 /* Output and scratch must each hold a block, except for a short final output block. */
 bool nup_lz4b_block(const NupLz4b *, uint32_t index, void *output, void *scratch, size_t *written);
 
+/* One zero-initialized cursor per extent. Keep the table off the data path. */
+enum { NUP_LZ4B_PAGE = 512 };
+typedef struct {
+    uint32_t next, available;
+    unsigned char offsets[(NUP_LZ4B_PAGE + 1) * 8];
+} NupLz4bCursor;
+bool nup_lz4b_next(const NupLz4b *, NupLz4bCursor *, void *output, void *scratch, size_t *written);
+
 #ifdef __cplusplus
 }
 #endif

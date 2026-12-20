@@ -73,6 +73,7 @@ static int switch2_catalog(int kind, u64 game, int self, u64 excluded, u64 *ids,
             const int fit = donor_resources(program, preview->requested_srs, preview->requested_stack);
             if (fit == IZ_DONOR_MEMORY_SMALL) users[i].low_memory = 1;
             users[i].recommended = fit == IZ_DONOR_MEMORY_FITS && !users[i].low_memory &&
+                !br_donor_logo_risk(preview->game_logo, users[i]) &&
                 !(selected && preview->services[0]);
         }
     }

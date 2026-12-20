@@ -86,6 +86,20 @@ static void check_retry(int fault) {
     atomic_store(&transfer.completed,0);
 }
 int main(void) {
+    Output path_case={0};
+    path_case.saved.size=4096;
+    path_case.saved.part_size=4096;
+    strcpy(path_case.saved.name,"A very long game title on the SD card.nsp");
+    char guarded[PATH_CAP];
+    size_t max=sizeof guarded-sizeof "/data/.001"-strlen(path_case.saved.name);
+    assert(max+1<sizeof path_case.staging);
+    memset(path_case.staging,'a',max);
+    assert(staged_path(&path_case,0,guarded) && strlen(guarded)==PATH_CAP-1);
+    assert(!staged_path(&path_case,NUP_PART_LIMIT,guarded) && !*guarded);
+    assert(reserve(&path_case,1)==-1 && errno==EINVAL);
+    path_case.staging[max]='b';
+    assert(!staged_path(&path_case,0,guarded) && !*guarded && errno==ENAMETOOLONG);
+    assert(reserve(&path_case,0)==-1 && errno==ENAMETOOLONG);
     int pair[2]; char value;
     assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
     assert(send(pair[1],"x",1,0)==1);

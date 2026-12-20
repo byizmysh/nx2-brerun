@@ -12,14 +12,27 @@ static void draw_sd_parts(const Browser *b) {
         text(524, 450, size, TEXT, PANEL, BODY_TEXT, 872);
     }
     if (b->parts_running) {
-        char copied[40], total[40], line[96];
-        bytes_label(copied, sizeof copied, b->parts_shown);
-        bytes_label(total, sizeof total, b->parts_total);
+        char copied[40], total[40], line[176];
+        const char *phases[] = {"1/3  Copying", "2/3  Checking the source", "3/3  Verifying the new copy"};
+        const uint64_t size = b->parts_total, done = b->parts_shown;
+        const unsigned phase = size && done >= size ? (done-size >= size ? 2 : 1) : 0;
+        bytes_label(copied, sizeof copied, done - size * phase);
+        bytes_label(total, sizeof total, size);
         snprintf(line, sizeof line, "%s / %s", copied, total);
-        text(524, 506, ui_label("Copying and verifying"), TEAL, PANEL, BODY_TEXT, 872);
-        if (b->parts_total) {
+        text(524, 506, phases[phase], TEAL, PANEL, BODY_TEXT, 872);
+        if (size) {
             rect(524, 567, 872, 8, CONTROL);
-            rect(524, 567, (int)(872.0 * b->parts_shown / b->parts_total), 8, TEAL);
+            rect(524, 567, (int)(872.0 * done / (3.0 * size)), 8, TEAL);
+            const uint64_t ns = armTicksToNs(armGetSystemTick() - b->parts_started);
+            if (done && ns >= 1000000000) {
+                const double speed = 1e9 * done / ns;
+                const double left = (3.0 * size - done) / speed;
+                if (left >= 0 && left < 360000) {
+                    const unsigned seconds = (unsigned)left;
+                    snprintf(line, sizeof line, "%s / %s   ·   %.1f MiB/s   ·   ~%u:%02u left",
+                             copied,total,speed/1048576,seconds/60,seconds%60);
+                }
+            }
         }
         text(524, 597, line, MUTED, PANEL, FOOTER_TEXT, 872);
         if (atomic_load(&b->parts_stop))
@@ -48,7 +61,10 @@ static void draw_sd_parts(const Browser *b) {
                  PANEL, FOOTER_TEXT, 872);
         }
     } else {
-        text(524, 522, ui_label("The original files stay in place."), TEXT, PANEL, BODY_TEXT, 872);
+        char size[40], line[132];
+        bytes_label(size,sizeof size,b->parts_total);
+        snprintf(line,sizeof line,"New copy  ·  %s   ·   Originals will be kept",size);
+        text(524, 522, line, TEXT, PANEL, BODY_TEXT, 872);
         text(524, 567, ui_label("Allow room for a second copy and filesystem overhead."), MUTED,
              PANEL, FOOTER_TEXT, 872);
     }

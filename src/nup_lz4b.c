@@ -40,7 +40,7 @@ bool iz_lz4_decode(const void *encoded, size_t encoded_size, void *decoded, size
     return at == size;
 }
 
-/* Extent format from hellmew's nx2-flow codec 2 specification. */
+/* Extent format from hellmew's upstream codec 2 specification. */
 bool nup_lz4b_open(NupLz4b *extent, NupLz4bRead read, void *context,
                    uint64_t offset, uint64_t stored, uint64_t size) {
     unsigned char header[16], boundary[8];
@@ -58,11 +58,8 @@ bool nup_lz4b_open(NupLz4b *extent, NupLz4bRead read, void *context,
     return true;
 }
 
-bool nup_lz4b_block(const NupLz4b *extent, uint32_t index, void *output, void *scratch, size_t *written) {
-    unsigned char offsets[16];
-    if (index >= extent->blocks ||
-        !extent->read(extent->context, extent->offset + 16 + (uint64_t)index * 8, offsets, sizeof offsets))
-        return false;
+static bool decode_block(const NupLz4b *extent, uint32_t index, const unsigned char offsets[16],
+                         void *output, void *scratch, size_t *written) {
     const uint64_t start = iz_le64(offsets), end = iz_le64(offsets + 8);
     const uint64_t remaining = extent->size - ((uint64_t)index << extent->shift);
     const size_t full = (size_t)1 << extent->shift;
@@ -74,5 +71,34 @@ bool nup_lz4b_block(const NupLz4b *extent, uint32_t index, void *output, void *s
     } else if (!extent->read(extent->context, extent->offset + start, scratch, packed) ||
                !iz_lz4_decode(scratch, packed, output, plain)) return false;
     *written = plain;
+    return true;
+}
+
+bool nup_lz4b_block(const NupLz4b *extent, uint32_t index, void *output, void *scratch, size_t *written) {
+    unsigned char offsets[16];
+    if (index >= extent->blocks ||
+        !extent->read(extent->context, extent->offset + 16 + (uint64_t)index * 8, offsets, sizeof offsets))
+        return false;
+    return decode_block(extent, index, offsets, output, scratch, written);
+}
+
+bool nup_lz4b_next(const NupLz4b *extent, NupLz4bCursor *cursor, void *output, void *scratch, size_t *written) {
+    const uint32_t index = cursor->next;
+    if (index >= extent->blocks) return false;
+    const unsigned slot = index % NUP_LZ4B_PAGE;
+    if (!slot) {
+        const uint32_t remaining = extent->blocks - index;
+        const unsigned n = remaining < NUP_LZ4B_PAGE ? remaining : NUP_LZ4B_PAGE;
+        const uint64_t previous = index ? iz_le64(cursor->offsets + NUP_LZ4B_PAGE * 8) : extent->table_end;
+        cursor->available = 0;
+        if (!extent->read(extent->context, extent->offset + 16 + (uint64_t)index * 8,
+                          cursor->offsets, (n + 1) * 8) ||
+            iz_le64(cursor->offsets) != previous ||
+            (n == remaining && iz_le64(cursor->offsets + n * 8) != extent->stored)) return false;
+        cursor->available = n;
+    }
+    if (slot >= cursor->available ||
+        !decode_block(extent, index, cursor->offsets + slot * 8, output, scratch, written)) return false;
+    cursor->next++;
     return true;
 }

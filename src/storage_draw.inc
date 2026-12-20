@@ -1,7 +1,7 @@
 static void draw_storage(const Browser *b) {
     static const char *const labels[IZ_STORAGE_GROUPS] = {
         "Selected game files", "Import used for preparation", "Prepared copies", "Mods and mod sets",
-        "Current save files", "Save backups and snapshots", "Portable save exports"
+        "Current save files", "Save backups and snapshots", "Portable save exports", "Game cache"
     };
     game_menu_page("SD card storage", display_name(&b->options_game), MENU_ICON_HARD_DRIVE);
     if (b->storage_scan) { text(524, 278, "Measuring files on the SD card...", GOLD, PANEL, BODY_TEXT, 872); return; }
@@ -33,7 +33,8 @@ static void draw_storage(const Browser *b) {
     char size[48], line[128];
     bytes_label(size, sizeof size, b->storage.available);
     snprintf(line, sizeof line, "Free space on the card: %s", b->storage.free_known ? size : "unavailable");
-    text(524, 697, line, TEAL, PANEL, BODY_TEXT, 872);
-    if (b->storage_check.message[0]) text(524, 760, b->storage_check.message,
+    const int summary_y = GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * IZ_STORAGE_GROUPS + 14;
+    text(524, summary_y, line, TEAL, PANEL, BODY_TEXT, 872);
+    if (b->storage_check.message[0]) text(524, summary_y + GAME_MENU_ROW_STEP, b->storage_check.message,
                                           b->storage_check.verified ? TEAL : GOLD, PANEL, FOOTER_TEXT, 872);
 }

@@ -18,11 +18,12 @@ test = r'''
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <string.h>
 typedef IzLibraryEntry Entry;
 static const char sd_root[]="sdmc:/";
 ''' + portion('static void read_game_text(', 'static const char *const loose_art') + \
-    portion('static bool prepared_romfs_card(', 'static void scan_entry(') + \
+    portion('static void prepared_dlc_hint(', 'static void scan_entry(') + \
     portion('static const char *display_name(', '#ifndef IZ_PREVIEW') + r'''
 int main(int argc, char **argv) {
     assert(argc==4);
@@ -49,6 +50,12 @@ int main(int argc, char **argv) {
         free(rows);
         return 0;
     }
+    assert((folder.nup_addons==NUP_ADDONS_PRESENT)==!strcmp(argv[3],"addons"));
+    // A rescan after removing DLC must supersede the cache with DLC.
+    if (iz_library_cache_read("cache",&rows,&count,&gen)) {
+        assert(rows[0].nup_addons==NUP_ADDONS_PRESENT && folder.nup_addons!=NUP_ADDONS_PRESENT);
+        free(rows); rows=NULL;
+    }
     Entry other;
     assert(!prepared_romfs_card(&other,argv[1],meta.title+0x1000,meta.bytes,&meta));
     assert(!prepared_romfs_card(&other,argv[1],meta.title,meta.bytes+1,&meta));
@@ -70,6 +77,7 @@ int main(int argc, char **argv) {
         assert(iz_library_cache_write("cache",items,3,&gen));
         assert(iz_library_cache_read("cache",&rows,&count,&gen) && count==3);
         assert(!strcmp(rows[0].title,i==0?"Original":i==3?"Custom":""));
+        assert(rows[0].nup_addons==folder.nup_addons);
         assert(!strcmp(items[0].name,rows[0].name) && !rows[0].nup_index[0]);
         free(rows);
     }
@@ -100,6 +108,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (work/'cache').rename(work/'sample-cache')
     (work/'cache').mkdir()
     (dest/'title.txt').write_text('Custom title\n')
+    (dest/'aoc').mkdir()
+    subprocess.run([work/'test',relative,'Custom title','addons'],cwd=work,check=True)
+    (dest/'aoc').rmdir()
     subprocess.run([work/'test',relative,'Custom title','fixture'],cwd=work,check=True)
     if 'BRERUN_CARD_CAPTURE' in os.environ:
         (work/'cache').rename(work/'custom-cache')

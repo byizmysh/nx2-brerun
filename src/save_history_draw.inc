@@ -25,7 +25,9 @@ static void draw_save_history(const Browser *b) {
     }
     if (b->history_target) {
         const bool confirming = b->history_confirmable & (1u << b->history_target);
-        text(524, 236, ui_label(confirming ? "Confirm a restored copy" : "Restore a copy to an unused slot"),
+        text(524, 236, ui_label(confirming ? "Confirm a restored copy" :
+             b->history_cursor < b->history.count && !b->history.items[b->history_cursor].name[0] ?
+             "Duplicate to an unused slot" : "Restore a copy to an unused slot"),
              TEXT, PANEL, BODY_TEXT, 872);
         snprintf(line, sizeof line, ui_label(confirming ? "Confirm write to slot %u" : "Slot %u"), b->history_target);
         game_menu_row(312, line, ui_label(confirming ? "Verify the current copy and confirm the card write." :
@@ -50,6 +52,7 @@ static void draw_save_history(const Browser *b) {
     size_t count = b->history_details ? b->history_profiles.count : b->history.count;
     size_t first = cursor / SWITCH_SAVE_PAGE * SWITCH_SAVE_PAGE;
     if (!count) text(524, 278, b->history_details ? ui_label("No saved profiles in this slot.") :
+                     b->history.retired_folder ? "No usable snapshots in this slot." :
                      ui_label("No saved data or snapshots in this slot."), MUTED, PANEL, BODY_TEXT, 872);
     for (size_t i = first; i < count && i < first + SWITCH_SAVE_PAGE; ++i) {
         char label[96], date[32];
@@ -72,6 +75,10 @@ static void draw_save_history(const Browser *b) {
                      g->name[0] ? g->name : b->history.slots[g->source]);
         }
         game_menu_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), label, line, cursor == i, false);
+    }
+    if (!b->history_details && b->history.retired_folder) {
+        snprintf(line, sizeof line, "Cleanup incomplete. Keep backups/slot-%u/.retired-*", b->history_slot);
+        text(524, count ? 753 : 334, line, GOLD, PANEL, FOOTER_TEXT, 720);
     }
     if (count) {
         snprintf(line, sizeof line, "%zu / %zu", cursor + 1, count);

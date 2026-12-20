@@ -30,12 +30,12 @@ with tempfile.TemporaryDirectory() as tmp:
             for name,payload in entries:
                 z.writestr(name,payload)
     def game(text):
-        write([("Tex/romfs/UI/text", text), ("Tex/romfs/Язык.dat", b"resource"), ("Tex/about.txt", "Example")])
+        write([("Tex/romfs/UI/text", text), ("Tex/romfs/Text-Ω.dat", b"resource"), ("Tex/about.txt", "Example")])
     game("v1")
     execute("changed", 1)
     assert not final.exists()
     execute("install")
-    assert file.read_text() == "v1" and (final/"romfs/Язык.dat").is_file()
+    assert file.read_text() == "v1" and (final/"romfs/Text-Ω.dat").is_file()
     assert not (data/"profiles/selection.txt").exists()
     game("v2")
     assert "space" in execute("install",1,fault={"BRERUN_CARD_FULL":"1"})

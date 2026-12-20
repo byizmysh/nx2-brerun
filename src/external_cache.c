@@ -299,19 +299,9 @@ int iz_external_cache(const IzExternalSource *source, const char *folder, uint64
                       char *out, size_t capacity) {
     return iz_external_cache_cancellable(source, folder, title, root, out, capacity, NULL, NULL);
 }
-static const char *cache_root(const char *home) {
-    static const char *const roots[] = {IZ_EXTERNAL_CACHE_PREFIX, IZ_EXTERNAL_CACHE_PREFIX "-test"};
-    for (size_t i = 0; i < sizeof roots / sizeof *roots; ++i) {
-        size_t n = strlen(roots[i]);
-        if (!strncmp(home, roots[i], n) && home[n] == '/') return roots[i];
-    }
-    return NULL;
-}
 bool iz_external_cache_path(const char *home, uint64_t title) {
-    if (!home || !title) return false;
-    const char *root = cache_root(home);
-    if (!root) return false;
-    const char *id = home + strlen(root) + 1;
+    if (!home || !title || strncmp(home, IZ_EXTERNAL_CACHE_ROOT "/", sizeof IZ_EXTERNAL_CACHE_ROOT)) return false;
+    const char *id = home + sizeof IZ_EXTERNAL_CACHE_ROOT;
     char name[18];
     snprintf(name, sizeof name, "%016llX/", (unsigned long long)title);
     if (strncmp(id, name, 17)) return false;
@@ -359,13 +349,13 @@ static int local_listing(void *ctx, const char *path, IzExternalVisit visit, voi
 }
 static int cache_directories(const char *home, uint64_t title) {
     if (!iz_external_cache_path(home, title)) return EINVAL;
-    const char *root = cache_root(home);
     char parent[LOCAL_CAP];
-    size_t n = strlen(root) + 17;
+    size_t n = sizeof IZ_EXTERNAL_CACHE_ROOT - 1 + 17;
     memcpy(parent, home, n);
     parent[n] = 0;
-    int rc = directory(IZ_EXTERNAL_CACHE_PARENT);
-    if (!rc) rc = directory(root);
+    int rc = directory("sdmc:/switch");
+    if (!rc) rc = directory(IZ_EXTERNAL_CACHE_PARENT);
+    if (!rc) rc = directory(IZ_EXTERNAL_CACHE_ROOT);
     if (!rc) rc = directory(parent);
     return rc ? rc : directory(home);
 }

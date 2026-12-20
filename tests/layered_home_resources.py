@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write(target/'shared/text','foreign'); run(code=1)
     assert (target/'shared/text').read_text()=='foreign'
     (target/'shared/text').unlink()
-    state=card/'sdmc:/nx2-flow/.layered'; write(state,'pending');run(code=1);state.unlink()
+    state=card/'sdmc:/switch/nx2-brerun/.layered'; write(state,'pending');run(code=1);state.unlink()
     for name in ('.layered.previous','.brerun-file-return'):
         blocked=state.parent/name; write(blocked,'pending'); run(code=1); blocked.unlink()
     assert 'space' in run(code=1, fault={'BRERUN_CARD_FULL':'1'})
@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert pending.is_file() and sum((live/resource).is_file() for resource in resources)==1
         assert 'previous HOME resource operation' in action(code=1,fault={'BRERUN_HOME_SCAN_EIO':str(records)})
         assert pending.is_file() and sum((live/resource).is_file() for resource in resources)==1
-        donor=working/'sdmc:/nx2-flow/.layered'
+        donor=working/'sdmc:/switch/nx2-brerun/.layered'
         write(donor,'pending donor')
         action(code=1)
         assert donor.read_text()=='pending donor' and pending.is_file()

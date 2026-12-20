@@ -17,19 +17,19 @@ static uint64_t free_blocks = UINT64_C(1) << 28;
 static bool fail_write;
 static unsigned progress_calls;
 
-bool __real_iz_archive_open(IzSwitchArchive *, const char *);
+bool __real_iz_sd_open_parts(IzSwitchArchive *, const char *);
 void __real_iz_archive_close(IzSwitchArchive *);
 uint64_t __real_iz_archive_size(const IzSwitchArchive *);
 size_t __real_fwrite(const void *, size_t, size_t, FILE *);
 
-bool __wrap_iz_archive_open(IzSwitchArchive *archive, const char *path) {
+bool __wrap_iz_sd_open_parts(IzSwitchArchive *archive, const char *path) {
     if (strstr(path, "mock.nsp.001")) {
         memset(archive, 0, sizeof *archive);
         strcpy(archive->path, "!mock");
         archive->parts.count = 2;
         return true;
     }
-    return __real_iz_archive_open(archive, path);
+    return __real_iz_sd_open_parts(archive, path);
 }
 
 void __wrap_iz_archive_close(IzSwitchArchive *archive) {
@@ -55,7 +55,7 @@ size_t __wrap_fwrite(const void *data, size_t size, size_t count, FILE *file) {
 
 static bool cancel_at_zero(void *user, uint64_t copied, uint64_t total) {
     (void)user;
-    assert(copied == 0 && total == mock_size);
+    assert(copied == 0 && total == mock_size * 3);
     ++progress_calls;
     return false;
 }

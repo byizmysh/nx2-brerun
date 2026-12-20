@@ -20,3 +20,8 @@ with tempfile.TemporaryDirectory(prefix='brerun-update-selection-') as name:
         source/'vendor/seedswap-dump/crypto.c',source/'vendor/seedswap-dump/compat/nsofile.c','src/switch_archive.c','src/nup.c','src/nup_parts.c',
         '-Wl,--gc-sections,--wrap=fsync,--wrap=rename','-lcrypto','-lzstd','-llz4','-o',binary],cwd=repo,check=True)
     subprocess.run([binary],cwd=work,check=True)
+    subprocess.run(['cc','-std=gnu11','-O1','-DSEEDSWAP_OPENSSL','-Wall','-Wextra','-ffunction-sections','-fdata-sections',
+        '-no-pie','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+        '-I'+str(snapshot/'src'),'-I'+str(snapshot/'vendor/seedswap-dump'),'-I'+str(source/'vendor/seedswap-dump'),'-Isrc',
+        'tests/switch_import_parts.c','-Wl,--gc-sections','-o',binary],cwd=repo,check=True)
+    subprocess.run([binary],cwd=work,check=True)

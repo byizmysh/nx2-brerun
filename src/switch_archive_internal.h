@@ -5,6 +5,7 @@
 #include "switch_archive.h"
 #include <stdio.h>
 
+bool iz_sd_open_parts(IzSwitchArchive *archive, const char *path);
 struct IzSwitchArchive {
     NupParts parts;
     NupPartName naming;

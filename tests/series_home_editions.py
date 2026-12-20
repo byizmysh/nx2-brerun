@@ -17,6 +17,13 @@ def section(source, first, after, offset=0):
 header=r'''
 #include "layered/session.h"
 #include "layered/save_slot.h"
+#include "layered/addon_catalog.h"
+#include "layered/switch_dlc.h"
+bool iz_dlc_for_launch(const char *path,const char *root,uint64_t id,IzDlcRequest *job,
+                       IzAddonCatalog *out,char *error,size_t size) {
+    (void)path;(void)root;(void)id;(void)job;(void)error;(void)size;
+    *out=(IzAddonCatalog){0};return true;
+}
 #include "settings.h"
 #include "install_layout.h"
 #include <switch.h>
@@ -52,10 +59,10 @@ Result nsListApplicationRecord(NsApplicationRecord *out,s32 size,s32 offset,s32 
     if(*count){out[0].application_id=GAME;out[1].application_id=EDITION;}return 0;
 }
 Result nsGetApplicationControlData(int src,uint64_t id,NsApplicationControlData *out,size_t cap,u64 *size){
-    (void)src;assert(cap>=sizeof *out);strcpy(out->nacp.name.name,id==GAME?"A. Original":"B. Edition");
+    (void)src;assert(cap>=sizeof *out);memset(out,0,sizeof *out);strcpy(out->nacp.lang_data.lang[0].name,id==GAME?"A. Original":"B. Edition");
     *size=sizeof *out;return 0;
 }
-Result nacpGetLanguageEntry(NacpStruct *n,NacpLanguageEntry **entry){*entry=&n->name;return 0;}
+Result nacpGetLanguageEntry(NacpStruct *n,NacpLanguageEntry **entry){*entry=&n->lang_data.lang[0];return 0;}
 Result nsListApplicationContentMetaStatus(uint64_t id,s32 offset,NsApplicationContentMetaStatus *out,s32 size,s32 *count){
     assert(!offset && size>=3 && (id==GAME || id==EDITION));*count=3;
     out[0]=(NsApplicationContentMetaStatus){NcmContentMetaType_Application,NcmStorageId_GameCard,0,id};
@@ -274,7 +281,7 @@ with tempfile.TemporaryDirectory() as temp:
         action_on_card('apply',77,'file')
         write(progress,b'new slot data')
         assert (record/'enabling').read_bytes()==pending
-        donor=card/'sdmc:/nx2-flow/.layered'
+        donor=card/'sdmc:/switch/nx2-brerun/.layered'
         write(donor,b'another donor recovery')
         assert 'previous HOME resource operation' in action_on_card(action,1)
         assert donor.read_bytes()==b'another donor recovery'

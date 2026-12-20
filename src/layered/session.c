@@ -1,6 +1,8 @@
 #include "../install_layout.h"
 #include "session.h"
 #include "host_donor.h"
+#include "addon_catalog.h"
+#include "switch_dlc.h"
 #include "environment.h"
 #include "save_slot.h"
 #include "split_romfs.h"
@@ -10,6 +12,7 @@
 #include "../save_history.h"
 #include "../settings.h"
 #include "../switch_archive.h"
+#include "../storage_verify.h"
 #include <switch.h>
 #ifdef IZ_HAS_SWITCH1
 #include "nsz_import.h"
@@ -231,14 +234,15 @@ static bool cache_native_control(const char *folder, const unsigned char control
 static void read_nsz(IzLayeredSession *l, const char *app) {
     l->nsz_cache[0] = l->nsz_target[0] = l->folder[0] = l->romfs_source[0] = 0;
     l->reuse_romfs = false;
+    l->fresh_image = 0;
     l->unpack_bytes = 0;
     uint64_t title, bytes;
     unsigned char flags;
-    if (!iz_switch1_import_flags(l->path, l->nsz_cache, &title, &flags)) {
+    if (!iz_switch1_import_member(l->path, l->member, l->nsz_cache, &title, &flags)) {
         l->nsz_cache[0] = 0;
         if (!l->id) {
             IzSwitchArchivePreview archive;
-            if (iz_switch1_archive_preview(l->path, l->keys, false, &archive) && archive.title >> 56 == 1) {
+            if (iz_switch1_member_preview(l->path, l->keys, l->member, false, false, NULL, &archive) && archive.title >> 56 == 1) {
                 l->id = archive.title;
                 data_path(l, app);
             }
@@ -257,7 +261,7 @@ static void read_nsz(IzLayeredSession *l, const char *app) {
     bool control_known = read_native_control(l->nsz_cache, control);
     if (!control_known) {
         IzSwitchArchivePreview archive;
-        if (iz_switch1_archive_preview(l->path, l->keys, false, &archive) &&
+        if (iz_switch1_member_preview(l->path, l->keys, l->member, false, false, NULL, &archive) &&
             archive.title == title && archive.control_known) {
             memcpy(control, archive.control, sizeof control);
             control_known = cache_native_control(l->nsz_cache, control);
@@ -278,7 +282,7 @@ static void read_nsz(IzLayeredSession *l, const char *app) {
         if (!metadata.save && !metadata.journal &&
             !iz_switch_save_allocation_read(l->nsz_cache, &l->metadata.save, &l->metadata.journal)) {
             IzSwitchArchivePreview archive;
-            if (iz_switch1_archive_preview(l->path, l->keys, false, &archive) && archive.title == title) {
+            if (iz_switch1_member_preview(l->path, l->keys, l->member, false, false, NULL, &archive) && archive.title == title) {
                 l->metadata.save = archive.save_size;
                 l->metadata.journal = archive.save_journal;
                 iz_switch_save_allocation_cache(l->nsz_cache, archive.save_size, archive.save_journal);
@@ -316,7 +320,7 @@ static bool start_nsz_import(IzLayeredSession *l, bool measure) {
         snprintf(l->message, sizeof l->message, "Put a readable prod.keys beside nx2-brerun.nro or in SD:/switch/.");
         return false;
     }
-    nsz_job = (IzNszImport){.keys_path = l->keys, .measure = measure, .native_layered = true};
+    nsz_job = (IzNszImport){.member = l->member, .keys_path = l->keys, .measure = measure, .native_layered = true};
     snprintf(nsz_job.source, sizeof nsz_job.source, "%s", l->path);
     atomic_init(&nsz_job.cancelled, false);
     atomic_init(&nsz_job.finished, false);
@@ -403,8 +407,9 @@ static LfsGame make_request(IzLayeredSession *l) {
         .native_resources = live.usable && live.protocol == 14,
         .launch_host = iz_path_host(&live), .gpu_mib = l->settings.gpu_mib,
         .card_save = l->slot[0] ? iz_layered_slot_size(l->slot) : 0, .ngc = l->settings.ngc,
+        .overlay32 = l->metadata.kind == 4 && !l->external.title && l->settings.overlay32,
         .standin = iz_layered_standin_on(l), .sdsaves = iz_layered_card_saves(l),
-        .require_known_bits = iz_layered_switch1_data(l) && l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
+        .require_known_bits = l->metadata.kind == 4, .bits_ok = l->bits_ok, .svc_ok = l->services_ok};
 }
 
 static const char save_folder_error[] =
@@ -488,7 +493,15 @@ static void load_layered_defaults(IzLayeredSession *l, const char *app) {
     const IzLayeredConfigStatus status = iz_layered_settings_load(l->settings_root, &l->defaults);
     l->defaults_unreadable = !l->settings_root[0] || status == IZ_CONFIG_ERROR;
     l->defaults.gpu_mib = 0;  // Graphics overrides belong to a single game.
-    l->defaults.slot = iz_load_library_settings().save_slot;
+    const IzLibrarySettings library=iz_load_library_settings();
+    l->defaults.slot=library.save_slot;
+    // Inherit only on dual-mode local Switch 2 folders. A per-title
+    // layered.cfg is loaded afterwards and always takes priority.
+    if (l->direct && !l->archive && !l->nsz && l->path[0] &&
+        (l->id>>56)==4 && l->defaults.method==IZ_LAYERED_AUTO) {
+        if (library.route_error) l->defaults_unreadable=true;
+        else if (library.layered2) l->defaults.method=IZ_LAYERED_ENABLED;
+    }
 }
 
 static IzLayeredConfigStatus session_settings(IzLayeredSession *l, IzLayeredSettings *settings) {
@@ -574,9 +587,10 @@ int iz_layered_external_begin(IzLayeredSession *l, const char *app, const IzExte
     return load_external_game_settings(l, app, game, &metadata);
 }
 
-void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
-                     uint64_t id, bool archive, bool direct, bool nsz) {
+static void open_session(IzLayeredSession *l, const char *app, const char *path, const char *name,
+                         uint64_t id, bool archive, bool direct, bool nsz, uint64_t member) {
     reset_layered_session(l, id);
+    l->member = member;
     l->archive = archive;
     l->direct = direct;
     l->nsz = nsz;
@@ -614,6 +628,15 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
         }
         l->keep_prepared = iz_layered_switch_pinned(l->id);
     }
+}
+
+void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, const char *name,
+                     uint64_t id, bool archive, bool direct, bool nsz) {
+    open_session(l, app, path, name, id, archive, direct, nsz, 0);
+}
+
+void iz_layered_open_member(IzLayeredSession *l, const char *app, const char *path, const char *name, uint64_t id) {
+    open_session(l, app, path, name, id, false, false, true, id);
 }
 
 bool iz_layered_save_game_settings(IzLayeredSession *l) {
@@ -655,6 +678,7 @@ void iz_layered_choose_archive(IzLayeredSession *l, const char *app, int index) 
 void iz_layered_measure_import(IzLayeredSession *l, const char *app) {
     l->cancel_unpack = false;
 #ifdef IZ_HAS_SWITCH1
+    l->measure_started = armGetSystemTick();
     l->copy_estimate = (IzCopyEstimate){0};
     const bool started = start_nsz_import(l, true);
     iz_layered_log_step(l, app, "Measure import", started ? "Started" : l->message);
@@ -686,8 +710,9 @@ void iz_layered_begin_unpack(IzLayeredSession *l, const char *app) {
                                                    l->message, sizeof l->message);
             else started = iz_layered_stage_switch(l->nsz_cache, l->nsz_target, l->id, l->unpack_bytes,
                                                   l->name, l->replace_previous ? l->previous_copy.folder : "",
-                                                  l->previous_copy.bytes,
+                                                  l->previous_copy.bytes, l->fresh_image,
                                                   l->message, sizeof l->message);
+            l->fresh_image = 0;
         }
         if (started && !l->nsz_importing) l->extraction = (IzLayeredProgress){.stage = "Preparing the LayeredFS copy"};
         iz_layered_log_step(l, app, l->nsz_importing ? "Import Switch archive" : "Prepare LayeredFS copy",
@@ -786,10 +811,15 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
             if (nsz_job.measure) {
                 l->import_bytes = nsz_job.required_bytes;
                 l->import_exefs_bytes = nsz_job.exefs_bytes;
-                l->metadata.kind = (nsz_job.program_flags & 1) ? 1 : 4;
-                l->metadata.aspace = (nsz_job.program_flags >> 1) & 7;
+                l->import_estimated = nsz_job.program_flags == 0xff;
+                if (!l->import_estimated) {
+                    l->metadata.kind = (nsz_job.program_flags & 1) ? 1 : 4;
+                    l->metadata.aspace = (nsz_job.program_flags >> 1) & 7;
+                }
                 char result[96];
-                snprintf(result, sizeof result, "Requires %llu bytes", (unsigned long long)l->import_bytes);
+                snprintf(result, sizeof result, "%s %llu bytes in %llu ms",
+                         l->import_estimated ? "Header estimate" : "Measured", (unsigned long long)l->import_bytes,
+                         (unsigned long long)(armTicksToNs(armGetSystemTick()-l->measure_started)/1000000));
                 iz_layered_log_step(l, app, step, result);
                 l->screen = IZ_LFS_SETTINGS;
                 return true;
@@ -808,7 +838,9 @@ bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancel)
                 l->settings.method = IZ_LAYERED_ENABLED;
             }
             if (l->nsz_target[0]) {
-                iz_layered_log_step(l, app, step, "Import verified");
+                if (l->reuse_romfs)
+                    l->fresh_image = iz_storage_fresh_image(l->nsz_cache, l->id, l->unpack_bytes);
+                iz_layered_log_step(l, app, step, l->fresh_image ? "Import verified. Reusing the checked RomFS." : "Import verified");
                 l->screen = IZ_LFS_SETTINGS;
                 return true;
             }
@@ -880,6 +912,28 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
         return -1;
     }
     LfsGame game = make_request(l);
+    IzAddonCatalog addons;
+#ifdef IZ_HAS_SWITCH1
+    if (l->nsz && game.kind == 1 && game.standin && !game.external && !l->preview.self) {
+        IzDlcRequest request = {.member=l->member, .reader_path=l->keys, .progress=l->dlc_progress, .context=l->dlc_context};
+        if (!iz_dlc_for_launch(l->path,l->data,game.title,&request,&addons,l->message,sizeof l->message)) return -1;
+        if (addons.count) game.addons = &addons;
+    }
+#endif
+    if (game.kind == 2 && game.standin && !game.external && l->metadata.nup_index[0]) {
+        bool enabled;
+        if (!iz_read_game_dlc(app, game.title, &enabled)) {
+            snprintf(l->message, sizeof l->message, "Could not read the DLC setting. Check the SD card.");
+            return -1;
+        }
+        if (enabled) {
+            if (!iz_addon_catalog(game.home, game.title, &addons)) {
+                snprintf(l->message, sizeof l->message, "Could not read prepared DLC. Check the NUP or turn off bundled DLC.");
+                return -1;
+            }
+            if (addons.count) game.addons = &addons;
+        }
+    }
     if (requested_paths && !game.confirmed_paths) {
         snprintf(l->message, sizeof l->message, IZ_PATH_CONFIRMATION_LOST);
         return -1;

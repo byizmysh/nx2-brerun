@@ -5,9 +5,13 @@
 // made of loose files) and tools/nsp.py (an NSP opened with the console's keys).
 
 #include "extract.h"
+#include "../game_kind.h"
+#include "nup_title.h"
 #include "../bridge.h"
 #include "../../storage_cleanup.h"
+#include "../../switch1/romfs_inventory.h"
 #include "../../nup_toc_layout.h"
+#include "../../nup_identity.h"
 #include "lfs_run.h"
 #include "nup_lz4b.h"
 #include "../nup_work.h"
@@ -43,7 +47,7 @@
 
 #include <switch.h>
 
-#include "zstd.h"
+#include "../nup_data.hpp"
 
 namespace Extract {
 namespace {
@@ -660,128 +664,10 @@ bool ReadToc(Nup::Reader& r, NupToc& t, std::string& error, const NupStop& stop)
     return true;
 }
 
-/// A NUP file's bytes written out, unpacked, and checked against its sum.
 template <typename Output>
 bool CopyNupFile(Nup::Reader& r, const NupFile& f, Output& out, std::string& error, const std::string& name) {
-    Sha256Context sha;
-    sha256ContextCreate(&sha);
-    static std::vector<u8> in(kBlock), plain(kBlock);
-    u64 got = 0;
-    if (f.codec == 0) {
-        for (u64 at = 0; at < f.kept; at += kBlock) {
-            if (StopRequested()) {
-                error = "stopped";
-                return false;
-            }
-            const std::size_t take = static_cast<std::size_t>(std::min<u64>(kBlock, f.kept - at));
-            if (!r.ReadAt(f.at + at, in.data(), take)) {
-                error = name + " can't be read from the container";
-                return false;
-            }
-            sha256ContextUpdate(&sha, in.data(), take);
-            if (!out.Write(in.data(), take)) {
-                error = name + " couldn't be written (is the card full?)";
-                return false;
-            }
-            got += take;
-        }
-    } else if (f.codec == 1) {
-        ZSTD_DStream* z = ZSTD_createDStream();
-        if (!z) {
-            error = "Not enough memory to unpack " + name;
-            return false;
-        }
-        std::size_t status = ZSTD_initDStream(z);
-        bool ok = !ZSTD_isError(status);
-        if (!ok) error = "Could not initialize the decompressor for " + name;
-        for (u64 at = 0; at < f.kept && ok;) {
-            if (StopRequested()) {
-                error = "stopped";
-                ok = false;
-                break;
-            }
-            const std::size_t take = static_cast<std::size_t>(std::min<u64>(kBlock, f.kept - at));
-            if (!r.ReadAt(f.at + at, in.data(), take)) {
-                error = name + " can't be read from the container";
-                ok = false;
-                break;
-            }
-            at += take;
-            ZSTD_inBuffer zin{in.data(), take, 0};
-            ZSTD_outBuffer zout;
-            do {
-                if (StopRequested()) {
-                    error = "stopped";
-                    ok = false;
-                    break;
-                }
-                const std::size_t before = zin.pos;
-                zout = {plain.data(), plain.size(), 0};
-                status = ZSTD_decompressStream(z, &zout, &zin);
-                if (ZSTD_isError(status) || zout.pos > f.size - got ||
-                    (!zout.pos && zin.pos == before && zin.pos < zin.size)) {
-                    error = name + " can't be unpacked: the container is damaged";
-                    ok = false;
-                    break;
-                }
-                sha256ContextUpdate(&sha, plain.data(), zout.pos);
-                if (zout.pos && !out.Write(plain.data(), zout.pos)) {
-                    error = name + " couldn't be written (is the card full?)";
-                    ok = false;
-                    break;
-                }
-                got += zout.pos;
-            } while (zin.pos < zin.size || (status && zout.pos == plain.size()));
-        }
-        ZSTD_freeDStream(z);
-        if (!ok) {
-            return false;
-        }
-        if (status) {
-            error = name + ": the compressed stream ended early";
-            return false;
-        }
-    } else if (f.codec == NUP_LZ4B) {
-        NupLz4b extent;
-        const auto read = [](void* context, uint64_t offset, void* output, std::size_t bytes) {
-            return static_cast<Nup::Reader*>(context)->ReadAt(offset, output, bytes);
-        };
-        if (!nup_lz4b_open(&extent, read, &r, f.at, f.kept, f.size)) {
-            error = name + " has an invalid LZ4B header or offset table";
-            return false;
-        }
-        for (u32 block = 0; block < extent.blocks; ++block) {
-            if (StopRequested()) {
-                error = "stopped";
-                return false;
-            }
-            std::size_t count;
-            if (!nup_lz4b_block(&extent, block, plain.data(), in.data(), &count)) {
-                error = name + " has an unreadable or damaged LZ4B block";
-                return false;
-            }
-            sha256ContextUpdate(&sha, plain.data(), count);
-            if (!out.Write(plain.data(), count)) {
-                error = name + " couldn't be written (is the card full?)";
-                return false;
-            }
-            got += count;
-        }
-    } else {
-        error = name + " is kept in a way this doesn't read";
-        return false;
-    }
-    if (got != f.size) {
-        error = name + ": " + std::to_string(got) + " bytes came out where the container says " + std::to_string(f.size);
-        return false;
-    }
-    u8 sum[32];
-    sha256ContextGetHash(&sha, sum);
-    if (std::memcmp(sum, f.digest, 32) != 0) {
-        error = name + " doesn't match the sum the container gives for it: the container is damaged";
-        return false;
-    }
-    return true;
+    static BrNupBuffers buffers;
+    return br_copy_nup_entry(r, f, out, error, name, buffers, [] { return StopRequested(); });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -848,9 +734,9 @@ bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error
     const bool npdm_ok = npdm.size() > 0x0C && std::memcmp(npdm.data(), "META", 4) == 0;
     const bool bits32 = npdm_ok && !(npdm[0x0C] & 1);
     const int aspace = npdm_ok ? (npdm[0x0C] >> 1) & 7 : -1;
-    u64 title = facts.title_id ? facts.title_id : NpdmProgramId(npdm);
-    const bool switch2 = !known_switch1 && !bits32 && word == 1;
-    const int kind = bits32 ? 4 : !switch2 ? 1 : (title >> 56) == 0x04 ? 2 : 3;
+    const u64 program = nx2_npdm_program_id(npdm.data(), npdm.size());
+    const u64 title = facts.title_id ? facts.title_id : program;
+    const int kind = iz_game_kind(bits32, title, program, known_switch1, word == 1);
     u64 save = 0, journal = 0;
     if (facts.nacp.size() >= 0x3090) {
         save = Rd64(facts.nacp.data() + 0x3080);
@@ -869,7 +755,7 @@ bool WriteInfo(const std::string& folder, const Facts& facts, std::string& error
         }
         return s;
     };
-    std::fprintf(f, "# a game unpacked by nx2-flow for kaiHEN's LayeredFS\ntitle_id=%016llx\nkind=%d\ntitle=%s\npublisher=%s\nversion=%s\n"
+    std::fprintf(f, "# Game prepared by NX2 BreRun for kaiHEN LayeredFS\ntitle_id=%016llx\nkind=%d\ntitle=%s\npublisher=%s\nversion=%s\n"
                     "save=%llu\njournal=%llu\n",
                  static_cast<unsigned long long>(title), kind, flat(facts.title).c_str(), flat(facts.publisher).c_str(),
                  flat(facts.version).c_str(), static_cast<unsigned long long>(save), static_cast<unsigned long long>(journal));
@@ -956,27 +842,31 @@ bool SwitchFiles(const std::string& imported, u64 size, std::vector<Nup::Part>& 
     };
     const std::string whole = imported + "/romfs.bin";
     struct stat image{};
+    unsigned siblings = 0;
     if (usb_source) {
         if (!ImageParts(whole, size, parts)) return false;
-    } else if (!lstat(whole.c_str(), &image) && S_ISDIR(image.st_mode)) {
-        u64 bytes;
-        if (!iz_layered_split_image(whole.c_str(), &bytes) || bytes != size) return false;
-        // A validated part directory is borrowed as a single unit, like a regular image.
-        parts.push_back({whole, bytes});
-    } else if (const u64 bytes = part(whole)) {
-        if (bytes != size) return false;
-        parts.push_back({whole, bytes});
-    } else {
-        for (u64 left = size; left; ) {
+    } else if (!br_romfs_inventory(imported.c_str(), whole.c_str(), &image, &siblings)) {
+        return false;
+    } else if (siblings) {
+        u64 left = size;
+        for (unsigned i = 0; i < siblings; ++i) {
             char name[24];
-            if (parts.size() >= 16) return false;
-            std::snprintf(name, sizeof name, "/romfs.bin.%02u", static_cast<unsigned>(parts.size()));
+            std::snprintf(name, sizeof name, "/romfs.bin.%02u", i);
             const std::string path = imported + name;
             const u64 bytes = part(path);
             if (!bytes || bytes > left) return false;
             parts.push_back({path, bytes});
             left -= bytes;
         }
+        if (left) return false;
+    } else {
+        u64 bytes = 0;
+        if (S_ISDIR(image.st_mode)) {
+            if (!iz_layered_split_image(whole.c_str(), &bytes)) return false;
+        } else bytes = static_cast<u64>(image.st_size);
+        if (bytes != size) return false;
+        // Borrow a validated part directory as a single unit, like a regular image.
+        parts.push_back({whole, bytes});
     }
     const std::string exefs = imported + "/exefs";
     DIR* dir = opendir(exefs.c_str());
@@ -1005,8 +895,7 @@ bool SwitchFiles(const std::string& imported, u64 size, std::vector<Nup::Part>& 
         modules.push_back({path, bytes});
         total += bytes;
     }
-    closedir(dir);
-    return ok && main && npdm;
+    return !closedir(dir) && ok && main && npdm;
 }
 
 bool SwitchCopyFiles(const std::string& imported, u64 romfs_size, std::vector<Nup::Part>& parts,
@@ -1138,14 +1027,14 @@ bool CheckSwitchPreparation(const std::string& into, const std::string& confirme
 }
 
 void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size,
-               std::string name, std::string replace, u64 /*reclaim*/, std::string confirmed) {
+               std::string name, std::string replace, u64 /*reclaim*/, std::string confirmed, u64 fresh = 0) {
     g_cancel_seen = false;
     std::vector<Nup::Part> parts, modules;
     u64 total = 0;
     std::string error;
     bool borrow = false;
     bool ok = SwitchCopyFiles(imported, romfs_size, parts, modules, total, borrow);
-    if (!ok) error = "The original ExeFS or a RomFS part is missing or unreadable.";
+    if (!ok) error = "Check ExeFS and RomFS on microSD. Parts may be missing, unreadable or mixed with another copy.";
     if (ok && StopRequested()) ok = false;
     IzSwitchWork::Receipt receipt{};
     std::string recovery;
@@ -1224,10 +1113,11 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
         else {
             ok = n > 0 && n < static_cast<int>(sizeof info) && WriteSmall(work + "/info.txt", info, n);
             if (ok) {
-                SwitchCheckStage("Verifying the new prepared copy", total + (borrow ? romfs_size : 0) +
+                SwitchCheckStage(borrow && fresh ? "Verifying ExeFS and the shared RomFS" : "Verifying the new prepared copy",
+                                 total + (borrow && !fresh ? romfs_size : 0) +
                                  (control.size() >= 0x4000 ? 0x4000 : 0));
                 IzKitCheck check{};
-                iz_storage_verify_staged(imported.c_str(), work.c_str(), title, ContinueSwitchCleanup, nullptr, &check);
+                iz_storage_verify_staged(imported.c_str(), work.c_str(), title, fresh, ContinueSwitchCleanup, nullptr, &check);
                 ok = check.verified;
                 if (!ok) error = check.message;
             }
@@ -1267,13 +1157,18 @@ void RunSwitch(std::string imported, std::string into, u64 title, u64 romfs_size
 // ---------------------------------------------------------------------------------------------
 // A NUP container's game
 
-struct NupPlan {
-    std::map<std::string, u64> modules;                    // exefs: name -> file number (the newest that has a program)
-    std::map<std::string, std::pair<u64, u32>> files;       // romfs path -> (size, file number), later layers over earlier
-    std::vector<u64> numbers;                              // the RomFS's sources: a file number each
+struct NupImage {
+    std::map<std::string, std::pair<u64, u32>> files;
+    std::vector<u64> numbers;
     RomLayout layout;
-    u64 total{};                                           // bytes to write
 };
+struct NupPlan : NupImage {
+    std::map<std::string, u64> modules;
+    std::map<std::string, NupImage> addons;
+    u64 total{};
+};
+
+#include "../nup_addons.inc"
 
 bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const NupStop& stop) {
     if (!ReadToc(r, t, error, stop)) {
@@ -1281,13 +1176,26 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const
     }
     // the game first, then its updates by version (tools/game2.py's Dump)
     std::vector<const NupPackage*> layers;
+    BrNupIdentity identity{};
     for (const NupPackage& p : t.packages) {
-        if (p.kind == 0 || p.kind == 1) {
+        if (!p.kind && !br_nup_base(&identity, p.title)) {
+            error = BR_NUP_AMBIGUOUS;
+            return false;
+        }
+    }
+    for (const NupPackage& p : t.packages) {
+        if (p.kind == 1 && !br_nup_update_owner(&identity, p.title)) {
+            error = BR_NUP_AMBIGUOUS;
+            return false;
+        }
+    }
+    for (const NupPackage& p : t.packages) {
+        if (p.kind == 0 || (p.kind == 1 && br_nup_update(&identity, p.title))) {
             layers.push_back(&p);
         }
     }
     std::stable_sort(layers.begin(), layers.end(), [](const NupPackage* a, const NupPackage* b) {
-        return (a->kind != 0) != (b->kind != 0) ? a->kind == 0 : a->version < b->version;
+        return br_nup_before(a->kind, a->title, a->version, b->kind, b->title, b->version);
     });
     if (layers.empty()) {
         error = "it has no game in it (only added content)";
@@ -1306,7 +1214,7 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const
                 if (stop()) return false;
                 mods[name] = k;
             }
-            if (mods.count("main")) {
+            if (mods.count("main") && (!identity.mixed || p->title >> 56 == 4)) {
                 plan.modules = std::move(mods);
             }
         }
@@ -1323,7 +1231,7 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const
         }
     }
     if (!plan.modules.count("main")) {
-        error = "it has no program (an exefs folder with \"main\" in it)";
+        error = identity.mixed ? BR_NUP_NO_NATIVE : "it has no program (an exefs folder with \"main\" in it)";
         return false;
     }
     u64 image_data = 0;
@@ -1354,11 +1262,11 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const
         return false;
     }
     plan.total += plan.layout.size;
-    return true;
+    return PlanAddons(t, identity.title, plan, error, stop);
 }
 
 template <typename Output>
-bool WriteNupRomfs(Nup::Reader& r, const NupToc& toc, const NupPlan& plan, Output& out, std::string& error) {
+bool WriteNupRomfs(Nup::Reader& r, const NupToc& toc, const NupImage& plan, Output& out, std::string& error) {
     if (!out.Write(plan.layout.head.data(), plan.layout.head.size())) return false;
     static const u8 zeros[0x1000]{};
     u64 at = 0;
@@ -1692,6 +1600,26 @@ void RunNup(std::vector<Nup::Part> parts, std::string source, std::string into, 
             error = "romfs.bin couldn't be written (is the card full?)";
         }
     }
+    if (ok && !plan.addons.empty()) {
+        const std::string root = work + "/aoc";
+        ok = !mkdir(root.c_str(), 0777);
+        for (const auto& [id, image] : plan.addons) {
+            if (!ok || StopRequested()) { ok = false; break; }
+            Stage("Preparing add-on " + id);
+            const std::string folder = root + "/" + id;
+            const std::string path = folder + "/romfs.bin";
+            Out out;
+            struct stat st{};
+            ok = !mkdir(folder.c_str(), 0777) && out.OpenImage(path, image.layout.size);
+            if (ok && (lstat(path.c_str(), &st) || !S_ISREG(st.st_mode))) {
+                error = "This add-on needs a single RomFS file. Use Direct or a card supporting large files.";
+                ok = false;
+            }
+            if (ok) ok = WriteNupRomfs(r, toc, image, out, error) && out.written == image.layout.size &&
+                         out.Sync() && out.Close();
+        }
+        if (!ok && error.empty()) error = "The NUP add-ons could not be written. The source was kept.";
+    }
     if (ok) {
         Stage("What the game is");
         ok = WriteInfo(work, facts, error, false, plan.layout.size);
@@ -1737,29 +1665,115 @@ private:
     std::unique_ptr<u8[]> buffer{new (std::nothrow) u8[block_size]};
 };
 
-void RunNupVerify(std::vector<Nup::Part> parts, std::string folder) {
+// A prepared NUP is readable only after the ready marker has been published.
+// No image or program file is opened for writing during this recovery.
+struct NupVerifyFiles {
+    std::vector<std::pair<std::string, struct stat>> records;
+    bool Remember(const std::vector<Nup::Part>& parts) {
+        for (const auto& part : parts) {
+            struct stat st{};
+            if (lstat(part.path.c_str(), &st) || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+                static_cast<u64>(st.st_size) != part.size) return false;
+            records.emplace_back(part.path, st);
+        }
+        return true;
+    }
+    bool Unchanged() const {
+        for (const auto& [path, before] : records) {
+            struct stat now{};
+            if (lstat(path.c_str(), &now) || !S_ISREG(now.st_mode) ||
+                now.st_dev != before.st_dev || now.st_ino != before.st_ino ||
+                now.st_size != before.st_size || now.st_mtime != before.st_mtime ||
+                now.st_ctime != before.st_ctime) return false;
+        }
+        return true;
+    }
+};
+
+bool FinishNupRecord(const std::string& folder, const PendingNup& job, const NupVerifyFiles& checked) {
+    const std::string temp = folder + "/" IZ_PREPARE_READY_TEMP_NAME;
+    const std::string ready = folder + "/" IZ_PREPARE_READY_NAME;
+    bool pending = false;
+    if (StopRequested() || !CheckPendingNup(job, folder, pending) ||
+        !checked.Unchanged() || StopRequested() || !CommitStorage(folder)) return false;
+    if (!pending) {
+        if (!SaveWorkReceipt(temp, IZ_PREPARE_RECORD, sizeof(IZ_PREPARE_RECORD) - 1)) return false;
+    } else {
+        const int fd = open(temp.c_str(), O_WRONLY | O_NOFOLLOW);
+        if (fd < 0) return false;
+        const bool synced = fsync(fd) == 0;
+        if (close(fd) || !synced || !CommitStorage(temp)) return false;
+    }
+    return !StopRequested() && !lfs_in_place() && checked.Unchanged() &&
+           PublishNew(temp, ready, false) && CommitStorage(folder);
+}
+
+void RunNupVerify(std::vector<Nup::Part> parts, std::string folder, const PendingNup& job) {
     g_cancel_seen = false;
     bool mismatch = false;
     std::string error;
+    const bool finish = job.title != 0;
+    bool pending = false;
+    NupVerifyFiles checked;
+    if (finish) {
+        Stage("Checking interrupted preparation");
+        if (StopRequested() || !checked.Remember(parts) || !CheckPendingNup(job, folder, pending))
+            error = "The preparation record or game files changed. The folder was kept.";
+    }
     Nup::Reader source{std::move(parts)};
     NupToc toc;
     NupPlan plan;
     const NupStop stop{[](void*) { return StopRequested(); }, nullptr};
-    bool ok = PlanNup(source, toc, plan, error, stop);
+    bool ok = error.empty() && PlanNup(source, toc, plan, error, stop);
+    if (ok && finish) {
+        ok = toc.index_digest == job.index && plan.total == job.bytes;
+        Stage("Checking program files against the NUP");
+        for (const auto& [name, k] : plan.modules) {
+            if (!ok || StopRequested()) { ok = false; break; }
+            const auto file = toc.File(k);
+            std::vector<Nup::Part> module{{folder + "/exefs/" + name, file.size}};
+            if (!checked.Remember(module)) { ok = false; break; }
+            CompareRomfs compare(std::move(module));
+            ok = CopyNupFile(source, file, compare, error, name) &&
+                 compare.written == file.size && !compare.differs && !compare.unreadable;
+        }
+        if (!ok && error.empty()) error = "The program does not match the NUP. All files were kept.";
+    }
     std::vector<Nup::Part> image;
-    if (ok && !ImageParts(folder + "/romfs.bin", plan.layout.size, image)) {
+    if (ok && (!ImageParts(folder + "/romfs.bin", plan.layout.size, image) ||
+               (finish && !checked.Remember(image)))) {
         error = "The prepared RomFS size or files changed.";
         ok = false;
     }
     if (ok) {
         {
             std::lock_guard lock{g_mutex};
-            g_progress.total = plan.layout.size;
+            g_progress.total = finish ? plan.total : plan.layout.size;
+            if (!finish) for (const auto& entry : plan.addons) g_progress.total += entry.second.layout.size;
         }
         Stage("Comparing the prepared RomFS with the NUP");
         CompareRomfs output(std::move(image));
         ok = WriteNupRomfs(source, toc, plan, output, error) && output.written == plan.layout.size;
-        if (ok && output.differs) {
+        bool differs = output.differs;
+        for (const auto& [id, addon] : plan.addons) {
+            if (!ok || differs) break;
+            Stage("Checking add-on " + id);
+            std::vector<Nup::Part> parts;
+            if (!ImageParts(folder + "/aoc/" + id + "/romfs.bin", addon.layout.size, parts) ||
+                parts.size() != 1 || (finish && !checked.Remember(parts))) {
+                error = "A prepared add-on is missing or has changed size. Keep the original NUP.";
+                ok = false;
+                break;
+            }
+            CompareRomfs compare(std::move(parts));
+            ok = WriteNupRomfs(source, toc, addon, compare, error) && compare.written == addon.layout.size;
+            differs = compare.differs;
+            if (compare.unreadable) error = "Could not read the prepared add-on.";
+        }
+        if (ok && differs && finish) {
+            ok = false;
+            error = "The interrupted copy differs from the original NUP. Preserve it and retry.";
+        } else if (ok && differs) {
             mismatch = true;
             const std::string marker = folder + "/" IZ_PREPARE_DAMAGED_NAME;
             const bool recorded = SaveWorkReceipt(marker, IZ_PREPARE_DAMAGED_RECORD,
@@ -1769,6 +1783,11 @@ void RunNupVerify(std::vector<Nup::Part> parts, std::string folder) {
                 "The prepared RomFS differs from the original NUP. Could not record the damage on microSD.";
             ok = false;
         } else if (output.unreadable) error = "Could not read the prepared RomFS. Reconnect storage and retry.";
+    }
+    if (ok && finish) {
+        Stage("Finishing the verified copy");
+        ok = FinishNupRecord(folder, job, checked);
+        if (!ok) error = "Could not confirm the finished copy. Reopen the game to check its files.";
     }
     std::lock_guard lock{g_mutex};
     g_progress.running = false;
@@ -1869,7 +1888,10 @@ bool Pfs0(const ReadFn& read, std::map<std::string, Pfs0Entry>& out) {
         if (name >= strsize) {
             return false;
         }
-        out[reinterpret_cast<const char*>(table.data() + n * 24 + name)] = {data + Rd64(e), Rd64(e + 8)};
+        const char* text = reinterpret_cast<const char*>(table.data() + n * 24 + name);
+        const u64 pos = Rd64(e), len = Rd64(e + 8);
+        if (!*text || !std::memchr(text, 0, strsize - name) || pos > UINT64_MAX - data ||
+            len > UINT64_MAX - data - pos || !out.emplace(text, Pfs0Entry{data + pos, len}).second) return false;
     }
     return true;
 }
@@ -1877,7 +1899,8 @@ bool Pfs0(const ReadFn& read, std::map<std::string, Pfs0Entry>& out) {
 /// Read an archive through one logical stream, including numbered parts.
 struct File {
     IzSwitchArchive* archive{};
-    ~File() { iz_archive_destroy(archive); }
+    bool borrowed{};
+    ~File() { if (!borrowed) iz_archive_destroy(archive); }
     bool Open(const std::string& path) {
         iz_archive_destroy(archive);
         archive = iz_archive_create(path.c_str());
@@ -2206,7 +2229,7 @@ bool IsPatch(const Nca& n) {
 /// when it holds more than one (0: the largest). A game card may carry the game's update too: its program then is the update's,
 /// over the game's.
 bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& error, u64 want = 0) {
-    if (!nsp.file.Open(path)) {
+    if (!nsp.file.borrowed && !nsp.file.Open(path)) {
         error = "the archive can't be opened; check that its parts are present and numbered consecutively";
         return false;
     }
@@ -2833,7 +2856,10 @@ bool StartTask(std::string& error, Task task) {
 } // namespace
 
 bool SwitchEditionProgram(const std::string& imported) {
-    return MainFirstWord(imported) == 1;
+    const auto npdm = ReadAll(imported + "/exefs/main.npdm");
+    const u64 program = nx2_npdm_program_id(npdm.data(), npdm.size());
+    if (npdm.size() > 0x0C && !std::memcmp(npdm.data(), "META", 4) && !(npdm[0x0C] & 1)) return false;
+    return program ? program >> 56 == 4 : MainFirstWord(imported) == 1;
 }
 
 static std::string SwitchPinPath(const std::string& root, u64 title) {
@@ -2920,19 +2946,20 @@ bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, co
     });
 }
 
-bool StartNupVerify(const std::vector<Nup::Part>& parts, const std::string& folder, std::string& error) {
-    return StartTask(error, [parts = parts, folder = folder]() mutable {
-        RunNupVerify(std::move(parts), std::move(folder));
+bool StartNupVerify(const std::vector<Nup::Part>& parts, const std::string& folder, std::string& error,
+                    const PendingNup& job) {
+    return StartTask(error, [parts = parts, folder = folder, job = job]() mutable {
+        RunNupVerify(std::move(parts), std::move(folder), job);
     });
 }
 
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
                  const char* name, const char* replace, std::uint64_t reclaim, std::string& error,
-                 const std::string& confirmed) {
+                 const std::string& confirmed, u64 fresh) {
     return StartTask(error, [imported = imported, into = into, title, romfs_size, name = std::string(name),
-                             replace = std::string(replace), reclaim, confirmed = confirmed]() mutable {
+                             replace = std::string(replace), reclaim, confirmed = confirmed, fresh]() mutable {
         RunSwitch(std::move(imported), std::move(into), title, romfs_size, std::move(name),
-                  std::move(replace), reclaim, std::move(confirmed));
+                  std::move(replace), reclaim, std::move(confirmed), fresh);
     });
 }
 
@@ -2955,25 +2982,52 @@ bool StartNsp(const std::string& nsp, const std::string& update, const std::stri
     });
 }
 
-bool Games(const std::string& path, const std::string& keys_path, std::vector<Title>& out, std::string& error) {
+// A library hint only. The actual launch still validates the selected program and donor.
+static bool ArchiveArm32(Nca& program, u64 title) {
+    if (title >> 56 != 1 || program.program_id != title || program.content_type != 0) return false;
+    for (const Section& section : program.sections) {
+        if (section.fs != 1 || !section.has_data || section.patch || section.packed || section.sparse) continue;
+        auto read = [&](u64 off, void* dest, std::size_t n) {
+            return off <= section.data_size && n <= section.data_size - off &&
+                program.Read(section, off, static_cast<u8*>(dest), n);
+        };
+        std::map<std::string, Pfs0Entry> files;
+        if (!Pfs0(read, files) || !files.count("main")) continue;
+        auto meta = files.find("main.npdm");
+        if (meta == files.end() || meta->second.size < 0x80 || meta->second.size > 1024 * 1024) continue;
+        std::vector<u8> bytes(meta->second.size);
+        if (read(meta->second.offset, bytes.data(), bytes.size()) &&
+            nx2_npdm_program_id(bytes.data(), bytes.size()) == title) return !(bytes[0xc] & 1);
+    }
+    return false;
+}
+
+bool Games(const std::string& path, const std::string& keys_path, std::vector<Title>& out, std::string& error, IzSwitchArchive* stream) {
     Keys keys;
     if (!LoadKeys(keys_path, keys)) {
         error = "the console's keys can't be read: " + keys_path;
         return false;
     }
     Nsp nsp;
+    if (stream) {
+        nsp.file.archive = stream;
+        nsp.file.borrowed = true;
+    }
     if (!OpenNsp(path, keys, nsp, error)) {
         return false;
     }
     for (const auto& [title, size] : nsp.programs) {
         Nca* control = nullptr;
+        bool arm32 = false;
         for (const auto& nca : nsp.ncas) {
+            if (!stream && !arm32) arm32 = ArchiveArm32(*nca, title);
             if (nca->content_type == 2 && (nca->program_id & ~0xFFFull) == title && (!control || (nca->program_id & 0x800))) {
                 control = nca.get();
             }
         }
         const Facts facts = ControlFacts(control, title);
-        out.push_back({title, facts.title, size});
+        // The title declares whether it wants to open the user selector itself.
+        out.push_back({title, facts.title, size, facts.nacp.size() >= 0x3070 && facts.nacp[0x3025] == 0, arm32});
     }
     return true;
 }

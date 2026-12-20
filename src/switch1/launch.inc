@@ -1,8 +1,18 @@
 #include "switch1/archive_preview.h"
 #ifdef IZ_HAS_SWITCH1
 #include "nsz_import.h"
-extern bool r129_iz_nsz_cache_ready(const char *, char *, size_t, bool *);
+extern bool r129_iz_nsz_member_ready(const char *, uint64_t, char *, size_t, bool *);
 extern void r129_iz_nsz_import(void *);
+#include "nsp_convert.h"
+bool iz_switch1_nsp_stream(const char *source, const char *keys, BrNspRequest *request, char error[256]) {
+    if (!keys || !*keys || strncmp(source,"sdmc:/",6) || strlen(source)>=IZ_IMPORT_PATH_CAP) return false;
+    IzSwitchArchivePreview preview = {.conversion=request};
+    IzNszImport job = {.keys_path=keys, .preview=&preview};
+    strcpy(job.source,source);
+    r129_iz_nsz_import(&job);
+    if (!job.succeeded && job.error[0]) snprintf(error,256,"%.255s",job.error);
+    return job.succeeded;
+}
 #endif
 
 bool iz_switch1_source(const char *path) {
@@ -17,17 +27,22 @@ bool iz_switch1_source(const char *path) {
 }
 
 bool iz_switch1_import_flags(const char *path, char folder[512], uint64_t *title, unsigned char *flags) {
+    return iz_switch1_import_member(path, 0, folder, title, flags);
+}
+
+bool iz_switch1_import_member(const char *path, uint64_t member, char folder[512], uint64_t *title, unsigned char *flags) {
     *title = 0;
     if (flags) *flags = 0;
 #ifndef IZ_HAS_SWITCH1
     (void)path;
+    (void)member;
     (void)folder;
     return false;
 #else
-    if (!iz_switch1_source(path) || !r129_iz_nsz_cache_ready(path, folder, 512, NULL)) return false;
+    if (!iz_switch1_source(path) || !r129_iz_nsz_member_ready(path, member, folder, 512, NULL)) return false;
     unsigned char npdm[128];
     const uint64_t base = read_npdm(folder, npdm);
-    if (base >> 56 != 1) return false;
+    if (base >> 56 != 1 || (member && base != member)) return false;
     if (flags) *flags = npdm[0x0c];
     *title = base;
     return true;
@@ -66,29 +81,35 @@ bool iz_switch1_update_available(const char *source, char path[512], uint64_t *b
     return switch1_update_file(source, path, bytes, stamp, false);
 }
 
-static bool switch1_archive_preview(const char *source, const char *keys, bool cover, bool updates,
+bool iz_switch1_member_preview(const char *source, const char *keys, uint64_t member, bool cover, bool updates, const char *patch,
                                     IzSwitchArchivePreview *out) {
-    *out = (IzSwitchArchivePreview){.inspect_updates = updates};
+    *out = (IzSwitchArchivePreview){.inspect_updates = updates, .inspect_path=patch};
 #ifdef IZ_HAS_SWITCH1
     if (!*keys || strncmp(source, "sdmc:/", 6) || strlen(source) >= IZ_IMPORT_PATH_CAP) return false;
-    IzNszImport job = {.keys_path = keys, .preview = out, .preview_cover = cover};
+    IzNszImport job = {.keys_path = keys, .preview = out, .preview_cover = cover, .member = member};
     strcpy(job.source, source);
     r129_iz_nsz_import(&job);
     return job.succeeded;
 #else
     (void)source;
     (void)keys;
+    (void)member;
     (void)cover;
     return false;
 #endif
 }
 
 bool iz_switch1_archive_preview(const char *source, const char *keys, bool cover, IzSwitchArchivePreview *out) {
-    return switch1_archive_preview(source, keys, cover, false, out);
+    return iz_switch1_member_preview(source, keys, 0, cover, false, NULL, out);
+}
+
+bool iz_switch1_patch_preview(const char *source, const char *keys, const char *patch, IzSwitchArchivePreview *out) {
+    if (!patch || !*patch || strlen(patch)>=512) return false;
+    return iz_switch1_member_preview(source, keys, 0, false, true, patch, out);
 }
 
 bool iz_switch1_update_preview(const char *source, const char *keys, IzSwitchArchivePreview *out) {
-    return switch1_archive_preview(source, keys, false, true, out);
+    return iz_switch1_member_preview(source, keys, 0, false, true, NULL, out);
 }
 
 bool iz_queue_switch1(const char *self, const char *path, IzLaunchError *report) {

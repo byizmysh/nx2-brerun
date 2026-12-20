@@ -1,6 +1,7 @@
 // A real TCP connection to the reference server, confined to loopback in tests.
 #include "external_cache.h"
 #include "external_pc.h"
+#include "usb_import.h"
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
@@ -36,6 +37,20 @@ int main(int argc, char **argv) {
     stop = false;
     assert(!iz_pc_source_open(&src, argv[1], cancel, &stop, endpoint) && !strcmp(endpoint, argv[1]));
     assert(iz_pc_source_open(&src, argv[1], cancel, &stop, endpoint) == EBUSY);
+    if (!strcmp(argv[2], "--split-nup")) {
+        IzUsbDumpReader *reader = NULL;
+        NupSource source;
+        assert(!iz_usb_nup_reader_open(&src, "/test.nup.001", cancel, &stop, &reader, &source));
+        unsigned char bytes[8];
+        assert(source.size == 11 && source.read(source.user, 2, bytes, 8));
+        assert(!memcmp(bytes, "23456789", sizeof bytes));
+        assert(!source.read(source.user, 4, bytes, sizeof bytes));
+        stop = true;
+        assert(!source.read(source.user, 1, bytes, 3));
+        iz_usb_nup_reader_close(reader);
+        iz_pc_source_close(&src);
+        return 0;
+    }
     if (!strcmp(argv[2], "--wait-for-disconnect")) {
         unsigned char data[2];
         const char *path = "/set/prepared/exefs/main";

@@ -14,7 +14,11 @@ with tempfile.TemporaryDirectory() as work:
     copy_function = production[start:production.index("static int move_back(",start)]
     harness.write_text('''
 #include "patch_catalog.h"
+#include "../direct_ips.h"
+#include <cassert>
+#include <cstdarg>
 #include "modsets.h"
+#include "../sd_entry_count.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -27,13 +31,106 @@ static bool is_dir(const char *p) { struct stat s{}; return !lstat(p,&s) && S_IS
 static void (*lfs_copied)(void *,const char *);
 static void *lfs_progress_context;
 static void say(const char *,...) {}
+static FILE *log_file;
+static void emit(const char *fmt,...) {
+    va_list ap; va_start(ap,fmt);
+    int n=std::vfprintf(log_file,fmt,ap);
+    va_end(ap);
+    assert(n>0 && n<512);
+}
+static void save_report() {
+    log_file=std::fopen("target/log.txt","wb"); assert(log_file);
+    iz_ips_report(emit);
+    assert(!std::fclose(log_file));
+}
 '''+copy_function+'''
 int main(int argc, char **argv) {
+    if (argc==3 && !std::strcmp(argv[1],"import")) {
+        assert(iz_ips_library("target")==0);
+        char msg[160];
+        bool ok=iz_ips_import("target",argv[2],msg,sizeof msg);
+        std::puts(msg);return ok?0:1;
+    }
+    if (argc==2 && !std::strcmp(argv[1],"unverified")) {
+        assert(!iz_ips_library("target") && iz_ips_count()==1);
+        assert(iz_ips_result(0)==IZ_IPS_UNKNOWN && !iz_ips_applied(0));
+        return 0;
+    }
+    if (argc==2 && !std::strcmp(argv[1],"live")) {
+        assert(iz_ips_list("sdmc:/Incoming")==2);
+        assert(iz_ips_list("sdmc:/Incoming/../Incoming")==-1);
+        unsigned char data[256]={}, id[32]={0x98,0x76}, wrong[32]={0x12};
+        iz_ips_begin("target/");
+        assert(!iz_direct_patch_module("target",wrong,data,sizeof data) && !iz_ips_count());
+        assert(!iz_direct_patch_module("target",id,data,sizeof data) && iz_ips_count()==1);
+        assert(!iz_ips_on(0) && !iz_ips_request(1) && iz_ips_request(0));
+        assert(iz_ips_busy(0) && !iz_ips_request(0));
+        assert(iz_ips_flush()==1 && iz_ips_on(0) && !iz_ips_applied(0) && !data[32]);
+        assert(!std::strcmp(iz_ips_live_value(0),"On next launch"));
+        mkdir("target/mods",0777);
+        mkdir("target/profiles",0777);
+        assert(!mkdir("target/mods/Forest",0777));
+        assert(iz_ips_packs()>=1);
+        assert(!iz_ips_follow(0,"../Forest") && !iz_ips_follow(0,"missing"));
+        assert(iz_ips_follow(0,"Forest"));
+        assert(!iz_ips_library("target") && !iz_ips_on(0) && !strcmp(iz_ips_linked(0),"Forest"));
+        assert(!iz_ips_request(0));
+        iz_ips_begin("target");
+        assert(!iz_direct_patch_module("target",id,data,sizeof data) && !data[32] && !iz_ips_applied(0));
+        assert(!strcmp(iz_ips_live_value(0),"RomFS pack off"));
+        FILE *profile=fopen("target/profiles/selection.txt","wb");
+        assert(profile && fputs("/slot=2\\nForest\\n",profile)>=0 && !fclose(profile));
+        iz_ips_begin("target");
+        assert(iz_direct_patch_module("target",id,data,sizeof data)==1 && iz_ips_applied(0));
+        memset(data,0,sizeof data);
+        assert(!rmdir("target/mods/Forest"));
+        assert(!iz_ips_library("target") && !iz_ips_on(0) && !strcmp(iz_ips_linked(0),"Forest"));
+        assert(iz_ips_follow(0,""));
+        assert(!iz_ips_library("target") && !iz_ips_on(0) && !*iz_ips_linked(0));
+        assert(!unlink("target/profiles/selection.txt"));
+        assert(iz_ips_request(0) && iz_ips_flush()==1);
+        iz_ips_begin("target");
+        assert(iz_direct_patch_module("target",id,data,sizeof data)==1);
+        memset(data,0,sizeof data);
+        assert(iz_ips_request(0) && iz_ips_flush()==1);
+        iz_ips_begin("target");
+        assert(!iz_direct_patch_module("target",id,data,sizeof data));
+        assert(iz_ips_request(0) && iz_ips_flush()==1);
+        save_report();
+        assert(!iz_ips_library("target") && iz_ips_on(0) && iz_ips_result(0)==IZ_IPS_OFF);
+        iz_ips_begin("target");
+        assert(!iz_direct_patch_module("target",wrong,data,sizeof data));
+        save_report();
+        assert(!iz_ips_library("target") && iz_ips_on(0) && iz_ips_result(0)==IZ_IPS_WRONG_BUILD);
+        iz_ips_begin("target");
+        assert(iz_direct_patch_module("target",id,data,sizeof data)==1);
+        assert(data[32]==0x55 && data[33]==0x66 && !data[35] && iz_ips_applied(0));
+        assert(!std::strcmp(iz_ips_live_value(0),"Applied"));
+        save_report();
+        assert(!iz_ips_library("target") && iz_ips_result(0)==IZ_IPS_APPLIED);
+        assert(!std::rename("target/log.txt","target/log.prev.txt"));
+        assert(!iz_ips_library("target") && iz_ips_on(0) && !iz_ips_applied(0));
+        iz_ips_begin("target");
+        assert(iz_direct_patch_module("target",id,data,sizeof data)==1);
+        assert(iz_ips_result(0)==IZ_IPS_MATCHED && iz_ips_applied(0));
+        assert(!std::strcmp(iz_ips_live_value(0),"Already matched"));
+        assert(iz_ips_request(0) && iz_ips_flush()==1 && !iz_ips_on(0) && data[32]==0x55);
+        assert(!std::strcmp(iz_ips_live_value(0),"Off next launch"));
+        save_report();
+        assert(!iz_ips_library("target") && !iz_ips_on(0) && iz_ips_result(0)==IZ_IPS_MATCHED);
+        return 0;
+    }
     if (argc>1 && !std::strcmp(argv[1],"stage")) {
         if (!iz_patch_prepare_selection("game-data","prepared")) return 5;
         if (mkdir("generated",0777)) return 4;
         copy_tree("game-data/exefs_patches","generated",false,0,true);
         return mods_errors ? 3 : 0;
+    }
+    if (argc == 2 && !std::strcmp(argv[1],"apply")) {
+        unsigned char build[32]={0x98,0x76}, dst[1024]={};
+        const int n = iz_direct_patch_module("game-data",build,dst,sizeof dst);
+        std::printf("%d %d %d %d",n,dst[16],dst[32],dst[48]);
+        return 0;
     }
     iz_patch_catalog_scan("game-data","prepared");
     if (argc==3) {
@@ -152,7 +249,7 @@ int main(int argc, char **argv) {
         assert (target/"9876.ips").exists()==expected
     choose("other/9876.ips",1)
     choose("abcd.ips",1)
-    pending=card/"sdmc:/nx2-flow/.layered.previous"
+    pending=card/"sdmc:/switch/nx2-brerun/.layered.previous"
     put(pending,b"pending"); choose("9876.ips",1); pending.unlink()
     choose("9876.ips",1,"change-between")
     put(local/"9876.ips",original)
@@ -173,4 +270,77 @@ int main(int argc, char **argv) {
     (marker/"foreign").unlink()
     choose("9876.ips"); staged(False)
     assert (global_nso/"other/9876.ips").read_bytes()==patch(0x115)
+    variants=card/"game-data/direct_patches"
+    for name in ("Slow", "Fast"):
+        put(variants/name/"group.txt", b"Frame Rate\r\n")
+    put(variants/"Slow/9876.ips", patch(0x110))
+    put(variants/"Fast/9876.ips32", patch(0x120,4,True))
+    put(variants/"Other/9876.ips", patch(0x130))
+    put(variants/"Conflict/9876.ips", patch(0x130))
+    put(variants/"Large/9876.ips", patch(0x600))
+    def applied():
+        return subprocess.check_output([exe,"apply"],cwd=card,text=True)
+    assert applied()=="0 0 0 0"
+    choose("Slow/9876.ips")
+    assert applied()=="1 48 0 0"
+    choose("Fast/9876.ips32")
+    assert applied()=="1 0 48 0"
+    choose("Other/9876.ips")
+    assert applied()=="2 0 48 48"
+    choose("Conflict/9876.ips",1)
+    choose("Large/9876.ips",1)
+    put(variants/"Fast/9876.ips32",patch(0x110,4,True))
+    assert applied()=="1 0 0 48"
+    choose("Other/9876.ips")
+    assert applied()=="0 0 0 0"
+    (card/"target").mkdir()
+    inbox=card/"sdmc:/Incoming"
+    text=b"@nsobid-9876000000000000\r\n@flag offset_shift 0x100\n@enabled\n"
+    def imported(file,ok=True):
+        result=subprocess.run([exe,"import","sdmc:/Incoming/"+file],cwd=card,text=True,capture_output=True)
+        assert result.returncode==(0 if ok else 1),result.stdout
+        return result.stdout
+    put(inbox/"Test.pchtxt",text+b"00000020 5566 // raw\n@disabled\n00000023 77\n@stop\n@author")
+    put(inbox/"Wide.pchtxt",text+b"01000000 88\n")
+    imported("Test.pchtxt")
+    imported("Test.pchtxt",False)
+    # Do not publish even a completely written file until its import is committed.
+    interrupted=card/"target/direct_patches/.import-0011223344556677/9876.ips"
+    put(interrupted,patch(0x120))
+    subprocess.run([exe,"live"],cwd=card,check=True)
+    interrupted.unlink()
+    interrupted.parent.rmdir()
+    report=card/"target/log.txt"
+    old=(card/"target/log.prev.txt").read_bytes()
+    assert b"[ips] Applied: " in old and b"[ips] Already matched: " in report.read_bytes()
+    for incomplete in (old[:-1], old.split(b"[ips] Complete")[0],
+                       old.replace(b"[ips] Applied:",b"[ips] Unknown:"), b"2 Direct IPS patches applied\n"):
+        put(report,incomplete)
+        subprocess.run([exe,"unverified"],cwd=card,check=True)
+    put(report,old)
+    original_ips=next((card/"target/direct_patches").rglob("*.ips"))
+    original_bytes=original_ips.read_bytes()
+    put(original_ips,original_bytes.replace(b"\x55\x66",b"\x55\x77"))
+    subprocess.run([exe,"unverified"],cwd=card,check=True)
+    put(original_ips,original_bytes)
+    imported("Wide.pchtxt")
+    generated=list((card/"target/direct_patches").rglob("*.ips32"))
+    assert len(generated)==1 and generated[0].read_bytes()==b"IPS32\x01\0\x01\0\0\x01\x88EEOF"
+    for payload in [b"@stop\n00000020 A1\n",b"@unknown\n",b"1234 55\n",b"00000022 5Z\n",b"ffffffff 0102\n",
+                    b"@flag offset_shift -0x20\n00000010 22",b"00000001 AA\n@flag unsupported"]:
+        put(inbox/"Bad.pchtxt",text+payload)
+        assert "line" in imported("Bad.pchtxt",False)
+    put(inbox/"Big.pchtxt",text+b" "*524288)
+    imported("Big.pchtxt",False)
+    put(inbox/"AABB.IPS",patch(0x110))
+    imported("AABB.IPS")
+    assert len(list((card/"target/direct_patches").iterdir()))==3
+    put(inbox/"ips/1AFF.ips",patch(0x121))
+    imported("ips/1AFF.ips")
+    assert any(p.name.startswith("Imported ") and (p/"1AFF.ips").is_file() for p in (card/"target/direct_patches").iterdir())
+    put(inbox/"ips/Example/1AFF.ips",patch(0x125))
+    imported("ips/Example/1AFF.ips")
+    assert (card/"target/direct_patches/Example/1AFF.ips").is_file()
+    print("Direct IPS import, IPSwitch conversion, late errors, next launch and exact Build IDs passed.")
+    print("Direct variant switching, digest binding, overlaps, ranges and deselection passed.")
 print("IPS and IPS32 catalog: prepared and loose IDs, changed builds, overlap, headers, malformed files, bounds, partial inventory, change detection and reversible game-local selection through real staging passed.")

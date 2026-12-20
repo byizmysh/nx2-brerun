@@ -4,12 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "nup_limits.h"
 
 #define NUP_NONE UINT32_MAX
 #define NUP_NAME_LIMIT 255
-#define NUP_TOC_LIMIT (48u << 20)
-#define NUP_NODE_LIMIT 500000
-#define NUP_PACKAGE_LIMIT 128
 #define NUP_DISPLAY_VERSION_SIZE 16
 #define NUP_INDEX_HEX_SIZE 65
 #define NUP_INCOMPLETE_MESSAGE "This NUP is incomplete. Check the transfer and split parts."

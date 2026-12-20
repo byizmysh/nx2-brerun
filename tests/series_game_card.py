@@ -10,6 +10,9 @@ def run(*cmd, cwd=repo):
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
+    hint=root/'data/contents/0400000000001000/saves/slot-1'
+    (hint/('1'*32)).mkdir(parents=True)
+    (hint/'device').mkdir()
     for name in ('Translation/romfs','Textures/romfs'):
         (root/'data/mods'/name).mkdir(parents=True)
     for uid in ('a'*32,'b'*32):
@@ -36,7 +39,8 @@ with tempfile.TemporaryDirectory() as temp:
         part('static void bytes_label(', 'static const CoverSlot *find_cover(')+
         part('static const char *entry_type(', 'static void draw_notice(')+
         part('static const char *card_time_text(', 'static void draw_card_time(')+
-        part('static void card_version(', '// The browser')+export)
+        part('static void card_version(', '#include "library_play.inc"')+
+        part('static const char *card_source(', '// The browser')+export)
     run('cc','-std=gnu17',*flags,'-I'+temp,'-pthread','-DIZ_SHORTCUT_ROOT="sd"',
         '-fsanitize=address,undefined','-no-pie','tests/game_card_worker.c','src/shortcut_catalog.c',
         '-lcrypto','-o',root/'worker')

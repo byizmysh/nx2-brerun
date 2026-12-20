@@ -106,9 +106,15 @@ static bool scan_slot(IzSaveHistory *h, const char *root, const char *leaf, size
     bool ok;
     struct dirent *entry;
     while ((ok = (!run || run(context)) && next_entry(dir, &entry)) && entry) {
-        if (!iz_save_snapshot_name(entry->d_name)) continue;
+        bool retired = iz_save_retired_snapshot_name(entry->d_name);
+        if (!retired && !iz_save_snapshot_name(entry->d_name)) continue;
         char path[IZ_HISTORY_PATH];
         if (!path_join(path, folder, entry->d_name) || lstat(path, &st)) { ok = false; break; }
+        // Interrupted cleanup can leave a partial tree. Report its presence only.
+        if (retired) {
+            if (S_ISDIR(st.st_mode)) h->retired_folder = true;
+            continue;
+        }
         if (S_ISDIR(st.st_mode) && !add_generation(h, entry->d_name, path, st.st_mtime, capacity)) { ok = false; break; }
     }
     return !closedir(dir) && ok;

@@ -22,12 +22,13 @@ code = r'''
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "display_text.h"
 #include "layered/session.h"
 
 enum { LAYERED_OPEN, IZ_HOST_SWITCH1 = 1, DIALOG_LAYERED = 2, HidNpadButton_B = 4,
-       IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_EXTERNAL_CHECK, LAYERED_RETURN_FILES, LAYERED_SPACE,
+       IZ_HOST_SWITCH2, LAYERED_PREVIEW, LAYERED_LAUNCH, LAYERED_EXTERNAL_CHECK, LAYERED_RETURN_FILES, LAYERED_SPACE, LAYERED_DONORS,
        HidNpadButton_A = 1, grid_up = 8, grid_down = 16, HidNpadButton_AnyLeft = 32, HidNpadButton_AnyRight = 64 };
-typedef struct { uint64_t title_id; bool switch1, switch2_edition, loose; uint64_t bytes; } Entry;
+typedef struct { uint64_t title_id; bool switch1, switch2_edition, loose, collection; uint64_t bytes; } Entry;
 void lfs_support(LfsSupport *out) { *out=(LfsSupport){.usable=1}; }
 static bool game_is_switch2(const Entry *e) { return e->title_id >> 56 == 4; }
 typedef struct { int action; unsigned settings_section; bool settings_only; const char *self, *path; Entry entry; } Work;
@@ -75,6 +76,11 @@ void iz_layered_open(IzLayeredSession *l, const char *app, const char *path, con
     l->screen = IZ_LFS_SETTINGS;
     strcpy(l->folder, "prepared");
 }
+void iz_layered_open_member(IzLayeredSession *l,const char *app,const char *path,const char *name,uint64_t id) {
+    assert(!strcmp(path,"collection.xci"));
+    iz_layered_open(l,app,"game.nsz",name,id,false,false,true);
+    l->member=id;
+}
 static int iz_program_platform(uint64_t id) { return id >> 56; }
 static bool host_blocks_game(Browser *b, Entry *e) { (void)b; (void)e; return false; }
 static void show_switch2_host_required(Browser *b, const char *n) { (void)b; (void)n; assert(0); }
@@ -83,10 +89,13 @@ static void queue_direct(Browser *b,const char *s,const char *p,uint64_t id,cons
 }
 static void layered_choose_archive(Browser *b,const char *s,int i) { (void)b;(void)s;(void)i;assert(0); }
 static void start_layered_work(Browser *b,const char *s,int a) { (void)s;
+    if (a==LAYERED_DONORS) { ++picks; return; }
     if (a==LAYERED_SPACE) { ++reviews; iz_layered_show(&b->layered,b->layered.space_screen); return; }
     if (a==LAYERED_RETURN_FILES) { ++returns; return; }
     assert(a==LAYERED_PREVIEW || a==LAYERED_LAUNCH);++starts; }
 static void layered_pick_donor(Browser *b, const char *self) { (void)b; (void)self; ++picks; }
+enum { DIALOG_ARCHIVES=90 };
+static void archive_prepare_next(Browser *b,const char *s){ (void)b;(void)s;assert(0); }
 static void open_selected_layered_section(Browser *b, const char *self) { assert(b->layered.settings_only && self); ++settings_opened; }
 static void choose_another_donor(Browser *b,const char *self,const char *why) { assert(*why);layered_pick_donor(b,self); }
 static void layered_settings_changed(IzLayeredSession *l) { l->preview_ready=false; }
@@ -100,7 +109,8 @@ bool iz_layered_previous_switch(const char *p,uint64_t i,IzSwitchCopy *c) { (voi
 void iz_home_catalog_close(void) { assert(0); }
 int iz_modsets_count(void) { assert(0); return 0; }
 static void close_layered_options_editor(Browser *b) { (void)b; assert(0); }
-static void appletSetAutoSleepDisabled(bool disabled) { assert(!disabled); }
+static bool awake;
+static void appletSetAutoSleepDisabled(bool disabled) { awake=disabled; }
 bool iz_layered_update_unpack(IzLayeredSession *l, const char *app, bool cancelled) {
     (void)app; l->extraction.cancelled = cancelled; l->screen = unpack_result; return true;
 }
@@ -111,6 +121,7 @@ code += section(source, "static void layered_end_clean(IzLayeredSession *l);", "
 code += section(source, "static void layered_end_clean(IzLayeredSession *l) {", "static void read_layered_donors(")
 code += section(source, "static void review_preparation_space(", "static void layered_choose_archive(")
 code += section(source, "static void layered_request_start(Browser *b, const char *self) {", "static void open_layered(")
+code += section(source, "static void layered_pick_donor(Browser *b, const char *self) {", "static void layered_settings_changed(").replace("layered_pick_donor(", "open_donor_picker(")
 code += "static void choose(Browser *b,int keys) { IzLayeredSession *l=&b->layered; const char *self=\"app\"; const bool launch=l->nsz&&!l->settings_only, accept=keys==1; const int grid_up=8, grid_down=16;switch(l->screen) {\n"
 code += section(source, "        case IZ_LFS_CHOOSE_DONOR: {", "        case IZ_LFS_CHOOSE_ARCHIVE:")
 code += section(source, "        case IZ_LFS_DONOR_ERROR:", "        case IZ_LFS_SETTINGS:")
@@ -124,6 +135,26 @@ code += section(source[source.index("static bool update_layered("):], "    if (l
 code += "return false; }\n"
 code += r'''
 int main(void) {
+    {
+        Browser menu={0};
+        IzLayeredSession *l=&menu.layered;
+        l->nsz=l->settings_only=true;
+        l->support.usable=1;
+        l->settings.method=IZ_LAYERED_ENABLED;
+        assert(iz_layered_donor_candidates(l));
+        open_donor_picker(&menu,"app");
+        assert(picks==1 && !awake && !l->pick_after_measure);
+        l->settings_only=false;
+        open_donor_picker(&menu,"app");
+        assert(picks==1 && awake && l->pick_after_measure && l->screen==IZ_LFS_EXTRACTING);
+        l->settings_only=true;
+        l->import_bytes=1;
+        assert(!iz_layered_donor_candidates(l));
+        l->import_bytes=0;
+        strcpy(l->nsz_cache,"prepared");
+        assert(!iz_layered_donor_candidates(l));
+        awake=false;
+    }
     for (unsigned mode = IZ_DONOR_AUTO; mode <= IZ_DONOR_TITLE; ++mode)
     for (int host = 0; host <= 1; ++host)
     for (int edit = 0; edit <= 1; ++edit)
@@ -134,8 +165,10 @@ int main(void) {
         l->support.usable = 1;
         Work work = {.action = LAYERED_OPEN, .self = "app", .path = "game.nsz",
                      .entry = {.title_id=0x0100001234567000ULL, .switch1=true}, .settings_only = edit};
+        if (ask) { work.entry.collection=true; work.path="collection.xci"; }
         starts = picks = 0;
         open_game(&b, &work);
+        if (ask) assert(l->member==work.entry.title_id);
         opened(&b, &work);
         assert(starts == (!edit && mode==IZ_DONOR_TITLE) && picks == (!edit && mode!=IZ_DONOR_TITLE));
         assert(iz_layered_uses_host(l) == (!edit && host && (mode == IZ_DONOR_AUTO || mode == IZ_DONOR_CURRENT)));

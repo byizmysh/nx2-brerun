@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as temp:
         root = sd/folder
         slot = root/'nsz-0100111122223000'/'save'
         slot.mkdir(parents=True)
-        for file, value in [(slot/'прогресс.sav',b'original game data'),(root/'library.cfg',b'save_slot=7\n'),
+        for file, value in [(slot/'Progress-Ω.sav',b'original game data'),(root/'library.cfg',b'save_slot=7\n'),
                             (root/'standin.nso',b'original module')]:
             file.write_bytes(value)
             saved[file] = value

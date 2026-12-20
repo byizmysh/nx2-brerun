@@ -220,7 +220,7 @@ with tempfile.TemporaryDirectory() as tmp:
         write(CONTENT/"nx2.ini",f"[romfs]\nimage = {target}/romfs.bin\n".encode())
         write(HELD/"romfs.bin",b"donor-mod")
         write(home/"info.txt",b"title_id=0100000000008000\n")
-        write(Path("sdmc:/nx2-flow/save-lfs-1/profile/progress"),b"before")
+        write(Path("sdmc:/other/save-lfs-1/profile/progress"),b"before")
         assert lib.iz_return_find()==DONOR
         assert lib.iz_return_choices(DONOR)
     def begin(home, create=False, restore=cleaner):
@@ -232,7 +232,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def verify(home, image=None):
         assert (home/"exefs/main").read_bytes()==b"guest" and (image or home/"romfs.bin").read_bytes()==b"image"
         assert (CONTENT/"romfs.bin").read_bytes()==b"donor-mod" and not HELD.exists()
-        assert Path("sdmc:/nx2-flow/save-lfs-1/profile/progress").read_bytes()==b"before"
+        assert Path("sdmc:/other/save-lfs-1/profile/progress").read_bytes()==b"before"
         assert not JOURNAL.exists()
     def state_hashes():
         sd = Path("sdmc:")
@@ -367,13 +367,8 @@ with tempfile.TemporaryDirectory() as tmp:
             JOURNAL.write_bytes(raw)
             refuse_resume_while_active()
             lib.set_running_programs(0, 0)
-            prior = Path("sdmc:/nx2-flow/.brerun-file-return")
-            write(prior, raw)
-            before = state_hashes()
-            assert not resume() and state_hashes() == before
-            JOURNAL.unlink()
             assert resume(), buf.value
-            assert not prior.exists() and not JOURNAL.exists()
+            assert not JOURNAL.exists()
             verify(home)
             verify_layout_saves()
 
@@ -498,7 +493,7 @@ with tempfile.TemporaryDirectory() as tmp:
     descriptor_flow = Path("exefs/main.npdm.game.nx2")
     descriptor_marker = Path("exefs/main.npdm.nx2")
     retained_native = Path(".retained-main.npdm")
-    retained_flow = Path(".retained-main.npdm.nx2-flow")
+    retained_inner = Path(".retained-main.npdm.nx2-brerun")
     retained_marker = Path(".retained-main.npdm.nx2-mark")
     game_title = 0x0100000000008000
 
@@ -528,14 +523,14 @@ with tempfile.TemporaryDirectory() as tmp:
         claim = home / f".brerun-return-{DONOR:016x}-0"
         assert (home / descriptor_active).read_bytes() == guest_original
         assert (claim / retained_native).read_bytes() == working_native
-        assert (claim / retained_flow).read_bytes() == working_flow
+        assert (claim / retained_inner).read_bytes() == working_flow
         assert (claim / retained_marker).read_bytes() == b""
         assert not any((claim / source).exists() for source in (descriptor_native, descriptor_flow, descriptor_marker))
         assert not (home / descriptor_flow).exists() and not (home / descriptor_marker).exists()
 
     def check_nested_descriptor_cuts():
         renames = ((descriptor_active, retained_native), (descriptor_native, descriptor_active),
-                   (descriptor_active, retained_flow), (descriptor_marker, retained_marker),
+                   (descriptor_active, retained_inner), (descriptor_marker, retained_marker),
                    (descriptor_flow, descriptor_active))
         for i, layout in enumerate(layouts):
             for step, (source, target) in enumerate(renames):
@@ -587,7 +582,7 @@ with tempfile.TemporaryDirectory() as tmp:
             for outer in (False, True):
                 renames = [(descriptor_marker, retained_marker)]
                 if outer:
-                    renames.append((descriptor_native, retained_flow))
+                    renames.append((descriptor_native, retained_inner))
                 for source, target in renames:
                     for after in (False, True):
                         home = fixture_layout(f"flow-marker-only-{i}-{outer}-{target.name}-{after}", layout)
@@ -603,7 +598,7 @@ with tempfile.TemporaryDirectory() as tmp:
                         verify_layout_saves()
                         assert not (home / descriptor_active).exists() and not (home / descriptor_marker).exists()
                         assert (claim / retained_marker).read_bytes() == b""
-                        assert (claim / retained_flow).read_bytes() == working_flow
+                        assert (claim / retained_inner).read_bytes() == working_flow
                         if outer:
                             assert (claim / retained_native).read_bytes() == working_native
 
@@ -614,9 +609,9 @@ with tempfile.TemporaryDirectory() as tmp:
             verify(home)
             verify_layout_saves()
             assert (claim / retained_marker).read_bytes() == b""
-            assert not (home / descriptor_active).exists() and not (claim / retained_flow).exists()
+            assert not (home / descriptor_active).exists() and not (claim / retained_inner).exists()
 
-            # The active descriptor marked as made by nx2-flow belongs to the
+            # The active descriptor with a prior substitution marker belongs to the
             # host. Its valid but different Program ID is not a game-folder hint.
             home = fixture_layout(f"flow-marker-title-discovery-{i}", layout)
             donor_alias = DONOR + 0x800
@@ -660,14 +655,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert not (home / descriptor_marker).exists()
                 if guest_already_active:
                     assert (home / descriptor_active).read_bytes() == guest_original
-                    assert not (claim / retained_flow).exists()
+                    assert not (claim / retained_inner).exists()
                 else:
                     assert not (home / descriptor_active).exists()
-                    assert (claim / retained_flow).read_bytes() == working_flow
+                    assert (claim / retained_inner).read_bytes() == working_flow
 
     def check_nested_descriptor_preflight():
         for i, layout in enumerate(layouts):
-            for node in (retained_native, retained_flow, retained_marker, descriptor_marker):
+            for node in (retained_native, retained_inner, retained_marker, descriptor_marker):
                 home = fixture_layout(f"nested-descriptor-preflight-{i}-{node.name}", layout)
                 claim = home / f".brerun-return-{DONOR:016x}-0"
                 nested_descriptor()
@@ -1228,11 +1223,11 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         # Discovery never writes. Both launch layouts and nested game folders participate.
         fixture("discovery")
-        for root in ("iz2s/modules/nx2-brerun","switch/nx2-brerun","nx2","nx2-relink","switch/nx2-relink","nx2-flow/games","nx2-brerun/games"):
+        for root in ("iz2s/modules/nx2-brerun","switch/nx2-brerun","nx2","nx2-relink","switch/nx2-relink","nx2-brerun/games"):
             Path("sdmc:",root,"Other").mkdir(parents=True)
         assert lib.iz_return_choices(DONOR) and lib.iz_return_suggested()
         found={os.fsdecode(lib.iz_return_choice(i)) for i in range(lib.iz_return_count())}
-        assert len(found)==8 and os.fsdecode(lib.iz_return_choice(0))==str(HOME)
+        assert len(found)==7 and os.fsdecode(lib.iz_return_choice(0))==str(HOME)
         lib.iz_return_clear()  # cancel
         assert (CONTENT/"exefs/main").exists() and HELD.exists() and not JOURNAL.exists()
         assert begin(HOME); verify(HOME)
@@ -1320,7 +1315,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # Automatic replacement uses the full derived target, including the import generation.
         import_root = C.create_string_buffer(256)
         assert lib.iz_find_prepared_import(b"sdmc:/nx2-brerun/native-switch/0100000000008000-e5d7d09215fb1235", import_root) == 0
-        for library in ("Games","nx2-relink","iz2s/modules/nx2-brerun","nx2-flow/games","nx2-brerun/games",
+        for library in ("Games","nx2-relink","iz2s/modules/nx2-brerun","nx2-brerun/games",
                         "nx2","switch/nx2-brerun","switch/nx2-relink"):
             with tempfile.TemporaryDirectory(dir=temp) as tree:
                 os.chdir(tree)

@@ -14,7 +14,9 @@ static void recovery_interrupted(Browser *b, const char *self, const char *reaso
     if (b->dialog != DIALOG_DIAGNOSTICS) open_diagnostics(b, false);
     b->diagnostic = DIAG_RECOVERY;
     b->diagnostic_ok = false;
-    b->diagnostic_status = ui_label("Recovery failed. Keep the donor closed and check the restore log above.");
+    b->diagnostic_status = lfs_external_recovery_notice();
+    if (!b->diagnostic_status)
+        b->diagnostic_status = ui_label("Recovery failed. Keep the donor closed and check the restore log above.");
 }
 
 static bool open_pending_recovery(Browser *b) {
@@ -22,12 +24,20 @@ static bool open_pending_recovery(Browser *b) {
     open_diagnostics(b, false);
     b->diagnostic = DIAG_RECOVERY;
     b->diagnostic_ok = false;
-    b->diagnostic_status = ui_label("Keep the donor closed. Press A to retry or B to return to the library.");
+    b->diagnostic_status = lfs_external_recovery_notice();
+    if (!b->diagnostic_status)
+        b->diagnostic_status = ui_label("Keep the donor closed. Press A to retry or B to return to the library.");
     return true;
 }
 
 static void retry_previous_recovery(Browser *b, const char *self) {
     if (b->layered_work.active) return;
+    const char *owner = lfs_external_recovery_notice();
+    if (owner) {
+        b->diagnostic_status = owner;
+        b->diagnostic_ok = false;
+        return;
+    }
     if (!b->recovery_retry) {
         b->diagnostic_ok = true;
         b->diagnostic_status = ui_label("After closing the game, reopen BreRun to restore the donor.");

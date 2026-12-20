@@ -7,11 +7,12 @@ import struct
 import subprocess
 import tempfile
 import time
+from romfs_sequential import check_reads
 from stock_image_stage import compile_stock_harness, check_stock_launch
 from external_journal_cases import check_external_recovery
 from launch_recovery_receipt import check_launch_receipts
 from return_snapshot_offer import check_return_snapshot_offer
-from flow_folder_recovery_audit import audit_folder_recovery
+from br_lfs_folder_recovery_audit import audit_folder_recovery
 
 ROOT = Path(__file__).resolve().parents[1]
 NONE = 2 ** 32 - 1
@@ -73,13 +74,16 @@ def test(tmp):
     subprocess.run(['g++','-std=c++17','-O2','-Wall','-Wextra','-Werror','-Isrc',
                     '-DIZ_ROMFS_TEST','-ffunction-sections','-fdata-sections',
                     'tests/romfs_cache.cpp','tests/resource_faults.cpp','src/layered/prepared_romfs.cpp','src/layered/modsets.cpp',
-                    'src/layered/modimport.cpp','src/layered/patch_catalog.cpp',*objects,'-Wl,--gc-sections','-lminizip','-larchive','-lz','-lzstd',
-                    '-Wl,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64,--wrap=rename,--wrap=remove,--wrap=lstat,--wrap=fwrite',
+                    'src/layered/modimport.cpp','src/layered/patch_catalog.cpp',*objects,'-Wl,--gc-sections,--wrap=readdir,--wrap=closedir','-lminizip','-larchive','-lz','-lzstd',
+                    '-Wl,--wrap=fread,--wrap=fseeko,--wrap=fsync,--wrap=write,--wrap=statvfs,--wrap=statvfs64,--wrap=rename,--wrap=remove,--wrap=lstat,--wrap=fwrite',
                     '-lcrypto','-o',exe],cwd=ROOT,check=True)
 
+    check_reads(tmp,exe,synthetic,read_image)
     check_stock_launch(tmp,exe,synthetic,read_image)
     check_external_recovery(tmp, exe)
     check_launch_receipts(tmp,exe,synthetic)
+    from romfs_write_batch import check_writes
+    check_writes(tmp,exe,synthetic,read_image)
     check_return_snapshot_offer(tmp,exe,synthetic)
     audit_folder_recovery(tmp,exe,synthetic)
     home, data = tmp/'home', tmp/'data'
@@ -119,6 +123,11 @@ def test(tmp):
     for flag in ('UNCONFIRMED','OVERLAY','CLEAN'):
         run('use',1,**{flag:'1'})
     old=digest(cached)
+    for fault in ('OMIT_MOD_ENTRY','MOD_DIR_CLOSE'):
+        run(result=1, **{fault:'1'})
+        assert old==digest(cached) and not (root/'pending').exists()
+        assert digest(Path(run('use')))==old
+    print('Interrupted mod directory scans preserved the active RomFS and retry succeeded.')
     # Same size and timestamps, reordered winners, editing a base or output byte.
     st=(b/'common').stat()
     put(b/'common',b'xxxx'); os.utime(b/'common',ns=(st.st_atime_ns,st.st_mtime_ns)); run('use',1)

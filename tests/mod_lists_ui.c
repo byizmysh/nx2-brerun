@@ -1,4 +1,7 @@
+#include "host_graphics.h"
 #include "mod_archive.h"
+#include "nsp_convert.h"
+#include "nsp_progress.h"
 #include "layered/file_return.h"
 #include "layered/return_snapshot.h"
 #include "layered/session.h"
@@ -32,10 +35,15 @@ typedef struct {
 #include "types.inc"
 #include "switch_archive_internal.h"
 #include "switch1/archive_preview.h"
+#include "switch1/content_menu.h"
+#include <stdlib.h>
 
 typedef struct {
     LayeredWork layered_work;
-    Entry options_game;
+    Entry options_game, layered_entry;
+    IzDirectBackups direct_backups;
+    unsigned direct_cursor;
+    bool recovery_retry, switch_saves_loading;
     IzSaveBackupResult backup_result;
     char backup_label[IZ_SAVE_BACKUP_LABEL_SIZE];
     IzLayeredSession layered;
@@ -43,12 +51,13 @@ typedef struct {
     char return_snapshot_message[128];
     int mod_files;
     char switch_update_name[512], switch_update_source[512], switch_update_error[192], switch_keys[512];
-    uint64_t switch_update_bytes;
+    uint64_t switch_update_bytes, switch_update_title, switch_update_member;
     uint32_t switch_update_version;
     char switch_update_display_version[17];
     bool switch_update_imported, switch_update_embedded, switch_update_toggle, switch_update_enabled, transfer_refresh;
     Dialog content_return;
     bool settings_error, layered_exit, backup_queued, mod_transfer_requested, mod_usb_requested;
+    struct { bool mod_return, mod_changed; char mod_focus[96]; } external;
     HistoryAction history_job;
     unsigned history_target, history_slot;
     char history_message[180], history_source[512];
@@ -58,7 +67,7 @@ typedef struct {
     Dialog dialog, layered_parent;
 } Browser;
 
-enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16, grid_up = 32, grid_down = 64, HidNpadButton_Left = 128, HidNpadButton_Right = 256, HidNpadButton_L = 512, HidNpadButton_R = 1024, HidNpadButton_Y = 2048 };
+enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_ZL = 4, HidNpadButton_Plus = 8, HidNpadButton_X = 16, grid_up = 32, grid_down = 64, HidNpadButton_Left = 128, HidNpadButton_Right = 256, HidNpadButton_L = 512, HidNpadButton_R = 1024, HidNpadButton_Y = 2048, HidNpadButton_Minus = 4096 };
 #define R_SUCCEEDED(rc) ((rc) == 0)
 #define R_FAILED(rc) ((rc) != 0)
 
@@ -69,7 +78,8 @@ static atomic_uint_fast64_t extra_ticks;
 static const char *blocked_leaf, *unreadable_item, *blocked_stat;
 static bool sleep_disabled, fail_create, fail_start;
 static bool return_pending;
-int lfs_in_place(void) { return false; }
+static bool recovery_pending;
+int lfs_in_place(void) { return recovery_pending; }
 static unsigned creates, starts, joins, closes, disables, enables;
 
 static void poll_pause(void) {
@@ -78,6 +88,22 @@ static void poll_pause(void) {
 
 static IzSaveBackupResult next_backup;
 static unsigned backup_runs;
+IzSaveBackupResult iz_direct_list(const char *self, uint64_t id, IzDirectBackups *list) {
+    assert(self && id == 99);
+    list->items = calloc(2, sizeof *list->items);
+    assert(list->items);
+    list->items[1].slot = 4;
+    list->count = 2;
+    list->target = 3;
+    return IZ_SAVE_BACKUP_DONE;
+}
+IzSaveBackupResult iz_direct_duplicate(const char *self, uint64_t id, unsigned slot, unsigned *to) {
+    assert(self && id && slot && to); *to=3; return IZ_SAVE_BACKUP_DONE;
+}
+IzSaveBackupResult iz_direct_restore(const char *self, uint64_t id, const IzDirectBackup *copy, unsigned slot) {
+    assert(self && id == 99 && copy->slot == 4 && slot == 3);
+    return IZ_SAVE_BACKUP_DONE;
+}
 IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]) {
     assert(!pthread_equal(controller, pthread_self()) && title == 99 && self);
     ++backup_runs;
@@ -216,7 +242,12 @@ static void recovery_interrupted(Browser *b, const char *self, const char *note)
 }
 static void notice(Browser *b, const char *note) { (void)b; (void)note; assert(false); }
 static void layered_back(Browser *b) { assert(iz_layered_back(&b->layered)); }
-static bool refresh_home_packs(IzLayeredSession *l, const char *self) { (void)l; (void)self; assert(false); return false; }
+bool iz_home_visit_active_packs(const char *data, uint64_t program, void (*visit)(void *, const char *), void *ctx) {
+    (void)visit; (void)ctx;
+    assert(data && program == UINT64_C(0x0100000000004000));
+    return true;
+}
+#include "home_refresh.inc"
 static void layered_progress_file(void *work, const char *path) { (void)work; (void)path; }
 static void layered_progress_line(void *work, const char *line) {
     (void)work; assert(line && *line && !pthread_equal(pthread_self(), controller));
@@ -273,17 +304,29 @@ static void history_restore_targets(Browser *b, const char *self) {
 #define IZ_HAS_SWITCH1
 #include "update_archive.inc"
 #undef IZ_HAS_SWITCH1
+static bool different_revision;
 static bool update_metadata_failure, update_version_missing, update_cache_ready;
 bool iz_switch1_update_preview(const char *source, const char *keys, IzSwitchArchivePreview *out) {
     assert(!pthread_equal(controller,pthread_self())); (void)source; (void)keys;
-    *out = (IzSwitchArchivePreview){.update_version=65536};
+    *out = (IzSwitchArchivePreview){.title=UINT64_C(0x0100000000001000),.update_version=65536};
+    char path[512];if (different_revision && iz_archive_find_update_source(source,path)==1 && strstr(path,".nsz")) out->update_version=131072;
     if (!update_version_missing) strcpy(out->update_display_version, "1.3.0");
     return !update_metadata_failure;
 }
-bool iz_switch1_import(const char *source, char *folder, uint64_t *title) {
+bool iz_switch1_import_member(const char *source, uint64_t member, char folder[512], uint64_t *title, unsigned char *flags) {
+    (void)member; (void)flags;
     (void)source; (void)folder; (void)title; return update_cache_ready;
 }
 #include "update_read.inc"
+bool iz_switch1_member_preview(const char *source,const char *keys,uint64_t member,bool cover,bool inspect,const char *patch,IzSwitchArchivePreview *out) {
+    assert(!member && !cover && inspect);
+    if (!patch) return iz_switch1_update_preview(source,keys,out);
+    bool ok=iz_switch1_update_preview(source,keys,out);
+    out->update_version=different_revision && strstr(patch,".nsz") ? 131072 : 65536;
+    return ok;
+}
+static bool switch1_can_direct(const Entry *game) { return game->title_id && strstr(game->name,".nsp"); }
+#include "switch1/content_worker.inc"
 
 static void run_layered_work(void *argument) {
     Browser *b = argument;
@@ -311,6 +354,8 @@ static void run_layered_work(void *argument) {
 }
 
 #include "schedule.inc"
+#include "finish_mod_refresh.inc"
+static void archive_prepare_next(Browser *b,const char *s){(void)b;(void)s;assert(0);}
 
 static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     (void)self;
@@ -393,6 +438,12 @@ static void open_usb_mod_picker(Browser *b, void *owner) {
 }
 enum { GAME_OPTION_SAVES=1 };
 static void open_saves(Browser *b) { b->dialog = DIALOG_SWITCH_SAVES; }
+static bool save_layered_options(Browser *b){(void)b;assert(0);return false;}
+static void layered_settings_changed(IzLayeredSession *l){(void)l;assert(0);}
+static void close_layered_options_editor(Browser *b){(void)b;assert(0);}
+static void open_layered_game_options(Browser *b){(void)b;assert(0);}
+bool iz_layered_settings_write(const char *p,const IzLayeredSettings *s){(void)p;(void)s;assert(0);return false;}
+#include "layered/edit_input.inc"
 static bool poll_import_dialog(Browser *b, const char *self, u64 keys) {
 #include "dialog_dispatch.inc"
     return false;
@@ -682,7 +733,25 @@ static void exercise_direct_backup(void) {
         wait_for_completion(&b);
         assert(!sleep_disabled && b.dialog == DIALOG_SAVE_BACKUP && b.backup_result == outcomes[i]);
     }
-    assert(backup_dialog(&b, self, HidNpadButton_B) && b.dialog == DIALOG_OPTIONS);
+    b.direct_backups.mode = IZ_DIRECT_LIST;
+    b.backup_queued = true;
+    assert(backup_dialog(&b, self, 0));
+    wait_for_completion(&b);
+    assert(backup_dialog(&b, self, grid_down) && b.direct_backups.selected == 1);
+    assert(backup_dialog(&b, self, HidNpadButton_A) && b.backup_queued);
+    assert(backup_dialog(&b, self, 0));
+    wait_for_completion(&b);
+    assert(b.direct_backups.mode == IZ_DIRECT_RESTORE && b.backup_result == IZ_SAVE_BACKUP_DONE);
+    assert(backup_dialog(&b, self, HidNpadButton_B) && b.dialog == DIALOG_OPTIONS && !b.direct_backups.items);
+    b.dialog=DIALOG_SAVE_BACKUP; b.direct_cursor=1;
+    b.direct_backups.mode=IZ_DIRECT_DUPLICATE; b.backup_queued=true; b.recovery_retry=true;
+    assert(backup_dialog(&b,self,0)); wait_for_completion(&b);
+    assert(b.backup_result==IZ_SAVE_BACKUP_ERROR && !b.direct_backups.target);
+    b.recovery_retry=false; b.backup_queued=true;
+    assert(backup_dialog(&b,self,0)); wait_for_completion(&b);
+    assert(b.backup_result==IZ_SAVE_BACKUP_DONE && b.direct_backups.target==3);
+    assert(backup_dialog(&b,self,HidNpadButton_B) && b.direct_cursor==3 &&
+           b.dialog==DIALOG_DIRECT_SLOT && b.switch_saves_loading);
     atomic_store(&blocked, false);
 }
 static void exercise_recheck(void) {
@@ -740,6 +809,86 @@ static void exercise_recheck(void) {
     checking_test = false;
     atomic_store(&blocked,false);
 }
+static void check_usb_return(const char *self) {
+    Browser fixture = {.dialog = DIALOG_LAYERED};
+    Browser *b = &fixture;
+    IzLayeredSession *l = &b->layered;
+    l->id = l->home_revision.program = UINT64_C(0x0100000000004000);
+    assert(iz_title_data_path(self, l->id, "nsz-", "-layeredfs", true, l->data, sizeof l->data));
+    const char *packs[] = {"Frost", "Pixel", "ZetaHD", "Zeta"};
+    for (unsigned i = 0; i < 4; ++i) {
+        const bool more = i == 1, home = i == 2, archives = i != 3;
+        l->home_catalog = home;
+        l->screen = home ? IZ_LFS_HOME_PACKS : IZ_LFS_MODSETS;
+        l->history_count = l->cursor = 0;
+        if (home) assert(refresh_home_packs(l, self));
+        else { assert(iz_modsets_edit(l->data)); l->mods_loaded = true; }
+        if (more) assert(update_layered(b,self,HidNpadButton_Y) && l->screen == IZ_LFS_MODS_MENU);
+        if (archives) {
+            open_mod_inbox(b,self);
+            wait_for_completion(b);
+            assert(l->screen == IZ_LFS_MODZIP && update_layered(b,self,HidNpadButton_Y));
+        } else {
+            l->cursor = iz_modsets_count() + 1;
+            assert(update_layered(b,self,HidNpadButton_A));
+        }
+        assert(poll_import_dialog(b,self,HidNpadButton_A) && b->dialog == DIALOG_EXTERNAL_GAMES);
+        // Use the same on-card import as the USB worker, then the real browser return path.
+        char pending[512], ready[512];
+        snprintf(b->external.mod_focus, sizeof b->external.mod_focus, "%s.zip", packs[i]);
+        snprintf(pending,sizeof pending,"%s/downloads/%.95s.ready",l->data,b->external.mod_focus);
+        snprintf(ready,sizeof ready,"%s/downloads/%.95s",l->data,b->external.mod_focus);
+        assert(!rename(pending,ready));
+        assert(iz_modarchive_auto(l->data,b->external.mod_focus,l->id,true,NULL,NULL,NULL,l->message,sizeof l->message)==1);
+        stall(archives ? "/downloads" : "/mods");
+        b->dialog = DIALOG_LAYERED;
+        b->external.mod_return = b->external.mod_changed = true;
+#include "usb_return.inc"
+        assert(b->dialog == DIALOG_LAYERED_WAIT && !b->external.mod_return);
+        wait_for_read();
+        if (i) assert(update_layered_work(b,self,HidNpadButton_B));
+        atomic_store(&hold,false);
+        wait_for_completion(b);
+        blocked_leaf = NULL;
+        if (!i) {
+            assert(l->screen == IZ_LFS_MODZIP && !strcmp(iz_modarchive_name(l->cursor),b->external.mod_focus));
+            assert(update_layered(b,self,HidNpadButton_B));
+        }
+        if (more) {
+            assert(l->screen == IZ_LFS_MODS_MENU && l->mod_focus >= 0 && l->mod_focus < iz_modsets_count());
+            assert(!strcmp(iz_modset_name(l->mod_focus),packs[i]));
+            assert(update_layered(b,self,HidNpadButton_B));
+        }
+        if (home) {
+            assert(l->screen == IZ_LFS_HOME_PACKS && iz_home_packs_count()==4);
+            const IzHomePackRow pack = iz_home_pack_at(l->cursor);
+            assert(pack.data && !strcmp(pack.data,l->data) && !strcmp(pack.name,packs[i]));
+        } else {
+            assert(l->screen == IZ_LFS_MODSETS && iz_modsets_count()==(int)i+2);
+            assert(l->cursor >= 0 && l->cursor < iz_modsets_count());
+            assert(!strcmp(iz_modset_name(l->cursor),packs[i]) && !iz_modset_selected(l->cursor));
+        }
+    }
+    // A failed refresh must still report the read error after an early Back.
+    open_mod_inbox(b,self);
+    wait_for_completion(b);
+    assert(l->screen == IZ_LFS_MODZIP);
+    unreadable_item = "/mods/Frost";
+    stall("/downloads");
+    start_layered_work(b,self,LAYERED_MOD_REFRESH);
+    wait_for_read();
+    assert(update_layered_work(b,self,HidNpadButton_B));
+    atomic_store(&hold,false);
+    wait_for_completion(b);
+    unreadable_item = blocked_leaf = NULL;
+    assert(l->screen == IZ_LFS_MESSAGE && strstr(l->message,"refresh"));
+    assert(update_layered(b,self,HidNpadButton_B) && l->screen == IZ_LFS_MODSETS);
+    assert(!l->mods_loaded && update_layered(b,self,HidNpadButton_X));
+    wait_for_completion(b);
+    assert(l->mods_loaded && iz_modsets_count()==5);
+    puts("USB mod refresh: archives, More, HOME packs, immediate Back, exact focus and retry passed.");
+}
+
 int main(void) {
     Browser b = {0};
     IzLayeredSession *l = &b.layered;
@@ -953,7 +1102,11 @@ int main(void) {
     check_return_sleep(&b, self);
     // Update metadata and preference changes use the same worker, with their own return route.
     b.dialog = b.content_return = DIALOG_OPTIONS;
+    b.options_game.title_id=UINT64_C(0x0100000000001000);
+    strcpy(b.options_game.name,"Games/test.nsp");
     strcpy(b.switch_update_source, "sdmc:/Games/test.nsp");
+    FILE *dlc=fopen("sdmc:/Games/Sample [DLC Gold] [0100000000002001][v0].nsp","wb");
+    assert(dlc && !fclose(dlc));
     blocked_stat = ".update.cfg"; atomic_store(&blocked,false); atomic_store(&hold,true);
     start_layered_work(&b,self,LAYERED_UPDATE_READ);
     wait_for_read();
@@ -975,13 +1128,105 @@ int main(void) {
     assert(iz_switch1_update_available(b.switch_update_source, update_source, &update_bytes, NULL) && update_bytes == 64);
     assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
     assert(!b.switch_update_enabled);
+    assert(content_menu.list.count==1 && content_menu.direct && !content_menu.unlocked);
+    assert(update_content(&b,self,grid_down) && content_menu.cursor==1 && !content_can_change());
+    assert(update_content(&b,self,HidNpadButton_A) && b.dialog==DIALOG_SWITCH_CONTENT && content_menu.list.rows[0].enabled);
+    assert(update_content(&b,self,grid_down) && content_menu.cursor==2 && !content_can_change());
+    assert(update_content(&b,self,grid_up) && update_content(&b,self,grid_up));
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.unlocked && b.switch_update_enabled && content_menu.list.rows[0].enabled);
+    assert(update_content(&b,self,grid_down) && content_can_change());
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(!content_menu.list.rows[0].enabled && content_menu.cursor==1);
+    assert(update_content(&b,self,grid_down) && content_menu.direct_on);
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(!content_menu.direct_on && content_menu.cursor==2);
+    assert(update_content(&b,self,grid_up) && update_content(&b,self,grid_up));
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(!content_menu.unlocked && !content_menu.list.rows[0].enabled && !content_menu.direct_on);
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.unlocked && !content_menu.list.rows[0].enabled && !content_menu.direct_on);
+    FILE *second=fopen("sdmc:/Games/test.nsp.update.nsz","wb");
+    assert(second && fputs("PFS0",second)>=0 && !fclose(second));
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(content_menu.patches.count==1 && content_menu.copies[0]==2 && !content_can_choose());
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(!content_menu.files.active && !content_menu.unlocked && !content_menu.files.rows[1].enabled);
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.files.active==1 && content_menu.unlocked);
+    different_revision=true;
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(content_menu.patches.count==2 && content_menu.patches.active==1 && content_can_choose());
+    assert(update_content(&b,self,grid_down) && update_content(&b,self,HidNpadButton_Y));wait_for_completion(&b);
+    assert(content_menu.patches.active==2 && !content_menu.patches.rows[0].enabled && content_menu.unlocked);
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(!content_menu.patches.active && !content_menu.unlocked);
+    assert(update_content(&b,self,grid_up) && update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.patches.active==1 && !content_menu.patches.rows[1].enabled && content_menu.unlocked);
     update_version_missing=true;
     assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
     assert(!b.switch_update_display_version[0] && b.switch_update_version==65536);
     update_metadata_failure=true;
     assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
     assert(!b.switch_update_display_version[0] && !b.switch_update_version && b.switch_update_error[0]);
+    assert(!content_can_remove());
+    update_metadata_failure=false;
+    different_revision=false;
+    const char *base="sdmc:/Games/test.nsp",*nsp="sdmc:/Games/test.nsp.update.nsp",
+               *nsz="sdmc:/Games/test.nsp.update.nsz",
+               *addon="sdmc:/Games/Sample [DLC Gold] [0100000000002001][v0].nsp";
+    const unsigned char valid[64]={'P','F','S','0',1,0,0,0,4,[40]='a'};
+    const char *packages[]={nsp,nsz,addon};
+    for (unsigned j=0;j<3;++j) {
+        FILE *f=fopen(packages[j],"wb");
+        assert(f && fwrite(valid,1,64,f)==64 && !fclose(f));
+    }
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    assert(content_menu.copies[0]==2 && content_menu.patches.active==1 && content_can_remove());
+    assert(update_content(&b,self,grid_down) && content_menu.manage && !content_menu.cursor);
+    assert(update_content(&b,self,grid_down) && !content_menu.manage && content_menu.cursor==1);
+    assert(update_content(&b,self,grid_up) && content_menu.manage && !content_menu.cursor);
+    assert(update_content(&b,self,grid_up) && !content_menu.manage && !content_menu.cursor);
+    assert(update_content(&b,self,grid_down) && content_menu.manage);
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.action==CONTENT_CONFIRM && !strcmp(content_menu.removal.path,nsz));
+    assert(update_content(&b,self,HidNpadButton_L));wait_for_completion(&b);
+    assert(content_menu.action==CONTENT_CONFIRM && !strcmp(content_menu.removal.path,nsp));
+    assert(update_content(&b,self,HidNpadButton_A|HidNpadButton_B));
+    assert(content_menu.action==CONTENT_EDIT && !access(nsp,F_OK));
+    assert(update_content(&b,self,HidNpadButton_Minus));wait_for_completion(&b);
+    FILE *f=fopen(nsz,"ab"); assert(f && fputc('x',f)!=EOF && !fclose(f));
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.error[0] && !access(nsp,F_OK) && !access(nsz,F_OK));
+    assert(update_content(&b,self,HidNpadButton_Minus));wait_for_completion(&b);
+    recovery_pending=true;
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.error[0] && !access(nsz,F_OK));
+    recovery_pending=false;
+    assert(content_menu.manage && update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(content_menu.action==CONTENT_CONFIRM && !strcmp(content_menu.removal.path,nsz));
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(access(nsz,F_OK) && !access(nsp,F_OK) && !access(base,F_OK));
+    assert(content_menu.patches.count==1 && content_menu.copies[0]==1 && content_menu.unlocked && !content_menu.manage);
+    assert(update_content(&b,self,grid_down) && update_content(&b,self,HidNpadButton_Minus));wait_for_completion(&b);
+    assert(content_menu.action==CONTENT_CONFIRM && !strcmp(content_menu.removal.path,addon));
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(access(addon,F_OK) && !access(nsp,F_OK) && !access(base,F_OK) && !content_menu.list.count);
+    // Mixed split suffixes are removed only as a complete, verified family.
+    const char *a="sdmc:/Games/test.nsp.update.nsp.00",*z="sdmc:/Games/test.nsp.update.nsp.001";
+    assert(!unlink(nsp));
+    f=fopen(a,"wb"); assert(f && fwrite(valid,1,32,f)==32 && !fclose(f));
+    f=fopen(z,"wb"); assert(f && fwrite(valid+32,1,32,f)==32 && !fclose(f));
+    assert(update_content(&b,self,HidNpadButton_X));wait_for_completion(&b);
+    content_menu.cursor=0;
+    assert(update_content(&b,self,HidNpadButton_Minus));wait_for_completion(&b);
+    assert(content_menu.action==CONTENT_CONFIRM && content_menu.removal.parts==2);
+    assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
+    assert(!content_menu.patches.count && !content_can_remove() && !access(base,F_OK) && access(a,F_OK) && access(z,F_OK));
+    assert(!package_path_safe("sdmc:/Games/../other.nsp") && !package_path_safe("usb:/test.nsp"));
+    puts("Removal: grouped copies, cancel, changed files, pending recovery, DLC, mixed parts and base protection passed.");
     assert(update_content(&b,self,HidNpadButton_B));
     assert(b.dialog == DIALOG_OPTIONS);
+    check_usb_return(self);
 
 }

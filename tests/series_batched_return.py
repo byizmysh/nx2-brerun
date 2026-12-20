@@ -35,7 +35,7 @@ static Result fsdevCommitDevice(const char *name) { assert(!strcmp(name,"sdmc"))
         source += function(CORE,'static '+name+'(')
     source += section(CORE, 'typedef struct {\n    AccountUid uid;\n    u64 application, allocation, index;', 'typedef struct {\n    char magic[8];\n    u64 count;')
     source += section(CORE,'typedef struct {\n    char magic[8], profile[256];','static bool capture_guest_tree(')
-    source += section(CORE,'static bool restore_account_contents(', '// (nx2-flow: the same,')
+    source += section(CORE,'static bool restore_account_contents(', '// Restore to the selected slot directory.')
     source += r"""
 int main(int argc, char **argv){
     assert(argc==5);

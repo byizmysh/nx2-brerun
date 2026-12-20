@@ -1,4 +1,5 @@
 #include "nso.h"
+#include "layered/patch_catalog.h"
 #include "nup_lz4b.h"
 #include "settings.h"
 #include "zbic.h"
@@ -78,9 +79,30 @@ static bool uses_dynamic_modules(const Nx2Module *m, const unsigned char *data) 
     return false;
 }
 
+// Only the larger modules need this extra planning. Initially the source
+// size is known. After validating the header use the decoded segments, BSS
+// and temporary copy needed when expanding the mapping's first page.
+static bool fits_workspace(const IzModuleRoom *room, uint64_t source, uint64_t end,
+                           uint64_t bss, IzExefsFailure *failure) {
+    if (!room || (source <= ((uint64_t)IZ_EXEFS_MIN_MIB << 20) && end <= ((uint64_t)IZ_EXEFS_MIN_MIB << 20))) return true;
+    const uint64_t copy = iz_nso_round_pages(end ? end : source);
+    const uint64_t second = source > copy ? source : copy;
+    const uint64_t live = second > bss ? second : bss;
+    const uint64_t need = room->previous + copy + live + (1u << 20) + IZ_NSO_PAGE;
+    if (need <= room->available) return true;
+    if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_WORKSPACE, need, room->available};
+    return false;
+}
+
 bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint64_t budget,
                     uint64_t initialized_limit, Nx2Module *module, Nx2Image *image, const char **error,
                     IzExefsFailure *failure) {
+    return iz_nso_prepare_sized(nup, file, name, budget, initialized_limit, module, image, error, failure, NULL);
+}
+
+bool iz_nso_prepare_sized(const Nup *nup, const NupFile *file, const char *name, uint64_t budget,
+                          uint64_t initialized_limit, Nx2Module *module, Nx2Image *image, const char **error,
+                          IzExefsFailure *failure, const IzModuleRoom *room) {
     const char *reason = "Invalid ExeFS module size.";
     unsigned char *source = NULL, *mapping = NULL;
     uint32_t *svcs = NULL;
@@ -92,6 +114,8 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
         if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_FILE, file_bytes, initialized_limit};
         goto fail;
     }
+    if (room && (file->size > room->available || room->previous > room->available - file->size) &&
+        !fits_workspace(room, file->size, 0, 0, failure)) goto fail;
     reason = "Not enough memory to read an ExeFS module.";
     source = malloc((size_t)file->size);
     if (!source) goto fail;
@@ -118,6 +142,7 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
         if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_SEGMENTS, end, initialized_limit};
         goto fail;
     }
+    if (!fits_workspace(room, file->size, end, iz_le32(source + 60), failure)) goto fail;
     const uint64_t staging = iz_nso_round_pages(end) + 2 * IZ_NSO_PAGE;
     if (staging > budget) {
         if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_MAPPING, staging, budget};
@@ -145,6 +170,14 @@ bool iz_nso_prepare(const Nup *nup, const NupFile *file, const char *name, uint6
         if ((flags & (8u << k)) && nup->source.hash &&
             !nup->source.hash(bytes + s.offset, s.bytes, source + 160 + k * 32)) goto fail;
     }
+#ifdef __SWITCH__
+    const int applied = iz_direct_patch_module(iz_dir, source + 0x40, bytes, end);
+    if (applied < 0) {
+        reason = "Direct patches conflict or changed. Review Mods > Code patches.";
+        goto fail;
+    }
+    if (applied) nx2_log("[mods] %s: %u Direct patches applied\n", name, (uint64_t)applied);
+#endif
     if (!strcmp(name, "main") && iz_le32(bytes) != 1) {
         reason = "This is not a native Switch 2 program.";
         goto fail;

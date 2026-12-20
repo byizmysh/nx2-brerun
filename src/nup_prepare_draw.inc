@@ -55,7 +55,7 @@ static void draw_nup_prepare(const Browser *b) {
                  PANEL, BODY_TEXT, 872);
         if (b->nup_unready) {
             text(524, 678, ui_label(b->nup_retirable ?
-                 "A: preserve incomplete folder and retry  ·  X: inspect files" :
+                 "Verify first to reuse the files. Retry keeps a separate copy." :
                  "X: inspect files. This folder needs manual review."),
                  GOLD, PANEL, FOOTER_TEXT, 872);
         } else if (b->nup_orphan.present && !b->nup_retained[0]) {
@@ -71,7 +71,7 @@ static void draw_nup_prepare(const Browser *b) {
                  "Inspect these files before any manual cleanup."), MUTED,
                  PANEL, FOOTER_TEXT, 872);
         } else if (b->nup_intent == NUP_INTENT_PLAY && b->nup_message[0]) {
-            wrapped_title(524, 669, "Playing once with Direct loader uses its own save slot and skips installed LayeredFS mods.",
+            wrapped_title(524, 669, "Playing once with Direct loader uses its own save slot and the same RomFS mods.",
                           FOOTER_TEXT, 872);
         } else {
             text(524, 681, ui_label("The original NUP stays on microSD."), MUTED,
@@ -85,28 +85,25 @@ static void draw_nup_prepare(const Browser *b) {
 }
 
 static void draw_nup_play(const Browser *b) {
-    game_menu_page("Play options", display_name(&b->options_game), MENU_ICON_ROCKET);
+    game_menu_page("Launch settings", display_name(&b->options_game), MENU_ICON_ROCKET);
     const bool layered = b->nup_layered_default;
-    const char *names[NUP_PLAY_COUNT] = {
-        "Play once with Direct loader", "Play once with LayeredFS",
-        layered ? "Use Direct loader for this game" : "Use LayeredFS for this game",
-        "LayeredFS settings", "Prepared copy",
-    };
-    const char *details[NUP_PLAY_COUNT] = {
-        "Play the original NUP", "Play using a prepared folder on microSD",
-        b->nup_play_error ? "Could not read or save the launch method" :
-        layered ? "Current default: LayeredFS" : "Current default: Direct loader",
-        "Choose a donor and check its startup user requirements",
-        "Check, verify or rebuild the LayeredFS files",
-    };
-    static const IzMenuIcon icons[NUP_PLAY_COUNT] = {
-        MENU_ICON_ROCKET, MENU_ICON_PACKAGE_OPEN, MENU_ICON_SETTINGS_2, MENU_ICON_GAMEPAD_2, MENU_ICON_FILE_SEARCH,
-    };
-    for (unsigned i = 0; i < NUP_PLAY_COUNT; ++i)
-        game_menu_icon_row(GAME_MENU_BODY_Y + i * GAME_MENU_ROW_STEP, names[i], details[i],
-                           i == b->nup_play_cursor, false, icons[i]);
-    wrapped_title(524, 742, "Each launch method uses its own saved data. RomFS mods apply to LayeredFS.",
-                  FOOTER_TEXT, 872);
+    int y = menu_section(GAME_MENU_CONTEXT_Y, "LIBRARY");
+    menu_row_status(y, "Default mode", b->nup_play_error ? "Could not read or save the launch mode. A to retry." :
+        b->nup_custom ? (layered ? "This game  ·  Prepared copy" : "This game  ·  Original NUP") :
+        (layered ? "Global  ·  Prepared copy" : "Global  ·  Original NUP"),
+        b->nup_play_cursor == NUP_PLAY_DEFAULT, false, MENU_ICON_ROCKET, false,
+        b->nup_play_error ? "Retry" : layered ? "LayeredFS" : "Direct",
+        b->nup_play_error || layered ? GOLD : TEAL);
+    y = menu_section(y+GAME_MENU_ROW_STEP+12, "LAYEREDFS");
+    experimental_row(y,"LayeredFS settings","Choose a donor and compatibility options",
+                     b->nup_play_cursor == NUP_PLAY_SETTINGS,MENU_ICON_GAMEPAD_2);
+    y += GAME_MENU_ROW_STEP;
+    game_menu_icon_row(y,"Prepared copy","Verify or rebuild the files on microSD",
+                       b->nup_play_cursor == NUP_PLAY_PREPARED,false,MENU_ICON_FILE_SEARCH);
+    y += GAME_MENU_ROW_STEP+GAME_MENU_SECTION_GAP;
+    text(524,y,"The two modes share mods and keep separate saves.",MUTED,PANEL,FOOTER_TEXT,872);
+    if (b->quick_layered)
+        text(524,y+36,"In the library, ZL tries the other mode once.",TEAL,PANEL,FOOTER_TEXT,872);
     if (b->options_game.nup_addons == NUP_ADDONS_PRESENT)
-        text(524, 814, "DLC from the NUP is available through Direct loader.", MUTED, PANEL, FOOTER_TEXT, 872);
+        text(524,y+80,"LayeredFS needs prepared DLC and Service stand-in.",MUTED,PANEL,FOOTER_TEXT,872);
 }

@@ -128,7 +128,7 @@ func (l *library) openImage(name string) (*imageFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	if filepath.Base(name) != "romfs.bin" {
+	if filepath.Base(name) != "romfs.bin" && !gameArchive(filepath.Base(name)) {
 		return im, nil
 	}
 	l.mu.Lock()
@@ -261,12 +261,28 @@ func (l *library) listing(name string) ([]byte, error) {
 	}
 }
 
+// Only plain images and their numbered parts are shared. Validate the
+// complete part sequence in the console reader before opening a game.
+func gameArchive(leaf string) bool {
+	name := strings.ToLower(leaf)
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		part := name[dot+1:]
+		if len(part) >= 1 && len(part) <= 3 && strings.Trim(part, "0123456789") == "" {
+			name = name[:dot]
+		}
+	}
+	return len(name) > 4 && (strings.HasSuffix(name, ".nup") || strings.HasSuffix(name, ".nsp") || strings.HasSuffix(name, ".xci"))
+}
+
 // OPEN serves the game formats consumed by BreRun. Other files (including
 // unrelated files in the chosen library) cannot be downloaded by name.
 func (l *library) checkGamePath(name string) error {
 	slash := filepath.ToSlash(name)
 	dir, leaf := path.Split(slash)
 	game := path.Clean(dir)
+	if gameArchive(leaf) {
+		return nil
+	}
 	switch leaf {
 	case "romfs.bin", "info.txt", "direct.txt", "control.nacp", "icon.jpg", "icon.png":
 	default:

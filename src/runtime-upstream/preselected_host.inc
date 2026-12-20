@@ -30,7 +30,7 @@ static void capture_preselected_user(void) {
     nx2_preselected_reset(1);
     if (iz_game_startup_account == 0) {
         // The game owns user selection. Consume the donor's launch hint and do
-        // not synthesize another one (nx2-flow 84a896b627).
+        // not synthesize another one (upstream 84a896b627).
         memset(iz_requested_profile, 0, sizeof iz_requested_profile);
         if (R_SUCCEEDED(accountInitialize(AccountServiceType_Application))) {
             AccountUid unused = {0};

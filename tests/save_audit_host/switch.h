@@ -13,7 +13,7 @@ typedef uint32_t Result;
 #define R_SUCCEEDED(rc) ((rc) == 0)
 typedef struct { uint64_t uid[2]; } AccountUid;
 typedef enum { FsSaveDataSpaceId_User = 1 } FsSaveDataSpaceId;
-enum { FsSaveDataType_Account = 1 };
+enum { FsSaveDataType_Account = 1, FsSaveDataType_Device = 3, FsSaveDataRank_Primary = 0 };
 enum { FsDirEntryType_Dir, FsDirEntryType_File };
 enum { FsOpenMode_Read = 1, FsDirOpenMode_ReadDirs = 1, FsDirOpenMode_ReadFiles = 2, FsReadOption_None = 0 };
 typedef struct {
@@ -50,6 +50,7 @@ Result fsFileRead(FsFile *, s64, void *, u64, unsigned, u64 *);
 void fsFileClose(FsFile *);
 Result fsFsOpenDirectory(FsFileSystem *, const char *, unsigned, FsDir *);
 Result fsDirRead(FsDir *, s64 *, size_t, FsDirectoryEntry *);
+Result fsDirGetEntryCount(FsDir *, s64 *);
 void fsDirClose(FsDir *);
 void fsFsClose(FsFileSystem *);
 #endif

@@ -152,7 +152,7 @@ int main(int argc, char **argv) {
         .self_saves="./saves/slot-7", .attempt=0x22, .title=0x21};
     LfsPreview preview = {.donor=0x23,.sdsaves=true};
     iz_modsets_request_report(".", false, false, mods);
-    assert(strstr(mods, "История") && strstr(mods, "1. Texture\n  2. Перевод\n  3. Extras"));
+    assert(strstr(mods, "Story ★") && strstr(mods, "1. Texture\n  2. Text pack ★\n  3. Extras"));
     assert(!rename("profiles/selection.txt", "profiles/selection.txt.previous"));
     char fallback[IZ_MOD_REPORT_CAP];
     iz_modsets_request_report(".", false, false, fallback);
@@ -170,11 +170,16 @@ int main(int argc, char **argv) {
     assert(iz_write_launch_observation(&native,&preview,0x23,NULL,NULL,"Prepared.",mods,false));
     read_report(path, report);
     assert(strstr(report, "Donor startup user: Startup user unknown"));
-    preview.startup_user = (LfsStartupUser){.read=1,.mode=1};
+    assert(strstr(report,"game unknown, donor unknown") && !strstr(report,BR_LOGO_TIP));
+    assert(!br_logo_risk(BR_LOGO_MANUAL, BR_LOGO_AUTO) && !br_logo_risk(BR_LOGO_AUTO, BR_LOGO_AUTO));
+    assert(!br_logo_risk(BR_LOGO_UNKNOWN, BR_LOGO_MANUAL) && br_logo_policy(255)==BR_LOGO_UNKNOWN);
+    preview.game_logo = BR_LOGO_AUTO;
+    preview.startup_user = (LfsStartupUser){.read=1,.mode=1,.logo=BR_LOGO_MANUAL};
     assert(iz_write_launch_observation(&native,&preview,0x23,NULL,NULL,"Prepared.",mods,false));
     read_report(path, report);
+    assert(strstr(report,BR_LOGO_TIP) && strstr(report,"game automatic, donor manual"));
     assert(strstr(report, "Donor startup user: User required. Profile selection by Horizon is unconfirmed."));
-    assert(strstr(report,"Requested slot: slot-3") && strstr(report,"История") && !strstr(report,"Switched"));
+    assert(strstr(report,"Requested slot: slot-3") && strstr(report,"Story ★") && !strstr(report,"Switched"));
     iz_modsets_request_report(".", false, false, mods);
     assert(strstr(mods,"(last wins): 300") && strstr(mods,"Additional sets: ") && strlen(mods)<sizeof mods);
     preview.self=true;

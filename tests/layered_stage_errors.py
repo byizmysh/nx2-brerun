@@ -65,11 +65,11 @@ static void *lfs_progress_context;
 static void (*lfs_copied)(void *, const char *);
 static void say(const char *format, ...) { (void)format; }
 static bool card_saves_for(u64 donor) { (void)donor; return false; }
-static int flow_put_back(bool rollback) { if (!rollback) abort(); ++rollbacks; return 0; }
+static int br_lfs_put_back(bool rollback) { if (!rollback) abort(); ++rollbacks; return 0; }
 
 #define iz_external_cache_path(...) (abort(), false)
 #define iz_external_image_plan(...) (abort(), EIO)
-#define flow_record_recovery(...) ((void)0)
+#define br_lfs_record_recovery(...) ((void)0)
 #define state_write(state) (!strcmp(scenario, "journal"))
 #define iz_modsets_visit(...) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
 #define iz_modsets_enabled(data) ((!strncmp(scenario, "clean", 5) || !strcmp(scenario,"prepared")) ? (abort(), -1) : 0)
@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
     if (!strcmp(scenario, "config")) game.confirmed_paths = 1;
     if (!strncmp(scenario, "clean", 5)) game.skip_user_mods = 1;
     if (!strcmp(scenario, "clean-external")) game.confirmed_paths = 1;
-    FlowState state;
+    BrLaunchState state;
     const int result = move_in(0x1000, 0x1000, &state, false);
     if (!strncmp(scenario, "clean", 5) && (strcmp(state.slot, "slot") || state.folder != 0x1000)) abort();
     if (!strncmp(scenario,"host-",5) && grant.pid) abort();
@@ -121,8 +121,8 @@ def compile_harness(directory):
     test = directory / "stage.c"
     test.write_text(
         HARNESS
-        + section(RUN, "enum { FLOW_ROMFS_SOURCE_CAPACITY", "#define FLOW_STATE_PREVIOUS")
-        + section(RUN, "typedef struct {\n    FlowState *state;", "static bool copy_modset")
+        + section(RUN, "enum { BR_LFS_ROMFS_SOURCE_CAPACITY", "#define BR_LFS_STATE_PREVIOUS")
+        + section(RUN, "typedef struct {\n    BrLaunchState *state;", "static bool copy_modset")
         + "".join(function(CORE, f"static int {name}(")
                   for name in ("exists", "is_dir", "listed_in", "listed_path"))
         + function(RUN, "static bool switch_romfs_source(")

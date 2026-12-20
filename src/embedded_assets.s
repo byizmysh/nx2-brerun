@@ -14,4 +14,20 @@ iz_device_standin_start:
 .incbin "brerun-device.bin"
 iz_device_standin_end:
 
+.section .rodata.iz_addon_standin, "a"
+.balign 16
+.global iz_addon_standin_start
+.global iz_addon_standin_end
+iz_addon_standin_start:
+.incbin "brerun-addon.bin"
+iz_addon_standin_end:
+
+.section .rodata.iz_overlay32, "a"
+.balign 16
+.global iz_overlay32_start
+.global iz_overlay32_end
+iz_overlay32_start:
+.incbin "brerun-ovl32.bin"
+iz_overlay32_end:
+
 .section .note.GNU-stack, ""

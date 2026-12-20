@@ -130,14 +130,14 @@ static void check_data(const char *root, const char *relative, const char *value
 
 static void check_export(const char *path) {
     check_data(path, ACCOUNT "/.hidden", "one");
-    check_data(path, ACCOUNT "/глава/進行 100%.bin", "two");
+    check_data(path, ACCOUNT "/Chapter-Ω/進行 100%.bin", "two");
     check_data(path, HIDDEN_ACCOUNT "/other", "three");
     check_data(path, "BreRun-files.tsv",
         "type\tbytes\tpath\n"
         "dir\t0\t" ACCOUNT "\n"
         "file\t3\t" ACCOUNT "/.hidden\n"
-        "dir\t0\t" ACCOUNT "/глава\n"
-        "file\t3\t" ACCOUNT "/глава/進行 100%25.bin\n"
+        "dir\t0\t" ACCOUNT "/Chapter-Ω\n"
+        "file\t3\t" ACCOUNT "/Chapter-Ω/進行 100%25.bin\n"
         "dir\t0\t" HIDDEN_ACCOUNT "\n"
         "file\t5\t" HIDDEN_ACCOUNT "/other\n");
 }
@@ -164,9 +164,9 @@ int main(void) {
     char out[512];
     assert(!mkdir("sdmc:", 0700) && !mkdir("slot", 0700));
     assert(!mkdir("slot/" ACCOUNT, 0700) && !mkdir("slot/" HIDDEN_ACCOUNT, 0700));
-    assert(!mkdir("slot/" ACCOUNT "/глава", 0700));
+    assert(!mkdir("slot/" ACCOUNT "/Chapter-Ω", 0700));
     write_data("slot/" ACCOUNT "/.hidden", "one");
-    write_data("slot/" ACCOUNT "/глава/進行 100%.bin", "two");
+    write_data("slot/" ACCOUNT "/Chapter-Ω/進行 100%.bin", "two");
     write_data("slot/" HIDDEN_ACCOUNT "/other", "three");
     write_data("slot/debug.txt", "skip");
 
@@ -198,7 +198,7 @@ int main(void) {
 
     static const char *const before_rename_faults[] = {
         TEST_STAGE "/" ACCOUNT "/.hidden", TEST_STAGE "/BreRun-files.tsv",
-        TEST_STAGE "/" ACCOUNT "/глава", TEST_STAGE, EXPORT_ROOT
+        TEST_STAGE "/" ACCOUNT "/Chapter-Ω", TEST_STAGE, EXPORT_ROOT
     };
     for (size_t i = 0; i < sizeof before_rename_faults / sizeof *before_rename_faults; ++i) {
         published[0] = 0;
@@ -247,7 +247,7 @@ int main(void) {
     check_export(first);
     check_data("slot", "debug.txt", "skip");
     check_data("slot", ACCOUNT "/.hidden", "one");
-    check_data("slot", ACCOUNT "/глава/進行 100%.bin", "two");
+    check_data("slot", ACCOUNT "/Chapter-Ω/進行 100%.bin", "two");
     check_data("slot", HIDDEN_ACCOUNT "/other", "three");
     missing("slot/BreRun-files.tsv");
     puts("Save export: named readback, two profiles, hidden/Unicode paths, skipped entries, I/O errors, changed inventory and corrupt report passed.");

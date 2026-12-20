@@ -13,11 +13,15 @@ static void write_card_export(CardWorker *work) {
     IzShortcutDetail *d = &work->detail;
     IzGameCardDetails *info = &work->result;
     if (!work->reuse_details) {
-        iz_game_card_read(work->self, &work->request, work->host_usable, work->host_id, history_profile_names, info);
+        card_launch_details(work);
+#ifdef IZ_HAS_SWITCH1
+        card_content(work);
+#endif
         if (!card_still_wanted(work)) return;
         iz_game_card_times(work->self, &work->request, info, card_still_wanted, work, &info->times);
     }
     if (!card_still_wanted(work)) return;
+    if (info->active_version[0]) shortcut_text(d->version, sizeof d->version, info->active_version);
     d->direct = info->direct;
     if (!info->direct && !d->warning) d->hint[0] = 0;
     shortcut_text(d->route, sizeof d->route, info->route);
@@ -80,13 +84,17 @@ static void publish_next_card(Browser *b, const char *self) {
         d->warning = 1;
         shortcut_text(d->hint, sizeof d->hint, host_blocks_game(b, game) ? "Switch 2 host required" : note);
     } else if (quick_layered_game(b, game)) {
-        strcpy(d->hint, "Try LayeredFS in BreRun  /  Once only, separate slot");
+        strcpy(d->hint, "ZL in BreRun changes mode once  /  Separate saves");
     }
     work->self = self;
+#ifdef IZ_HAS_SWITCH1
+    strcpy(work->archive_reader, b->switch_keys);
+#endif
     work->request = *game;
     work->request_generation = work->generation;
     work->host_usable = b->layered.support.usable;
     work->host_id = b->host_program_id;
+    work->layered1 = b->original_global_settings.layered1;
     work->reuse_details = work->wanted && b->card_ready && card_key_equal(&work->key, game);
     if (work->reuse_details) work->result = b->card_details;
     work->exporting = true;

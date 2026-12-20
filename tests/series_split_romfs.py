@@ -63,7 +63,7 @@ int __wrap_renameat2(int a,const char *p,int b,const char *q,unsigned flags) {
     return rc;
 }
 '''
-    c += section(boot, 'typedef struct {\n    NupParts parts;', 'static IzExternalSource usb_input;')
+    c += section(boot, 'typedef struct {\n    NupParts parts;', 'static IzExternalSource external_input;')
     c += section(boot, 'static bool read_part_bytes(', 'static bool open_nup(')
     for name in ('static bool open_romfs(', 'bool iz_probe_loose(', 'const FsFile *iz_directory_image('):
         c += function(boot, name)

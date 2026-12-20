@@ -36,19 +36,23 @@ typedef struct { bool cancelled, finished; char error[384], recovery[512], stage
 typedef struct { unsigned screen; } IzLayeredPage;
 typedef struct { char folder[64]; uint64_t bytes; } IzSwitchCopy;
 typedef struct {
-    bool cancel_unpack, nsz, nsz_importing, prepared_switch1, prepared_switch2, replace_confirmed, replace_previous, settings_only, pick_after_measure;
+    bool cancel_unpack, nsz, nsz_importing, direct_import, prepared_switch1, prepared_switch2, replace_confirmed, replace_previous, settings_only, pick_after_measure;
     unsigned screen, history_count;
     IzLayeredPage history[8];
     IzExternalGame external;
     uint64_t id, archive_title, import_bytes;
     char data[256], path[512], keys[512], folder[256], message[640], archive_unfinished[512];
+    uint64_t fresh_image;
     char nsz_cache[512], nsz_target[256], name[128];
     uint64_t unpack_bytes;
     IzSwitchCopy previous_copy;
     IzLayeredProgress extraction;
     IzCopyEstimate copy_estimate;
 } IzLayeredSession;
-typedef struct { IzLayeredSession layered; bool transfer_refresh; } Browser;
+typedef struct { IzLayeredSession layered; bool transfer_refresh; int layered_parent,dialog; } Browser;
+enum { DIALOG_ARCHIVES=51 };
+static int prepare_calls;
+static void archive_prepare_next(Browser *b,const char *s){assert(b && s); ++prepare_calls;}
 typedef uint64_t u64;
 static unsigned starts, continues, launches, outcome, switch_starts, switch_retries;
 static bool worker_cancelled;
@@ -100,7 +104,8 @@ static bool iz_layered_recover_archive(const char *source, const char *destinati
 }
 static bool start_nsz_import(IzLayeredSession *l, bool measure) { (void)l; (void)measure; assert(false); return false; }
 static bool iz_layered_stage_switch(const char *imported, const char *destination, uint64_t title, uint64_t romfs_size,
-                                    const char *name, const char *replace, uint64_t reclaim, char *error, size_t cap) {
+                                    const char *name, const char *replace, uint64_t reclaim, uint64_t fresh, char *error, size_t cap) {
+    assert(!fresh);
     assert(!strcmp(imported, "sdmc:/Games/example.nsz.nxbrerun/game"));
     assert(!strcmp(destination, IZ_SWITCH_STAGE_ROOT "/copy") && title == 0x10000 && romfs_size == 7);
     assert(!strcmp(name, "Example") && !*replace && !reclaim && error && cap);
@@ -112,7 +117,7 @@ static bool iz_layered_recover_switch(const char *imported, const char *destinat
                                       char *error, size_t cap) {
     assert(!strcmp(confirmed, IZ_SWITCH_STAGE_ROOT "/.nsz-preparing-123"));
     ++switch_retries;
-    return iz_layered_stage_switch(imported, destination, title, romfs_size, name, replace, reclaim, error, cap);
+    return iz_layered_stage_switch(imported, destination, title, romfs_size, name, replace, reclaim, 0, error, cap);
 }
 static void read_extraction(IzLayeredSession *l, const char *app) { (void)l; (void)app; }
 static void read_nsz(IzLayeredSession *l, const char *app) { (void)l; (void)app; }
@@ -160,6 +165,11 @@ int main(void) {
     assert(update_layered(&b, "self", 0));
     assert(b.layered.screen == IZ_LFS_SETTINGS && !b.layered.history_count && launches == 1);
 
+    reopening(&b,true);
+    b.layered_parent=DIALOG_ARCHIVES;
+    assert(update_layered(&b,"self",0));
+    assert(prepare_calls==1 && launches==1 && b.layered.screen==IZ_LFS_SETTINGS);
+
     outcome = IZ_LFS_MESSAGE;
     reopening(&b, false);
     assert(update_layered(&b, "self", 0));
@@ -184,6 +194,9 @@ int main(void) {
     assert(update_layered(&b, "self", HidNpadButton_B));
     assert(!strcmp(notification, "Preparation cancelled."));
     assert(b.layered.screen == IZ_LFS_EXTRACT && b.layered.history_count == 1 && launches == 1);
+    reopening(&b,true);b.layered_parent=DIALOG_ARCHIVES;
+    assert(update_layered(&b,"self",HidNpadButton_B));
+    assert(b.dialog==DIALOG_ARCHIVES && prepare_calls==1 && launches==1);
     puts("Archive confirmation and completion routes passed for settings, launch, failure and cancellation.");
 }
 '''

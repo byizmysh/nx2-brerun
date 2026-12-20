@@ -12,6 +12,7 @@
 
 static FsSaveDataInfo roster[3];
 static size_t roster_count;
+static int damage_record;
 static int reversed, fail_open, fail_read, fail_flush;
 static unsigned readonly_opens;
 static const uint64_t donor = UINT64_C(0x0100001234567000);
@@ -102,6 +103,12 @@ static void put(const char *path, const char *data) {
     FILE *f = fopen(path, "wb"); assert(f);
     assert(fwrite(data, 1, strlen(data), f) == strlen(data)); assert(!fclose(f));
 }
+int __real_rename(const char *, const char *);
+int __wrap_rename(const char *from, const char *to) {
+    int result = __real_rename(from, to);
+    if (!result && damage_record) put(to, "interrupted");
+    return result;
+}
 static void before(uint64_t attempt) {
     assert(iz_donor_save_audit_before("sdmc:/slot", donor, attempt, detail, sizeof detail));
 }
@@ -135,6 +142,9 @@ int main(void) {
     fail_open = 1; assert(!iz_donor_save_audit_before("sdmc:/slot", donor, 8, detail, sizeof detail)); fail_open = 0;
     assert(strstr(detail, "read-only"));
     before(9); fail_read = 1; assert(after(9) == IZ_DONOR_AUDIT_ERROR); fail_read = 0;
+    assert(after(9)==IZ_DONOR_AUDIT_SAME);
+    struct stat partial;
+    assert(!stat("sdmc:/slot/.brerun-donor-0000000000000009-after.tsv.tmp", &partial) && partial.st_size>0);
     assert(after(999) == IZ_DONOR_AUDIT_ERROR);
     before(10); char path[512]; evidence(path, sizeof path, 10, "before"); put(path, "partial");
     assert(after(10) == IZ_DONOR_AUDIT_ERROR);
@@ -180,6 +190,16 @@ int main(void) {
     evidence(path,sizeof path,21,"after"); put(path,"truncated");
     assert(after(21)==IZ_DONOR_AUDIT_ERROR);
     puts("Empty account addition, simultaneous edits, empty files, directory changes and corrupted audits passed");
+    damage_record = 1;
+    assert(!iz_donor_save_audit_before("sdmc:/slot", donor, 200, detail, sizeof detail));
+    assert(strstr(detail,"header"));
+    damage_record = 0;
+    before(201);
+    fail_flush = 1;
+    assert(after(201)==IZ_DONOR_AUDIT_ERROR);
+    fail_flush = 0;
+    put("donor-0/z","new data");
+    assert(after(201)==IZ_DONOR_AUDIT_CHANGED);
     assert(readonly_opens > 10);
     puts("donor audit: read-only account/device snapshots, canonical order, content/identity changes, immutable evidence and read/flush failures passed");
     return 0;

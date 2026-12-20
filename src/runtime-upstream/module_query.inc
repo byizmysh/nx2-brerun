@@ -1,4 +1,4 @@
-// nx2-flow 0.7.1, 0a27f3aeaf: a whole-module game's SDK must not parse the
+// upstream 0.7.1, 0a27f3aeaf: a whole-module game's SDK must not parse the
 // homebrew loader's NRO header as if it were one of the game's module headers.
 static u64 iz_host_code_end;
 static int iz_query_game_memory(u64 *r) {

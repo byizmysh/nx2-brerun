@@ -1,5 +1,6 @@
 from pathlib import Path
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ shutil.copytree(source, snapshot, ignore=shutil.ignore_patterns("__pycache__", "
 # coverage for the embedded Switch 1 frontend as well.
 shutil.copyfile(common.parent / "font.py", snapshot / "font.py")
 shutil.copyfile(common / "switch1/archive_preview.h", snapshot / "src/iz_switch_archive_preview.h")
-for header in ("switch_archive.h", "switch_archive_internal.h"):
+for header in ("switch_archive.h", "switch_archive_internal.h", "nsp_convert.h"):
     shutil.copyfile(common / header, snapshot / "src" / header)
 subprocess.run(["patch", "--batch", "-p1", "-i", str(common / "switch1/archive-import.patch")],
                cwd=snapshot, check=True)
@@ -51,6 +52,36 @@ replace("vendor/seedswap-dump/pkg.h", "    size_t icon_size;",
 replace("vendor/seedswap-dump/pkg.c", "    out->save_user = rd64(nacp + 0x3080);",
         "    memcpy(out->control, nacp, sizeof out->control);\n"
         "    out->save_user = rd64(nacp + 0x3080);")
+shutil.copyfile(common / "switch1/dlc_import.inc", snapshot / "src/dlc_import.inc")
+shutil.copyfile(common / "switch1/import_estimate.h", snapshot / "src/import_estimate.h")
+shutil.copyfile(common / "switch1/nsp_package.inc", snapshot / "src/nsp_package.inc")
+replace("src/nsz_import.c", "static bool import_dump(IzNszImport *job) {",
+        '#include "dlc_import.inc"\n#include "import_estimate.h"\n#include "nsp_package.inc"\n\nstatic bool import_dump(IzNszImport *job) {')
+replace("src/nsz_import.c", "    if (!stage_exefs(patch_pkg ? &patch : &base, program.program_id, &exefs, job->error, sizeof job->error)) goto done;",
+        """    if (job->measure) {
+        Nca *active = patch_pkg ? &patch : &base;
+        NcaSection code, data;
+        if (nca_section(active, 1, 3, &code) && code.end >= code.start &&
+            nca_section(active, 0, patch_pkg ? 4 : 3, &data) &&
+            iz_import_estimate(code.fs, code.end-code.start, data.fs, &job->required_bytes, &job->exefs_bytes)) {
+            job->program_flags = 0xff; // Not read. Only an actual import establishes architecture.
+            ok = !atomic_load_explicit(&job->cancelled, memory_order_relaxed);
+            goto done;
+        }
+    }
+    if (!stage_exefs(patch_pkg ? &patch : &base, program.program_id, &exefs, job->error, sizeof job->error)) goto done;""")
+replace("src/nsz_import.c", "    if (job->member || pkg_meta(pkg, META_APPLICATION, 1)) {",
+        "    if (job->preview && job->preview->conversion) {\n"
+        "        ok = br_nsp_package(job, pkg, &input) && same_input(&input, identity);\n"
+        "        goto done;\n"
+        "    }\n"
+        "    if (job->preview && job->preview->dlc) {\n"
+        "        ok = import_addon(job, pkg) && same_input(&input, identity);\n"
+        "        goto done;\n"
+        "    }\n"
+        "    if (job->member || pkg_meta(pkg, META_APPLICATION, 1)) {")
+replace("src/nsz_import.c", "    preview->title = application->title_id;",
+        "    preview->title = application->title_id;\n    preview->base_version = application->version;")
 replace("src/nsz_import.c", '        const uint64_t allocation[] = {ctl.save_user, ctl.save_user_journal};',
         '        write_file(folder, "control.nacp", ctl.control, sizeof ctl.control);\n'
         '        const uint64_t allocation[] = {ctl.save_user, ctl.save_user_journal};')
@@ -147,8 +178,12 @@ replace("src/nvn_native_shader.inc", "static u64 shader_key(const u8 *data, u32 
         'static u64 shader_key(const u8 *data, u32 size);\n#include "iz_shader_worker.inc"')
 replace("src/nvn_native_shader.inc", "rc = nxbr_maxwell_to_gles(snapshot, size, end, stage, source, error, error_size);",
         "rc = compile_draw_on_host(snapshot, size, end, stage, source, error, error_size);")
+shutil.copyfile(common.parent / "tools/runtime_safety.py", snapshot / "runtime_safety.py")
+replace("src/boot.c", '"farthunks", "faulttest", "font.ttf"', '"farthunks", "font.ttf"')
 with (snapshot / "adapt_runtime.py").open("a") as adapter:
     adapter.write(r'''
+from runtime_safety import remove_fault_test
+remove_fault_test(output / "loader.c")
 replace("nvn2.c", "static u32 driver_astc_formats(void) {",
         '#include "iz_astc_profile.inc"\nstatic u32 driver_astc_formats(void) {')
 replace("nvn2.c", "    const u32 astc_supported = ok ? driver_astc_formats() : 0;",
@@ -211,6 +246,7 @@ nup_header = snapshot / "src/nup.h"
 if hashlib.sha256(nup_header.read_bytes()).hexdigest() != "7d85f43f07adbc8ccc9e43a2a42ec6d0d79e5f8999fab5c2b5c9f39710beac92":
     raise SystemExit("Unexpected NX BreRun r129 source in src/nup.h")
 shutil.copyfile(common / "nup.h", nup_header)
+shutil.copyfile(common / "nup_limits.h", snapshot / "src/nup_limits.h")
 for unit in ("nup", "nup_parts", "virtual_romfs", "zbic", "cover"):
     for suffix in ((".h",) if unit in ("nup", "virtual_romfs") else (".c", ".h")):
         name = unit + suffix
@@ -229,8 +265,12 @@ replace("build.sh", '"$compiler" "${common[@]}" -g -o "$build/library.elf"',
         'cmp "$atlas" "$IZ_SHARED_ATLAS"\n'
         '"$DEVKITA64/bin/aarch64-none-elf-ld" -r -o "$output/r129.o" "${objects[@]}" "$build/native_shader_abi.o"\n'
         'exit 0\n"$compiler" "${common[@]}" -g -o "$build/library.elf"')
+# Only the pinned r129 subprocess uses its original environment variable.
+classic = json.loads((common.parent/"tools/runtime-sources.json").read_text())["classic"]
+default = common.parent.parent.parent/"modules"/classic["directory"]
+classic_source = os.environ.get("NXBR_CLASSIC_SOURCE") or os.environ.get(classic["variable"]) or str(default)
 subprocess.run(["bash", script, "--release", build], check=True,
-               env={**os.environ, "IZ_SHARED_ATLAS": str(shared_atlas)})
+               env={**os.environ, classic["variable"]: classic_source, "IZ_SHARED_ATLAS": str(shared_atlas)})
 
 def tool(name):
     return toolchain / "bin" / f"aarch64-none-elf-{name}"

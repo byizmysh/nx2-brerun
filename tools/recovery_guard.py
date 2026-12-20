@@ -1,11 +1,12 @@
 """Extend the shared FTP installer with BreRun's per-installation recovery records."""
 
 RECORDS = {'.layered', '.layered.previous', '.brerun-file-return', '.layered-language', '.brerun-romfs-parts'}
+EXTERNAL_OWNER = 'nx2-flow'
 
 
 def protect_installs(api):
-    api.MARKERS['nx2-flow'].add('.brerun-file-return')
     api.MARKERS.setdefault('nx2-brerun-test', set()).add('.layered-language')
+    api.MARKERS.setdefault(EXTERNAL_OWNER, set()).add('.layered')
     original = api.check_donor
 
     def check(ftp):

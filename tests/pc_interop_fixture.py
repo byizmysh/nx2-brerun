@@ -38,6 +38,7 @@ def build_client(work):
         "-no-pie", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections", "-Isrc",
         "tests/external_pc_interop.c", "src/external_pc.c", "src/pc_reader.c", "src/external_cache.c",
         "src/external_source.c", "src/nup.c", "src/virtual_romfs.c",
+        "src/usb_import.c", "src/switch_archive.c", "src/nup_parts.c", "src/nup_lz4b.c",
         "-Wl,--gc-sections,--wrap=connect", "-lcrypto", "-lzstd", "-o", binary,
     ], cwd=ROOT, check=True)
     return binary

@@ -29,7 +29,7 @@ class Card:
         if self.mutations==self.cut:raise Cut()
 def put(root,path,b):
     p=root/path.lstrip('/');p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b)
-def guard(card):assert not card.path('/nx2-flow/.layered').exists(),'donor pending'
+def guard(card):assert not card.path('/switch/nx2-brerun/.layered').exists(),'donor pending'
 def setup(root):
     for r in m.ROOTS:(root/r[1:]).mkdir(parents=True)
     put(root,'/switch/nx2-brerun-test/brerun-test-install.json',b'{"version":"0.9.0-193"}')
@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-layout-migration-') as tmp:
             except RuntimeError:pass
             continue
         plan=job.prepare()
-        if fault=='donor':put(root,'/nx2-flow/.layered',b'pending')
+        if fault=='donor':put(root,'/switch/nx2-brerun/.layered',b'pending')
         if fault=='changed':put(root,z+'/save/slot_02',b'new progress')
         if fault=='backup':(audit/'backup/0/modsets.enabled').write_bytes(b'changed')
         if fault=='plan':plan['games'][0]['after']['unplanned']={'type':'dir'}

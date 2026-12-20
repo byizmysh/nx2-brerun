@@ -7,6 +7,9 @@ extern "C" {
 #endif
 /* Reads the selected game's files and the documented kaiHEN patch directories.
    The worker owns the catalog while scanning; the menu reads it after join. */
+typedef bool (*IzPatchHeader)(const char *name, const unsigned char *header, size_t bytes);
+bool iz_patch_nup_headers(const char *path, IzPatchHeader visit);
+int iz_direct_patch_module(const char *data, const unsigned char *build, unsigned char *image, size_t length);
 void iz_patch_catalog_scan(const char *data, const char *prepared);
 int iz_patch_catalog_count(void);
 const char *iz_patch_catalog_summary(void);

@@ -119,6 +119,21 @@ static void history_restore_targets(Browser *b, const char *self) {
         strcpy(b->history_message, "Could not check the destination slots.");
         return;
     }
+    if (!b->history.items[b->history_cursor].name[0]) {
+        unsigned reserved;
+        if (!iz_save_slot_committed(source)) {
+            b->history_available = 0;
+            strcpy(b->history_message, "Confirm the source slot write before copying.");
+            return;
+        }
+        if (!iz_switch1_reserved_slots(self, b->options_game.title_id, &reserved)) {
+            b->history_available = 0;
+            strcpy(b->history_message, "Could not check the other save folders.");
+            return;
+        }
+        b->history_available &= ~reserved;
+        if (b->history_active <= 9) b->history_available &= ~(1u << b->history_active);
+    }
     b->history_confirmable = iz_save_restore_confirmable(source, roots[0]);
     b->history_available |= b->history_confirmable;
     if (!b->history_available) {
@@ -237,6 +252,10 @@ static void history_run_job(Browser *b, const char *self) {
         size_t count;
         const unsigned target = b->history_target;
         b->history_target = 0;
+        if (!b->history.items[b->history_cursor].name[0] && !iz_save_slot_committed(path)) {
+            strcpy(b->history_message, "The source slot write is unconfirmed.");
+            return;
+        }
         if (target >= 1 && target <= 9 && (b->history_confirmable & (1u << target))) {
             IzSaveBackupResult status = IZ_SAVE_BACKUP_ERROR;
             if (iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count))
@@ -252,7 +271,11 @@ static void history_run_job(Browser *b, const char *self) {
             snprintf(b->history_message, sizeof b->history_message, ui_label(message), target);
             return;
         }
+        unsigned reserved = 0;
         if (target < 1 || target > 9 ||
+            (!b->history.items[b->history_cursor].name[0] &&
+             (!iz_switch1_reserved_slots(self,b->options_game.title_id,&reserved) ||
+              target == b->history_active || (reserved & (1u << target)))) ||
             !iz_save_history_roots(self, b->options_game.title_id, b->options_game.switch1, roots, &count) ||
             !iz_save_free_slots(roots, count, &free_slots) || !(free_slots & (1u << target))) {
             strcpy(b->history_message, "The destination is no longer free. Choose another slot.");
@@ -275,7 +298,7 @@ static void history_run_job(Browser *b, const char *self) {
             }
             for (size_t i = 0; i < count; ++i) {
                 IzSaveRestoreWork work;
-                if (!iz_save_restore_work_left(roots[i], target, &work)) continue;
+                if (!iz_save_restore_scan(roots[i], target, &work) || !work.slot) continue;
                 snprintf(b->history_message, sizeof b->history_message,
                          ui_label("Restore stopped. Check %s for slot %u on a PC."), work.name, work.slot);
                 return;
@@ -441,7 +464,7 @@ static bool update_save_history(Browser *b, const char *self, u64 keys) {
                 b->history_message[0] = 0;
                 return true;
             }
-            if (action == HISTORY_RESTORE) {
+            if (action == HISTORY_RESTORE || action == HISTORY_DUPLICATE) {
                 invalidate_history_read(&b->history_reader);
                 start_layered_work(b, self, LAYERED_HISTORY_TARGETS);
                 return true;

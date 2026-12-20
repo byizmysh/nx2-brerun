@@ -12,6 +12,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-log-writer-wait-") as temp_name:
     runtime = temp / "runtime"
     sp.run(["python3", source / "adapt_runtime.py", relink, runtime], check=True)
     log = (runtime / "log.c").read_text()
+    assert "nx2_log_wait(nx2_debug != 0);" in (runtime / "loader.c").read_text()
     begin = log.index('#include "log_queue.inc"')
     end = log.index('#include "log_writer.inc"', begin)
     settle_begin = log.index("void nx2_log_settle(void)")
@@ -83,16 +84,20 @@ int main(void) {
     assert(held && !memcmp(log_slots[held - 1].bytes, "tls", 3) && !log_slots[held - 1].next);
     assert(log_latest() == log_slots[held - 1].ordinal);
     tls[0x100] = 0;
+    nx2_log_wait(0);
+    nx2_log("normal");
+    assert(sleeps == 0 && debug_calls == 4);
+    nx2_log_wait(1);
     __atomic_store_n(&writer_started, 0, __ATOMIC_RELEASE);
     nx2_log("no worker");
     nx2_log_settle();
-    assert(sleeps == 0 && debug_calls == 4);
+    assert(sleeps == 0 && debug_calls == 5);
     __atomic_store_n(&writer_started, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&quit, 1, __ATOMIC_RELEASE);
     nx2_log("worker stopping");
     nx2_log_settle();
-    assert(sleeps == 0 && debug_calls == 5);
-    puts("writer logging skips self-wait; normal caller retains 500 ms cap and TLS guard");
+    assert(sleeps == 0 && debug_calls == 6);
+    puts("writer logging skips self-wait; normal writes queue immediately, debug retains 500 ms cap and TLS guard");
 }
 '''
     (temp / "test.c").write_text(test)

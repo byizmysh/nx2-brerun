@@ -31,6 +31,7 @@ functions = [
     function(browser, 'static bool join_path('),
     function(browser, 'static void select_entry('),
     function(browser, 'static const Entry *find_game('),
+    function(browser, 'static const Entry *find_member('),
     function(browser, 'static uint32_t library_focus_offset('),
     function(browser, 'static void position_library_card('),
     function(browser, 'static bool apply_launch_focus('),
@@ -47,6 +48,8 @@ functions = [
     function(layered, 'static bool queue_direct_with_account('),
     function(layered, 'static bool queue_direct('),
     function(layered, 'static void open_layered(Browser *b, const char *self, const char *path,'),
+    function((src/'game_card_worker.inc').read_text(), 'static bool card_key_equal('),
+    function(browser, 'static bool offer_layered_copy('),
     function(browser, 'static bool open_entry('),
     function(browser, 'static bool browse('),
 ]

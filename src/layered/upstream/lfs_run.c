@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "../../embedded_assets.h"
+#include "../addon_catalog.h"
 
 // A game started in place of a title installed on the console, through kaiHEN's LayeredFS (lfs_run.h). The steps and their
 // care are nx2-layered's (its layered/launcher.c, MIT), with the game's folders given when it starts:
@@ -14,7 +15,9 @@
 // The game report is layered-log.txt. The shared recovery report is IZ_LFS_RESTORE_LOG.
 #include "lfs_run.h"
 #include "../../save_backup.h"
+#include "../../sd_entry_count.h"
 #include "lfs_core.h"
+#include "../../display_text.h"
 #include "lfs_donor.h"
 #include "../donor_fit.h"
 #include "../file_return.h"
@@ -43,7 +46,7 @@
 #include <time.h>
 
 #define SAVES_ROOT ROOT                                    // (.donor-saves/: nx2-layered's, so a donor's are copied once for both)
-#define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"      // (a game's exefs_patches/ while it runs: kaiHEN reads them there)
+#define PATCHES IZ_LFS_PATCH_ROOT
 
 // ---------------------------------------------------------------- what kaiHEN says of its LayeredFS
 // (kaiHEN's libkaihen/include/kaihen.h: the homebrew loader passes RO's session; RO gives a session of HEN's)
@@ -120,31 +123,34 @@ void lfs_support(LfsSupport *o) {
     }
 }
 
-// ---------------------------------------------------------------- nx2-flow's state: what a start moved
+// ---------------------------------------------------------------- BreRun launch journal
 // Lines of key<tab>value: the game's folder, the donor's folder in kaiHEN's, whether the donor's own mods were set aside, the
 // donor, whether saves were swapped, the saves' folder, the mods' set copied in as romfs/ (empty: none), the patches' folder copied
 // in (empty: none), and whether the game's own files were a romfs/ folder.
-enum { FLOW_ROMFS_SOURCE_CAPACITY = 544, FLOW_SAVE_EXPORTS_READY = 3 };
+enum { BR_LFS_ROMFS_SOURCE_CAPACITY = 544, BR_LFS_SAVE_EXPORTS_READY = 3 };
 typedef struct {
     char home[256], slot[256], mods[256], patches[256];
-    char romfs_source[FLOW_ROMFS_SOURCE_CAPACITY], prepared_sha[65];
+    char romfs_source[BR_LFS_ROMFS_SOURCE_CAPACITY], prepared_sha[65];
     bool prepared_previous;
-    const char *prior_record; // Read-only until validated and claimed on the same card.
     u64 external_title; // Recovery validates this cache generation entirely on the SD card.
     u64 folder, donor, ini_fingerprint, save_audit_attempt;
     u64 report_game, report_attempt, report_nonce, report_donor, report_program;
     int kept, saves, sdsaves, stock_standin, romfs_dir, locale_sdk, content_restored, save_roster, romfs_replace;
     unsigned save_started;
     IzNativeResourceEdit native_edit;
-} FlowState;
+    // Read-only identity of the journal selected for this recovery.
+    unsigned long journal_crc;
+    int journal_source;
+} BrLaunchState;
 
-#define FLOW_STATE_PREVIOUS FLOW_STATE ".previous"
+#include "layered/launch_record.h"
+#define BR_LFS_STATE_PREVIOUS BR_LFS_STATE ".previous"
 
 static bool switch_romfs_source(const char *path) {
-    if (strncmp(path, "sdmc:/", 6) || strlen(path) >= FLOW_ROMFS_SOURCE_CAPACITY ||
+    if (strncmp(path, "sdmc:/", 6) || strlen(path) >= BR_LFS_ROMFS_SOURCE_CAPACITY ||
         strpbrk(path + 6, "\\:\t\r\n"))
         return false;
-    char relative[FLOW_ROMFS_SOURCE_CAPACITY];
+    char relative[BR_LFS_ROMFS_SOURCE_CAPACITY];
     snprintf(relative, sizeof relative, "%s", path + 6);
     char *image = strrchr(relative, '/');
     if (!image || strcmp(image, "/romfs.bin")) return false;
@@ -155,75 +161,83 @@ static bool switch_romfs_source(const char *path) {
     return iz_library_game_path(relative);
 }
 
-static int state_write(const FlowState *s) {
+static int state_write(const BrLaunchState *s) {
     if (!is_dir("sdmc:/switch") && mkdir("sdmc:/switch", 0777)) return -1;
     if (!is_dir(KAIHEN_APP_ROOT) && mkdir(KAIHEN_APP_ROOT, 0777)) return -1;
-    FILE *f = fopen(FLOW_STATE ".tmp", "w");
-    if (!f) return -1;
-    fprintf(f, "nx2-flow layered 1\nhome\t%s\nfolder\t%016llx\nkept\t%d\ndonor\t%016llx\nslot\t%s\nmods\t%s\npatches\t%s\nromfs_dir\t%d\n",
+    if (!br_journal_field(s->home, sizeof s->home) || !br_journal_field(s->slot, sizeof s->slot) ||
+        !br_journal_field(s->mods, sizeof s->mods) || !br_journal_field(s->patches, sizeof s->patches) ||
+        !br_journal_field(s->romfs_source, sizeof s->romfs_source) ||
+        !br_journal_field(s->prepared_sha, sizeof s->prepared_sha)) return -1;
+    BrJournalText record = {0};
+    br_journal_add(&record, IZ_LFS_HEADER "\nrecord_format\t2\nhome\t%s\nfolder\t%016llx\nkept\t%d\ndonor\t%016llx\nslot\t%s\nmods\t%s\npatches\t%s\nromfs_dir\t%d\n",
             s->home, (unsigned long long)s->folder, s->kept, (unsigned long long)s->donor, s->slot, s->mods, s->patches,
             s->romfs_dir);
-    if (s->locale_sdk) fputs("locale_sdk\t1\n", f);
+    if (s->locale_sdk) br_journal_add(&record, "locale_sdk\t1\n");
     if (s->external_title) {
         // Old readers reject this loan source before moving any files.
-        fprintf(f, "romfs_source\texternal-image-v1\nexternal_title\t%016llx\n",
+        br_journal_add(&record, "romfs_source\texternal-image-v1\nexternal_title\t%016llx\n",
                 (unsigned long long)s->external_title);
     } else if (s->prepared_sha[0]) {
         // Older versions reject the special source and leave this journal untouched.
-        fprintf(f,"romfs_source\tprepared-image-v1\nromfs_loan\t%u %s\n",(unsigned)s->prepared_previous,s->prepared_sha);
-        if (s->romfs_source[0]) fprintf(f,"loan_origin\t%s\n",s->romfs_source);
-    } else if (s->romfs_source[0]) fprintf(f, "romfs_source\t%s\n", s->romfs_source);
-    if (s->content_restored) fputs("content_restored\t1\n", f);
-    if (s->save_roster) fprintf(f, "save_roster\t%d\n", s->save_roster);
+        br_journal_add(&record,"romfs_source\tprepared-image-v1\nromfs_loan\t%u %s\n",(unsigned)s->prepared_previous,s->prepared_sha);
+        if (s->romfs_source[0]) br_journal_add(&record,"loan_origin\t%s\n",s->romfs_source);
+    } else if (s->romfs_source[0]) br_journal_add(&record, "romfs_source\t%s\n", s->romfs_source);
+    if (s->content_restored) br_journal_add(&record, "content_restored\t1\n");
+    if (s->save_roster) br_journal_add(&record, "save_roster\t%d\n", s->save_roster);
     if (s->save_roster >= SAVE_ROSTER_VERIFIED_PREPARATION)
-        fprintf(f, "save_started\t%u %u\n", s->save_started, SAVE_PROFILE_LIMIT - s->save_started);
-    if (s->sdsaves) fputs("sdsaves\t1\n", f);
-    if (s->stock_standin) fputs("stock_standin\t1\n", f);
-    if (s->report_nonce) fprintf(f, "report_v1\t%016llx %016llx %016llx %016llx %016llx\n",
+        br_journal_add(&record, "save_started\t%u %u\n", s->save_started, SAVE_PROFILE_LIMIT - s->save_started);
+    if (s->sdsaves) br_journal_add(&record, "sdsaves\t1\n");
+    if (s->stock_standin) br_journal_add(&record, "stock_standin\t1\n");
+    const size_t report_at = record.size;
+    if (s->report_nonce) br_journal_add(&record, "report_v1\t%016llx %016llx %016llx %016llx %016llx\n",
         (unsigned long long)s->report_game, (unsigned long long)s->report_attempt, (unsigned long long)s->report_nonce,
         (unsigned long long)s->report_donor, (unsigned long long)s->report_program);
-    if (s->save_audit_attempt) fprintf(f, "save_audit\t%016llx\n", (unsigned long long)s->save_audit_attempt);
-    if (s->ini_fingerprint) fprintf(f, "romfs_ini\t%016llx\n", (unsigned long long)s->ini_fingerprint);
-    if (s->native_edit.mode) fprintf(f, "native_memory2\t%u %08x %08x\n", s->native_edit.mode,
+    const size_t report_end = record.size;
+    if (s->save_audit_attempt) br_journal_add(&record, "save_audit\t%016llx\n", (unsigned long long)s->save_audit_attempt);
+    if (s->ini_fingerprint) br_journal_add(&record, "romfs_ini\t%016llx\n", (unsigned long long)s->ini_fingerprint);
+    if (s->native_edit.mode) br_journal_add(&record, "native_memory2\t%u %08x %08x\n", s->native_edit.mode,
         (unsigned)s->native_edit.previous, (unsigned)s->native_edit.replacement);
-    if (s->romfs_replace) fputs("romfs_replace\t1\n", f);
+    if (s->romfs_replace) br_journal_add(&record, "romfs_replace\t1\n");
     // All supported readers require this field. Writing it last keeps an
     // interrupted prefix from being mistaken for a complete recovery record.
-    fprintf(f, "saves\t%d\n", s->saves);
-    const int failed = ferror(f) || fflush(f) || fsync(fileno(f));
-    if (fclose(f) || failed) return -1;
+    br_journal_seal(&record, report_at, report_end, s->saves);
+    if (!br_journal_stage(BR_LFS_STATE ".tmp", &record)) return -1;
     struct stat status;
-    const bool active = !lstat(FLOW_STATE, &status);
+    const bool active = !lstat(BR_LFS_STATE, &status);
     if ((!active && errno != ENOENT) || (active && !S_ISREG(status.st_mode))) return -1;
-    const bool previous = !lstat(FLOW_STATE_PREVIOUS, &status);
+    const bool previous = !lstat(BR_LFS_STATE_PREVIOUS, &status);
     if ((!previous && errno != ENOENT) || (previous && !S_ISREG(status.st_mode))) return -1;
     if (active) {
-        if (previous && remove(FLOW_STATE_PREVIOUS)) return -1;
-        if (rename(FLOW_STATE, FLOW_STATE_PREVIOUS)) return -1;
+        if (previous && remove(BR_LFS_STATE_PREVIOUS)) return -1;
+        if (rename(BR_LFS_STATE, BR_LFS_STATE_PREVIOUS)) return -1;
     }
-    if (rename(FLOW_STATE ".tmp", FLOW_STATE)) {
-        if (active && lstat(FLOW_STATE, &status) && errno == ENOENT) rename(FLOW_STATE_PREVIOUS, FLOW_STATE);
+    if (rename(BR_LFS_STATE ".tmp", BR_LFS_STATE)) {
+        if (active && lstat(BR_LFS_STATE, &status) && errno == ENOENT) rename(BR_LFS_STATE_PREVIOUS, BR_LFS_STATE);
         return -1;
     }
-    if (active || previous) remove(FLOW_STATE_PREVIOUS);
+    if (active || previous) remove(BR_LFS_STATE_PREVIOUS);
     return 0;
 }
-static int state_read(FlowState *s) {
+static int state_read(BrLaunchState *s) {
     memset(s, 0, sizeof *s);
-    FILE *f = fopen(FLOW_STATE, "r");
-    if (!f && errno == ENOENT) f = fopen(FLOW_STATE_PREVIOUS, "r");
-    if (!f && errno == ENOENT) {
-        const char *path = IZ_PRIOR_LFS_JOURNAL;
-        f = fopen(path, "r");
-        if (!f && errno == ENOENT) {
-            path = IZ_PRIOR_LFS_JOURNAL ".previous";
-            f = fopen(path, "r");
-        }
-        if (f) s->prior_record = path;
+    const char *path = BR_LFS_STATE;
+    int source = BR_RECORD_ACTIVE;
+    struct stat status;
+    if (lstat(path, &status)) {
+        if (errno != ENOENT) return -1;
+        path = BR_LFS_STATE_PREVIOUS;
+        source = BR_RECORD_PREVIOUS;
+        if (lstat(path, &status)) return errno == ENOENT ? 0 : -1;
     }
-    if (!f) return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(status.st_mode) || status.st_size <= 0 ||
+        status.st_size >= (off_t)sizeof ((BrJournalText *)0)->text) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t bytes = 0;
+    bool versioned = false, sealed = false;
+    uLong full = 0, files = 0, expected = 0;
     char line[600];
-    // Both nx2-flow and BreRun write all nine fields, in different orders.
+    // Require every field regardless of its position in the record.
     // Never recover with a truncated path or a guessed flag from a torn record.
     enum { HOME_FIELD=1, FOLDER_FIELD=2, KEPT_FIELD=4, SAVES_FIELD=8, DONOR_FIELD=16,
            SLOT_FIELD=32, MODS_FIELD=64, PATCHES_FIELD=128, ROMFS_FIELD=256 };
@@ -239,18 +253,40 @@ static int state_read(FlowState *s) {
     bool valid = true, loan_guard = false, loan_origin = false, external_guard = false;
     while (fgets(line, sizeof line, f)) {
         size_t length = strlen(line);
+        bytes += length;
+        if (bytes > (size_t)status.st_size ||
+            (sealed && ((got & SAVES_FIELD) || strncmp(line, "saves\t", 6)))) {
+            valid = false;
+            break;
+        }
+        if (strncmp(line, "record_crc32\t", 13)) {
+            full = crc32(full, (const Bytef *)line, (uInt)length);
+            if (strncmp(line, "report_v1\t", 10)) files = crc32(files, (const Bytef *)line, (uInt)length);
+        }
         if (!length || line[--length] != '\n') { valid = false; break; }
         if (length && line[length-1] == '\r') --length;
         line[length] = 0;
         if (strchr(line, '\r')) { valid = false; break; }
         if (!header) {
-            if (strcmp(line, "nx2-flow layered 1")) { valid = false; break; }
+            if (strcmp(line, IZ_LFS_HEADER)) { valid = false; break; }
             header = true;
             continue;
         }
         char *v = strchr(line, '\t');
         if (!v) { valid = false; break; }
         *v++ = 0;
+        if (!strcmp(line, "record_format")) {
+            if (versioned || got || strcmp(v, "2")) { valid = false; break; }
+            versioned = true;
+            continue;
+        }
+        if (!strcmp(line, "record_crc32")) {
+            if (!versioned || sealed || (got & SAVES_FIELD) || strlen(v) != 8 ||
+                strspn(v, "0123456789abcdef") != 8) { valid = false; break; }
+            expected = strtoul(v, NULL, 16);
+            sealed = true;
+            continue;
+        }
         size_t i = 0;
         while (i < sizeof paths / sizeof *paths && strcmp(line, paths[i].name)) ++i;
         if (i < sizeof paths / sizeof *paths) {
@@ -272,7 +308,7 @@ static int state_read(FlowState *s) {
             else s->romfs_dir = *v == '1';
             got |= field;
         } else if (!strcmp(line, "saves")) {
-            valid = valid && !(got & SAVES_FIELD) && v[0] >= '0' && v[0] <= '0' + FLOW_SAVE_EXPORTS_READY && !v[1];
+            valid = valid && !(got & SAVES_FIELD) && v[0] >= '0' && v[0] <= '0' + BR_LFS_SAVE_EXPORTS_READY && !v[1];
             if (valid) s->saves = v[0] - '0';
             got |= SAVES_FIELD;
         } else if (!strcmp(line, "romfs_ini")) {
@@ -367,8 +403,11 @@ static int state_read(FlowState *s) {
     }
     if (s->folder != folder_of(s->report_program) || (s->donor && folder_of(s->donor) != folder_of(s->report_donor)))
         s->report_nonce = 0;
-    const bool read_failed = ferror(f);
+    const bool read_failed = ferror(f) || !feof(f) || bytes != (size_t)status.st_size ||
+        versioned != sealed || (sealed && expected != (s->saves ? full : files));
     const bool complete = fclose(f) == 0 && !read_failed;
+    s->journal_crc = full;
+    s->journal_source = source;
     return header && got == required && s->home[0] && s->folder && s->folder == folder_of(s->folder) &&
         (loan_guard == (s->prepared_sha[0] != 0)) &&
         (!loan_guard || (s->romfs_replace && !s->ini_fingerprint && (!s->romfs_source[0] || loan_origin))) &&
@@ -376,39 +415,42 @@ static int state_read(FlowState *s) {
         (external_guard == (s->external_title != 0)) &&
         (external_guard ? (!loan_guard && !s->romfs_source[0] && !s->romfs_replace && !s->romfs_dir &&
             s->ini_fingerprint && iz_external_cache_path(s->home, s->external_title)) :
-            (strncasecmp(s->home, IZ_EXTERNAL_CACHE_PREFIX "/", sizeof IZ_EXTERNAL_CACHE_PREFIX) &&
-             strncasecmp(s->home, IZ_EXTERNAL_CACHE_PREFIX "-test/", sizeof IZ_EXTERNAL_CACHE_PREFIX "-test"))) &&
+            !iz_external_cache_contains(s->home)) &&
         !(s->native_edit.mode && s->content_restored) && !(s->sdsaves && s->saves) &&
         (!s->stock_standin || s->sdsaves) &&
         (!s->save_audit_attempt || (s->sdsaves && s->donor && s->slot[0])) &&
         (started_seen == (s->save_roster >= SAVE_ROSTER_VERIFIED_PREPARATION)) &&
-        (s->saves != FLOW_SAVE_EXPORTS_READY || (s->save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && s->content_restored)) &&
+        (s->saves != BR_LFS_SAVE_EXPORTS_READY || (s->save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS && s->content_restored)) &&
         (!s->saves || (s->donor && s->slot[0])) && valid && complete ? 1 : -1;
 }
 
-static bool record_swap_phase(const FlowState *s) {
-    FlowState recorded;
+static bool record_swap_phase(const BrLaunchState *s) {
+    BrLaunchState recorded;
     return !state_write(s) && state_read(&recorded) == 1 && recorded.saves == s->saves &&
         recorded.save_roster == s->save_roster && recorded.save_started == s->save_started &&
         recorded.folder == s->folder && recorded.donor == s->donor && !strcmp(recorded.slot, s->slot);
 }
 
-static bool commit_swap_phase(const FlowState *s) {
+static bool commit_swap_phase(const BrLaunchState *s) {
     // A previous record must never roll back the count once a native write can begin.
-    return record_swap_phase(s) && listed_path(FLOW_STATE_PREVIOUS) == 0 && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
+    return record_swap_phase(s) && listed_path(BR_LFS_STATE_PREVIOUS) == 0 && R_SUCCEEDED(fsdevCommitDevice("sdmc"));
 }
 
 // Copy only RomFS data from flat sets. Atmosphere-style sets supply their romfs/ root.
 static int mods_errors, mods_files;
 static void copy_tree(const char *from, const char *to, bool flat_mods, int depth, bool skip_held_patches) {
     if (depth > 24) { mods_errors++; return; }
+    uint64_t left = 0;
+    if (!br_sd_entry_count(from, &left)) { mods_errors++; return; }
     DIR *d = opendir(from);
     if (!d) { mods_errors++; return; }
     for (;;) {
         errno = 0;
         struct dirent *e = readdir(d);
-        if (!e) { if (errno) mods_errors++; break; }
+        if (!e) { if (errno || left) mods_errors++; break; }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!left) { mods_errors++; break; }
+        --left;  // Count every entry, including intentionally skipped metadata.
         if ((flat_mods && iz_modset_flat_metadata(e->d_name)) || (skip_held_patches && iz_patch_file_held(e->d_name))) continue;
         char src[FS_MAX_PATH], dst[FS_MAX_PATH];
         if (snprintf(src, sizeof src, "%s/%s", from, e->d_name) >= (int)sizeof src ||
@@ -450,7 +492,7 @@ static void copy_tree(const char *from, const char *to, bool flat_mods, int dept
             break;
         }
     }
-    closedir(d);
+    if (closedir(d)) mods_errors++;
 }
 
 static int move_back(const char *from, const char *to, int *bad) {
@@ -466,8 +508,8 @@ static int move_back(const char *from, const char *to, int *bad) {
     return 0;
 }
 
-static int flow_clear_state(void) {
-    return clear_state(FLOW_STATE_PREVIOUS) && clear_state(FLOW_STATE) ? 0 : -1;
+static int br_lfs_clear_state(void) {
+    return clear_state(BR_LFS_STATE_PREVIOUS) && clear_state(BR_LFS_STATE) ? 0 : -1;
 }
 
 static char recovery_save_warning[300];
@@ -495,7 +537,7 @@ static bool runtime_status_value(const char *record, const char *key, char *out,
     return found;
 }
 
-static void flow_check_direct_saves(const FlowState *s) {
+static void br_lfs_check_direct_saves(const BrLaunchState *s) {
     if (!s->sdsaves) return;
     // Older BreRun modules emitted this report. The unchanged upstream module does not.
     if (!s->stock_standin) {
@@ -568,7 +610,7 @@ static void flow_check_direct_saves(const FlowState *s) {
     }
 }
 
-static bool flow_home_ready(const FlowState *s) {
+static bool br_lfs_home_ready(const BrLaunchState *s) {
     if (s->external_title) return iz_external_cache_verify(s->home, s->external_title) == 0;
     char code[300], package[300], image[300];
     snprintf(code, sizeof code, "%s/exefs/main", s->home);
@@ -577,7 +619,7 @@ static bool flow_home_ready(const FlowState *s) {
     return (exists(code) || exists(package)) && exists(s->romfs_source[0] ? s->romfs_source : image);
 }
 
-static int flow_restore_files(FlowState *s, const char **step) {
+static int br_lfs_restore_files(BrLaunchState *s, const char **step) {
     char at[256], backup[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)s->folder);
     snprintf(backup, sizeof backup, "%s.kept", at);
@@ -588,15 +630,15 @@ static int flow_restore_files(FlowState *s, const char **step) {
     }
     if (!s->content_restored && s->kept && !kept) {
         // The journal precedes the first rename. Never move an original donor folder as guest data.
-        if (s->saves || s->native_edit.mode || s->patches[0] || !flow_home_ready(s)) {
+        if (s->saves || s->native_edit.mode || s->patches[0] || !br_lfs_home_ready(s)) {
             say("could not verify the donor backup or pending save work; retaining the recovery journal\n");
             return -1;
         }
         say("the donor folder is still in place and the game's files are home\n");
-        flow_check_direct_saves(s);
+        br_lfs_check_direct_saves(s);
         return 0;
     }
-    if ((!staged || s->content_restored) && (s->native_edit.mode || !flow_home_ready(s))) {
+    if ((!staged || s->content_restored) && (s->native_edit.mode || !br_lfs_home_ready(s))) {
         say("could not verify the game's files at home; recovery remains pending\n");
         return -1;
     }
@@ -669,7 +711,7 @@ static int flow_restore_files(FlowState *s, const char **step) {
                 else if (s->mods[0] && !remove_generated_dir(from)) bad = 1;
             }
         }
-        if (bad || (staged && listed_in(at, NULL) != 0) || !flow_home_ready(s)) {
+        if (bad || (staged && listed_in(at, NULL) != 0) || !br_lfs_home_ready(s)) {
             say("the donor folder is still in use or the game's files could not be verified; saves were left in place\n");
             return -1;
         }
@@ -690,13 +732,13 @@ static int flow_restore_files(FlowState *s, const char **step) {
         if (s->saves == 1 && s->save_roster >= SAVE_ROSTER_VERIFIED_EXPORTS) {
             if (swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, SAVE_PREPARE_EXPORTS, s->save_roster, s->save_started) < 0)
                 return -1;
-            s->saves = FLOW_SAVE_EXPORTS_READY;
+            s->saves = BR_LFS_SAVE_EXPORTS_READY;
             if (!record_swap_phase(s)) {
                 say("saves: could not record the published game saves; system saves were left in place\n");
                 return -1;
             }
         }
-        const SaveRecoveryMode mode = s->saves == FLOW_SAVE_EXPORTS_READY ? SAVE_RESTORE_AFTER_EXPORTS :
+        const SaveRecoveryMode mode = s->saves == BR_LFS_SAVE_EXPORTS_READY ? SAVE_RESTORE_AFTER_EXPORTS :
                                       s->saves == 1 ? SAVE_LEGACY_EXPORT : SAVE_RESTORE_DONOR;
         const int restored = swap_out_dir_mode(s->donor, s->slot, SAVES_ROOT, mode, s->save_roster, s->save_started);
         if (restored == SAVE_RESTORE_CHANGED)
@@ -715,36 +757,30 @@ static int flow_restore_files(FlowState *s, const char **step) {
         }
     }
     say("%s: files and saves restored\n", s->home);
-    flow_check_direct_saves(s);
+    br_lfs_check_direct_saves(s);
     return 0;
 }
 
-static void flow_record_recovery(const FlowState *s, IzRecoveryPhase phase, const char *detail) {
+static void br_lfs_record_recovery(const BrLaunchState *s, IzRecoveryPhase phase, const char *detail) {
     iz_record_recovery(s->slot, s->report_game, s->report_attempt, s->report_nonce,
                        s->report_donor, s->report_program, s->sdsaves != 0, phase, detail);
 }
 
-static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
-    FlowState s;
+static int br_lfs_recover(bool rollback, IzReturnSnapshot *offer, const BrRecoverySelection *approved) {
+    BrLaunchState s;
     const int got = state_read(&s);
+    if (approved && got >= 0) {
+        const int expected = (approved->records & BR_RECORD_ACTIVE) ? BR_RECORD_ACTIVE :
+                             (approved->records & BR_RECORD_PREVIOUS);
+        if (s.journal_source != expected || (got && s.journal_crc != approved->checksum)) {
+            say("The selected recovery journal changed after the donor check. Retry with the donor closed.\n");
+            return -1;
+        }
+    }
     if (got == 0) return 0;
     if (got < 0) {
         say("The recovery journal could not be read. All files were left in place.\n");
         return -1;
-    }
-    if (s.prior_record) {
-        // Never take ownership of an unrelated nx2-flow run. Old BreRun records
-        // carry a bound attempt and a slot in this installation's data roots.
-        if ((!is_dir("sdmc:/switch") && mkdir("sdmc:/switch", 0777)) ||
-            (!is_dir(KAIHEN_APP_ROOT) && mkdir(KAIHEN_APP_ROOT, 0777)) ||
-            !s.report_nonce || (strncmp(s.slot, KAIHEN_APP_ROOT "/", sizeof KAIHEN_APP_ROOT) &&
-                                strncmp(s.slot, IZ2S_APP_ROOT "/", sizeof IZ2S_APP_ROOT)) ||
-            !iz_sd_rename_no_replace(s.prior_record, FLOW_STATE, false) ||
-            R_FAILED(fsdevCommitDevice("sdmc"))) {
-            say("Could not claim the previous journal. Finish recovery with the original launcher.\n");
-            return -1;
-        }
-        s.prior_record = NULL;
     }
     const char *step = "Checking the original donor folder and the staged game files.";
     recovery_save_warning[0] = 0;
@@ -754,30 +790,30 @@ static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
         rollback = iz_launch_rollback_recorded(s.slot, s.report_game, s.report_attempt, s.report_nonce,
                                                s.report_donor, s.report_program);
     }
-    flow_record_recovery(&s, rollback ? IZ_RECOVERY_ROLLING_BACK : IZ_RECOVERY_RESTORING, NULL);
+    br_lfs_record_recovery(&s, rollback ? IZ_RECOVERY_ROLLING_BACK : IZ_RECOVERY_RESTORING, NULL);
     if (rollback && s.saves == 1) {
         // No game was launched. Persist donor-only rollback before touching saves
         // so a later recovery cannot export a partially restored donor profile.
         s.saves = 2;
         if (!record_swap_phase(&s)) {
             say("Could not record donor-only rollback; files and saves were left in place.\n");
-            flow_record_recovery(&s, IZ_RECOVERY_ROLLBACK_INCOMPLETE, "Recording donor-only rollback before restoring saves.");
+            br_lfs_record_recovery(&s, IZ_RECOVERY_ROLLBACK_INCOMPLETE, "Recording donor-only rollback before restoring saves.");
             return -1;
         }
     }
-    const int result = flow_restore_files(&s, &step);
+    const int result = br_lfs_restore_files(&s, &step);
     IzRecoveryPhase phase;
     if (result < 0) phase = rollback ? IZ_RECOVERY_ROLLBACK_INCOMPLETE : IZ_RECOVERY_INCOMPLETE;
     else if (recovery_save_warning[0]) phase = rollback ? IZ_RECOVERY_ROLLBACK_WARNING : IZ_RECOVERY_WARNING;
     else phase = rollback ? IZ_RECOVERY_ROLLED_BACK : IZ_RECOVERY_RESTORED;
-    flow_record_recovery(&s, phase, result < 0 ? step : recovery_save_warning);
+    br_lfs_record_recovery(&s, phase, result < 0 ? step : recovery_save_warning);
     if (result < 0) return result;
     // Flush the completed return before clearing the journal that can replay it.
     if (R_FAILED(fsdevCommitDevice("sdmc"))) {
         say("could not flush the completed donor recovery to microSD; retaining the recovery journal\n");
         return -1;
     }
-    if (flow_clear_state()) {
+    if (br_lfs_clear_state()) {
         say("could not clear the recovery journal after restoring the donor\n");
         return -1;
     }
@@ -794,23 +830,23 @@ static int flow_recover(bool rollback, IzReturnSnapshot *offer) {
     return 0;
 }
 
-static int flow_put_back(bool rollback) {
-    return flow_recover(rollback, NULL);
+static int br_lfs_put_back(bool rollback) {
+    return br_lfs_recover(rollback, NULL, NULL);
 }
 
 // A card error in any journal prevents recovery even if another journal is readable.
 static int launch_recorded(void) {
-    enum { LOCAL, PRIOR, LEGACY };
-    const struct { const char *path; int owner; } records[] = {
-        {FLOW_STATE, LOCAL}, {FLOW_STATE_PREVIOUS, LOCAL},
-        {IZ_PRIOR_LFS_JOURNAL, PRIOR}, {IZ_PRIOR_LFS_JOURNAL ".previous", PRIOR},
-        {STATE, LEGACY}, {OLD_STATE, LEGACY}
+    const struct { const char *path; int flag; } records[] = {
+        {BR_LFS_STATE, BR_RECORD_ACTIVE}, {BR_LFS_STATE_PREVIOUS, BR_RECORD_PREVIOUS},
+        {STATE, BR_RECORD_LAYERED}, {OLD_STATE, BR_RECORD_OLD}
     };
     const char *const other[] = {IZ_OTHER_LFS_RECORDS};
     struct stat status;
+    if (!lstat(IZ_EXTERNAL_LFS_LOCK, &status))
+        return S_ISREG(status.st_mode) ? IZ_EXTERNAL_LFS_BUSY : -1;
+    if (errno != ENOENT) return -1;
     for (size_t i = 0; i < sizeof other / sizeof *other; ++i)
         if (!lstat(other[i], &status) || errno != ENOENT) return -1;
-    bool current = false, prior = false;
     int recorded = 0;
     for (size_t i = 0; i < sizeof records / sizeof records[0]; i++) {
         struct stat st;
@@ -818,16 +854,26 @@ static int launch_recorded(void) {
             if (errno != ENOENT) return -1;
         } else {
             if (!S_ISREG(st.st_mode)) return -1;
-            if (records[i].owner == LOCAL) current = true;
-            if (records[i].owner == PRIOR && prior) return -1;
-            if (records[i].owner == PRIOR) prior = true;
-            if (current && prior) return -1;
-            recorded = 1;
+            recorded |= records[i].flag;
         }
     }
     return recorded;
 }
 int lfs_in_place(void) { return launch_recorded() != 0 || iz_return_pending() || iz_split_pending(); }
+static const char *external_owner_notice(void) {
+    const char *const local[] = {BR_LFS_STATE, BR_LFS_STATE_PREVIOUS, STATE, OLD_STATE,
+                                 IZ_LFS_FILE_RETURN, IZ_LFS_SPLIT_RECORD, IZ_OTHER_LFS_RECORDS};
+    struct stat status;
+    for (size_t i = 0; i < sizeof local / sizeof *local; ++i) {
+        if (!lstat(local[i], &status)) return IZ_MULTIPLE_LFS_NOTICE;
+        if (errno != ENOENT) return "Cannot check local recovery records. Keep the donor closed.";
+    }
+    return IZ_EXTERNAL_LFS_NOTICE;
+}
+const char *lfs_external_recovery_notice(void) {
+    struct stat status;
+    return !lstat(IZ_EXTERNAL_LFS_LOCK, &status) && S_ISREG(status.st_mode) ? external_owner_notice() : NULL;
+}
 
 static bool restore_returned_exefs(const char *exefs, const char *home) {
     char claim[FS_MAX_PATH];
@@ -839,37 +885,50 @@ static bool restore_returned_exefs(const char *exefs, const char *home) {
 }
 int lfs_return_files(uint64_t donor, const char *home, int create, char *msg, size_t size) {
     if (lfs_in_place()) {
-        snprintf(msg, size, "Another recovery is pending. Reopen BreRun to finish it first.");
+        const char *owner = lfs_external_recovery_notice();
+        snprintf(msg, size, "%s", owner ? owner : "Another recovery is pending. Reopen BreRun to finish it first.");
         return -1;
     }
     return iz_return_begin(donor, home, create, restore_returned_exefs, msg, size) ? 0 : -1;
 }
 
-static int check_recovery_journals(char *msg, size_t size) {
-    if (launch_recorded() < 0) {
+static int check_recovery_journals(char *msg, size_t size, BrRecoverySelection *selection) {
+    const int recorded = selection->records;
+    if (recorded == IZ_EXTERNAL_LFS_BUSY) {
+        snprintf(msg, size, "%s", external_owner_notice());
+        return -1;
+    }
+    if (recorded < 0) {
         snprintf(msg, size, "Conflicting or unreadable recovery records. Check both installations before continuing.");
         return -1;
     }
-    FlowState state;
+    BrLaunchState state;
     u64 current, old;
-    const int flow = state_read(&state);
+    const int brerun = state_read(&state);
     const int layered = legacy_state_donor(STATE, &current);
     const int legacy = legacy_state_donor(OLD_STATE, &old);
-    if (flow < 0 || layered < 0 || legacy < 0) {
+    if (brerun < 0 || layered < 0 || legacy < 0) {
         snprintf(msg, size, "A LayeredFS recovery journal could not be read. Files and saves were left in place.");
-        if (flow == 1) flow_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
+        if (brerun == 1) br_lfs_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
         return -1;
     }
-    if ((flow && ((layered && state.folder == current) || (legacy && state.folder == old))) ||
+    if (!!(recorded & (BR_RECORD_ACTIVE | BR_RECORD_PREVIOUS)) != !!brerun ||
+        !!(recorded & BR_RECORD_LAYERED) != !!layered || !!(recorded & BR_RECORD_OLD) != !!legacy ||
+        ((recorded & BR_RECORD_ACTIVE) && state.journal_source != BR_RECORD_ACTIVE)) {
+        snprintf(msg, size, "The recovery records changed. Keep the donor closed and retry.");
+        return -1;
+    }
+    selection->checksum = state.journal_crc;
+    if ((brerun && ((layered && state.folder == current) || (legacy && state.folder == old))) ||
         (layered && legacy && current == old)) {
         snprintf(msg, size, "Two LayeredFS recovery journals claim the same donor. Close the game and use the launcher that "
                  "started it to restore that donor. Files and saves were left in place.");
-        if (flow == 1) flow_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
+        if (brerun == 1) br_lfs_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
         return -1;
     }
-    if (flow || layered || legacy) {
+    if (brerun || layered || legacy) {
         const u64 active = folder_of(iz_other_running_program());
-        if (active && ((flow && (state.folder == active || folder_of(state.donor) == active ||
+        if (active && ((brerun && (state.folder == active || folder_of(state.donor) == active ||
                                 (state.report_nonce && (folder_of(state.report_donor) == active ||
                                                         folder_of(state.report_program) == active)))) ||
                        (layered && current == active) || (legacy && old == active))) {
@@ -894,15 +953,16 @@ int lfs_put_back(char *msg, size_t size) {
     if (recorded >= 0 && iz_return_pending()) {
         if (recorded) {
             snprintf(msg, size, "Game file recovery and a launch record are both present. Resolve the conflicting records before continuing.");
-            FlowState state;
-            if (state_read(&state) == 1) flow_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
+            BrLaunchState state;
+            if (state_read(&state) == 1) br_lfs_record_recovery(&state, IZ_RECOVERY_INCOMPLETE, msg);
             return -1;
         }
         if (!iz_return_resume(restore_returned_exefs, msg, size)) return -1;
         recorded = launch_recorded();
     }
     if (recorded < 0) {
-        snprintf(msg, size, "Could not check the LayeredFS recovery journals on the SD card. Reopen BreRun to retry.");
+        snprintf(msg, size, "%s", recorded == IZ_EXTERNAL_LFS_BUSY ? external_owner_notice() :
+                 "Could not check the LayeredFS recovery journals on the SD card. Reopen BreRun to retry.");
         return -1;
     }
     if (!recorded) return iz_layered_language_restore(msg, size) && iz_split_restore(msg, size) ? 0 : -1;
@@ -912,15 +972,24 @@ int lfs_put_back(char *msg, size_t size) {
 #ifdef IZ_NUP_VERSION
     say("NX2 BreRun %s | LayeredFS recovery\n", IZ_NUP_VERSION);
 #endif
-    if (check_recovery_journals(msg, size) < 0) {
+    BrRecoverySelection selection = {.records = recorded};
+    if (check_recovery_journals(msg, size, &selection) < 0) {
         say("%s\n", msg);
         if (log_file) fclose(log_file), log_file = NULL;
         return -1;
     }
     const bool language_ok = iz_layered_language_restore(msg, size);
+    const int now = launch_recorded();
+    if (now != selection.records || iz_return_pending()) {
+        snprintf(msg, size, "%s", now == IZ_EXTERNAL_LFS_BUSY ? external_owner_notice() :
+                 "The recovery records changed. Keep the donor closed and retry.");
+        say("%s\n", msg);
+        if (log_file) fclose(log_file), log_file = NULL;
+        return -1;
+    }
     say("putting back what an earlier start moved\n");
     IzReturnSnapshot offer = {0};
-    const int a = flow_recover(false, &offer);
+    const int a = br_lfs_recover(false, &offer, &selection);
     const int b = a < 0 ? -1 : put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
     if (a < 0 || b < 0) {
@@ -958,6 +1027,10 @@ static const u8 sd_device_sha256[32] = {
     0x39, 0xfa, 0xff, 0x2a, 0x13, 0xda, 0xfe, 0xce, 0xdb, 0x41, 0x73, 0xc5, 0x04, 0xbf, 0x6a, 0x27,
     0x28, 0x48, 0x0e, 0x8a, 0xda, 0x07, 0x22, 0x18, 0x86, 0x81, 0xa9, 0xd8, 0x94, 0xce, 0xce, 0xf2
 };
+static const u8 sd_addon_sha256[32] = {
+    0x00, 0x66, 0x60, 0x78, 0x6f, 0x9a, 0x2a, 0x27, 0xa4, 0xbc, 0x00, 0x38, 0x04, 0x9f, 0x48, 0x84,
+    0x42, 0x37, 0x06, 0x97, 0x72, 0x04, 0x77, 0x10, 0xcb, 0xb9, 0xe3, 0xd1, 0x4c, 0x11, 0x13, 0x9f,
+};
 static u8 sd_module[0x20000];
 static size_t sd_module_size, sd_config_offset, sd_sac_offset;
 static bool sd_standin_available, sd_card_available;
@@ -984,7 +1057,8 @@ static bool sd_device_game(const LfsGame *game) {
 static bool sd_module_load(bool device, char *error, size_t capacity) {
     sd_module_size = sd_config_offset = sd_sac_offset = 0;
     size_t n;
-    const u8 *embedded = device ? iz_embedded_device_standin(&n) : iz_embedded_standin(&n);
+    const IzAddonCatalog *addons = G && (G->kind == 1 || G->kind == 2) ? G->addons : NULL;
+    const u8 *embedded = addons ? iz_embedded_addon_standin(&n) : device ? iz_embedded_device_standin(&n) : iz_embedded_standin(&n);
     bool ok = embedded && n >= 0x100 && n < sizeof sd_module;
     if (!ok) {
         snprintf(error, capacity, "The embedded save module is incomplete. Replace the BreRun NRO.");
@@ -993,7 +1067,7 @@ static bool sd_module_load(bool device, char *error, size_t capacity) {
     memcpy(sd_module, embedded, n);
     u8 module_digest[32];
     sha256CalculateHash(module_digest, sd_module, n);
-    ok = ok && !memcmp(module_digest, device ? sd_device_sha256 : sd_module_sha256, sizeof module_digest) &&
+    ok = ok && !memcmp(module_digest, addons ? sd_addon_sha256 : device ? sd_device_sha256 : sd_module_sha256, sizeof module_digest) &&
         !memcmp(sd_module, "NSO0", 4) && !(sd_word(sd_module + 0xc) & 7);
     size_t previous = 0x100;
     for (unsigned k = 0; ok && k < 3; ++k) {
@@ -1022,6 +1096,15 @@ static bool sd_module_load(bool device, char *error, size_t capacity) {
     if (!ok || !sd_config_offset || !sd_sac_offset) {
         snprintf(error, capacity, "The embedded save module failed verification. Replace the BreRun NRO.");
         return false;
+    }
+    if (addons) {
+        const size_t start = sd_word(sd_module + 0x30);
+        const size_t length = sd_word(sd_module + 0x38);
+        if (!iz_addon_configure(sd_module + start, length, G->title, addons)) {
+            snprintf(error, capacity, "The embedded add-on provider could not be configured.");
+            return false;
+        }
+        say("DLC: %u prepared images for this game\n", addons->count);
     }
     sd_module_size = n;
     return true;
@@ -1110,7 +1193,7 @@ static bool sd_layered_ready(const LfsGame *game, char *error, size_t capacity) 
     return false;
 }
 
-// Keep the options independent, as nx2-flow 0.6.2 does. An unavailable or
+// Keep the options independent. An unavailable or
 // inapplicable module uses the existing save swap/restore route. A damaged
 // module is never staged, and preparation errors after staging still abort.
 static bool sd_preflight(const LfsGame *g, char *error, size_t capacity, bool launch) {
@@ -1131,16 +1214,16 @@ static bool sd_preflight(const LfsGame *g, char *error, size_t capacity, bool la
     if (!g->standin || g->kind == 4) return true;
     char reason[400];
     const bool device = sd_device_game(g);
-    if (!sd_module_load(device, device ? error : reason, device ? capacity : sizeof reason)) {
-        if (device) return false;
+    if (!sd_module_load(device, device || g->addons ? error : reason, device || g->addons ? capacity : sizeof reason)) {
+        if (device || g->addons) return false;
         say("stand-in unavailable: %s; normal save route\n", reason);
-        snprintf(error, capacity, "%s", reason);
+        br_display_copy(error,capacity,reason);
         return true;
     }
     if ((launch || !stubs) && sd_free_slot(g->home) < 0) {
         say("stand-in unavailable: no free subsdk stub; normal save route\n");
         snprintf(error, capacity, "This game's prepared files have no free slot for the save module.");
-        return true;
+        return !g->addons;
     }
     sd_standin_available = true;
     if (!g->sdsaves || !g->saves || !g->saves[0]) return true;
@@ -1150,7 +1233,7 @@ static bool sd_preflight(const LfsGame *g, char *error, size_t capacity, bool la
     }
     if (!sd_layered_ready(g, reason, sizeof reason)) {
         say("SD saves unavailable: %s; normal save route\n", reason);
-        snprintf(error, capacity, "%s", reason);
+        br_display_copy(error,capacity,reason);
         return true;
     }
     const Result rc = sd_host_probe();
@@ -1181,6 +1264,57 @@ failed:
     return false;
 }
 
+// The existing restoration journal owns the temporary file from the stub rename onward.
+static bool stage_session_module(const char *at, int k, const u8 *data, size_t count) {
+    if (!at || !data || !count || k < 0 || k > 9 || strlen(at) > 370) return false;
+    char stub[400], aside[400], module[400];
+    snprintf(stub, sizeof stub, "%s/exefs/subsdk%d.stub", at, k);
+    snprintf(aside, sizeof aside, "%s/exefs/subsdk%d.stub.nx2", at, k);
+    snprintf(module, sizeof module, "%s/exefs/subsdk%d", at, k);
+    if (listed_path(aside) != 0 || listed_path(module) != 0 || rename(stub, aside)) return false;
+    const int fd = open(module, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0) return false;
+    bool ok = write(fd, data, count) == (ssize_t)count && !fsync(fd);
+    if (close(fd)) ok = false;
+    FILE *check = ok ? fopen(module, "rb") : NULL;
+    if (!check) ok = false;
+    if (check) {
+        u8 buf[1024];
+        for (size_t offset = 0; ok && offset < count;) {
+            const size_t left = count - offset;
+            const size_t n = left < sizeof buf ? left : sizeof buf;
+            ok = fread(buf, 1, n, check) == n && !memcmp(buf, data + offset, n);
+            offset += n;
+        }
+        ok = ok && fgetc(check) == EOF && !ferror(check);
+        if (fclose(check)) ok = false;
+    }
+    return ok;
+}
+
+static bool arm32_overlay(const char *at, bool write_module, char *error, size_t capacity) {
+    static const u8 expected[32] = {
+        0xbe,0x39,0xe8,0x45,0x18,0x50,0x8c,0x38,0x39,0xf3,0x8c,0xaf,0x7b,0xcc,0xa1,0xf1,
+        0x05,0xfe,0x6d,0x65,0xae,0xc6,0xd4,0x04,0x2b,0x85,0x82,0x58,0xf0,0x0b,0xcd,0x48
+    };
+    size_t n;
+    const u8 *data = iz_embedded_overlay32(&n);
+    u8 digest[32];
+    if (!data || n != BR_OVERLAY32_BYTES) goto damaged;
+    sha256CalculateHash(digest, data, n);
+    if (memcmp(digest, expected, sizeof digest)) goto damaged;
+    int k = sd_free_slot(at);
+    if (k < 0 || (write_module && !stage_session_module(at, k, data, n))) {
+        snprintf(error, capacity, "Cannot stage the 32-bit overlay. Check free space or turn In-game menu off.");
+        return false;
+    }
+    if (write_module) say("32-bit overlay verified in subsdk%d. Save handling unchanged.\n", k);
+    return true;
+damaged:
+    snprintf(error, capacity, "The 32-bit overlay failed verification. Replace the NRO or turn In-game menu off.");
+    return false;
+}
+
 static bool sd_inject(const char *at, u64 donor, const char *saves, char *error, size_t capacity) {
     const u64 program = switch2_program(G->kind, G->title, donor);
     const bool device = saves && sd_device_game(G) && (program >> 56) == 4 && !is_self(donor);
@@ -1199,7 +1333,7 @@ static bool sd_inject(const char *at, u64 donor, const char *saves, char *error,
         memcpy(sd_module + sd_config_offset, saves + 5, strlen(saves + 5));
         memcpy(sd_module + sd_config_offset + 0x200, &G->title, 8);
     }
-    // Match nx2-flow's SAC configuration, including its empty list when donor
+    // Use the upstream SAC configuration, including its empty list when donor
     // metadata is unavailable. The upstream module retains its own SM behavior.
     const char *allowed = title_services(program);
     u32 count = 0;
@@ -1211,29 +1345,7 @@ static bool sd_inject(const char *at, u64 donor, const char *saves, char *error,
         c += n;
     }
     memcpy(sd_module + sd_sac_offset, &count, sizeof count);
-    char stub[400], aside[400], module[400];
-    snprintf(stub, sizeof stub, "%s/exefs/subsdk%d.stub", at, k);
-    snprintf(aside, sizeof aside, "%s/exefs/subsdk%d.stub.nx2", at, k);
-    snprintf(module, sizeof module, "%s/exefs/subsdk%d", at, k);
-    if (rename(stub, aside)) goto failed;
-    const int fd = open(module, O_WRONLY | O_CREAT | O_EXCL, 0666);
-    if (fd < 0) goto failed;
-    bool ok = write(fd, sd_module, sd_module_size) == (ssize_t)sd_module_size && !fsync(fd);
-    if (close(fd)) ok = false;
-    FILE *check = ok ? fopen(module, "rb") : NULL;
-    if (!check) ok = false;
-    if (check) {
-        u8 buf[1024];
-        for (size_t offset = 0; ok && offset < sd_module_size;) {
-            const size_t left = sd_module_size - offset;
-            const size_t n = left < sizeof buf ? left : sizeof buf;
-            ok = fread(buf, 1, n, check) == n && !memcmp(buf, sd_module + offset, n);
-            offset += n;
-        }
-        ok = ok && !ferror(check) && fgetc(check) == EOF;
-        if (fclose(check)) ok = false;
-    }
-    if (!ok) goto failed;
+    if (!stage_session_module(at, k, sd_module, sd_module_size)) goto failed;
     if (device)
         say("Switch 2 save module: subsdk%d, %u donor services; account saves %s; shared save %s/device\n",
             k, (unsigned)count, saves, saves);
@@ -1591,7 +1703,10 @@ int lfs_titles(int kind, int aspace, uint64_t game, int self, int available_only
         for (int k = 0; k < lfs_n && n < max; k++) {
             const u64 d = lfs_ids[k];
             if (d == excluded) continue;
-            if (!listed(d) || !of_kind(kind, d, pass == 0) || (pass == 1 && of_kind(kind, d, 1))) continue;
+            if (!listed(d)) continue;
+            if (kind == LFS_SWITCH1_CANDIDATES) {
+                if (!is_compat(d)) continue;
+            } else if (!of_kind(kind, d, pass == 0) || (pass == 1 && of_kind(kind, d, 1))) continue;
             if (!self && folder_of(d) == folder_of(game)) continue;
             if (available_only && !usable(d)) continue;
             ids[n] = d;
@@ -1619,7 +1734,7 @@ static bool original_backup_valid(const char *original, u64 donor) {
             if (!memcmp(&saved->uid, &roster.users[j].uid, sizeof saved->uid)) return false;
         FsSaveDataInfo user = {.uid = saved->uid};
         char path[192];
-        user_dir(path, sizeof path, original, &user);
+        if (!user_dir(path, sizeof path, original, &user)) return false;
         if (copy_verified_save(NULL, path, roster.digests[i])) return false;
     }
     DIR *dir = opendir(original);
@@ -1703,7 +1818,7 @@ static bool back_up_saves(u64 donor) {
         FsFileSystem fs;
         if (!open_verified_account_save(&users[k], false, &fs)) goto failed;
         char to[192];
-        user_dir(to, sizeof to, pending, &users[k]);
+        if (!user_dir(to, sizeof to, pending, &users[k])) { fsFsClose(&fs); goto failed; }
         SaveContents contents = {0};
         copy_errors = 0;
         copy_dir(&fs, "/", to, 0, &contents);
@@ -1738,7 +1853,9 @@ static int stage_error(const char *format, ...) {
     return -1;
 }
 
-static int swap_in(u64 donor, const char *slot, FlowState *state) {
+static int swap_in(u64 donor, const char *slot, BrLaunchState *state) {
+    if (!slot || strlen(slot)>sizeof state->slot-34)
+        return stage_error("The user save path is too long. No saves were exchanged.");
     char off[300];
     snprintf(off, sizeof off, "%s/nosaveswap", G->data);
     if (exists(off)) {
@@ -1758,7 +1875,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     mkdir(SAVES_ROOT "/.donor-saves", 0777);
     snprintf(to, sizeof to, SAVES_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
     mkdir(to, 0777);
-    snprintf(cur, sizeof cur, "%s/current", to);
+    snprintf(cur, sizeof cur, SAVES_ROOT "/.donor-saves/%016llx/current", (unsigned long long)folder_of(donor));
     rm_tree(cur);
     if (mkdir(cur, 0777)) {
         return stage_error("Could not create the donor backup folder (%s): %s", strerror(errno), cur);
@@ -1769,7 +1886,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
         SaveContents contents = {0};
-        user_dir(to, sizeof to, cur, &users[k]);
+        if (!user_dir(to, sizeof to, cur, &users[k])) return stage_error("The donor backup path is too long.");
         copy_errors = 0;
         if (!open_verified_account_save(&users[k], false, &fs)) copy_errors++;
         else copy_dir(&fs, "/", to, 0, &contents), fsFsClose(&fs);
@@ -1781,7 +1898,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
             return stage_error("Could not verify the backed-up donor profile in %s.", to);
         }
         roster.users[k] = (SaveAllocation){users[k].uid, users[k].application_id, users[k].save_data_id, users[k].save_data_index};
-        user_dir(from, sizeof from, slot, &users[k]);
+        if (!user_dir(from, sizeof from, slot, &users[k])) return stage_error("The user save path is too long.");
         const int source = save_directory(from);
         if (source < 0 || (source && save_tree_digest(NULL, from, roster.prepared[k])))
             return stage_error("Could not verify the profile in the game's save slot: %s", from);
@@ -1798,7 +1915,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
     int given = 0;
     for (int k = 0; k < n; k++) {
         FsFileSystem fs;
-        user_dir(from, sizeof from, slot, &users[k]);
+        if (!user_dir(from, sizeof from, slot, &users[k])) return stage_error("The user save path is too long.");
         const int source = save_directory(from);
         if (source < 0 || (!source && memcmp(roster.prepared[k], empty, sizeof empty)))
             return stage_error("The profile in the game's save slot changed during preparation: %s", from);
@@ -1830,7 +1947,7 @@ static int swap_in(u64 donor, const char *slot, FlowState *state) {
 }
 
 typedef struct {
-    FlowState *state;
+    BrLaunchState *state;
     const char *destination;
 } ModCopy;
 
@@ -1849,7 +1966,13 @@ static bool copy_modset(void *context, const char *root, bool flat) {
 }
 
 // ---------------------------------------------------------------- the game moved into the donor's place
-static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
+static int move_in(u64 folder_id, u64 donor, BrLaunchState *s, bool use_defaults) {
+    // A restart must resolve exactly the paths that were moved, including suffixes.
+    if (!G->home || !*G->home || strlen(G->home)>=sizeof s->home || strpbrk(G->home,"\t\r\n") ||
+        !G->data || !*G->data || strlen(G->data)+sizeof "/exefs_patches">sizeof s->patches ||
+        strpbrk(G->data,"\t\r\n") || !G->saves || strlen(G->saves)>=sizeof s->slot ||
+        strpbrk(G->saves,"\t\r\n"))
+        return stage_error("A path is invalid or too long for recovery. No files were moved.");
     char at[256], from[300], to[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)folder_of(folder_id));
     snprintf(from, sizeof from, "%s/exefs/main", G->home), snprintf(to, sizeof to, "%s/exefs.nsp", G->home);
@@ -1960,26 +2083,26 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
     if (state_write(s)) {
         return stage_error("Could not write the donor's content recovery journal.");
     }
-    flow_record_recovery(s, IZ_RECOVERY_STAGED, NULL);
+    br_lfs_record_recovery(s, IZ_RECOVERY_STAGED, NULL);
     if (s->kept && rename(at, to)) {
         stage_error("Could not set aside the donor folder (%s): %s", strerror(errno), at);
-        flow_put_back(true);
+        br_lfs_put_back(true);
         return -1;
     }
     if (mkdir(at, 0777)) {
         stage_error("Could not create the launch folder (%s): %s", strerror(errno), at);
-        flow_put_back(true);
+        br_lfs_put_back(true);
         return -1;
     }
     if (s->ini_fingerprint) {
         if (!iz_path_observe(G->paths_grant).confirmed_paths) {
             stage_error(IZ_PATH_CONFIRMATION_LOST);
-            flow_put_back(true);
+            br_lfs_put_back(true);
             return -1;
         }
         if (!iz_paths_install(&plan, at, s->ini_fingerprint)) {
             stage_error("Could not publish the RomFS configuration in %s.", at);
-            flow_put_back(true);
+            br_lfs_put_back(true);
             return -1;
         }
         say("nx2.ini: using %s for RomFS and %u loose folders\n",
@@ -1987,7 +2110,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
     } else if (s->prepared_sha[0]) {
         if (!iz_prepared_stock_move(s->slot,s->prepared_previous,s->prepared_sha,at,false)) {
             stage_error("Could not stage the verified full image in %s.",at);
-            flow_put_back(true);
+            br_lfs_put_back(true);
             return -1;
         }
         say("Using verified prepared RomFS with the standard whole-image marker.\n");
@@ -2018,7 +2141,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
         snprintf(to, sizeof to, "%s/%s", at, parts[k]);
         if (rename(part, to)) {
             stage_error("Could not move %s (%s) to %s.", parts[k], strerror(errno), at);
-            flow_put_back(true);
+            br_lfs_put_back(true);
             return -1;
         }
         if (lfs_copied) lfs_copied(lfs_progress_context, part);
@@ -2031,7 +2154,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
         const int fd = open(to, O_WRONLY | O_CREAT | O_EXCL, 0666);
         if (fd < 0 || close(fd)) {
             stage_error("Could not create the whole-RomFS marker (%s): %s", strerror(errno), to);
-            flow_put_back(true);
+            br_lfs_put_back(true);
             return -1;
         }
         say("romfs.replace: using the full game image on supported LayeredFS sessions\n");
@@ -2047,7 +2170,11 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
             struct dirent *e;
             char name[400];
             while ((e = readdir(d)))
-                if (!strncmp(e->d_name, "main.npdm.srs.", 14)) snprintf(name, sizeof name, "%s/%s", ex, e->d_name), remove(name);
+                if (!strncmp(e->d_name, "main.npdm.srs.", 14) && strlen(e->d_name)==22 &&
+                    strspn(e->d_name+14,"0123456789abcdefABCDEF")==8) {
+                    int length=snprintf(name,sizeof name,"%s/%s",ex,e->d_name);
+                    if (length>0 && (size_t)length<sizeof name) remove(name);
+                }
             closedir(d);
         }
         char name[400];
@@ -2074,7 +2201,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
         ModCopy copy = {s, to};
         if (!G->skip_user_mods && iz_modsets_visit(G->data, G->mods, copy_modset, &copy, why, sizeof why) < 0) {
             say("%s\n", why);
-            flow_put_back(true);
+            br_lfs_put_back(true);
             return -1;
         }
     } else if (!s->ini_fingerprint && !s->prepared_sha[0]) {
@@ -2084,7 +2211,8 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
     snprintf(from, sizeof from, "%s/exefs_patches", G->data);
     if (!G->skip_user_mods && is_dir(from) && !exists(PATCHES)) {
         mkdir("sdmc:/kaihen/exefs_patches", 0777);
-        snprintf(s->patches, sizeof s->patches, "%s", from);
+        if (strlen(from)>=sizeof s->patches) return stage_error("The patch folder path is too long for recovery.");
+        strcpy(s->patches, from);
         mods_errors = mods_files = 0;
         if (state_write(s) || mkdir(PATCHES, 0777)) {
             say("the patches (%s) couldn't be copied in: the game starts without them\n", from);
@@ -2095,7 +2223,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
             else say("Skipped optional game-local patches: the selection could not be read.\n");
             say("the patches: %d files copied to " PATCHES "%s\n", mods_files, mods_errors ? " WITH ERRORS" : "");
             if (mods_errors) {
-                if (flow_put_back(true) < 0)
+                if (br_lfs_put_back(true) < 0)
                     return stage_error("Could not finish copying game patches. Reopen BreRun to finish recovery.");
                 return stage_error("Could not finish copying game patches. Check the SD card and its free space before retrying.");
             }
@@ -2105,7 +2233,7 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s, bool use_defaults) {
     return 0;
 }
 
-static bool stage_native_resources(FlowState *s, const uint8_t *memory, size_t size) {
+static bool stage_native_resources(BrLaunchState *s, const uint8_t *memory, size_t size) {
     char stage[256];
     snprintf(stage, sizeof stage, CONTENTS "/%016llx", (unsigned long long)s->folder);
     // The guest file may only leave ExeFS after recovery has a durable record.
@@ -2306,6 +2434,24 @@ static void check_save_allocation(LfsPreview *preview) {
 // the saves the game plays with in its own place: the console's own, unless the game's options chose a slot for that
 static const char *self_slot(void) { return G->self_saves && G->self_saves[0] ? G->self_saves : NULL; }
 
+// Only use a local, complete control record. Do not fetch assets from an
+// external source or guess the game's policy from the installed donor.
+static unsigned game_startup_logo(const LfsGame *game) {
+    char path[FS_MAX_PATH];
+    struct stat st;
+    if (game->external || !game->home || !*game->home) return BR_LOGO_UNKNOWN;
+    int n = snprintf(path, sizeof path, "%s/control.nacp", game->home);
+    if (n < 0 || (size_t)n >= sizeof path || lstat(path, &st) || !S_ISREG(st.st_mode) ||
+        st.st_size != sizeof(NacpStruct)) return BR_LOGO_UNKNOWN;
+    FILE *f = fopen(path, "rb");
+    if (!f) return BR_LOGO_UNKNOWN;
+    int byte = fseek(f, offsetof(NacpStruct, logo_handling), SEEK_SET) == 0 ? fgetc(f) : EOF;
+    if (ferror(f)) byte = EOF;
+    return fclose(f) || byte == EOF ? BR_LOGO_UNKNOWN : br_logo_policy((unsigned)byte);
+}
+
+#include "../logo_choice.h"
+
 static int lfs_preview_impl(const LfsGame *g, LfsPreview *o) {
     G = g;
     memset(o, 0, sizeof *o);
@@ -2330,20 +2476,21 @@ static int lfs_preview_impl(const LfsGame *g, LfsPreview *o) {
     o->requested_stack = game_stack;
     lfs_srs = (g->whole || g->native_resources) ? 0 : game_srs;  // (Whole RomFS: the modified kaiHEN gives the game its own size)
     lfs_by_hand = !g->require_known_bits && (g->mode == MODE_CURRENT || g->mode == MODE_TITLE);
-    const u64 donor = pick();
+    // Keep the game policy for the chooser even if the previous donor is gone.
+    o->game_logo = game_startup_logo(g);
+    u64 donor = pick();
     if (!donor) {
         snprintf(o->why, sizeof o->why, "%s", why);
         o->choose_again = g->mode == MODE_TITLE;
         nsExit();
         return -1;
     }
+    name_and_user_of(donor, o->name, sizeof o->name, &o->startup_user);
+    donor = preview_logo_choice(g, o, donor);
     o->native_memory_small = donor_fit(donor) == IZ_DONOR_MEMORY_SMALL;
     o->donor = donor;
     o->standin = standin_planned(donor);
     o->sdsaves = card_saves_for(donor);
-    if (lfs_native_switch2(g->title, g->kind))
-        name_and_user_of(donor, o->name, sizeof o->name, &o->startup_user);
-    else name_of(donor, o->name, sizeof o->name);
     if (!o->name[0]) snprintf(o->name, sizeof o->name, "the title %016llx", (unsigned long long)donor);
     o->self = is_self(donor);
     if (!g->sdsaves || o->sdsaves || o->self) o->save_reason[0] = 0;
@@ -2446,13 +2593,18 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         snprintf(msg, size, "Game file recovery is pending. Reopen BreRun to resume it.");
         goto end;
     }
-    if (check_recovery_journals(msg, size) < 0) {
+    BrRecoverySelection selection = {.records = launch_recorded()};
+    if (check_recovery_journals(msg, size, &selection) < 0) {
         say("%s\n", msg);
         goto end;
     }
-    if (lfs_in_place()) {
+    if (launch_recorded() != selection.records || iz_return_pending() || iz_split_pending()) {
+        snprintf(msg, size, "The recovery records changed. Keep the donor closed and retry.");
+        goto end;
+    }
+    if (selection.records) {
         say("putting back what an earlier start moved\n");
-        if (flow_put_back(false) < 0 || put_back() < 0) {
+        if (br_lfs_recover(false, NULL, &selection) < 0 || put_back() < 0) {
             snprintf(msg, size, "What an earlier start moved couldn't all be put back, so nothing more is done. The game's "
                      "layered-log.txt says what is left.");
             goto end;
@@ -2471,6 +2623,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     report_step = "Checking the prepared game files";
     preview->content_changed = !game_content_still_matches(g, msg, size);
     if (preview->content_changed) goto end;
+    if (g->kind == 4 && g->overlay32 && !arm32_overlay(g->home, false, msg, size)) goto end;
     report_step = "Checking the SD save module";
     if (!sd_preflight(g, preview->save_reason, sizeof preview->save_reason, true)) {
         snprintf(msg, size, "%s", preview->save_reason);
@@ -2507,8 +2660,12 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         is_self(donor) && !self_slot() ? "own installed save" : "save swap and restore",
         preview->standin ? "on" : "off or inapplicable");
     char dname[256] = {0};
+    name_and_user_of(donor, dname, sizeof dname, &preview->startup_user);
+    preview->game_logo = game_startup_logo(g);
+    say("Startup logo: game %s, donor %s. %s\n", br_logo_name(preview->game_logo),
+        br_logo_name(preview->startup_user.logo),
+        br_logo_risk(preview->game_logo, preview->startup_user.logo) ? BR_LOGO_TIP : "");
     if (g->kind == 2 || g->kind == 3) {
-        name_and_user_of(donor, dname, sizeof dname, &preview->startup_user);
         const LfsStartupUser user = preview->startup_user;
         if (user.read)
             say("Donor startup user: %s (mode %u, options 0x%02x, switch lock %u).\n",
@@ -2516,7 +2673,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         else say("Donor startup user: control data unavailable.\n");
         if (g->require_user) say("Switch 2: select a user at handoff independently of the donor and slot.\n");
         else say("Horizon handles profile selection. The save slot does not select a system user.\n");
-    } else name_of(donor, dname, sizeof dname);
+    }
     if (donor && donor_fit(donor) == IZ_DONOR_MEMORY_SMALL)
         say("the donor's native resources are below the game's request (stack %u KiB, system reserve %u KiB)\n",
             (unsigned)(game_stack >> 10), (unsigned)(game_srs >> 10));
@@ -2562,7 +2719,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         goto end;
     }
     if (!card_saves_for(donor) && !is_self(donor)) {
-        LfsPreview allocation = {.donor = donor, .standin = standin_planned(donor), .startup_user = preview->startup_user};
+        LfsPreview allocation = {.donor = donor, .standin = standin_planned(donor), .startup_user = preview->startup_user, .game_logo = preview->game_logo};
         check_save_allocation(&allocation);
         say("save allocation (KiB): donor %llu data/%llu journal; target %llu data/%llu journal%s%s\n",
             (unsigned long long)(allocation.save >> 10), (unsigned long long)(allocation.journal >> 10),
@@ -2629,6 +2786,10 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     // are unless its options chose a slot for that (nx2-layered's selfsave): then swapped as any title's, its own copied aside first
     report_step = "Verifying the selected save slot and donor backup";
     const char *slot = card_saves_for(donor) ? NULL : is_self(donor) ? self_slot() : g->saves;
+    if (slot && strlen(slot)>sizeof ((BrLaunchState*)0)->slot-34) {
+        snprintf(msg,size,"The user save path is too long. No files were moved.");
+        goto end;
+    }
     // This historical, one-time copy is supplementary. swap_in below makes and
     // verifies a separate current/ backup before touching the donor save.
     if (slot && !back_up_saves(donor))
@@ -2657,7 +2818,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         if (!iz_donor_save_audit_before(g->saves, donor, g->attempt, msg, size)) goto end;
         say("donor save audit baseline: %s/.brerun-donor-%016llx-before.tsv\n", g->saves, (unsigned long long)g->attempt);
     }
-    FlowState s;
+    BrLaunchState s;
     why[0] = 0;
     report_step = "Preparing game files and selected resources";
     if (!launch_host_ready(g)) {
@@ -2671,7 +2832,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (native_bytes || use_defaults) {
         const u8 *memory = use_defaults ? NULL : native_memory_file;
         if (!stage_native_resources(&s, memory, native_bytes)) {
-            flow_put_back(true);
+            br_lfs_put_back(true);
             snprintf(msg, size, "Could not stage the native memory settings. Check the LayeredFS log before retrying.");
             goto end;
         }
@@ -2687,7 +2848,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         if (iz_layered_language_stage_clear(exefs)) {
             s.locale_sdk = 1;
             if (state_write(&s)) {
-                flow_put_back(true);
+                br_lfs_put_back(true);
                 snprintf(msg, size, "Could not save the game language recovery journal.");
                 goto end;
             }
@@ -2696,16 +2857,16 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
             if (error) {
                 if (g->require_language) {
                     say("game language failed: %s\n", error);
-                    if (flow_put_back(true) < 0)
+                    if (br_lfs_put_back(true) < 0)
                         snprintf(msg, size, "Language preparation failed. Reopen BreRun to finish recovery.");
                     else
-                        snprintf(msg, size, "Cannot apply %.8s. %s Check the game files and free space, or choose System in Language and performance.",
+                        snprintf(msg, size, "Cannot apply %.8s. %s Check the game files and free space, or choose System in Game language.",
                                  (const char *)&g->language, error);
                     goto end;
                 }
                 say("game language skipped: %s\n", error);
                 if (!iz_layered_restore_game_sdk(exefs)) {
-                    if (flow_put_back(true) < 0)
+                    if (br_lfs_put_back(true) < 0)
                         snprintf(msg, size, "Could not restore the game modules. Reopen BreRun to finish recovery.");
                     else snprintf(msg, size, "The language override failed and the original game files were restored.");
                     goto end;
@@ -2717,7 +2878,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
             }
         } else if (g->require_language) {
             say("game language failed: existing language files in ExeFS\n");
-            const int restored = flow_put_back(true);
+            const int restored = br_lfs_put_back(true);
             snprintf(msg, size, "%s", restored < 0 ? "Reopen BreRun to finish language recovery." :
                      "A previous language file is still present in ExeFS. Check the game folder before retrying.");
             goto end;
@@ -2729,9 +2890,17 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         char stage[256];
         snprintf(stage, sizeof stage, CONTENTS "/%016llx", (unsigned long long)s.folder);
         if (!sd_inject(stage, donor, s.sdsaves ? g->saves : NULL, msg, size)) {
-            flow_put_back(true);
+            br_lfs_put_back(true);
             const size_t used = strlen(msg);
             snprintf(msg + used, size - used, "\nTo retry without the module, set Service stand-in to Off. This disables direct SD saves.");
+            goto end;
+        }
+    }
+    if (g->kind == 4 && g->overlay32) {
+        char stage[256];
+        snprintf(stage, sizeof stage, CONTENTS "/%016llx", (unsigned long long)s.folder);
+        if (!arm32_overlay(stage, true, msg, size)) {
+            br_lfs_put_back(true);
             goto end;
         }
     }
@@ -2739,7 +2908,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     if (s.sdsaves) {
         // Recovery restores executable files and audits donor saves; it never swaps them.
         if (state_write(&s)) {
-            flow_put_back(true);
+            br_lfs_put_back(true);
             snprintf(msg, size, "Could not commit the direct-save launch journal. The game was not started.");
             goto end;
         }
@@ -2748,7 +2917,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         s.donor = folder_of(donor);
         snprintf(s.slot, sizeof s.slot, "%s", slot);
         if (swap_in(donor, slot, &s) < 0) {
-            flow_put_back(true);
+            br_lfs_put_back(true);
             snprintf(msg, size, "%s", why);
             goto end;
         }
@@ -2764,7 +2933,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
             g->select_user(g->handoff_context, player.uid) : UINT32_MAX;
         if (status || !accountUidIsValid(&player)) {
             say("No user selected (0x%08x). Canceling before launch.\n", status);
-            const int restored = flow_put_back(true);
+            const int restored = br_lfs_put_back(true);
             if (restored < 0) snprintf(msg, size, "Launch canceled. Reopen BreRun to finish recovery.");
             else if (recovery_save_warning[0]) snprintf(msg, size, "%s", recovery_save_warning);
             else if (status) snprintf(msg, size, "User selection canceled or unavailable (0x%08x). Files restored.", status);
@@ -2779,23 +2948,23 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         say("System user selected for this launch.\n");
     }
     if (s.sdsaves && !sd_layered_ready(g, msg, size)) {
-        flow_put_back(true);
+        br_lfs_put_back(true);
         goto end;
     }
     if (g->external && iz_external_image_check(g->paths_grant)) {
-        const int recovered = flow_put_back(true);
+        const int recovered = br_lfs_put_back(true);
         snprintf(msg, size, "%s", recovered < 0 ?
             "The external host changed. Reopen BreRun to finish recovery." :
             "The external host changed. Files were restored. Reopen the external library.");
         goto end;
     }
     if (s.ini_fingerprint && !iz_path_observe(g->paths_grant).confirmed_paths) {
-        flow_put_back(true);
+        br_lfs_put_back(true);
         snprintf(msg, size, IZ_PATH_CONFIRMATION_LOST);
         goto end;
     }
     if (!launch_host_ready(g)) {
-        const int recovered = flow_put_back(true);
+        const int recovered = br_lfs_put_back(true);
         snprintf(msg, size, "%s", recovered < 0 ? "The host changed. Reopen BreRun to finish recovery." :
             "The host changed during preparation. Files were restored. Reopen BreRun and try again.");
         goto end;
@@ -2811,7 +2980,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         s.saves = 1;
         if (!commit_swap_phase(&s)) {
             if (g->handoff) g->handoff(g->handoff_context, LFS_HANDOFF_DECLINED);
-            flow_put_back(true);
+            br_lfs_put_back(true);
             reached_launch = false;
             snprintf(msg, size, "Could not commit the save journal. The game was not started.");
             goto end;
@@ -2853,7 +3022,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
                                 "Horizon declined the launch request." : "Horizon accepted the launch request.", mod_request, R_SUCCEEDED(rc));
     if (R_FAILED(rc)) {
         if (g->require_user || lfs_native_switch2(g->title, g->kind)) {
-            const int restored = flow_put_back(true);
+            const int restored = br_lfs_put_back(true);
             snprintf(msg, size, "The system declined the donor launch (0x%08x). %s", rc,
                      restored < 0 ? "Donor recovery is pending. Reopen BreRun before playing." :
                      recovery_save_warning[0] ? recovery_save_warning : "Launch canceled. Donor restored.");

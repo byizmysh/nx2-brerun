@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "nup.h"
+#include "../../nup_identity.h"
+#include "../../nup_limits.h"
 #define STBI_NO_DDS
 #define STBI_NO_PVR
 #define STBI_NO_PKM
@@ -57,84 +59,80 @@ u64 Rd64(const u8* p) {
     return static_cast<u64>(Rd32(p)) | static_cast<u64>(Rd32(p + 4)) << 32;
 }
 
-bool ReadFileAt(std::FILE* f, u64 at, void* to, std::size_t size) {
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    if (_fseeki64(f, static_cast<long long>(at), SEEK_SET) != 0) {
-#else
-    if (fseeko(f, static_cast<off_t>(at), SEEK_SET) != 0) {
-#endif
-        return false;
-    }
-    return std::fread(to, 1, size, f) == size;
-}
-
-/// A container's bytes, whichever files they are in. A whole file is read as it always was;
-/// with parts, a place in the container is a place in one of them, and what is read may begin
-/// in one part and end in another.
+// Keep only the exclusive ends. A table of complete file names for every
+// part was expensive on split containers and required a linear scan per read.
 class Bytes {
 public:
     explicit Bytes(const std::vector<Part>& from) : parts{from} {
-        if (parts.size() > 1) {
-            // (the header's own table, for its sizes: the files are opened by the paths we were given)
-            table.resize(parts.size());
-            for (std::size_t k = 0; k < parts.size(); ++k) {
-                table[k].path[0] = 0;
-                table[k].size = parts[k].size;
-            }
+        if (parts.size() <= 1) return;
+        ends.reserve(parts.size());
+        for (const Part& part : parts) {
+            if (!part.size || part.size > UINT64_MAX - size) return;
+            size += part.size;
+            ends.push_back(size);
         }
     }
-    ~Bytes() {
-        if (f) {
-            std::fclose(f);
-        }
-    }
+    ~Bytes() { if (f) std::fclose(f); }
     Bytes(const Bytes&) = delete;
     Bytes& operator=(const Bytes&) = delete;
 
-    /// The part that has the superblock, opened.
     bool Open() {
-        return !parts.empty() && Open(0);
+        return !parts.empty() && (parts.size() == 1 || ends.size() == parts.size()) && Open(0);
     }
 
-    bool ReadAt(u64 at, void* to, std::size_t size) {
-        if (table.empty()) {
-            return ReadFileAt(f, at, to, size);
-        }
+    bool ReadAt(u64 at, void* to, std::size_t n) {
+        if (parts.empty() || (n && !to) || n > UINT64_MAX - at) return false;
+        // A whole-file metadata probe may not know the length yet.
+        const u64 limit = parts.size() == 1 ? parts.front().size : size;
+        if (limit && (at > limit || n > limit - at)) return false;
+        if (!n) return true;
+        if (parts.size() == 1) return ReadPart(at, to, n);
         u8* p = static_cast<u8*>(to);
-        while (size != 0) {
-            uint64_t in_part = 0, left = 0;
-            const int k = nup_parts_at(table.data(), static_cast<int>(table.size()), at, &in_part, &left);
-            if (k < 0 || !Open(k)) {
-                return false;
-            }
-            const std::size_t take = static_cast<std::size_t>(std::min<u64>(size, left));
-            if (!ReadFileAt(f, in_part, p, take)) {
-                return false;
-            }
+        auto k = static_cast<std::size_t>(std::upper_bound(ends.begin(), ends.end(), at) - ends.begin());
+        while (n) {
+            if (k >= ends.size() || !Open(k)) return false;
+            const auto take = static_cast<std::size_t>(std::min<u64>(n, ends[k] - at));
+            if (!take || !ReadPart(at - (k ? ends[k-1] : 0), p, take)) return false;
             p += take;
             at += take;
-            size -= take;
+            n -= take;
+            ++k;
         }
         return true;
     }
 
 private:
-    bool Open(int k) {
-        if (k == open_part) {
-            return true;
+    bool ReadPart(u64 at, void* to, std::size_t n) {
+        if (!f || at > INT64_MAX || n > INT64_MAX - at) return false;
+        if (at != position) {
+#if defined(_WIN32) && !defined(__CYGWIN__)
+            const int rc = _fseeki64(f, static_cast<long long>(at), SEEK_SET);
+#else
+            const int rc = fseeko(f, static_cast<off_t>(at), SEEK_SET);
+#endif
+            if (rc) { position = UINT64_MAX; return false; }
         }
-        if (f) {
-            std::fclose(f);
+        if (std::fread(to, 1, n, f) != n || std::ferror(f)) {
+            position = UINT64_MAX;
+            return false;
         }
-        f = std::fopen(parts[static_cast<std::size_t>(k)].path.c_str(), "rb");
-        open_part = f ? k : -1;
-        return f != nullptr;
+        position = at + n;
+        return true;
     }
 
+    bool Open(std::size_t k) {
+        if (f && k == open_part) return true;
+        if (f) std::fclose(f);
+        f = std::fopen(parts[k].path.c_str(), "rb");
+        position = 0;
+        open_part = k;
+        return f != nullptr;
+    }
     const std::vector<Part>& parts;
-    std::vector<NupPart> table; // Empty for a whole file.
+    std::vector<u64> ends;
     std::FILE* f{};
-    int open_part{-1};
+    std::size_t open_part{};
+    u64 size{}, position{};
 };
 
 // The facts of a package, in their order. A container numbers them from 0 or from 1 (two
@@ -145,6 +143,7 @@ struct Package {
     u64 title{};
     u32 version{};
     int kind{};
+    bool has_romfs{};
     u64 meta_at{};
     u32 meta_size{};
     std::map<int, std::vector<u8>> meta; // By the number the container gives each.
@@ -284,7 +283,7 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
     out.index_digest = DigestHex(head + 24);
     const u64 toc_at = Rd64(head + 8), toc_size = Rd64(head + 16);
     const u32 count = Rd32(head + 0x48);
-    if (count == 0 || count > 64 || toc_size < 0x30 + count * 0x40ull) {
+    if (count == 0 || count > NUP_PACKAGE_LIMIT || toc_size < 0x30 + count * 0x40ull) {
         error = "its table of contents isn't one this reads";
         return false;
     }
@@ -301,8 +300,25 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
         pk.title = Rd64(p);
         pk.version = Rd32(p + 0x14);
         pk.kind = p[0x18];
+        pk.has_romfs = Rd32(p + 0x10) != UINT32_MAX;
         pk.meta_at = Rd64(p + 0x20);
         pk.meta_size = Rd32(p + 0x28);
+    }
+    BrNupIdentity identity{};
+    for (const Package& pk : packages) {
+        if (pk.kind == 0 && !br_nup_base(&identity, pk.title)) {
+            error = BR_NUP_AMBIGUOUS;
+            return false;
+        }
+    }
+    for (const Package& pk : packages) {
+        if (pk.kind == 1 && !br_nup_update_owner(&identity, pk.title)) {
+            error = BR_NUP_AMBIGUOUS;
+            return false;
+        }
+    }
+    for (Package& pk : packages) {
+        if (pk.kind > 1 || (pk.kind == 1 && !br_nup_update(&identity, pk.title))) continue;
         if (pk.meta_size == 0 || pk.meta_size > (8u << 20)) {
             continue; // (no facts, or a block too large to be one)
         }
@@ -333,19 +349,14 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
 
     const Package* game = nullptr;
     const Package* update = nullptr;
-    u64 base_title = 0;
+    const u64 base_title = identity.update_only ? 0 : identity.title;
     u64 update_title = 0;
     u32 update_title_ver = 0;
     out.packages = static_cast<int>(count);
     for (const Package& pk : packages) {
         if (pk.kind == 0) {
-            if (!game) {
-                game = &pk;
-            }
-            if (!base_title && pk.title != 0) {
-                base_title = pk.title;
-            }
-        } else if (pk.kind == 1) {
+            if (!game || br_nup_before(0, game->title, game->version, 0, pk.title, pk.version)) game = &pk;
+        } else if (pk.kind == 1 && br_nup_update(&identity, pk.title)) {
             ++out.updates;
             if (!update || pk.version > update->version) {
                 update = &pk;
@@ -354,8 +365,6 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
                 update_title = pk.title;
                 update_title_ver = pk.version;
             }
-        } else if (pk.kind == 2) {
-            ++out.addons;
         }
     }
     if (!game && !update) {
@@ -377,6 +386,8 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
     }
     // (an update's title id is the game's with 0x800 added: the game's is what a game is known by)
     out.title_id = nx2_resolve_title_id(base_title, update_title, npdm_pid);
+    for (const Package& pk : packages)
+        if (pk.kind == 2 && pk.has_romfs && br_nup_addon(out.title_id, pk.title)) ++out.addons;
     out.version = newest->version;
     for (const Package* pk : {newest, base}) {
         if (out.display_version.empty()) {

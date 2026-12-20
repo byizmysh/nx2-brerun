@@ -66,7 +66,7 @@ good = [
     b' \r\n\t{ "shadow" : {"format":false}, '+field+b',"x":[true,false,null,{},[],0,-0,2.50,1E-2,3e+1]} \t',
     br'{"for\u006dat":"iz2sciv\u002esd.v1", "quote":"\" { \\ \/ \b \f \n \r \t", "unicode":"\uD83D\uDE80"}',
     b'{"a":'+b'['*63+b'null'+b']'*63+b','+field+b'}',
-    json.dumps({'кириллица':'🛰','format':format_name},ensure_ascii=False).encode(),
+    json.dumps({'UTF-8 ★':'🛰','format':format_name},ensure_ascii=False).encode(),
     b'{"content":"'+b'z'*110000+b'",'+field+b'}'
 ]
 # Place every byte of a multibyte character and the escaped key at a block boundary.

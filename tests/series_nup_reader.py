@@ -18,3 +18,22 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-reader-") as temporary:
                    cwd=repo, check=True)
     subprocess.run([work / "check", work / "fixture.nup", "fixture"], check=True, cwd=work,
                    env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1", UBSAN_OPTIONS="halt_on_error=1"))
+    cases = []
+    for log in (24, 25, 26):
+        output = work / f"window-{1 << (log-20)}.nup"
+        subprocess.run([upstream / ".venv/bin/python", repo / "tests/fixture.py", output, str(log)], check=True)
+        cases.append(output.name)
+    for log, mode in ((25, "small"), (26, "small"), (26, "small-multi"), (26, "small-damaged"), (27, "small")):
+        output = work / f"{mode}-{log}.nup"
+        subprocess.run([upstream / ".venv/bin/python", repo / "tests/fixture.py", output, str(log), mode], check=True)
+        cases.append(output.name)
+    for mode in ("multiframe", "truncated", "extra", "damaged"):
+        output = work / f"end-{mode}.nup"
+        subprocess.run([upstream / ".venv/bin/python", repo / "tests/fixture.py", output, "24", mode], check=True)
+        cases.append(output.name)
+    subprocess.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                    "-fno-omit-frame-pointer", "-no-pie", "-Isrc", "-ffunction-sections", "-fdata-sections",
+                    "tests/nup_windows.c", "src/nup.c", "src/nup_lz4b.c", "src/virtual_romfs.c",
+                    "-lzstd", "-Wl,--gc-sections,--wrap=malloc", "-o", work / "windows"], cwd=repo, check=True)
+    subprocess.run([work / "windows", *cases], cwd=work, check=True,
+                   env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1:halt_on_error=1", UBSAN_OPTIONS="halt_on_error=1"))

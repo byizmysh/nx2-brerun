@@ -32,6 +32,10 @@ static bool iz_rom_addons_disabled(void) { return disabled; }
     code += '\n'.join(line for line in rom.splitlines() if line.startswith(('static u32 rd32(', 'static void wr32('))) + '\n'
     for signature in ('static const u8 *data_bounds(', 'static const u8 *data_of(', 'static void answer(', 'int nx2_aoc_ipc('):
         code += function(signature)
+    svc = (work / "runtime/svc.c").read_text()
+    assert "iz_addon_service(who) && nx2_aoc_ipc(m)" in svc
+    start = svc.index("static int iz_addon_service(")
+    code += svc[start:svc.index("\n}", start)+2] + "\n"
     code += r'''
 static u8 buffer[16]; // Non-PIE: this address fits the platform's buffer descriptor.
 static void request(u8 *m, bool domain, u32 command, u32 from, u32 want, u32 capacity) {
@@ -57,6 +61,9 @@ static u32 reply(const u8 *m, bool domain) {
     return rd32(q + 16);
 }
 int main(void) {
+    assert(iz_addon_service("aoc:u") && iz_addon_service("aoc:a"));
+    assert(!iz_addon_service("aoc:u.100") && !iz_addon_service("aoc:u.101"));
+    assert(!iz_addon_service("aoc:u.100.2") && !iz_addon_service("") && !iz_addon_service("aoc"));
     u8 m[256], before[256];
     for (unsigned d = 0; d < 2; ++d) {
         const bool domain = d;

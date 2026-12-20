@@ -3,7 +3,7 @@ static u32 language_functions, language_host_functions;
 
 typedef enum {
     LanguageNone, LanguageFunctions, LanguageApplet, LanguageSettings, LanguageNsInterface,
-    LanguageNsSelection, LanguageNsClone, AppletDisplayVersion
+    LanguageNsSelection, LanguageNsClone, AppletDisplayVersion, AppletSwitchProgram
 } LanguageCall;
 
 typedef struct {
@@ -66,7 +66,10 @@ static LanguageRequest language_request(u8 *m, const u8 *q, u32 handle, u32 type
                                         u32 cmd, const char *service) {
     const LanguageRequest none = {0};
     const bool language = iz_game_language_override != 0;
-    if (!language && !iz_game_display_version[0]) return none;
+    // A program handoff also needs the application-functions object when no
+    // language or display-version override was requested.
+    if (!language && !iz_game_display_version[0] &&
+        (!applet_sdk || handle != applet_sdk || (cmd != 20 && cmd != 120 && q))) return none;
     const bool request = type == CmifCommandType_Request || type == CmifCommandType_RequestWithContext;
     const bool clone = (type == CmifCommandType_Control || type == CmifCommandType_ControlWithContext) &&
         (cmd == 2 || cmd == 4);
@@ -111,6 +114,10 @@ static LanguageRequest language_request(u8 *m, const u8 *q, u32 handle, u32 type
     if (!language_payload(m, words, count, header)) return none;
 
     if (settings && (!domain || !input)) return (LanguageRequest){.call = LanguageSettings, .domain = domain};
+    if (applet && domain && cmd == 120 && input == 16 &&
+        language_payload(m, words, count, header + input) && object &&
+        (object == language_host_functions || object == __atomic_load_n(&language_functions, __ATOMIC_RELAXED)))
+        return (LanguageRequest){.call = AppletSwitchProgram, .domain = true};
     if (applet && domain && !input) {
         if (cmd == 20 && object == applet_proxy) return (LanguageRequest){.call = LanguageFunctions, .domain = true};
         if (object && (object == language_host_functions ||

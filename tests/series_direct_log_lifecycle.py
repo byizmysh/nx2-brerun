@@ -97,6 +97,17 @@ static void svcSleepThread(u64 ns) {
 }
 
 static void svcExitProcess(void) { longjmp(process_ended, 1); }
+static unsigned view_attempts, view_warnings;
+int iz_ips_flush(void) { assert(!crash_now); return 0; }
+int iz_overlay_flush(void) {
+    assert(!crash_now);
+    ++view_attempts;
+    return scenario == NORMAL ? -1 : 0;
+}
+static void log_from_writer(const char *msg, ...) {
+    assert(view_attempts && strstr(msg, "Could not save the selected view"));
+    ++view_warnings;
+}
 static void log_drain(void) { ++drains; }
 static void flush(void) { assert(false); }
 
@@ -126,6 +137,7 @@ int main(void) {
         crash_why = scenario == NORMAL || scenario == CLOSE_FAIL ? NULL : "load failed";
         crash_now = scenario == CRASH_NOW || scenario == REPORT_FAIL;
 
+        view_attempts = view_warnings = 0;
         log_start_writer();
         assert(log_has_writer() == started && writer_created == created);
         assert(log_waits_for(1) == started && log_io_unavailable == !started);
@@ -162,6 +174,8 @@ int main(void) {
         assert((joins == 1) == started && worker_exited == started && written == started);
         assert(!writer_created && !created && !log_has_writer());
         assert(reports == (unsigned)(scenario != NORMAL));
+        if (scenario == NORMAL) assert(view_attempts == 1 && view_warnings == 1);
+        if (scenario == CRASH_NOW || scenario == REPORT_FAIL) assert(!view_attempts && !view_warnings);
         const unsigned expected_closes = scenario == CREATE_FAIL ? 0 : scenario == START_CLOSE_FAIL ? 2 : 1;
         assert(closes == expected_closes);
     }
@@ -175,3 +189,10 @@ int main(void) {
             "-fsanitize=address,undefined", "-no-pie", harness, "-o", binary], check=True)
     sp.run([binary], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0",
                                       "UBSAN_OPTIONS": "halt_on_error=1"})
+
+with tempfile.TemporaryDirectory(prefix='brerun-single-run-') as case:
+    once = Path(case) / 'once'
+    sp.run(['cc','-std=gnu17','-Wall','-Werror','-Isrc','-fsanitize=address,undefined',
+            '-no-pie','tests/direct_detail.c','-o',once],cwd=source,check=True)
+    sp.run([once],cwd=case,check=True)
+    print('PASS startup detail: single use, unavailable memory counters, folder, link and invalid marker')

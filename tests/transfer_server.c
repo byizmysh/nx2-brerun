@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
         bool mods = strcmp(command, "rom") != 0;
         snprintf(directory, sizeof directory, "%s/%s%s", argv[1], command, mods ? "/downloads" : "");
         assert(iz_network_acquire());
-        const bool opened = mods ? iz_transfer_open_mods(&transfer, directory, "Игра <test> \"quoted\"", htonl(INADDR_LOOPBACK), port, random) :
+        const bool opened = mods ? iz_transfer_open_mods(&transfer, directory, "Game Ω <test> \"quoted\"", htonl(INADDR_LOOPBACK), port, random) :
             iz_transfer_open(&transfer, directory, htonl(INADDR_LOOPBACK), port, 0, random);
         if (!opened) { iz_network_release(); puts("failed"); fflush(stdout); continue; }
 #ifdef IZ_TEST_AUTO_MODS

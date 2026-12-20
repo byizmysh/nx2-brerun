@@ -174,6 +174,9 @@ int main(void) {
     // Recorded 04 program with a 01 HOME record, with and without its paired entry.
     host=live_program_id=UINT64_C(0x040013c00e930000);
     lfs_ids[2]=base01(host);lfs_ids[3]=UINT64_C(0x0100000000009000);lfs_ids[4]=host;
+    lfs_n=5;
+    assert(lfs_titles(LFS_SWITCH1_CANDIDATES,-1,0,0,0,0,0,ids,names,NULL,512,NULL)==1);
+    assert(ids[0]==lfs_ids[3]);
     for (lfs_n=4;lfs_n<=5;++lfs_n) {
         assert(lfs_titles(2,0,GUEST,0,0,0,0,ids,names,users,512,&preview)==4);
         assert(ids[0]==base01(host) && ids[1]==PREVIOUS && ids[2]==HOST && ids[3]==lfs_ids[3]);

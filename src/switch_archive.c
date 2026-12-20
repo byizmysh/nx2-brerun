@@ -1,4 +1,6 @@
 #include "switch_archive_internal.h"
+#include "archive_tag.h"
+#include "sd_image_name.h"
 #include "nup.h"
 #include "switch1/archive_preview.h"
 
@@ -203,13 +205,6 @@ int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]) {
 
 #include "switch_update_selection.inc"
 
-int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]) {
-    bool enabled;
-    path[0] = 0;
-    if (!iz_archive_updates_enabled(source, &enabled)) { errno = EIO; return -1; }
-    return enabled ? iz_archive_find_update_source(source, path) : 0;
-}
-
 static int archive_find_update_suffix(const char *source, const char *suffix, char path[IZ_ARCHIVE_PATH_CAP]) {
     size_t base;
     if (!iz_archive_kind(source, &base) || base >= IZ_ARCHIVE_PATH_CAP) return -1;
@@ -231,11 +226,7 @@ static int archive_find_update_suffix(const char *source, const char *suffix, ch
     return sibling < 0 || (size_t)sibling >= sizeof name ? -1 : iz_archive_find(name, path);
 }
 
-int iz_archive_find_update_source(const char *source, char path[IZ_ARCHIVE_PATH_CAP]) {
-    const bool nsz = iz_archive_kind(source, NULL) == IZ_ARCHIVE_NSZ;
-    const int preferred = archive_find_update_suffix(source, nsz ? ".update.nsz" : ".update.nsp", path);
-    return preferred ? preferred : archive_find_update_suffix(source, nsz ? ".update.nsp" : ".update.nsz", path);
-}
+#include "switch_update_discovery.inc"
 
 bool iz_archive_check_pfs0(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size) {
     unsigned char head[16];
@@ -353,7 +344,58 @@ static bool scan_numbered_parts(IzSwitchArchive *archive) {
     return failure == 0;
 }
 
-bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
+// A separate entry point keeps the Switch 1 archive classifier strict. Match
+// NUP filenames exactly as the game reader does, including alphabetic splits.
+static bool scan_nup_parts(IzSwitchArchive *archive) {
+    const char *leaf;
+    DIR *dir = parent_directory(archive->path, &leaf);
+    if (!dir) return false;
+    const size_t folder = leaf - archive->path;
+    const size_t prefix = archive->base_length - folder;
+    const NupPartName *n = &archive->naming;
+    unsigned count = 0;
+    bool ok = true;
+    while (ok) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) ok = false; break; }
+        const char *name = entry->d_name;
+        if (strncmp(name, leaf, prefix)) continue;
+        const char *suffix = name + prefix;
+        const char *after = leaf + prefix + n->width;
+        size_t digits = strlen(suffix);
+        if (digits <= strlen(after)) continue;
+        digits -= strlen(after);
+        if (strcmp(suffix+digits, after) || digits > 4) continue;
+        unsigned value = 0;
+        size_t pos = 0;
+        for (; pos < digits; ++pos) {
+            unsigned char c = suffix[pos];
+            if (n->alphabetic) {
+                if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                if (c < 'a' || c > 'z') break;
+                value = value * 26 + c - 'a';
+            } else {
+                if (c < '0' || c > '9') break;
+                value = value * 10 + c - '0';
+            }
+        }
+        if (pos != digits) continue;
+        if (value < n->first || value-n->first >= NUP_PART_LIMIT) { ok=false; break; }
+        unsigned index = value - n->first;
+        char expected[IZ_ARCHIVE_PATH_CAP];
+        if (!nup_part_path(archive->path,n,index,expected,sizeof expected) || strcmp(name,expected+folder) ||
+            strlen(suffix) >= sizeof archive->suffixes[0] || archive->suffixes[index][0]) { ok=false; break; }
+        strcpy(archive->suffixes[index],suffix);
+        if (index >= count) count = index + 1;
+    }
+    if (closedir(dir) || !ok || count < 2) return false;
+    for (unsigned i=0; i<count; ++i) if (!archive->suffixes[i][0]) return false;
+    archive->parts.count=count;
+    return true;
+}
+
+static bool open_image(IzSwitchArchive *archive, const char *path, bool allow_nup) {
     *archive = (IzSwitchArchive){0};
     size_t length;
     if (strlen(path) >= sizeof archive->path) { errno = ENAMETOOLONG; return false; }
@@ -370,14 +412,16 @@ bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
         }
     }
     const bool named = iz_archive_kind(path, &length) != IZ_ARCHIVE_NONE;
-    const bool split = named && path[length];
-    if (!named || (split && !nup_part_start(path, &archive->naming))) { errno = EINVAL; return false; }
+    const bool nup = allow_nup && !named && iz_sd_nup_stem(path, true);
+    const bool split = nup || (named && path[length]);
+    if ((!named && !nup) || (split && !nup_part_start(path, &archive->naming))) { errno = EINVAL; return false; }
+    if (nup) length = archive->naming.offset;
     strcpy(archive->path, path);
     archive->base_length = length;
     archive->parts.read = read_part;
     archive->parts.user = archive;
     archive->stamp = UINT64_C(14695981039346656037);
-    if (split && !scan_numbered_parts(archive)) return false;
+    if (split && !(nup ? scan_nup_parts(archive) : scan_numbered_parts(archive))) return false;
     const unsigned count = split ? archive->parts.count : 1;
     archive->parts.count = 0;
     char part_path[IZ_ARCHIVE_PATH_CAP];
@@ -401,6 +445,14 @@ bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
         }
     }
     return true;
+}
+
+bool iz_archive_open(IzSwitchArchive *archive, const char *path) {
+    return open_image(archive, path, false);
+}
+
+bool iz_sd_open_parts(IzSwitchArchive *archive, const char *path) {
+    return open_image(archive, path, true);
 }
 
 void iz_archive_close(IzSwitchArchive *archive) {

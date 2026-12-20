@@ -26,7 +26,7 @@ Mods, patches, game updates, save slots, transfers and installation in NX2 BreRu
 | --- | --- | --- |
 | RomFS resource mod | Text, textures, models, audio, interface assets and other game resources | **Mods** |
 | IPS/IPS32 code patch | Executable bytes for a particular module Build ID | **Mods → More → Code patches** or **Launch and donor → Patch compatibility** |
-| Game update | The game's update archive and its version | **Game update** |
+| Game update | The game's update archive and its version | **Updates & DLC** |
 
 A mod can require a particular game update or an additional code patch. A resource pack being installed successfully does not prove that the author supports the selected game version. A matching patch Build ID identifies the module; it does not prove that the patch will behave correctly.
 
@@ -42,7 +42,7 @@ For a browser upload, follow these steps.
 4. Select the original `.zip` or `.7z` archive. Select several archives to create a queue; one batch can contain up to 64 files.
 5. Keep BreRun open. Watch **Receiving**, **Installing** and **Installed** on the console or web page. A completed upload is checked and installed before the browser reports success. A rejected archive is marked as failed, and later queued files can still be processed.
 6. When the queue is finished, press **A (Choose mods)** to stop the receiver and return to Mods. Select the new pack and press **A** to change it from **Off** to **On**. Press **B** to save local selection changes and return.
-7. Launch through LayeredFS using the game version required by the mod. To check a visual mod, visit the scene, outfit or menu the author says it changes.
+7. Launch through Direct or LayeredFS using the game version required by the mod. To check a visual mod, visit the scene, outfit or menu the author says it changes.
 
 The destination is already tied to the selected game. There is no need to enter its TitleID in the browser or rebuild the archive yourself. A TitleID-scoped archive must match that game. The archive importer does not automatically guess between several games or alternative resource trees.
 
@@ -111,7 +111,7 @@ To remove only the downloaded archive, open **More → Mod archives**, select it
 
 ## 5. How do I enable, order, inspect and remove mods?
 
-- **A** on a local card toggles **On / Off**. The cursor highlight and the enabled state are separate.
+- **A** on a local row toggles **On / Off**. The cursor highlight and the enabled state are separate.
 - **X** opens a pack's files and conflict information. Inspect the description and overlapping paths before combining packs.
 - **L / R** changes local priority. A higher number wins when enabled packs provide the same file.
 - **B** saves local changes and returns. If writing the selection fails, the menu keeps the pending choice so it can be retried.
@@ -133,11 +133,11 @@ BreRun can read matching resources from:
 SD:/atmosphere/contents/<Program ID>/romfs/
 ```
 
-In the game's Mods screen, toggle the **Atmosphère** card with **A**. **X** shows the source details. The preference is saved immediately for that game. BreRun reads the existing source rather than copying or reorganising it.
+In the game's Mods screen, toggle the **Atmosphère** row with **A**. **X** shows the source details. The preference is saved immediately for that game. BreRun reads the existing source rather than copying or reorganising it.
 
 Atmosphère resources are applied before selected local packs, so a selected local pack wins an overlapping resource path. A `flags/fsmitm_disable.flag` in the Atmosphère title directory disables that source. A one-time clean launch excludes optional resource sources. Changes to source files or source selection invalidate an outdated prepared full image.
 
-This feature is for **RomFS resources through LayeredFS**. It does not import cheats, executable replacements, IPS patches or `manual_html`, and it does not make Atmosphère resource folders work in the Direct NUP/RomFS loader. BreRun's separate `mods/<name>/romfs` library preserves independently switchable packs; Atmosphère's active `contents/<ID>/romfs` tree is the resource source, not a BreRun mod-profile catalogue.
+**Direct and LayeredFS** read the same RomFS source on both generations, even when no local pack is selected. This switch only covers the game's loose RomFS files. Manage Direct IPS patches separately. Files such as `romfs.bin`, executable replacements, cheats and manuals are outside the source.
 
 ### Apply a local pack to an installed game
 
@@ -151,6 +151,10 @@ This feature is for **RomFS resources through LayeredFS**. It does not import ch
 Browsing the list does not modify installed games. Application is explicit. BreRun records hashes of the files it owns, refuses conflicting or externally edited files and permits disjoint resources to coexist. Reopen the operation after an interruption to finish recovery. This action manages resource files for the installed game; it does not install a game update or make a code patch compatible.
 
 ## 7. How do I inspect and switch IPS and IPS32 patches?
+
+For **Direct** on either generation, open **Y → IPS patches**. Select a file with **Import from SD card**, or choose **Import via FTP**, upload to the displayed folder using an FTP client and press **B** when complete. Turn on the new row with **A**. You can also change matching selections in the overlay. Restart the game to apply them. See [Direct game mods](direct-mods.md) for supported formats.
+
+For **LayeredFS**, use the patch catalogue described below.
 
 Put an already compatible game-local patch in the game's `exefs_patches/` directory, retaining the package's Build ID filename. The catalogue also inspects `SD:/kaihen/exefs_patches/` and `SD:/kaihen/nro_patches/`. These are advanced code-patch sources, separate from the ZIP/7z RomFS importer.
 
@@ -166,13 +170,14 @@ For provenance, press **Y → Package source** on patch details. An optional `pa
 
 ## 8. How do I manage game updates and check their version?
 
-Open **Y → Game update** for a Switch 1 archive. The screen distinguishes:
+Highlight the original Switch 1 archive and open **Y → Updates & DLC**. The first section lists separate updates. The second section lists add-ons. Both use the same switches.
 
-- **Patch version:** the human-readable display version from the update's own NACP.
-- **Package revision:** the separate numeric content revision.
-- Source, size, enabled state and whether the current prepared import already uses it.
-
-A missing or unreadable display version is shown as unavailable. BreRun does not substitute the base game's version or guess from a filename. Details remain visible while a separate update is Off.
+- Press **A** to change one switch. BreRun saves the choice immediately.
+- Matching copies of a verified patch revision share one switch. For a duplicate, select **Manage copies** beneath the switch and press **A**. Check **Remove** and **Keep** before confirming. **L / R** changes the file selected for removal. For a single package, press **−** to review it. Confirm with **A** or cancel with **B**. This removes all numbered parts of the chosen package.
+- Press **Y (Use only)** on a patch to use that version and turn off the other updates.
+- Press **X** to refresh after copying files, or **B** to return.
+- **Selected** marks the one update used for launch. An enabled **Standby** version takes over if you turn the selected one off. Turn all updates off to use the base game.
+- BreRun reads the display version from the patch's own metadata. If only a numeric package revision is available, BreRun labels it **Revision**.
 
 Place a matching update beside its base, for example:
 
@@ -183,9 +188,17 @@ Game.nsz                 Game.nsz.update.nsp
 Game.xci                 Game.xci.update.nsp
 ```
 
-For split archives, keep consecutive suffixes such as `.001`, `.002` and so on. Mixed NSP/NSZ updates are supported; when both are present, BreRun prefers the base's format, with NSP preferred for XCI. Title identity and version are checked.
+Keep numbered parts together with consecutive suffixes such as `.001` and `.002`. BreRun groups the parts as one update. It also finds files with the exact `[patch TitleID]` when the base name includes `[base TitleID]`. Put those files beside the game, in .packages/ or `.packages/<game name>/` beside it, or in the corresponding .packages/ location under `SD:/Games/Switch1/`.
 
-Separate updates for NSP/NSZ are on by default. **A** toggles the update, **X** refreshes. The preference is stored beside the base as `<base-name>.update.cfg`. Switching may prepare another import; it does not delete existing prepared versions or saves. An update embedded in XCI or NUP cannot be separated by this toggle, and XCI update handling remains automatic. Running without an embedded update requires an appropriate standalone base dump.
+Matching updates default to **On** unless an earlier choice applies. A named attachment has priority, with the base format preferred (NSP for XCI). Among tagged packages, a higher numeric `[v...]` tag sorts first. The importer checks ownership and revision before applying the selected file. Use **Y** to override the order. The preference file (`<base-name>.update.cfg`) belongs to this archive and all its parts. Changing versions can require another preparation. Existing imports and saves stay on the card. An update embedded in an XCI or NUP remains part of that image.
+
+### Can I switch DLC separately?
+
+Yes. Enable a valid game update first. Without one, DLC rows are grey and BreRun loads the game without those add-ons. Each grey switch shows the remembered preference. Turning an update back on restores your choices. New add-ons default to **On**.
+
+- For local **LayeredFS** archives, place a separate NSP or NSZ per add-on in the same locations as tagged updates. Include the exact `[DLC TitleID]` in each filename. BreRun verifies the package and prepares it on first use. This requires a compatible 64-bit game, **Service stand-in** and a different donor. An add-on may require a newer update.
+- **Direct** accepts NSP updates and matching NSP add-ons beside the base NSP or XCI. The **Direct loader DLC** switch controls the whole group for this mode. Individual **Off** choices are also respected. Use LayeredFS for NSZ content.
+- A prepared folder and a Switch 2 NUP still have their own **Add-on content** controls where supported.
 
 ## 9. How do I use Direct loader slots for Switch 1 and Switch 2?
 
@@ -208,6 +221,14 @@ An application's own save cells are **inside** that BreRun slot. For example, a 
 
 Old flat `saves/direct/` data is not read as a fallback. It must be moved as a complete tree into `saves/direct/slot-1/` using a checked migration. A malformed/unreadable selector or a mixed/invalid Direct directory is refused rather than silently selecting another playthrough.
 
+### How do I delete one whole slot?
+
+1. Open **Y → Saved data**. Highlight a slot folder, a populated number under **Y (Direct slot)** or the **Slot** row in LayeredFS. **R** switches save modes for supported games.
+2. Press **− (Delete slot)** and check the game, mode and slot number. **Direct 1** and **LayeredFS 1** use separate folders.
+3. Press **B** to cancel or **A** to delete that folder permanently. This removes every player profile and any shared progress in the selected slot. Backups, snapshots, other slots and system saves stay intact.
+
+The picker always shows numbers 1–9. A backup can still reserve a number. Deletion takes effect immediately, even if you later discard changes to the launch settings. If donor recovery or a save confirmation is pending, finish it first. If SD cleanup stops after removal, BreRun reports a separate `.deleting-…` folder. Check the card before playing again.
+
 ## 10. How do LayeredFS saves and history work?
 
 Open **Y → Saved data** for a game that defaults to LayeredFS. If a NUP opens the Direct loader save screen, press **R (LayeredFS saves)** to view its other route. The LayeredFS screen groups **Slot**, **Save handling**, and **Import direct-loader save**.
@@ -222,6 +243,8 @@ On Switch 2, look for **Direct loader** or **LayeredFS** under the slot name. Wh
 On Switch 2, a game can also save data shared by everyone on the console. With **Direct to SD card**, BreRun keeps that data in `saves/slot-N/device/` when the game uses the shared save. Selecting another user changes the account folder within that slot. Selecting another slot changes both the account folders and the shared folder. Direct loader has a separate set of slots. Saving in one launch method never synchronizes the other.
 
 Save inside the game and wait for writing to finish before closing it. Reopen BreRun and let it reach the library after each LayeredFS session, including after a crash. This lets BreRun return staged game files, check the donor and take a snapshot of a populated slot. An empty slot has no game progress to back up.
+
+BreRun reads back each new recovery record and checks its contents again before moving files or restoring saves. If **Donor recovery pending** stays on screen, keep the donor closed and open **ZL → LayeredFS restore log**. Keep the card and the recovery files intact. Do not delete the journal or replace it with an older copy to clear the warning.
 
 Press **X** to save launch settings. LayeredFS account trees use `saves/slot-N/<profile-UID>/`; their snapshots use `backups/slot-N/`. This format is deliberately separate from Direct loader files. Merely renaming a system-save container or a UID directory does not convert it to another format.
 
@@ -308,7 +331,7 @@ For a large resource selection, **Mods → More → Prepare full image → Save 
 
 ## 14. What should I do if a game, mod or save does not work?
 
-**A mod appears installed but nothing changes.** Check that its card is On, the game is launching through LayeredFS, its target TitleID/version matches, another pack does not override the same files, and the mod actually changes the scene you are viewing. Check whether the author requires an executable patch. Installation alone does not enable the pack.
+**A mod appears installed but nothing changes.** Check that its row is On, its target TitleID/version matches, another pack does not override the same files, and the mod actually changes the scene you are viewing. Check whether the author requires an executable patch. Installation alone does not enable the pack.
 
 **An archive was rejected.** Read the reported reason: wrong game, ambiguous root, unsupported payload, password/multivolume format, filename collision, damaged data or insufficient storage. Keep the original archive. Use the manual archive review for explicit replacement; an existing pack is never silently overwritten by automatic import.
 
@@ -375,16 +398,18 @@ Keep the selected source available during play. A disconnected source can interr
 
 ## 17. How do I launch a Switch 2 NUP with LayeredFS?
 
-1. Open BreRun from a compatible Switch 2 game. Highlight a native Switch 2 NUP or loose game in the SD library. On a Direct loader card press **ZL (Try LayeredFS)** for one launch. You can also press **Y**, then **X** on the first row. **A** keeps using your saved launch method.
+1. Open BreRun from a compatible Switch 2 game. Highlight a native Switch 2 NUP or loose game in the SD library. On a Direct loader card press **ZL (Try LayeredFS)** for one launch. You can also press **Y**, then **ZL** on the first row. **A** keeps using your saved launch method.
 2. On the first visit, choose **Prepare & Play** after checking the required and available microSD space. BreRun keeps the original NUP and builds a separate ExeFS and RomFS folder. When a compatible donor cannot be selected, BreRun asks for a choice.
 3. To make LayeredFS the normal launch method for this title, choose **Use LayeredFS for this game** in **Play options**. Pressing **A** from the library uses that preference on later launches. The same menu offers **Use Direct loader for this game** to set it back.
 4. To open LayeredFS resources without starting the game, choose **Y → Mods**. If the prepared folder is missing, choose **Prepare & Open Mods**.
 
-Each method has its own save slots. A one-time launch preserves the saved default. **Saved data** opens the default route, and **R** switches between the Direct and LayeredFS views. Preparation includes the base game and its bundled updates. Use the Direct loader for DLC embedded in a NUP. After playing through LayeredFS, close the game from HOME and reopen BreRun to complete donor recovery.
+Each method has its own save slots. A one-time launch preserves the saved default. **Saved data** opens the default route, and **R** switches between the Direct and LayeredFS views. Preparation includes the base game and its bundled updates. Use **Y → Add-on content** to enable or disable bundled DLC for this game. Direct reads it from the NUP. LayeredFS requires a prepared copy with the DLC and **Service stand-in** enabled. Prepared RomFS cards with an `aoc` folder share the same preference. Turning DLC off leaves its files on the card. After playing through LayeredFS, close the game from HOME and reopen BreRun to complete donor recovery.
 
 Different revisions of the same NUP can have separate prepared folders and share the title's save settings. Direct loader and LayeredFS can use the same loose native Switch 2 image. Their save slots remain separate.
 
 The donor list shows the titles reported by HOME, including unavailable games. Use **Left / Right** to change pages. Native Switch 2 games can use both Switch 2 games and verified **Nintendo Switch 2 Editions** as donors. **Automatic** prefers the compatible game you opened BreRun from. **Random compatible title** includes verified Editions in the pool. Both skip Editions known to have too little stack or system reserve. Select a donor by name to remember it for this game, or choose **Automatic** to clear that preference.
+
+**Logo may stall** means the game expects the system to dismiss the startup logo but the donor normally dismisses it itself. With **Automatic**, BreRun briefly checks for a compatible alternative with automatic logo handling and the same save route. If it cannot verify one, the original choice stays in place. Choose a title by name or use **Current title** to keep an explicit selection. This check cannot predict every startup failure.
 
 To try a **Nintendo Switch 2 Edition** as the donor, open **LayeredFS settings → Donor** and choose the Edition by name. If you opened BreRun from that Edition, you can also choose **Current title**. HOME may list it under the original Switch 1 ID. BreRun shows it once and checks for the corresponding Switch 2 program again before launch. If you see **Edition not verified**, open BreRun from the installed Switch 2 Edition and check the list again. Compatibility depends on the donor and the game.
 
@@ -392,7 +417,7 @@ Dimmed rows explain why a title cannot be selected. **Low stack or reserve** mea
 
 To compare attempts, open **Y → Advanced → Diagnostics**. The LayeredFS log keeps startup observations by attempt and donor after recovery. A system error reported during the same time window may belong to another application.
 
-If Direct loader reports a launch or memory error and **Y (Try LayeredFS)** appears, press **Y** to try the same game once. BreRun checks the game again before preparing it. If the console closed the application, reopen BreRun and press **ZL** on the game's card.
+If Direct loader reports a launch or memory error and **ZL (Try LayeredFS)** appears, press **ZL** to try the same game once. BreRun checks the game again before preparing it. If the console closed the application, reopen BreRun and press **ZL** on the game's card.
 
 ### When do I choose a player?
 
@@ -400,7 +425,7 @@ For Switch 2 LayeredFS, BreRun opens the system **Select a user** screen after p
 
 ### How do I set the game language?
 
-Highlight the game and open **Y → Advanced → Language and performance → Language**. Choose a language, press **A**, then press **B** to save. **Global default** follows your library preference. **System** leaves the language up to the console and game. Both Direct loader and LayeredFS use the preference of the game you selected.
+Highlight the game and open **Y → Game language**. Choose a language and press **A** to save. **B** cancels the change. **Global default** follows your library preference. **System** leaves the language up to the console and game. Both Direct loader and LayeredFS use the preference of the game you selected.
 
 Only translations included in the game are available. Some games remember an in-game language setting. Check that setting if the language stays the same. For LayeredFS, BreRun verifies a temporary language change before launch and restores the original file during recovery. If BreRun cannot prepare the selected language, check free space and the game files, or choose **System**.
 
@@ -422,7 +447,9 @@ For a new archive upload, use **Transfers** in BreRun and select the whole archi
 
 ### How do I change settings or add a shortcut?
 
-On the main game and global settings pages, **B** saves ordinary changes and returns. **Y** discards your edits. Changes to automatic cleanup and external path access still require review. In LayeredFS settings, **X** saves and goes back one screen. When using IZ2S, press **Y** on a game and highlight **Show in IZ2S**. Press **A** to publish or refresh the shortcut, **X** to mark a version you tested, or **Y** to remove the shortcut only. The row is hidden when using stock kaiHEN.
+In **Saved data**, **Launch settings**, **Library defaults**, **Performance & display** and **Global settings**, press **X** to save and go back. **B** goes back immediately when nothing changed. Otherwise choose **Save changes** or **Discard changes** with **A**, or press **B** to keep editing. Changing external path access always requires review. **Y** resets the highlighted game or performance setting. Direct slots apply immediately when you confirm a slot with **A**.
+
+When using IZ2S, press **Y** on a game and highlight **Show in IZ2S**. Press **A** to publish or refresh the shortcut, **X** to mark a version you tested, or **Y** to remove the shortcut only. The row is hidden when using stock kaiHEN.
 
 To see library details for pinned games, use an IZ2S launcher build that supports the BreRun details export. Open the BreRun library and let it finish loading, then return with **+ Launcher**. In IZ2S, choose **L3 → Appearance → List** and select a pinned game.
 
@@ -430,4 +457,4 @@ Use **Y → Play options → Prepared copy → ZR (Verify RomFS)** for a full co
 
 For **Delete duplicates**, BreRun verifies the prepared copy before removing a marked source. Sources with bundled DLC are kept. If a copy or its source changes during the check, BreRun can leave the original in place.
 
-With **Whole RomFS** enabled, microSD `romfs.bin` can benefit from faster reads on the compatible kaiHEN fork shipped with nx2-flow 0.7.5. The fork supplies the read optimization.
+With **Whole RomFS** enabled, microSD `romfs.bin` can benefit from faster reads on a compatible kaiHEN fork with optimized file reads. The fork supplies the read optimization.

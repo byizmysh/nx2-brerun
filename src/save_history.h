@@ -19,6 +19,7 @@ typedef struct {
     char slots[2 * IZ_HISTORY_ROOTS][IZ_HISTORY_PATH];
     size_t sources, count;
     IzSaveGeneration *items;
+    bool retired_folder; /* Never offered as a playable or restorable generation. */
 } IzSaveHistory;
 typedef struct {
     char uid[33], nickname[33];

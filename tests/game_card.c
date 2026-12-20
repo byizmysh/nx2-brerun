@@ -8,12 +8,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-unsigned iz_game_direct_slot(const char *self,uint64_t id) {(void)self;(void)id;return 4;}
+static unsigned extra_slot_queries;
+unsigned iz_game_direct_slot(const char *self,uint64_t id) {(void)self;(void)id;++extra_slot_queries;return 4;}
 bool iz_save_history_roots(const char *self, uint64_t id, bool sw1,
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count) {
     (void)self; (void)id; (void)sw1; strcpy(roots[0],"data"); *count = 1; return true;
 }
-bool iz_game_save_path(const char *self,uint64_t id,char *out,size_t cap) {(void)self;(void)id;snprintf(out,cap,"data/saves/direct/slot-4");return true;}
+bool iz_game_save_path(const char *self,uint64_t id,char *out,size_t cap) {(void)self;(void)id;snprintf(out,cap,"%s",id==UINT64_C(0x0400000000001000) ?
+    "data/contents/0400000000001000/saves/direct/slot-4" : "data/saves/direct/slot-4");return true;}
 static bool prefer_layered, pref_unavailable;
 bool iz_read_game_layered_launch(const char *self,uint64_t id,bool *enabled) {
     (void)self;(void)id;*enabled=prefer_layered;return !pref_unavailable;
@@ -40,7 +42,54 @@ static void names(IzSaveProfiles *profiles) {
 static IzGameCardDetails read_card(IzLibraryEntry game) {
     IzGameCardDetails d; iz_game_card_read("app",&game,true,game.title_id,names,&d);return d;
 }
+#include "../src/switch1/card_content.h"
+static bool import_hint(void) {
+    IzGameCardDetails card={0};
+    iz_game_card_direct("app",UINT64_C(0x0400000000001000),&card);
+    return card.offer_import;
+}
+
+static void check_import_hint(void) {
+    #define ROOT "data/contents/0400000000001000/saves"
+    #define SLOT ROOT "/slot-1"
+    #define PROFILE SLOT "/11111111111111111111111111111111"
+    assert(!import_hint()); // both the user and shared folders are empty
+    FILE *f=fopen(PROFILE "/progress","wb");
+    assert(f && fputs("game",f)>=0 && !fclose(f));
+    assert(import_hint());
+    assert(!mkdir(SLOT "/.brerun-snapshot-pending",0700) && !import_hint());
+    assert(!rmdir(SLOT "/.brerun-snapshot-pending"));
+    assert(!symlink(PROFILE,SLOT "/22222222222222222222222222222222") && !import_hint());
+    assert(!unlink(SLOT "/22222222222222222222222222222222"));
+    assert(!unlink(PROFILE "/progress") && !import_hint());
+    f=fopen(SLOT "/device/shared","wb");
+    assert(f && fputs("shared",f)>=0 && !fclose(f) && import_hint());
+    assert(!mkdir(ROOT "/direct",0700) && !mkdir(ROOT "/direct/slot-7",0700));
+    assert(!import_hint());
+    #undef PROFILE
+    #undef SLOT
+    #undef ROOT
+}
+
 int main(void) {
+    check_import_hint();
+    assert(!extra_slot_queries);
+    {
+        IzGameCardDetails card={0};
+        IzSwitchArchivePreview m={.control_known=true};
+        IzDlcList dlc={.count=3};
+        dlc.rows[0].enabled=dlc.rows[1].enabled=dlc.rows[1].duplicate=true;
+        strcpy((char *)m.control+0x3060,"1.0.0");
+        br_card_content(&card,&m,&dlc);
+        assert(!strcmp(card.active_version,"Base 1.0.0") && !strcmp(card.profile,"DLC 0/3 (update off)"));
+        m.update_version=131072;
+        br_card_content(&card,&m,NULL);
+        assert(!strcmp(card.active_version,"Update v131072"));
+        strcpy(m.update_display_version,"1.1.0");
+        strcpy(card.profile,"Story");
+        br_card_content(&card,&m,&dlc);
+        assert(!strcmp(card.active_version,"Update 1.1.0") && !strcmp(card.profile,"DLC 1/3  / Story"));
+    }
     const uint64_t id=UINT64_C(0x0100111122223000);
     IzLibraryEntry g={.title_id=id,.switch1=true}, nup={.nup=true,.title_id=id};
     cfg=(IzLayeredSettings){.mode=IZ_DONOR_TITLE,.donor=id+0x2000,.method=IZ_LAYERED_ENABLED,.slot=2};

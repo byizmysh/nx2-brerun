@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "archive_work.h"
 #include "direct_metadata.h"
+#include "game_kind.h"
 #include "nup_work.h"
 #include "prepared_state.h"
 #include "switch_archive.h"
@@ -534,10 +535,9 @@ extern "C" int iz_layered_external_options_metadata(const IzExternalSource* sour
     return 0;
 }
 
-static bool read_game_folder(const char* path, const char* romfs_source, const IzExternalGame* external,
-                             IzLayeredMetadata* result) {
+static bool read_game_contents(const char* path, const char* romfs_source, const IzExternalGame* external,
+                               IzLayeredMetadata* result) {
     const std::string root(path);
-    if (!published_preparation(root)) return false;
     const std::string local_image = root + "/romfs.bin";
     const std::string image = romfs_source ? romfs_source : local_image;
     if (!file_exists(root + "/exefs/main") && !file_exists(root + "/exefs.nsp")) return false;
@@ -596,6 +596,7 @@ static bool read_game_folder(const char* path, const char* romfs_source, const I
         struct stat st;
         if (!result->bytes || !lstat(local_image.c_str(), &st) || errno != ENOENT) return false;
     }
+    uint64_t program_id = 0;
     int direct_flags = -1;
     if (!result->title || external) {
         if (FILE* info = std::fopen((root + "/direct.txt").c_str(), "r")) {
@@ -664,17 +665,30 @@ static bool read_game_folder(const char* path, const char* romfs_source, const I
                 result->kind = 4;
                 result->aspace = (meta[0x0c] >> 1) & 7;
             }
-            if (!result->title && !std::fseek(npdm, read32(meta + 0x70), SEEK_SET) &&
-                std::fread(aci, 1, sizeof(aci), npdm) == sizeof(aci) && !std::memcmp(aci, "ACI0", 4))
-                result->title = read64(aci + 0x10);
+            const uint32_t offset = read32(meta + 0x70), length = read32(meta + 0x74);
+            struct stat st{};
+            if ((!result->title || result->nup_index[0]) && offset >= sizeof meta &&
+                length >= sizeof aci && !fstat(fileno(npdm), &st) &&
+                st.st_size >= 0 && uint64_t(offset) + length <= uint64_t(st.st_size) &&
+                !std::fseek(npdm, offset, SEEK_SET) && std::fread(aci, 1, sizeof aci, npdm) == sizeof aci &&
+                !std::memcmp(aci, "ACI0", 4)) program_id = read64(aci + 0x10);
+            if (!result->title) result->title = program_id;
         }
         std::fclose(npdm);
     } else if (external) return false;
     else if (errno == ENOENT && direct_flags >= 0 && !(direct_flags & 1)) result->kind = 4;
     result->title &= ~0xfffull;
+    // Correct stale NUP metadata in memory, without changing its receipt or files.
+    if (!external && result->nup_index[0] && (result->title >> 56 == 4 || result->title >> 56 == 1))
+        result->kind = iz_game_kind(result->kind == 4, result->title, program_id, false, result->kind == 3);
     if (result->kind < 1 || result->kind > 4)
         result->kind = (result->title >> 56) == 4 ? 2 : 1;
     return true;
+}
+
+static bool read_game_folder(const char* path, const char* romfs_source, const IzExternalGame* external,
+                             IzLayeredMetadata* result) {
+    return published_preparation(path) && read_game_contents(path, romfs_source, external, result);
 }
 
 extern "C" bool iz_layered_switch_folder(const char* path, const char* romfs_source, IzLayeredMetadata* result) {
@@ -769,6 +783,8 @@ static bool read_nup_selection(const char* source, uint64_t title, Nup::Info& in
     if (input) *input = std::move(found);
     return true;
 }
+
+#include "nup_finish.inc"
 
 // A known mismatch stays blocked during this session if the SD write failed.
 extern "C" void iz_layered_remember_nup_damage(const char* folder) {
@@ -969,10 +985,15 @@ extern "C" bool iz_layered_archive(const char* path) {
 
 extern "C" int iz_layered_archive_games(const char* path, const char* keys, IzLayeredArchiveEntry* titles, size_t capacity,
                                          char* error, size_t error_size) {
+    return iz_layered_stream_games(path, keys, titles, capacity, error, error_size, nullptr);
+}
+
+extern "C" int iz_layered_stream_games(const char* path, const char* keys, IzLayeredArchiveEntry* titles, size_t capacity,
+                                         char* error, size_t error_size, IzSwitchArchive* stream) {
     std::vector<Extract::Title> choices;
     std::string reason;
     if (!file_exists(keys)) reason = "Put your console's prod.keys beside nx2-brerun.nro or in SD:/switch/.";
-    else if (Extract::Games(path, keys, choices, reason)) {
+    else if (Extract::Games(path, keys, choices, reason, stream)) {
         if (choices.size() > capacity) {
             std::snprintf(error, error_size, "This archive contains too many titles to list.");
             return -1;
@@ -980,6 +1001,8 @@ extern "C" int iz_layered_archive_games(const char* path, const char* keys, IzLa
         for (size_t index = 0; index < choices.size(); ++index) {
             titles[index].title = choices[index].title;
             titles[index].bytes = choices[index].size;
+            titles[index].selects_user = choices[index].selects_user;
+            titles[index].arm32 = choices[index].arm32;
             std::snprintf(titles[index].name, sizeof(titles[index].name), "%s", choices[index].name.c_str());
         }
         return static_cast<int>(choices.size());
@@ -1074,10 +1097,7 @@ extern "C" bool iz_layered_retire_published_nup(const char* source, const char* 
     if (retained_path && retained_size) *retained_path = 0;
     if (!source || !*source || !destination || !*destination || !title || !retained_path || !retained_size)
         return fail("Choose the original NUP and its interrupted prepared folder.");
-    char expected[256];
-    std::snprintf(expected, sizeof expected, IZ_SHARED_DATA "/games/%016llx",
-                  static_cast<unsigned long long>(title & ~UINT64_C(0xfff)));
-    if (std::strcmp(destination, expected))
+    if (!managed_nup_target(source, destination, title))
         return fail("The selected folder is not this game's BreRun preparation.");
     if (lfs_in_place() || Extract::Look().running)
         return fail("Finish the active game or preparation before moving files.");
@@ -1182,9 +1202,15 @@ static bool start_archive(const char* path, const char* destination, const char*
     } else {
         char adjacent[IZ_ARCHIVE_PATH_CAP];
         const int update = iz_archive_find_update(path, adjacent);
-        if (update < 0) reason = "Could not locate the adjacent update. Check that its first part is present.";
-        else started = Extract::StartNsp(path, update ? adjacent : title_update(path, title), keys, destination, title,
-                                         reason, confirmed);
+        bool enabled = true;
+        if (update < 0 || (!update && !iz_archive_updates_enabled(path, &enabled)))
+            reason = "Could not locate the update. Check the update setting and archive parts.";
+        else {
+            std::string patch;
+            if (update) patch = adjacent;
+            else if (enabled) patch = title_update(path, title);
+            started = Extract::StartNsp(path, patch, keys, destination, title, reason, confirmed);
+        }
     }
     if (!started) std::snprintf(error, error_size, "%s", reason.c_str());
     return started;
@@ -1213,9 +1239,9 @@ extern "C" bool iz_layered_recover_archive(const char* path, const char* destina
 }
 
 extern "C" bool iz_layered_stage_switch(const char* imported, const char* destination, uint64_t title, uint64_t romfs_size,
-                                        const char* name, const char* replace, uint64_t reclaim, char* error, size_t error_size) {
+                                        const char* name, const char* replace, uint64_t reclaim, uint64_t fresh, char* error, size_t error_size) {
     std::string reason;
-    if (Extract::StartSwitch(imported, destination, title, romfs_size, name, replace, reclaim, reason))
+    if (Extract::StartSwitch(imported, destination, title, romfs_size, name, replace, reclaim, reason, {}, fresh))
         return true;
     std::snprintf(error, error_size, "%s", reason.c_str());
     return false;
@@ -1268,7 +1294,7 @@ static bool parse_layered_config(FILE* file, IzLayeredSettings& s) {
                                             "whole=", "ask=", "self=", "ngc="};
     constexpr unsigned fields = sizeof required / sizeof *required;
     unsigned row = 0;
-    bool saves_seen = false, standin_seen = false, pin_seen = false, slot_seen = false;
+    bool saves_seen = false, overlay32_seen = false, standin_seen = false, pin_seen = false, slot_seen = false;
     size_t bytes = 0;
     for (;;) {
         char line[256];
@@ -1318,6 +1344,10 @@ static bool parse_layered_config(FILE* file, IzLayeredSettings& s) {
             if (saves_seen || (std::strcmp(line + 8, "0") && std::strcmp(line + 8, "1"))) return false;
             saves_seen = true;
             s.sdsaves = line[8] == '1';
+        } else if (!std::strncmp(line, "overlay32=", 10)) {
+            if (overlay32_seen || (std::strcmp(line + 10, "0") && std::strcmp(line + 10, "1"))) return false;
+            overlay32_seen = true;
+            s.overlay32 = line[10] == '1';
         } else if (!std::strncmp(line, "standin=", 8)) {
             if (standin_seen) return false;
             standin_seen = true;
@@ -1381,6 +1411,7 @@ extern "C" bool iz_layered_settings_write(const char* directory, const IzLayered
     if (ok && s->pinned_donor && s->mode == IZ_DONOR_TITLE && s->donor)
         ok = std::fprintf(file, "pinned_donor=1\n") > 0;
     if (ok && s->gpu_mib) ok = std::fprintf(file, "gpu_mib=%u\n", s->gpu_mib) > 0;
+    if (ok && s->overlay32) ok = std::fprintf(file, "overlay32=1\n") > 0;
     if (ok && s->standin != IZ_STANDIN_AUTO)
         ok = std::fprintf(file, "standin=%s\n", s->standin == IZ_STANDIN_ON ? "on" : "off") > 0;
     ok = ok && !std::fflush(file) && !fsync(fileno(file));

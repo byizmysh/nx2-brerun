@@ -22,7 +22,7 @@ enum { DIALOG_NONE, DIALOG_OPTIONS, DIALOG_NUP_PREPARE, VIEW_FILES,
        HidNpadButton_A=1, HidNpadButton_B=2, HidNpadButton_X=4, HidNpadButton_Y=8, HidNpadButton_ZR=16,
        NUP_CHECK, NUP_START, NUP_RETIRE, NUP_VERIFY, NUP_REBUILD, DIALOG_NUP_PLAY };
 enum { NUP_INTENT_MANAGE, NUP_INTENT_PLAY, NUP_INTENT_MODS, NUP_INTENT_SETTINGS };
-enum { NUP_PLAY_DIRECT, NUP_PLAY_LAYERED, NUP_PLAY_DEFAULT, NUP_PLAY_SETTINGS, NUP_PLAY_PREPARED, NUP_PLAY_COUNT };
+enum { NUP_PLAY_DEFAULT, NUP_PLAY_SETTINGS, NUP_PLAY_PREPARED, NUP_PLAY_COUNT };
 enum { GAME_OPTION_LAUNCH, GAME_OPTION_MODS };
 enum { grid_up=32, grid_down=64 };
 typedef struct { int unused; } Scan;
@@ -40,10 +40,10 @@ typedef struct {
     IzLayeredMetadata nup_metadata;
     unsigned game_option;
     unsigned nup_parent, nup_intent, nup_play_cursor;
-    bool nup_layered_default,nup_play_error,nup_after_prepare,nup_host_unavailable,nup_check_retry;
+    bool nup_layered_default,nup_custom,nup_play_error,nup_after_prepare,nup_host_unavailable,nup_check_retry;
 } Browser;
 static int action, prepares, layered, mods_opened, direct, canceled, opened_files;
-static bool saved_layered, pref_read_error, pending_recovery;
+static bool saved_layered,custom_launch,pref_read_error, pending_recovery;
 static bool published_pending, work_left, work_check_failed, damaged;
 static IzLayeredProgress outcome;
 static bool nup_prepare_begin(Browser *b,unsigned task) {
@@ -84,14 +84,15 @@ static void queue_direct(Browser *b,const char *s,const char *p,u64 title,const 
     (void)b;(void)s;(void)title;(void)u;assert(*p);++direct;
 }
 static void open_nup_prepare(Browser *b,unsigned intent) { b->nup_intent=intent; b->dialog=DIALOG_NUP_PREPARE; }
-static bool iz_read_game_layered_launch(const char *s,u64 title,bool *enabled) {
-    (void)s;(void)title;*enabled=saved_layered;return !pref_read_error;
+static bool iz_read_nup_launch(const char *s,u64 title,bool *enabled,bool *custom) {
+    (void)s;(void)title;*custom=custom_launch;*enabled=saved_layered;return !pref_read_error;
+}
+static bool iz_reset_nup_launch(const char *s,u64 title) {
+    (void)s;(void)title;custom_launch=saved_layered=false;return true;
 }
 static bool iz_set_game_layered_launch(const char *s,u64 title,bool enabled) {
-    (void)s;(void)title;saved_layered=enabled;return true;
+    (void)s;(void)title;saved_layered=enabled;custom_launch=true;return true;
 }
-static const char *view_path(Browser *b){(void)b;return "sdmc:/";}
-static bool join_path(char *out,const char *root,const char *name){strcpy(out,root);strcat(out,name);return true;}
 static void notice(Browser *b,const char *s){(void)b;assert(pending_recovery && strstr(s,"recovery"));}
 static bool lfs_in_place(void){return pending_recovery;}
 static bool lfs_language_pending(void){return false;}
@@ -133,7 +134,11 @@ int main(void) {
     assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_X) && opened_files==2);
     assert(!strcmp(b.path,"sdmc:/nx2/games"));
     b.dialog=DIALOG_NUP_PREPARE;
-    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && action==NUP_RETIRE);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_A) && action==NUP_START);
+    assert(b.nup_unready && b.nup_starting && !b.nup_retiring);
+    strcpy(b.nup_message,"Interrupted files changed");
+    assert(update_nup_prepare(&b,&scan,"self",0) && b.nup_unready && !b.nup_ready);
+    assert(update_nup_prepare(&b,&scan,"self",HidNpadButton_ZR) && action==NUP_RETIRE);
     assert(update_nup_prepare(&b,&scan,"self",0) && action==NUP_CHECK && !b.nup_unready);
     b.dialog=DIALOG_NUP_PREPARE;b.nup_unready=b.nup_retirable=true;b.nup_retiring=true;b.nup_retired=false;
     strcpy(b.nup_retained,"sdmc:/nx2/games/.brerun-nup-incomplete-a");
@@ -211,16 +216,17 @@ int main(void) {
     strcpy(b.nup_message,"Ready");
     assert(update_nup_prepare(&b,&scan,"self",0) && mods_opened==1 && layered==2 && !saved_layered);
     open_nup_play(&b,"self");
-    assert(b.nup_play_cursor==NUP_PLAY_DIRECT && !b.nup_play_error);
-    b.nup_play_cursor=NUP_PLAY_LAYERED;
-    assert(update_nup_play(&b,"self",HidNpadButton_A) && b.dialog==DIALOG_NUP_PREPARE && !saved_layered);
+    assert(b.nup_play_cursor==NUP_PLAY_DEFAULT && !b.nup_play_error && !saved_layered);
+    assert(update_nup_play(&b,"self",HidNpadButton_B) && b.dialog==DIALOG_OPTIONS && !saved_layered);
     open_nup_play(&b,"self");
     b.nup_play_cursor=NUP_PLAY_DEFAULT;
     assert(update_nup_play(&b,"self",HidNpadButton_A) && saved_layered && b.nup_layered_default);
     pref_read_error=true;
     assert(update_nup_play(&b,"self",HidNpadButton_A) && b.nup_play_error && saved_layered);
     pref_read_error=false;
+    assert(update_nup_play(&b,"self",HidNpadButton_A) && saved_layered && !b.nup_play_error);
     assert(update_nup_play(&b,"self",HidNpadButton_A) && !saved_layered);
+    assert(b.nup_custom && update_nup_play(&b,"self",HidNpadButton_Y) && !b.nup_custom);
     b.nup_play_cursor=NUP_PLAY_SETTINGS;
     b.nup_metadata=(IzLayeredMetadata){.kind=3,.title=42};
     b.nup_parent=DIALOG_NUP_PLAY;

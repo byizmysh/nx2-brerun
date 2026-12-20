@@ -1,6 +1,6 @@
 // A NUP file kept in parts, found: a card of the FAT32 kind takes no file of 4 GB or more, so a game's file is cut in pieces
 // with whatever the user has at hand (7-Zip's "Split file", split, HJSplit, a dumping tool's own way), and the pieces are read
-// here as the one file they were. One header, in C, for the game loader (runtime/game.c) and for nx2-flow's menu, so that both
+// here as the one file they were. One header, in C, for the game loader (runtime/game.c) and for the library, so that both
 // know the same game by the same rules. Nothing of the console's in it: the C library's folders and files only.
 //
 // What a part's name looks like (the game's whole file being "Game.nup"):

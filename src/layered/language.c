@@ -1,4 +1,5 @@
 #include "language.h"
+#include "../install_layout.h"
 
 #include <switch.h>
 #include <kaihen.h>
@@ -8,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define LANGUAGE_JOURNAL "sdmc:/nx2-brerun/.layered-language"
+#define LANGUAGE_JOURNAL IZ_SHARED_DATA "/.layered-language"
 
 typedef struct {
     uint64_t original, selected;

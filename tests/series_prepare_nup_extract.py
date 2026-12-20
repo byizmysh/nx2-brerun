@@ -26,15 +26,28 @@ def zstd_frame(data):
     return out.raw[:size]
 
 
-def fixture(romfs_dirs=(), romfs_name=b"hello.txt", compress=False, short_stream=False, wrong_size=False, revision=0):
+def lz4b_fixture(data):
+    # Raw blocks are legal LZ4B entries. Use over a page of offsets and
+    # a short final block so the boundary is crossed by the real writer.
+    count = (len(data) + 4095) // 4096
+    first = 16 + (count + 1) * 8
+    offsets = [first + min(len(data), n * 4096) for n in range(count + 1)]
+    return struct.pack("<4sIII", b"LZ4B", 12, count, 0) + struct.pack(f"<{count+1}Q", *offsets) + data
+
+
+def fixture(romfs_dirs=(), romfs_name=b"hello.txt", compress=False, short_stream=False, wrong_size=False, revision=0, marker=1, window=0):
     main = bytearray(0x104)
     main[:4] = b"NSO0"
     struct.pack_into("<I", main, 0x10, 0x100)
     struct.pack_into("<I", main, 0x60, 4)
-    struct.pack_into("<I", main, 0x100, 1)
+    struct.pack_into("<I", main, 0x100, marker)
     size = (3 << 20) if compress else (32 << 20)
     files = [(b"main", bytes(main)), (romfs_name, b"hello from NUP" + b"Q" * size)]
     dirs = [(b"", [1, 2], []), (b"exefs", [], [0]), (b"romfs", list(romfs_dirs), [1])]
+    return pack_fixture(files, dirs, compress, short_stream, wrong_size, revision, window=window)
+
+
+def pack_fixture(files, dirs, compress=False, short_stream=False, wrong_size=False, revision=0, addons=(), window=0):
     names = bytearray()
 
     def name_ref(name):
@@ -43,6 +56,12 @@ def fixture(romfs_dirs=(), romfs_name=b"hello.txt", compress=False, short_stream
         return at, len(name)
 
     package_table = struct.pack("<QIIIIBB", TITLE, 0, 1, 2, revision, 0, 0).ljust(64, b"\0")
+    for title, version, data in addons:
+        root = len(dirs)
+        dirs.extend([(b"", [root+1], []), (b"romfs", [], [len(files)])])
+        files.append((b"extra.bin", data))
+        package_table += struct.pack("<QIIIIBB", title, root, 0xffffffff, root+1, version, 2, 0).ljust(64,b"\0")
+    count = 1 + len(addons)
     directory_table, children = bytearray(), []
     for name, child_dirs, child_files in dirs:
         entries = child_dirs + [len(dirs) + i for i in child_files]
@@ -53,20 +72,28 @@ def fixture(romfs_dirs=(), romfs_name=b"hello.txt", compress=False, short_stream
     toc_size = names_at + len(names)
     data_at = 128 + toc_size
     payload, toc = bytearray(), bytearray(toc_size)
-    struct.pack_into("<4sIQQQQ", toc, 0, b"TOC\x01", 1, len(dirs), len(files), names_at, len(names))
+    struct.pack_into("<4sIQQQQ", toc, 0, b"TOC\x01", count, len(dirs), len(files), names_at, len(names))
     at = 48
     toc[at:at + len(package_table)] = package_table
     at += len(package_table)
     toc[at:at + len(directory_table)] = directory_table
     at += len(directory_table)
     for i, (name, (_, data)) in enumerate(zip(file_names, files)):
-        packed = zstd_frame(data) if compress and i == 1 else data
+        codec = int(compress) if i == 1 else 0
+        packed = lz4b_fixture(data) if codec == 2 else zstd_frame(data) if codec else data
+        if window and i == 1:
+            # Valid streaming frame without a content size. Leave all blocks unchanged.
+            desc = packed[4]
+            assert not desc & 0x1f
+            single = bool(desc & 0x20)
+            fcs = (int(single), 2, 4, 8)[desc >> 6]
+            packed = packed[:4] + bytes((0, (window - 10) << 3)) + packed[5 + int(not single) + fcs:]
         if short_stream and i == 1:
             packed = packed[:-1]
         offset = data_at + len(payload)
         struct.pack_into("<IIQQQ", toc, at, *name, len(data) - (wrong_size and i == 1), offset, len(packed))
         toc[at + 32:at + 64] = sha256(data).digest()
-        toc[at + 64] = compress and i == 1
+        toc[at + 64] = codec
         payload += packed
         at += 80
     struct.pack_into(f"<{len(children)}I", toc, at, *children)
@@ -74,7 +101,7 @@ def fixture(romfs_dirs=(), romfs_name=b"hello.txt", compress=False, short_stream
     head = bytearray(128)
     struct.pack_into("<4sIQQ", head, 0, b"NUP\x01", 0, 128, toc_size)
     head[24:56] = sha256(toc).digest()
-    struct.pack_into("<QQI", head, 56, data_at, data_at + len(payload), 1)
+    struct.pack_into("<QQI", head, 56, data_at, data_at + len(payload), count)
     return head + toc + payload
 
 
@@ -119,6 +146,7 @@ static inline void aes128XtsDecrypt(Aes128XtsContext*, void*, const void*, size_
 
 runner = r'''
 #include <cassert>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -132,10 +160,35 @@ runner = r'''
 #include <thread>
 #include <unistd.h>
 #include "layered/bridge.h"
+#include "layered/game_kind.h"
 #include "layered/upstream/extract.h"
 extern "C" int stbi_zlib_decode_noheader_buffer(char*, int, const char*, int) { return -1; }
 extern "C" int lfs_in_place(void) { return 0; }
 static bool fail_thread;
+#include <dirent.h>
+static const char *kit_failure;
+static unsigned closes;
+extern "C" int __real_closedir(DIR*);
+extern "C" int __wrap_closedir(DIR *dir) {
+    int rc = __real_closedir(dir);
+    if (kit_failure && !std::strncmp(kit_failure, "kit-close-", 10) && ++closes == (!std::strcmp(kit_failure,"kit-close-root") ? 1u : 2u)) {
+        errno = EIO;
+        return -1;
+    }
+    return rc;
+}
+extern "C" int __real_lstat(const char*, struct stat*);
+extern "C" int __wrap_lstat(const char *path, struct stat *st) {
+    if (kit_failure && !std::strcmp(kit_failure, "kit-status") && std::string(path).ends_with("/romfs.bin")) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_lstat(path, st);
+}
+// Corrupt data may be rejected between two polls, even on a healthy system.
+// Synchronize only tests that must observe (or interrupt) the RomFS phase.
+static std::atomic<bool> wait_for_romfs_poll{false};
+static std::atomic<bool> romfs_opened{false};
 extern "C" int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 extern "C" int __wrap_pthread_create(pthread_t* tid, const pthread_attr_t* attr, void* (*entry)(void*), void* arg) {
     return fail_thread ? EAGAIN : __real_pthread_create(tid, attr, entry, arg);
@@ -152,7 +205,16 @@ extern "C" int __wrap_open(const char* path, int flags, ...) {
     va_start(args, flags);
     const int mode = va_arg(args, int);
     va_end(args);
-    return __real_open(path, flags, mode);
+    const int fd=__real_open(path,flags,mode);
+    if (fd>=0 && leaf && !std::strcmp(leaf+1,"romfs.bin") && wait_for_romfs_poll.load()) {
+        romfs_opened.store(true);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while (wait_for_romfs_poll.load()) {
+            assert(std::chrono::steady_clock::now()<deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    return fd;
 }
 extern "C" int __real_fsync(int);
 extern "C" int __wrap_fsync(int fd) {
@@ -183,9 +245,19 @@ extern "C" int __wrap_renameat2(int from_dir, const char* from, int to_dir, cons
     }
     return __real_renameat2(from_dir, from, to_dir, to, flags);
 }
+int check_full_nup(const char*,const char*);
 int main(int argc, char** argv) {
+    if (argc==4 && !std::strncmp(argv[3],"verify-",7) && std::strcmp(argv[3],"verify-fail"))
+        return check_full_nup(argv[1],argv[3]);
     assert(argc == 4);
     const uint64_t title = 0x0400000000010000ULL;
+    const uint64_t legacy = 0x0100000000010000ULL;
+    assert(iz_game_kind(false, legacy, legacy, false, true) == 1);
+    assert(iz_game_kind(false, legacy, title, false, false) == 3);
+    assert(iz_game_kind(false, legacy, 0, false, true) == 3);
+    assert(iz_game_kind(false, legacy, 0, true, true) == 1);
+    assert(iz_game_kind(true, legacy, title, false, true) == 4);
+    assert(iz_game_kind(false, title, title, false, false) == 2);
     char error[512] = {};
     uint64_t needed = 0;
     if (!std::strcmp(argv[3], "verify") || !std::strcmp(argv[3], "verify-fail") || !std::strcmp(argv[3], "duplicate")) {
@@ -237,6 +309,38 @@ int main(int argc, char** argv) {
         assert(!iz_layered_check_nup(argv[1], argv[2], title, &needed, stop, &polls, error, sizeof error));
         assert(!needed && polls >= 9 && std::strstr(error, "cancelled") && access(argv[2], F_OK) == -1);
         return 0;
+    }
+    if (!std::strncmp(argv[3], "kit-", 4)) {
+        kit_failure = argv[3];
+        const bool ok = Extract::SwitchSize(argv[1], (UINT64_C(4)<<30)+4096, needed);
+        const bool legacy = !std::strcmp(argv[3],"kit-legacy");
+        assert(ok == (!std::strcmp(argv[3],"kit-ok") || legacy));
+        if (ok) assert(needed == 384 + (legacy ? (UINT64_C(4)<<30)+4096 : 0));
+        return 0;
+    }
+    if (!std::strncmp(argv[3], "finish-", 7)) {
+        const bool good = !std::strcmp(argv[3], "finish-ok");
+        bool started = iz_layered_finish_nup(argv[1], argv[2], title, error, sizeof error);
+        if (!started) { assert(!good && *error); return 0; }
+        if (!std::strcmp(argv[3], "finish-cancel")) iz_layered_cancel();
+        for (int attempt=0; attempt<10000; ++attempt) {
+            IzLayeredProgress progress{};
+            iz_layered_poll(&progress);
+            if (progress.finished) {
+                if (good && *progress.error) std::fprintf(stderr,"%s\\n",progress.error);
+                assert(good == !*progress.error);
+                if (good) {
+                    assert(progress.total && progress.done == progress.total);
+                    IzLayeredMetadata metadata{};
+                    assert(iz_layered_prepared_nup(argv[1],argv[2],title,&metadata));
+                }
+                iz_layered_clear();
+                return 0;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        iz_layered_stop();
+        return 5;
     }
     if (!std::strcmp(argv[3], "target")) {
         char target[256];
@@ -294,6 +398,8 @@ int main(int argc, char** argv) {
         assert(!Extract::Look().running && access(argv[2], F_OK) == -1);
         fail_thread = false;
     }
+    const bool stop_on_image=!std::strcmp(argv[3],"fail") || !std::strcmp(argv[3],"cancel") || !std::strcmp(argv[3],"cut");
+    wait_for_romfs_poll.store(stop_on_image);
     if (!iz_layered_unpack_nup(argv[1], argv[2], title, error, sizeof error)) {
         std::fprintf(stderr, "start: %s\n", error);
         return 3;
@@ -302,21 +408,24 @@ int main(int argc, char** argv) {
     for (unsigned i = 0; i < 5000; ++i) {
         IzLayeredProgress progress{};
         iz_layered_poll(&progress);
-        if (!action_done && std::strstr(progress.stage, "The game's files")) {
+        if (!action_done && stop_on_image && romfs_opened.load() && std::strstr(progress.stage, "The game's files")) {
             if (!std::strcmp(argv[3], "cut")) _Exit(77);
             if (!std::strcmp(argv[3], "cancel")) iz_layered_cancel();
             action_done = true;
+            wait_for_romfs_poll.store(false);
         }
         if (progress.finished) {
-            if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail") ||
+            if (!std::strcmp(argv[3],"fast-fail") || !std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail") ||
                 !std::strcmp(argv[3], "commit-fail") || !std::strcmp(argv[3], "sync-fail") ||
                 !std::strcmp(argv[3], "collision")) {
                 assert(*progress.error);
+                if (std::strstr(argv[1],"wide-27")) assert(std::strstr(progress.error,"64 MiB"));
                 if (!std::strcmp(argv[3], "cancel") || !std::strcmp(argv[3], "fail")) assert(action_done);
                 if (!std::strcmp(argv[3], "sync-fail") || !std::strcmp(argv[3], "commit-fail") ||
                     !std::strcmp(argv[3], "collision"))
                     std::puts(progress.error);
             } else {
+                if (*progress.error) std::fprintf(stderr,"%s: %s\n",argv[1],progress.error);
                 assert(!*progress.error && progress.done <= progress.total);
             }
             iz_layered_clear();
@@ -346,18 +455,106 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     subprocess.run([
         "g++", "-std=gnu++20", "-O1", "-Wno-deprecated-declarations", "-ffunction-sections",
         "-fdata-sections", "-I" + str(root), "-Isrc", "-I" + str(stb),
+        "tests/nup_verify.cpp", "src/layered/nup_verify.cpp",
         str(root / "runner.cpp"), "src/layered/bridge.cpp", "src/layered/prepared_exefs.cpp", "src/layered/upstream/extract.cpp",
         "src/layered/upstream/nup.cpp", *c_objects, "-Wl,--gc-sections", "-lzstd", "-lcrypto", "-pthread",
-        "-Wl,--wrap=fsync", "-Wl,--wrap=open", "-Wl,--wrap=renameat2", "-Wl,--wrap=pthread_create", "-o", str(executable),
+        "-Wl,--wrap=closedir,--wrap=lstat", "-Wl,--wrap=fsync", "-Wl,--wrap=open", "-Wl,--wrap=renameat2", "-Wl,--wrap=pthread_create", "-o", str(executable),
     ], check=True, cwd=repo)
     work = root / "card"
     (work / "Games").mkdir(parents=True)
     (work / "prepared").mkdir()
+    # Keep only this title's newest add-on. Its files must not leak into the main image.
+    dlc = TITLE + 0x1003
+    source = work / "Games/dlc.nup"
+    source.write_bytes(pack_fixture([(b"main", b"NSO0"+bytes(256)), (b"base.bin", b"base files")],
+        [(b"",[1,2],[]), (b"exefs",[],[0]), (b"romfs",[],[1])],
+        addons=[(dlc, 2, b"new extra"), (dlc, 1, b"old extra"), (TITLE+0x2003, 5, b"foreign")]))
+    run = [executable, "Games/dlc.nup", "prepared/dlc"]
+    subprocess.run([*run,"normal"], cwd=work, check=True, timeout=15)
+    folder = work / "prepared/dlc"
+    image = folder / "aoc" / f"{dlc:016x}" / "romfs.bin"
+    assert list((folder/"aoc").iterdir()) == [image.parent]
+    assert b"new extra" in image.read_bytes() and b"old extra" not in image.read_bytes()
+    assert b"new extra" not in (folder/"romfs.bin").read_bytes()
+    subprocess.run([*run,"verify"], cwd=work, check=True, timeout=15)
+    image.write_bytes(image.read_bytes().replace(b"new extra", b"bad extra"))
+    subprocess.run([*run,"verify-fail"], cwd=work, check=True, timeout=15)
+    print("NUP DLC selection, isolation and comparison passed.")
+    shared = work / "shared-switch1"
+    (shared / "exefs").mkdir(parents=True)
+    (shared / "exefs/main").write_bytes(bytes(256))
+    (shared / "exefs/main.npdm").write_bytes(bytes(128))
+    chunks = shared / "romfs.bin"
+    chunks.mkdir()
+    for part in range(3):
+        with (chunks / f"{part:02}").open("wb") as stream:
+            if not part:
+                stream.write(struct.pack("<10Q",80,80,4,84,24,108,4,112,0,112))
+            stream.truncate(4096 if part==2 else 2<<30)
+    def kit(mode):
+        subprocess.run([executable, str(shared), "-", mode], cwd=work, check=True)
+    kit("kit-ok")
+    (chunks / "01").rename(shared / "missing")
+    kit("kit-missing")
+    (shared / "missing").rename(chunks / "01")
+    kit("kit-ok")
+    # A previous interrupted import may leave two competing representations.
+    for name in ("romfs.bin.00", "romfs.bin.01", "romfs.bin.013", "ROMFS.BIN.04"):
+        stale = shared / name
+        stale.write_bytes(b"earlier")
+        kit("kit-ambiguous")
+        assert stale.read_bytes() == b"earlier"
+        stale.unlink()
+    (shared / "romfs.bin.bak").write_bytes(b"keep")
+    kit("kit-ok")
+    for part in range(3):
+        (chunks / f"{part:02}").rename(shared / f"romfs.bin.{part:02}")
+    chunks.rmdir()
+    kit("kit-legacy")
+    kit("kit-status")
+    kit("kit-close-root")
+    kit("kit-close-exefs")
+    for name in ("romfs.bin.03", "romfs.bin.06", "romfs.bin.16", "romfs.bin.3"):
+        stale = shared / name
+        stale.write_bytes(b"extra")
+        kit("kit-extra")
+        stale.unlink()
+    chunks.touch()
+    kit("kit-empty")
+    chunks.unlink()
+    chunks.symlink_to(shared / "romfs.bin.00")
+    kit("kit-link")
+    chunks.unlink()
+    kit("kit-legacy")
+    for part in range(3):
+        (shared / f"romfs.bin.{part:02}").unlink()
+    with chunks.open("wb") as stream:
+        stream.truncate((4 << 30) + 4096)
+    kit("kit-ok")
+    (shared / "romfs.bin.07").touch()
+    kit("kit-stale")
+    assert (shared / "romfs.bin.bak").read_bytes() == b"keep"
+    print("Switch 1 kit inventory: whole, directory and legacy images, stale tails, mixed layouts, empty file, link and I/O faults passed.")
+    print("LayeredFS stage for 4 GiB + 4096 bytes of shared RomFS requests only the 384 bytes of ExeFS. Missing part blocked.")
     payload = fixture()
     original = work / "Games/game.nup"
     original.write_bytes(payload)
     subprocess.run([executable, "Games/game.nup", "prepared/cancel-check", "cancel-check"],
                    cwd=work, check=True, timeout=15)
+    # A native title with a nonstandard code marker is still a native title.
+    alternate = work / "Games/alternate.nup"
+    alternate.write_bytes(fixture(compress=True, marker=0x140040ff))
+    command = [executable, "Games/alternate.nup", "prepared/alternate"]
+    subprocess.run([*command, "normal"], cwd=work, check=True, timeout=15)
+    note = work / "prepared/alternate/info.txt"
+    assert "kind=2\n" in note.read_text()
+    for old in (False, True):
+        if old:
+            note.write_text(note.read_text().replace("kind=2", "kind=1"))
+        before = note.read_bytes()
+        assert subprocess.check_output([*command, "matched"], cwd=work, text=True, timeout=15).strip() == "matched"
+        assert note.read_bytes() == before
+    print("Nonstandard native module marker and existing NUP metadata both reuse the prepared image.")
     # A checksum mismatch must fail during planning, before a destination exists.
     checksum_bad = bytearray(payload)
     checksum_bad[24] ^= 1
@@ -375,7 +572,13 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
                                  cwd=work, capture_output=True, text=True, timeout=15)
         assert planned.returncode == 2 and "plan:" in planned.stderr
         assert not (work / f"prepared/{name}").exists()
+    lz4b = fixture(compress=2)
+    bad_table = bytearray(lz4b)
+    corrupt_at = lz4b.index(b"LZ4B") + 16 + 513 * 8
+    struct.pack_into("<Q", bad_table, corrupt_at, 16)
     for name, encoded, mode in (("compressed", fixture(compress=True), "normal"),
+                                ("lz4b", lz4b, "normal"),
+                                ("bad-lz4b-page", bad_table, "fail"),
                                 ("truncated-zstd", fixture(compress=True, short_stream=True), "fail"),
                                 ("wrong-size", fixture(compress=True, wrong_size=True), "fail")):
         (work / f"Games/{name}.nup").write_bytes(encoded)
@@ -383,6 +586,41 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
                        cwd=work, timeout=15, check=True)
         assert (work / f"prepared/{name}").exists() == (mode == "normal")
     assert not list((work / "prepared").glob(".unpacking-nup-*"))
+    assert (work / "prepared/lz4b/romfs.bin").read_bytes() == (work / "prepared/compressed/romfs.bin").read_bytes()
+    print("Paged LZ4B output matches Zstd byte for byte. A broken second offset page was rejected.")
+    for log in (24, 25, 26, 27):
+        name = f"wide-{log}"
+        image = fixture(compress=True, window=log)
+        source = work / f"Games/{name}.nup"
+        source.write_bytes(image)
+        target = work / f"prepared/{name}"
+        subprocess.run([executable, f"Games/{name}.nup", f"prepared/{name}", "normal" if log <= 26 else "fail"],
+                       cwd=work, timeout=15, check=True)
+        if log <= 26:
+            assert (target / "romfs.bin").read_bytes() == (work / "prepared/compressed/romfs.bin").read_bytes()
+        else:
+            assert not target.exists() and not list((work / "prepared").glob(".unpacking-nup-*"))
+            # Also run with no barrier. The final error and preserved files are authoritative.
+            for _ in range(8):
+                subprocess.run([executable, f"Games/{name}.nup", f"prepared/{name}", "fast-fail"],
+                               cwd=work, timeout=15, check=True)
+                assert not target.exists() and not list((work / "prepared").glob(".unpacking-nup-*"))
+        assert source.read_bytes() == image
+    print("LayeredFS Zstandard streaming frames with 16, 32, 64 MiB windows match. A 128 MiB window was rejected.")
+    damaged = bytearray(payload)
+    damaged[-13] ^= 0x81
+    for data,mode in ((payload,"verify-every-file"),(fixture(compress=True),"verify-every-file"),
+                      (lz4b,"verify-every-file"),(bad_table,"verify-bad-page"),(damaged,"verify-bad-sum"),
+                      (fixture(compress=True,window=26),"verify-every-file"),
+                      (fixture(compress=True,window=27),"verify-oversize"),
+                      (fixture(compress=True,short_stream=True),"verify-truncated"),
+                      (payload,"verify-stop"),(payload,"verify-read-error")):
+        source = work / "Games/check.nup"
+        source.write_bytes(data)
+        subprocess.run([executable,"Games/check.nup","prepared/never-write",mode],cwd=work,timeout=15,check=True)
+        assert not (work / "prepared/never-write").exists() and source.read_bytes()==data
+    source.unlink()
+    print("Full NUP SHA-256 checks passed for raw, Zstd and LZ4B files, checksum mismatch, read error and cancellation.")
     def target_for(source):
         return subprocess.run([executable, source, "prepared", "target"], cwd=work, check=True,
                               capture_output=True, text=True, timeout=15).stdout.strip()
@@ -520,6 +758,50 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
         assert not list((work / "prepared").glob(".unpacking-*"))
     managed = "sdmc:/nx2-brerun/games/0400000000010000"
     (work / "sdmc:/nx2-brerun/games").mkdir(parents=True)
+    # A normal installation uses a versioned destination, unlike legacy receipts.
+    versioned = managed + "-" + payload[24:56].hex()
+    target = work / versioned
+    def issue(job, *args, **env):
+        return subprocess.run([str(executable), "Games/game.nup", versioned, job, *args], check=True,
+                              cwd=work, env=dict(os.environ, **env), capture_output=True, text=True)
+    issue("commit-fail", BRERUN_TEST_COMMIT_FAIL_AT="4")
+    assert issue("recoverable").stdout.strip() == "yes"
+    done = target / ".brerun-ready-v2"
+    pending = target / ".brerun-ready-v2.pending"
+    image = target / "romfs.bin"
+    for path in (target / "exefs/main", image, target / ".brerun-nup-intent", target / "info.txt"):
+        with path.open("r+b") as f:
+            pos = path.stat().st_size // 2
+            f.seek(pos)
+            byte = f.read(1)
+            f.seek(pos)
+            f.write(bytes([byte[0]^0xff]))
+        issue("finish-fail")
+        assert not done.exists() and not pending.exists()
+        with path.open("r+b") as f:
+            f.seek(pos)
+            f.write(byte)
+    pending.write_bytes(b"FOREIGN")
+    issue("finish-fail")
+    assert not done.exists() and pending.read_bytes()==b"FOREIGN"
+    pending.unlink()
+    issue("finish-cancel")
+    assert not done.exists()
+    before = (image.stat().st_ino, image.stat().st_mtime_ns, sha256(image.read_bytes()).digest())
+    issue("finish-fail", BRERUN_TEST_FSYNC_FAIL_FILE=pending.name)
+    assert not done.exists() and pending.is_file()
+    issue("finish-ok")
+    assert done.is_file() and not pending.exists()
+    assert before==(image.stat().st_ino, image.stat().st_mtime_ns, sha256(image.read_bytes()).digest())
+    assert issue("matched").stdout.strip()=="matched"
+    done.unlink()
+    issue("finish-fail", BRERUN_TEST_COLLIDE=str(Path(versioned) / done.name))
+    assert done.read_bytes()==b"FOREIGN" and pending.is_file()
+    done.unlink()
+    kept = issue("retire-published").stdout.strip()
+    assert not target.exists() and (work / kept / "romfs.bin").is_file()
+    assert original.read_bytes()==payload
+    print("Interrupted versioned NUP verified and finished without rewriting RomFS. Tampering, cancellation, fsync, collisions and preservation passed.")
     failed = subprocess.run([str(executable), "Games/game.nup", managed, "commit-fail"],
                             check=True, cwd=work,
                             env=dict(os.environ, BRERUN_TEST_COMMIT_FAIL_AT="4"),

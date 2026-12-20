@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <zlib.h>
 
 static IzHomeTitle *titles;
 static int title_count;
@@ -34,15 +35,62 @@ static int title_order(const void *a, const void *b) {
     return (left->id > right->id) - (left->id < right->id);
 }
 
+// A damaged or truncated language entry must not leak arbitrary bytes into
+// the label. Keep complete UTF-8 characters and try another language on error.
+static bool title_label(IzHomeTitle *entry, const NacpLanguageEntry *language) {
+    const unsigned char *s = (const unsigned char *)language->name;
+    size_t n = 0;
+    while (n < sizeof language->name && s[n]) {
+        unsigned lead = s[n];
+        unsigned len = lead < 128 ? 1 : lead < 0xc2 ? 0 : lead < 0xe0 ? 2 :
+                       lead < 0xf0 ? 3 : lead <= 0xf4 ? 4 : 0;
+        if (!len || n + len > sizeof language->name || lead == 127 ||
+            (lead < 32 && lead != '\r' && lead != '\n' && lead != '\t')) return false;
+        for (unsigned j=1; j<len; ++j) if ((s[n+j] & 0xc0) != 0x80) return false;
+        if ((lead == 0xe0 && s[n+1] < 0xa0) || (lead == 0xed && s[n+1] >= 0xa0) ||
+            (lead == 0xf0 && s[n+1] < 0x90) || (lead == 0xf4 && s[n+1] >= 0x90)) return false;
+        if (n + len >= sizeof entry->name) break;
+        n += len;
+    }
+    if (!n) return false;
+    for (size_t j=0; j<n; ++j) entry->name[j] = s[j] < 32 ? ' ' : (char)s[j];
+    entry->name[n] = 0;
+    return true;
+}
+
 static void title_name(IzHomeTitle *entry, NsApplicationControlData *control, size_t capacity) {
     snprintf(entry->name, sizeof entry->name, "%016llX", (unsigned long long)entry->id);
     if (!control) return;
     u64 size = 0;
     Result rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, entry->id, control, capacity, &size);
     if (R_FAILED(rc) || size < sizeof control->nacp || size > capacity) return;
+    NacpStruct *nacp = &control->nacp;
+    NacpLanguageEntry *expanded = NULL;
+    size_t count = 16;
+    if (nacp->titles_data_format == 1) {
+        // The first two bytes are the size of a raw DEFLATE stream, not text.
+        unsigned packed = nacp->lang_data.compressed_data.buffer_size;
+        if (!packed || packed > sizeof nacp->lang_data.compressed_data.buffer) return;
+        expanded = calloc(32, sizeof *expanded);
+        if (!expanded) return;
+        z_stream z = {.next_in=nacp->lang_data.compressed_data.buffer, .avail_in=packed,
+                      .next_out=(Bytef *)expanded, .avail_out=32 * sizeof *expanded};
+        if (inflateInit2(&z, -15) != Z_OK) { free(expanded); return; }
+        bool ok = inflate(&z, Z_FINISH) == Z_STREAM_END && !z.avail_in &&
+                  z.total_out && z.total_out % sizeof *expanded == 0;
+        count = z.total_out / sizeof *expanded;
+        inflateEnd(&z);
+        if (!ok) { free(expanded); return; }
+        // Let the system select its preferred language from the decoded table.
+        memcpy(nacp->lang_data.lang, expanded, sizeof nacp->lang_data.lang);
+        nacp->titles_data_format = 0;
+    } else if (nacp->titles_data_format != 0) return;
     NacpLanguageEntry *language = NULL;
-    if (R_SUCCEEDED(nacpGetLanguageEntry(&control->nacp, &language)) && language && language->name[0])
-        snprintf(entry->name, sizeof entry->name, "%.*s", (int)sizeof entry->name - 1, language->name);
+    if (R_FAILED(nacpGetLanguageEntry(nacp, &language)) || !language || !title_label(entry, language)) {
+        const NacpLanguageEntry *list = expanded ? expanded : nacp->lang_data.lang;
+        for (size_t i=0; i<count; ++i) if (title_label(entry, list+i)) break;
+    }
+    free(expanded);
 }
 
 bool iz_home_titles_refresh(void) {

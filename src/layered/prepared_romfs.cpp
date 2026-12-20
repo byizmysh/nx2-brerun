@@ -4,10 +4,12 @@
 #include "modsets.h"
 #include "resource_io.hpp"
 #include "../romfs_layout.h"
+#include "../direct_view.h"
 #include "../romfs_header.h"
 #include "save_slot.h"
 extern "C" {
 #include "../nup.h"
+#include "../sd_entry_count.h"
 #ifdef __SWITCH__
 #include <switch/crypto/sha256.h>
 #include <switch/runtime/devices/fs_dev.h>
@@ -99,6 +101,15 @@ struct Work {
 
 bool children(const string &root, vector<string> &names) {
     if (kind(root) != Kind::dir) return false;
+    const size_t start = names.size();
+    uint64_t expected = 0;
+    // The SD service exposes a second count. Keep other devices on their own iterator.
+#ifdef __SWITCH__
+    const bool counted = root.compare(0, 6, "sdmc:/") == 0;
+#else
+    const bool counted = true;
+#endif
+    if (counted && (!br_sd_entry_count(root.c_str(), &expected) || expected > MaxNodes)) return false;
     DIR *dir = opendir(root.c_str());
     if (!dir) return false;
     bool ok = true;
@@ -116,8 +127,9 @@ bool children(const string &root, vector<string> &names) {
             break;
         }
     }
+    if (closedir(dir) || !ok || (counted && names.size() - start != expected)) return false;
     std::sort(names.begin(), names.end());
-    return !closedir(dir) && ok;
+    return std::adjacent_find(names.begin(), names.end()) == names.end();
 }
 string part_name(size_t n) {
     char text[3] = {char('0' + n / 10), char('0' + n % 10), 0};
@@ -133,6 +145,7 @@ struct Image {
     vector<Part> parts;
     uint64_t size = 0;
     size_t current = SIZE_MAX;
+    uint64_t cursor = 0;
     FILE *f = nullptr;
     ~Image() {
         if (f) std::fclose(f);
@@ -175,10 +188,15 @@ struct Image {
                 f = std::fopen(iter->name.c_str(), "rb");
                 if (!f) return false;
                 current = i;
+                cursor = i ? parts[i - 1].end : 0;
             }
             size_t take = std::min<uint64_t>(n, iter->end - at);
-            if (fseeko(f, at - (i ? parts[i - 1].end : 0), SEEK_SET) || std::fread(out, 1, take, f) != take)
+            if ((at!=cursor && fseeko(f, at - (i ? parts[i - 1].end : 0), SEEK_SET)) ||
+                std::fread(out, 1, take, f) != take) {
+                cursor=UINT64_MAX;
                 return false;
+            }
+            cursor=at+take;
             n -= take;
             at += take;
             out += take;
@@ -312,7 +330,7 @@ struct Tables {
         }
         return true;
     }
-    bool load(Tree &tree, Image &image, int index, Work &w) {
+    template <class Reader> bool load(Tree &tree, Reader &image, int index, Work &w) {
         unsigned char header[80];
         if (!image.read(0, header, sizeof header) || !romfs_image_fits(header, image.size)) return false;
         data = iz_le64(header + 72);
@@ -341,12 +359,48 @@ struct Tables {
     }
 };
 
+#include "romfs_sequential.inc"
+
 struct Inputs {
     explicit Inputs(Work &work) : w(work) {}
     Work &w;
     Tree tree;
-    Image images[2];
+    SourceImage images[2];
     Digest signature;
+    string key, expected;
+    bool streaming = false, sealed = false, failed = false;
+    Bytes overlay_fields;
+
+    bool seal_sources() {
+        if (sealed) return true;
+        for (auto &image:images) if (!image.finish(w,signature)) return false;
+        if (!overlay_fields.empty()) signature.add(overlay_fields.data(),overlay_fields.size());
+        Bytes{}.swap(overlay_fields);
+        sealed=true;
+        return true;
+    }
+
+    // Preserve the v1 signature order (images before loose files). If the
+    // metadata budget fills, finish the input pass and stream further fields.
+    bool field(const string &value) {
+        if (streaming) return true;
+        if (!sealed && overlay_fields.size()+8+value.size()>128*1024 && !seal_sources()) return false;
+        if (sealed) signature.field(value);
+        else {
+            unsigned char length[8];
+            iz_put64(length,value.size());
+            overlay_fields.insert(overlay_fields.end(),length,length+8);
+            overlay_fields.insert(overlay_fields.end(),value.begin(),value.end());
+        }
+        return true;
+    }
+    bool seal() {
+        if (!key.empty()) return true;
+        if (!seal_sources()) return false;
+        key=signature.finish();
+        return !key.empty();
+    }
+
     bool scan_loose(const string &root, const string &prefix, bool flat, unsigned depth) {
         vector<string> names;
         if (depth > 24 || !w.running() || !children(root, names)) return false;
@@ -356,28 +410,29 @@ struct Inputs {
             const auto path = root + "/" + name;
             if (!safe_path(relative)) return w.fail("A loose file is outside the supported resource formats.");
             bool dir = kind(path) == Kind::dir;
-            signature.field(dir ? "dir" : "file");
-            signature.field(relative);
+            if (!field(dir ? "dir" : "file") || !field(relative)) return false;
             if (dir) {
                 if (!tree.put(relative, {-1, 0, 0, {}, true}) || !scan_loose(path, relative, false, depth + 1))
                     return false;
             } else {
                 Image file;
                 if (kind(path) != Kind::file || !file.open(path)) return false;
+                if (streaming) {
+                    if (!tree.put(relative, {-1, 0, file.size, path, false})) return false;
+                    continue;
+                }
                 auto digest = file.hash(w, true);
                 if (digest.empty() || !tree.put(relative, {-1, 0, file.size, path, false})) return false;
-                signature.field(digest);
+                if (!field(digest)) return false;
             }
         }
         return true;
     }
     static bool visit(void *ctx, const char *path, bool flat) {
         auto &in = *static_cast<Inputs *>(ctx);
-        in.signature.field("loose");
-        in.signature.field(path);
-        return in.scan_loose(path, "", flat, 0);
+        return in.field("loose") && in.field(path) && in.scan_loose(path, "", flat, 0);
     }
-    bool load(const string &home, const char *borrowed, const string &data, string &key) {
+    bool load(const string &home, const char *borrowed, const string &data) {
         if (kind(home) != Kind::dir || kind(data) != Kind::dir)
             return w.fail("Prepare the game and its data folder first.");
         signature.field("brerun-romfs-cache-1");
@@ -390,10 +445,7 @@ struct Inputs {
             if (!images[i].open(path) || !t.load(tree, images[i], i, w) || (!i && t.files.empty()))
                 return w.fail(
                     "The base or update is not a complete readable RomFS. Check all image parts and file tables.");
-            signature.field(path);
-            auto hash = images[i].hash(w);
-            if (hash.empty()) return w.fail("Could not verify the source image.");
-            signature.field(hash);
+            images[i].path=path;
         }
         auto loose = home + "/romfs";
         if (kind(loose) != Kind::missing && !visit(this, loose.c_str(), false))
@@ -402,8 +454,7 @@ struct Inputs {
         if (iz_modsets_visit(data.c_str(), nullptr, visit, this, reason,
                              sizeof reason) < 0)
             return w.fail(reason[0] ? reason : "Could not read the selected mod sets.");
-        key = signature.finish();
-        return !key.empty();
+        return true;
     }
 };
 
@@ -418,9 +469,29 @@ struct Output {
     ~Output() {
         if (fd >= 0) close(fd);
     }
+    // Hold short files and alignment bytes together. Never keep a carry
+    // across a FAT boundary. Large contiguous writes bypass the buffer.
+    static constexpr size_t Capacity=Block<Chunk ? Block : Chunk;
+    std::unique_ptr<unsigned char[]> pending;
+    size_t used=0;
+    bool flush() {
+        if (!used) return true;
+        if (!w.running() || !write_all(fd,pending.get(),used)) return false;
+        used=0;
+        return true;
+    }
+    bool append(const unsigned char *p,size_t n) {
+        if (n>=Capacity) return flush() && write_all(fd,p,n);
+        if (!pending) pending.reset(new (std::nothrow) unsigned char[Capacity]);
+        if (!pending) return write_all(fd,p,n);
+        if (n>Capacity-used && !flush()) return false;
+        std::memcpy(pending.get()+used,p,n);
+        used+=n;
+        return true;
+    }
     bool finish_part() {
-        if (fd < 0) return true;
-        bool ok = !fsync(fd);
+        if (fd < 0) return !used;
+        bool ok = flush() && !fsync(fd);
         int old = fd;
         fd = -1;
         return !close(old) && ok;
@@ -435,7 +506,7 @@ struct Output {
                 if (fd < 0) return false;
             }
             size_t take = std::min<uint64_t>(n, Chunk - at % Chunk);
-            if (fd >= 0 && !write_all(fd, from, take)) return false;
+            if (fd >= 0 && !append(from, take)) return false;
             digest.add(from, take);
             at += take;
             n -= take;
@@ -512,12 +583,12 @@ bool commit_cache_slot(const string &root, const string &slot) {
     return sync_cache_directory(root);
 }
 // A null destination streams the same deterministic layout into SHA-256 without writing files.
-bool compose(Inputs &in, const string *slot, string &digest) {
-    auto &w = in.w;
+bool resource_layout(const Tree &tree, vector<IzResourceNode> &nodes, vector<const Entry *> &sources,
+                     IzRomfsLayout &layout) {
     std::map<string, unsigned> idx;
-    vector<IzResourceNode> nodes = {{"", 0, true, 0, 0}};
-    vector<const Entry *> sources(1, nullptr);
-    for (const auto &[path, node] : in.tree.nodes) {
+    nodes = {{"", 0, true, 0, 0}};
+    sources.push_back(nullptr);
+    for (const auto &[path, node] : tree.nodes) {
         auto sep = path.rfind('/');
         unsigned parent = 0;
         if (sep != string::npos) {
@@ -530,8 +601,15 @@ bool compose(Inputs &in, const string *slot, string &digest) {
         nodes.push_back({leaf, parent, node.dir, node.size, 0});
         sources.push_back(&node);
     }
+    return iz_romfs_layout(nodes.data(), nodes.size(), &layout);
+}
+
+bool compose(Inputs &in, const string *slot, string &digest) {
+    auto &w = in.w;
+    vector<IzResourceNode> nodes;
+    vector<const Entry *> sources;
     IzRomfsLayout layout{};
-    if (!iz_romfs_layout(nodes.data(), nodes.size(), &layout))
+    if (!resource_layout(in.tree, nodes, sources, layout))
         return w.fail("The resource tree exceeds the image builder's limits.");
     std::unique_ptr<unsigned char, decltype(&std::free)> tables(layout.tables, std::free);
     if (layout.size > Chunk * 64) return w.fail("The prepared image would require more than 64 FAT32 parts.");
@@ -547,11 +625,15 @@ bool compose(Inputs &in, const string *slot, string &digest) {
         auto &source = *sources[i];
         Image loose;
         if (source.image < 0 && (!loose.open(source.source) || loose.size != node.size)) return false;
-        auto &reader = source.image < 0 ? loose : in.images[source.image];
+        auto read = [&](uint64_t at, size_t count) {
+            if (source.image < 0) return loose.read(at,w.buf.data(),count);
+            SourceImage &image=in.images[source.image];
+            return in.sealed ? image.read(at,w.buf.data(),count) : image.payload(w,at,w.buf.data(),count);
+        };
         if (!out.pad(node.offset)) return false;
         for (uint64_t at = 0; at < node.size;) {
             size_t take = std::min<uint64_t>(node.size - at, w.buf.size());
-            if (!w.running() || !reader.read(source.at + at, w.buf.data(), take) || !out.write(w.buf.data(), take))
+            if (!w.running() || !read(source.at + at, take) || !out.write(w.buf.data(), take))
                 return false;
             at += take;
         }
@@ -560,7 +642,7 @@ bool compose(Inputs &in, const string *slot, string &digest) {
         !out.finish_part() || out.at != layout.size)
         return false;
     digest = out.digest.finish();
-    return !digest.empty();
+    return !digest.empty() && in.seal();
 }
 string cache_receipt(const string &slot) {
     if (!recognized_slot(slot)) return {};
@@ -573,15 +655,18 @@ bool image_matches(const string &slot, const string &digest, Work &w) {
     return image.open(slot + "/romfs.bin") && image.hash(w) == digest;
 }
 
-bool verified(const string &slot, const string &key, Inputs &in, string *hash = nullptr) {
+bool verified(const string &slot, Inputs &in, string *hash = nullptr) {
     const string ready = cache_receipt(slot);
-    if (ready.empty() || ready.compare(0, 64, key)) return false;
-    string expected;
-    // The local receipt is replaceable too. Independently derive the expected output
-    // from the effective input tree before accepting an existing image.
-    if (!compose(in, nullptr, expected) || expected != ready.substr(65, 64) || !image_matches(slot, expected, in.w))
+    if (ready.empty() || in.failed) return false;
+    // Never trust a receipt alone. Reconstruct the expected output from this
+    // snapshot of the effective tree, then read the candidate independently.
+    if (in.expected.empty() && !compose(in,nullptr,in.expected)) {
+        in.failed=true;
         return false;
-    if (hash) *hash = expected;
+    }
+    if (ready.compare(0,64,in.key) || ready.compare(65,64,in.expected) ||
+        !image_matches(slot,in.expected,in.w)) return false;
+    if (hash) *hash=in.expected;
     return true;
 }
 
@@ -595,11 +680,10 @@ bool current_image(const char *home, const char *borrowed, const char *data, str
     if (!recognized_slot(slot) && !recognized_slot(previous)) return false;
     Work w{nullptr, nullptr, nullptr, nullptr, 0};
     Inputs in{w};
-    string key;
-    if (!in.load(home, borrowed, data, key)) return false;
-    if (verified(slot, key, in, hash)) return true;
+    if (!in.load(home, borrowed, data)) return false;
+    if (verified(slot, in, hash)) return true;
     slot = previous;
-    return verified(slot, key, in, hash);
+    return verified(slot, in, hash);
 }
 
 bool game_data_for_slot(const char *value, string &data) {
@@ -622,6 +706,8 @@ bool game_data_for_slot(const char *value, string &data) {
 }
 } // namespace
 
+#include "direct_view.inc"
+
 bool iz_prepare_romfs(const char *home, const char *borrowed, const char *data, IzPrepareStop stop,
                       IzPrepareNote note, void *user, char *error, size_t room) {
     if (error && room) *error = 0;
@@ -640,17 +726,17 @@ bool iz_prepare_romfs(const char *home, const char *borrowed, const char *data, 
     {
         Inputs in{w};
         w.status("Checking the base image, update and saved mod sets");
-        if (!in.load(home, borrowed, data, key) || !w.running()) return false;
-        if (verified(active, key, in)) {
+        if (!in.load(home, borrowed, data) || !w.running()) return false;
+        if (verified(active, in)) {
             if (kind(old) == Kind::missing && kind(pending) == Kind::missing) return true;
             if (!commit_cache_slot(root, active) || !clear_slot(pending) || !clear_slot(old))
                 return w.fail("Could not finish the previous cache update.");
             return true;
         }
-        if (verified(old, key, in)) return true;
+        if (verified(old, in)) return true;
         vector<string> pending_entries;
-        reuse_pending = cache_entries(pending, pending_entries) && verified(pending, key, in);
-        if (!w.running()) return false;
+        reuse_pending = cache_entries(pending, pending_entries) && verified(pending, in);
+        if (!w.running() || in.failed) return w.fail("Could not verify the source resources.");
         if (!reuse_pending) {
             if (recognized_slot(pending) && !clear_slot(pending))
                 return w.fail("The partial cache contains unrecognized files. Review the cache directory.");
@@ -663,22 +749,23 @@ bool iz_prepare_romfs(const char *home, const char *borrowed, const char *data, 
                 return w.fail("Could not create a temporary resource cache.");
             w.status("Writing the combined RomFS");
             string digest;
-            if (!compose(in, &pending, digest) || !create_text(pending + "/ready", key + "\n" + digest + "\n")) {
+            if (!compose(in, &pending, digest) || !create_text(pending + "/ready", in.key + "\n" + digest + "\n")) {
                 clear_slot(pending);
                 return w.fail("Could not write the full image.");
             }
         }
+        key=in.key;
     }
     // Reject edits made during the copy. Reopening also detects renamed or replaced input files.
-    string latest;
     Inputs fresh{w};
     w.status("Checking for source changes");
-    if (!fresh.load(home, borrowed, data, latest) || latest != key || !w.running()) {
+    if (!fresh.load(home, borrowed, data) || !compose(fresh,nullptr,fresh.expected) ||
+        fresh.key != key || !w.running()) {
         if (!reuse_pending) clear_slot(pending);
         return w.fail("Resources changed while preparing the image. Retry preparation.");
     }
     w.status("Verifying the written image");
-    if (!verified(pending, key, fresh) || !w.running()) {
+    if (!verified(pending, fresh) || !w.running()) {
         if (!reuse_pending) clear_slot(pending);
         return w.fail("The written image differs from the current resources.");
     }

@@ -1,6 +1,5 @@
 // From nx2-layered (MIT; layered/lfs_core.h of its development, e4708f5), shared with it: changes made here go there too, and
-// back. nx2-flow's one change: swap_out_dir, swap_out with the slot's folder given whole (nx2-flow keeps a game's saves in its
-// own folder).
+// back. The caller supplies the complete save slot directory.
 //
 // What a game's direct program (launcher.c) and the program that puts everything back (restore.c) share: the state of a game in a
 // donor's place (/nx2/.layered) and how it is undone, the copies of saves between the console and the card, and a title's
@@ -303,10 +302,15 @@ static int put_back_at(const char *state, const char *root) {
     int kept = 0, saves = 0, slot = 1;
     // (game, its folder in kaiHEN's, the donor's mods set aside, the donor, saves swapped, the save slot; the last three and the
     // last one were added later: a state without them is read as no saves, and slot 1)
-    const int got = fscanf(f, "%63s %llx %d %llx %d %d", game, &folder, &kept, &donor, &saves, &slot);
-    const bool proof_started = got == 3 && fgetc(f) == '!';
-    fclose(f);
-    if ((got != 3 && got != 5 && got != 6) || (kept != 0 && kept != 1) ||
+    const int got = fscanf(f, "%63s %16llx %1d %16llx %1d %1d", game, &folder, &kept, &donor, &saves, &slot);
+    int end;
+    do { end=fgetc(f); } while (end==' ' || end=='\t' || end=='\n' || end=='\r');
+    const bool proof_started = got == 3 && kept == 1 && end == '!';
+    const bool failed = ferror(f);
+    const int closed=fclose(f);
+    if (failed || closed || (end!=EOF && !proof_started) || !folder || !*game ||
+        strpbrk(game, "/\\:") || !strcmp(game,".") || !strcmp(game,"..") || strlen(root)>128 ||
+        (got != 3 && got != 5 && got != 6) || (kept != 0 && kept != 1) ||
         (saves != 0 && saves != 1) || (saves && !donor) || slot < 1 || slot > 9) {
         say("the state file %s can't be read: left as it is\n", state);
         return -1;
@@ -314,7 +318,7 @@ static int put_back_at(const char *state, const char *root) {
     if (got == 3) donor = folder, saves = 0;  // (a state written before saves were swapped)
     const bool prove_return = got == 3 && kept && folder && folder == folder_of(folder) &&
                               !strpbrk(game, "/\\:") && strcmp(game, ".") && strcmp(game, "..");
-    char at[256], home[256], from[256], to[256];
+    char at[256], home[256], from[300], to[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", folder);
     snprintf(home, sizeof home, "%s/%s", root, game);
     const int present = listed_path(at);
@@ -392,11 +396,10 @@ static int put_back(void) {
     const int b = put_back_at(OLD_STATE, OLD_ROOT);
     return a < 0 || b < 0 ? -1 : 0;
 }
-// nx2-flow (another program) starts games the same way and keeps its own state: while it has a game in a title's place, that
-// title's saves are the game's, swapped in by nx2-flow. Nothing here moves or copies anything then (a copy of them would be taken
-// as the title's own); nx2-flow puts its state back when it starts.
-#define FLOW_STATE IZ_LFS_JOURNAL
-static int flow_busy(void) {
+// A pending donor exchange temporarily changes which game owns these saves.
+// Wait for BreRun to finish recovery before reading or moving them.
+#define BR_LFS_STATE IZ_LFS_JOURNAL
+static int br_lfs_busy(void) {
     const char *paths[] = {IZ_LFS_RECORDS};
     struct stat status;
     for (size_t i = 0; i < sizeof paths / sizeof *paths; i++)
@@ -561,7 +564,8 @@ static void name_and_user_of(u64 id, char *out, size_t size, LfsStartupUser *use
     if (user) *user = (LfsStartupUser){0};
     if (!control_of(id, NsApplicationControlSource_CacheOnly) && !control_of(id, NsApplicationControlSource_Storage)) return;
     if (user) *user = (LfsStartupUser){.read = 1, .mode = ctl->nacp.startup_user_account,
-        .options = ctl->nacp.startup_user_account_option, .switch_lock = ctl->nacp.user_account_switch_lock};
+        .options = ctl->nacp.startup_user_account_option, .switch_lock = ctl->nacp.user_account_switch_lock,
+        .logo = br_logo_policy(ctl->nacp.logo_handling)};
     static NacpLanguageEntry names[32];
     const NacpLanguageEntry *list = ctl->nacp.lang_data.lang;
     int count = 16;
@@ -992,8 +996,13 @@ static bool open_verified_account_save(const FsSaveDataInfo *i, bool writable, F
     return false;
 }
 
-static void user_dir(char *out, size_t size, const char *base, const FsSaveDataInfo *i) {
-    snprintf(out, size, "%s/%016llx%016llx", base, (unsigned long long)i->uid.uid[1], (unsigned long long)i->uid.uid[0]);
+static bool user_dir(char *out, size_t size, const char *base, const FsSaveDataInfo *i) {
+    // All 32 digits must fit. Losing even one can select another profile.
+    size_t n=strlen(base);
+    if (size<34 || n>size-34) return false;
+    memcpy(out,base,n);
+    return snprintf(out+n,size-n,"/%016llx%016llx",(unsigned long long)i->uid.uid[1],
+                    (unsigned long long)i->uid.uid[0])==33;
 }
 
 // after the run (from put_back): the game's saves to the card, the donor's own back
@@ -1299,7 +1308,7 @@ static int restore_verified_donor(const FsSaveDataInfo *user, const char *profil
     return -1;
 }
 
-// (nx2-flow: the same, with the slot's folder given whole. root holds .donor-saves/)
+// Restore to the selected slot directory. The root holds .donor-saves/.
 static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *root, SaveRecoveryMode mode,
                              unsigned roster_version, unsigned started) {
     static FsSaveDataInfo users[SAVE_PROFILE_LIMIT];
@@ -1309,7 +1318,11 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
         return -1;
     }
     char cur[256];
-    snprintf(cur, sizeof cur, "%s/.donor-saves/%016llx/current", root, (unsigned long long)folder_of(donor_folder));
+    const int bytes=snprintf(cur, sizeof cur, "%s/.donor-saves/%016llx/current", root, (unsigned long long)folder_of(donor_folder));
+    if (bytes<=0 || bytes>222 || strlen(home)>222) {
+        say("saves: the full account path does not fit; leaving system saves and backups in place\n");
+        return -1;
+    }
     const bool exact = roster_version >= 2;
     const bool capture = mode != SAVE_RESTORE_DONOR;
     const bool verified_preparation = roster_version >= SAVE_ROSTER_VERIFIED_PREPARATION;
@@ -1343,7 +1356,7 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
             }
         }
         char was[256];
-        user_dir(was, sizeof was, cur, &users[k]);
+        if (!user_dir(was, sizeof was, cur, &users[k])) return -1;
         const int backup = save_directory(was);
         if (backup < 0 || original != (backup == 1)) {
             say("saves: the expected donor backup couldn't be verified at %s; saves were left in place\n", was);
@@ -1364,8 +1377,8 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
     if (mode == SAVE_PREPARE_EXPORTS || mode == SAVE_RESTORE_AFTER_EXPORTS) {
         for (int k = 0; k < n; k++) {
             char to[256], was[256];
-            user_dir(to, sizeof to, home, &users[k]);
-            user_dir(was, sizeof was, cur, &users[k]);
+            if (!user_dir(to, sizeof to, home, &users[k])) return -1;
+            if (!user_dir(was, sizeof was, cur, &users[k])) return -1;
             if (!verified_guest_export(&users[k], to, was, mode == SAVE_PREPARE_EXPORTS, guest_digests[k])) {
                 say("saves: the game save export at %s could not be verified; system saves were left in place\n", to);
                 return -1;
@@ -1382,8 +1395,8 @@ static int swap_out_dir_mode(u64 donor_folder, const char *home, const char *roo
     for (int k = 0; k < n; k++) {
         if (!capture && !restore[k]) continue;
         char to[256], was[256];
-        user_dir(to, sizeof to, home, &users[k]);
-        user_dir(was, sizeof was, cur, &users[k]);
+        if (!user_dir(to, sizeof to, home, &users[k])) return -1;
+        if (!user_dir(was, sizeof was, cur, &users[k])) return -1;
         if (mode == SAVE_RESTORE_AFTER_EXPORTS || verified_rollback) {
             const unsigned char *displaced = verified_rollback ? prepared[k] : guest_digests[k];
             const int restored = restore_verified_donor(&users[k], to, was, expected[k], displaced,

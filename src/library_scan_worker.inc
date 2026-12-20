@@ -151,6 +151,9 @@ static void read_library_scan(void *context) {
                 strcpy(catalog->save_root, w->save_root);
                 catalog->switch_saves_active = w->switch_saves_active;
             }
+#ifdef BR_CARD_UI
+            if (w->count>1) qsort(w->baseline,w->count,sizeof *w->baseline,entry_order);
+#endif
             catalog->items = w->baseline;
             catalog->count = catalog->capacity = w->count;
             catalog->cache_generation = w->cache_generation;
@@ -214,6 +217,8 @@ static void apply_library_scan(Browser *b, Browser *result) {
     }
     const uint32_t offset = b->view == VIEW_LIBRARY ? library_focus_offset(b) : 0;
     char selected[sizeof b->return_game] = {0};
+    uint64_t member = b->view == VIEW_LIBRARY && b->restore_game ? b->return_member :
+        (b->selected < b->count && b->items[b->selected].collection ? b->items[b->selected].title_id : 0);
     if (b->view == VIEW_LIBRARY && b->restore_game)
         strcpy(selected, b->return_game);
     else if (b->selected < b->count)
@@ -224,11 +229,23 @@ static void apply_library_scan(Browser *b, Browser *result) {
     result->items = retired;
     b->count = result->count;
     b->capacity = result->capacity;
-    const Entry *entry = *selected ? find_game(b->items, b->count, selected) : NULL;
+#ifdef BR_CARD_UI
+    // A cached or partial index can omit the entire startup folder. Use the
+    // fallback only for that preview. A completed scan settles the view.
+    if (b->view==VIEW_LIBRARY && b->restore_card_view) {
+        card_view=card_prefs.last;
+        b->restore_card_view=!result->library_scan_complete;
+    }
+    apply_card_list(b);
+#endif
+    const Entry *entry = *selected ? find_member(b->items, b->count, selected, member) : NULL;
     if (entry)
         next = (size_t)(entry - b->items);
     else if (next >= b->count)
         next = b->count ? b->count - 1 : 0;
+#ifdef BR_CARD_UI
+    if (b->view==VIEW_LIBRARY && next<b->count && b->items[next].hidden) next=0;
+#endif
     select_entry(b, next);
     if (b->view == VIEW_LIBRARY) {
         b->library_scan_complete = result->library_scan_complete;
@@ -296,14 +313,14 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
         ueventSignal(&w->wake);
         if (current) {
             b->scanning = false;
-            if (!available) notice(b, ui_label("Could not start SD scan. Press X to retry."));
+            if (!available) notice(b, ui_label("Could not start SD scan. Check the card and retry."));
             return true;
         }
         return false;
     }
     if (!start_library_scan_thread(w)) {
         b->scanning = false;
-        notice(b, ui_label("Could not start SD scan. Press X to retry."));
+        notice(b, ui_label("Could not start SD scan. Check the card and retry."));
         return true;
     }
     if (!w->copied) {
@@ -314,13 +331,16 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
             if (w->count <= SIZE_MAX / sizeof *w->baseline) w->baseline = malloc(w->count * sizeof *w->baseline);
             if (!w->baseline) {
                 b->scanning = false;
-                notice(b, ui_label("Not enough memory to refresh the library. Press X to retry."));
+                notice(b, ui_label("Not enough memory. Close other apps and retry."));
                 return true;
             }
         }
     }
     const size_t left = w->count - w->copied, n = left < 32 ? left : 32;
     if (n) memcpy(w->baseline + w->copied, b->items + w->copied, n * sizeof *w->baseline);
+#ifdef BR_CARD_UI
+    for (size_t i=0;i<n;i++) br_card_strip(w->baseline+w->copied+i);
+#endif
     w->copied += n;
     if (w->copied < w->count) return false;
     w->self = b->self;

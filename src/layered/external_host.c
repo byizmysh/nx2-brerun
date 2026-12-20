@@ -3,7 +3,7 @@
 #include "external_image.h"
 #include "../checked_file_io.h"
 
-// Matching pairs shipped with Olmectron/nx2-flow v0.7.3 and v0.7.5. They
+// Matching pairs shipped with the upstream releases v0.7.3 and v0.7.5. They
 // use protocol 14. These hashes identify files on the card. The running
 // process is separately confirmed by the user for its PID and protocol.
 static const unsigned char official_hen[32] = {

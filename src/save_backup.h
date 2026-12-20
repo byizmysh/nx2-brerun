@@ -11,6 +11,7 @@ bool iz_save_snapshot_publication(const char *path, const char *name, time_t *wh
  * generation is recorded. Old snapshots without the flag remain readable. */
 bool iz_save_snapshot_unconfirmed(const char *path);
 bool iz_save_snapshot_name(const char *name);
+bool iz_save_retired_snapshot_name(const char *name);
 /* Check the independent filesystem count while reading a profile directory. */
 DIR *iz_open_save_directory(const char *path, uint64_t *remaining);
 const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *complete);
@@ -18,9 +19,26 @@ const struct dirent *iz_next_save_entry(DIR *dir, uint64_t *remaining, bool *com
 enum { IZ_SAVE_BACKUP_LABEL_SIZE = 64 };
 typedef enum {
     IZ_SAVE_BACKUP_DONE, IZ_SAVE_BACKUP_EMPTY, IZ_SAVE_BACKUP_ERROR, IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED,
-    IZ_SAVE_BACKUP_INVALID_SNAPSHOT
+    IZ_SAVE_BACKUP_INVALID_SNAPSHOT, IZ_SAVE_BACKUP_NO_SLOT
 } IzSaveBackupResult;
 
+typedef struct {
+    char stamp[20];
+    unsigned slot;
+    char profile[33]; /* Empty for a dated Direct backup. */
+    time_t folder_time,shared_time;
+    bool device, fresh;
+} IzDirectBackup;
+typedef struct {
+    enum { IZ_DIRECT_BACKUP, IZ_DIRECT_LIST, IZ_DIRECT_RESTORE, IZ_DIRECT_DUPLICATE } mode;
+    unsigned count, selected, target;
+    IzDirectBackup *items;
+    bool include_layered, offer;
+} IzDirectBackups;
+/* Initialize to zero. Release items after the worker finishes. */
+IzSaveBackupResult iz_direct_list(const char *self, uint64_t title, IzDirectBackups *list);
+IzSaveBackupResult iz_direct_duplicate(const char *self, uint64_t title, unsigned from, unsigned *to);
+IzSaveBackupResult iz_direct_restore(const char *self, uint64_t title, const IzDirectBackup *item, unsigned slot);
 IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]);
 /* Import into a free slot, reusing an unchanged prepared copy when available. */
 IzSaveBackupResult iz_import_save_slot(const char *source, const char *slot, const char (*users)[33], size_t count);
@@ -44,8 +62,11 @@ typedef struct {
     char name[IZ_RESTORE_NAME_SIZE];
     unsigned slot;
 } IzSaveRestoreWork;
-/* Find a recognized stage for the selected slot, or the first stage left for this game. */
-bool iz_save_restore_work_left(const char *root, unsigned slot, IzSaveRestoreWork *out);
+/* Publication receipts remain until import/restore has finished its final flush. */
+bool iz_save_slot_committed(const char *slot);
+/* A complete scan returns true. A zero slot then means no recognized stage.
+ * On a failed scan the caller must not infer that the slot can be deleted. */
+bool iz_save_restore_scan(const char *root, unsigned slot, IzSaveRestoreWork *out);
 /* Include a readable inventory of the profile files verified by path. */
 IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf);
 
@@ -72,5 +93,10 @@ IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *a
                                                char *out_path, size_t capacity, bool *reused);
 /* Verify a visible, pending snapshot and commit its publication in place. */
 IzSaveBackupResult iz_confirm_layered_snapshot(const char *slot, const char *name);
+
+/* Private tree for a read-only console save import. Both passes must finish
+ * before the exclusive rename. The callback never receives the live slot. */
+typedef bool (*IzStageHomeSave)(void *context,const char *stage,bool verify);
+IzSaveBackupResult iz_save_stage_home(const char *data,unsigned number,IzStageHomeSave pass,void *context);
 
 #endif

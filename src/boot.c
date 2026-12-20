@@ -1,4 +1,7 @@
 #include <switch.h>
+#include <malloc.h>
+#include "direct_hud.h"
+#include "direct_ips.h"
 #include <dirent.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -11,6 +14,8 @@
 #include <unistd.h>
 
 #include "boot.h"
+#include "direct_room.h"
+#include "layered/patch_catalog.h"
 #include "shortcut_catalog.h"
 #include "layered/upstream/lfs_run.h"
 #include "layered/split_romfs.h"
@@ -24,6 +29,8 @@
 #include "virtual_romfs.h"
 #include "usb_import.h"
 #include "usb_source.h"
+#include "external_pc.h"
+#include "mod_ftp.h"
 
 static const char *const module_names[] = {
     "main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5",
@@ -44,6 +51,12 @@ char iz_game_display_version[NUP_DISPLAY_VERSION_SIZE], iz_game_update_label[16]
 char iz_game_code_mods[FS_MAX_PATH];
 int iz_game_language_index = -1;
 bool iz_game_nvn_native;
+bool iz_direct_boost, iz_direct_unlock;
+unsigned iz_game_hud_mode;
+unsigned iz_hud_keys;
+bool iz_hud_no_memory, iz_hud_menu, iz_hud_sidebar, iz_hud_visible;
+void *iz_hud_storage, *iz_hud_blend;
+unsigned iz_hud_display_w, iz_hud_display_h;
 
 char iz_game_name[sizeof("nup-0000000000000000")];
 /* Reserve room for the SD prefix and runtime filenames appended to the folder. */
@@ -57,7 +70,7 @@ char iz_content_home[512];
 static const char *const known_paths[] = {
     ".unsupported-library-path", IZ_CRASH_PENDING, IZ_CRASH_RETIRED, IZ_CRASH_WRITING,
     "astc", "bounce", "control", IZ_CRASH_CURRENT, IZ_CRASH_PREVIOUS, "debug", "erpt",
-    "farthunks", "faulttest", "font.ttf", "hold", "ipcbytes", "ipclog", "log.prev.hold", "log.prev.hold.owner", "log.prev.txt",
+    "farthunks", "font.ttf", "hold", "ipcbytes", "ipclog", "log.prev.hold", "log.prev.hold.owner", "log.prev.txt",
     "log.txt", "native", "netwatch", "nfptry", "nogpu", "noplt",
     "nowatch", "nvnlock", "onecore", "ownapplet", "pactest", "pause", "peek", "pin",
     "refuse", "reports", "reports/list.bin", "rocount", "running",
@@ -73,10 +86,11 @@ typedef struct {
     bool directory_image;
 } SdNup;
 static SdNup input;
-static IzExternalSource usb_input;
-static IzUsbDumpReader *usb_reader;
+static IzExternalSource external_input;
+static IzUsbDumpReader *external_reader;
 static NupRomSet rom;
 static unsigned rom_busy;
+#include "pc_stream.inc"
 
 const char *iz_path(const char *name) {
     for (size_t i = 0; i < sizeof(known_paths) / sizeof(*known_paths); ++i)
@@ -125,6 +139,35 @@ static bool game_paths(const char *self, uint64_t id, const char **error) {
     iz_game_language_override = iz_game_language_code(language);
     iz_game_language_index = iz_game_application_language(language);
     iz_game_nvn_native = iz_game_native_nvn(self, id);
+    const BrPerformance perf=iz_game_performance(self,id);
+    iz_direct_boost=perf.value[BR_BOOST]!=0;
+    iz_direct_unlock=!iz_game_nvn_native && perf.value[BR_PACING]==1;
+    iz_hud_no_memory=false;
+    const IzOverlayStartup start=iz_game_nvn_native ? (IzOverlayStartup){0} : iz_overlay_startup(self,id);
+    iz_game_hud_mode = start.menu || start.panel ? start.mode : 0;
+    iz_hud_visible = start.panel;
+    iz_hud_keys=start.keys;
+    iz_hud_sidebar = iz_game_hud_mode && iz_overlay_start(self,id,iz_game_hud_mode);
+    // Capture the system default before Direct closes the applet sessions.
+    // The game can use a larger presentation buffer. Neither value is EDID.
+    iz_hud_display_w=iz_hud_display_h=0;
+    if (iz_game_hud_mode && serviceIsActive(appletGetServiceSession_CommonStateGetter())) {
+        s32 width=0,height=0;
+        if (R_SUCCEEDED(appletGetDefaultDisplayResolution(&width,&height)) &&
+            width>0 && height>0 && width<=16384 && height<=16384) {
+            iz_hud_display_w=width;
+            iz_hud_display_h=height;
+        }
+    }
+    if (iz_game_hud_mode && !iz_hud_storage) {
+        // A HUD without a menu needs only the small pages. If the full
+        // allocation fails, never make a hidden panel visible as a fallback.
+        if (start.menu) iz_hud_storage=memalign(4096,BR_SCREEN_POOL);
+        iz_hud_menu=start.menu && iz_hud_storage!=NULL;
+        if (!iz_hud_menu && start.panel) iz_hud_storage=memalign(4096,BR_HUD_POOL);
+        if (iz_hud_storage) iz_hud_blend=memalign(4096,BR_BLEND_POOL+BR_BLEND_PAGE);
+        else { iz_game_hud_mode=0; iz_hud_no_memory=true; }
+    }
     iz_direct_reported_mib = iz_learn_begin(self, id);
     return true;
 }
@@ -202,6 +245,8 @@ static bool open_nup(SdNup *source, const char *path) {
 }
 
 static bool sha256_matches(const void *bytes, size_t size, const unsigned char *expected);
+
+#include "patch_headers.inc"
 
 bool iz_probe_nup_parts(const char *path, NupPreview *preview, unsigned *parts) {
     SdNup source;
@@ -332,7 +377,7 @@ static bool image_part_index(const char *first, const NupPartName *part, const c
     return true;
 }
 
-static bool delete_image_parts(const char *first, bool split, unsigned *removed) {
+static bool delete_image_parts(const char *first, bool split, unsigned expected, unsigned *removed) {
     FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
     if (!sd || strncmp(first, "sdmc:/", 6) || strlen(first) >= 512) return false;
     if (!split) {
@@ -369,11 +414,13 @@ static bool delete_image_parts(const char *first, bool split, unsigned *removed)
             ok = false;
             break;
         }
+        if (present[index] || (expected && index >= expected)) { ok = false; break; }
         present[index] = true;
         if (index > last) last = index;
     }
     if (dir && closedir(dir)) ok = false;
-    ok = ok && present[0];
+    ok = ok && present[0] && (!expected || expected == last+1);
+    for (unsigned i=0;ok && i<expected;++i) ok = present[i];
     /* Delete the identifying first part last, so a failed deletion can be retried. */
     for (unsigned i = last + 1; ok && i-- > 0;) {
         if (!present[i]) continue;
@@ -399,7 +446,7 @@ bool iz_delete_switch_archive(const char *path, uint64_t size, bool incomplete, 
         iz_archive_destroy(archive);
         if (!same) return false;
     }
-    return delete_image_parts(path, split, removed);
+    return delete_image_parts(path, split, 0, removed);
 }
 
 bool iz_delete_game_image(const char *path, bool loose, uint64_t size, uint64_t title, unsigned *removed) {
@@ -419,6 +466,7 @@ bool iz_delete_game_image(const char *path, bool loose, uint64_t size, uint64_t 
     const bool named_part = nup_part_start(first, &family);
     bool split = count > 1 || (loose && named_part);
     bool valid = actual == size;
+    unsigned expected = count;
     if (valid && loose && title) {
         unsigned char header[128];
         valid = read_npdm(path, header) == title;
@@ -426,10 +474,10 @@ bool iz_delete_game_image(const char *path, bool loose, uint64_t size, uint64_t 
         const NupSource archive = {nup_parts_read, sha256_matches, &source.parts, actual};
         NupPreview preview;
         valid = nup_preview(archive, &preview) && preview.title_id == title;
-        if (valid && named_part && preview.incomplete) split = true;
+        if (valid && named_part && preview.incomplete) { split = true; expected = 0; }
     }
     close_nup(&source);
-    if (!valid || !delete_image_parts(first, split, removed)) return false;
+    if (!valid || !delete_image_parts(first, split, expected, removed)) return false;
     if (loose && source.directory_image) {
         *strrchr(first, '/') = 0;
         return !rmdir(first);
@@ -443,7 +491,7 @@ static bool sha256_matches(const void *bytes, size_t size, const unsigned char *
     return !memcmp(digest, expected, sizeof(digest));
 }
 
-bool iz_check_game_image(const char *path, bool loose, uint64_t expected_title, const char **error) {
+bool iz_check_game_image(const char *path, bool loose, uint64_t expected_title, BrImageCheck *report, const char **error) {
     if (loose) {
         uint64_t size, title;
         if (!iz_probe_loose(path, &size, &title)) *error = "RomFS is incomplete or unreadable.";
@@ -459,12 +507,31 @@ bool iz_check_game_image(const char *path, bool loose, uint64_t expected_title, 
         return false;
     }
     const NupSource archive = {nup_parts_read, sha256_matches, &source.parts, nup_parts_size(&source.parts)};
-    const bool ok = nup_check_game(archive, expected_title, error);
+    if (report) report->parts = source.parts.count;
+    const bool ok = nup_inspect_game(archive, expected_title, report, error);
     close_nup(&source);
     return ok;
 }
 
 int iz_game_startup_account = -1;
+IzDirectCapacity iz_direct_capacity;
+
+static IzDirectCapacity folder_capacity(const char *path) {
+    char control[544];
+    struct stat st;
+    if (snprintf(control, sizeof control, "%s/control.nacp", path) >= (int)sizeof control ||
+        lstat(control, &st) || !S_ISREG(st.st_mode) || st.st_size < 0x3090 || st.st_size > 0x4000)
+        return (IzDirectCapacity){0};
+    FILE *f = fopen(control, "rb");
+    if (!f) return (IzDirectCapacity){0};
+    unsigned char sizes[32];
+    const size_t bytes = st.st_size >= 0x30a0 ? 32 : 16;
+    const bool ok = !fseek(f, 0x3080, SEEK_SET) && fread(sizes, 1, bytes, f) == bytes && !ferror(f);
+    if (fclose(f) || !ok) return (IzDirectCapacity){0};
+    IzDirectCapacity capacity = iz_nacp_capacity(sizes);
+    capacity.device = br_device_sizes(sizes + 16, bytes - 16);
+    return capacity;
+}
 
 int iz_probe_startup_account(const char *path) {
     struct stat st;
@@ -486,14 +553,20 @@ int iz_probe_startup_account(const char *path) {
     return mode;
 }
 
-static void close_usb_input(void) {
-    if (!usb_reader) return;
-    iz_usb_nup_reader_close(usb_reader);
-    usb_reader = NULL;
-    iz_usb_source_close(&usb_input);
+static void close_external_input(void) {
+    if (!pc_connected && !external_reader) return;
+    if (!stop_pc_reads()) return;
+    iz_usb_nup_reader_close(external_reader);
+    external_reader = NULL;
+    if (pc_connected) {
+        iz_pc_source_close(&external_input);
+        iz_network_release();
+        pc_connected = false;
+    } else iz_usb_source_close(&external_input);
 }
 
 static void clear_game(void) {
+    iz_direct_capacity = (IzDirectCapacity){0};
     iz_game_startup_account = -1;
     iz_rom_program_index = 0;
     memset(iz_game_display_version, 0, sizeof(iz_game_display_version));
@@ -501,6 +574,13 @@ static void clear_game(void) {
     iz_game_language_override = 0;
     iz_game_language_index = -1;
     iz_game_nvn_native = false;
+    iz_direct_boost=iz_direct_unlock=false;
+    iz_game_hud_mode = 0;
+    free(iz_hud_blend);
+    iz_hud_blend=NULL;
+    free(iz_hud_storage);
+    iz_hud_storage = NULL;
+    iz_hud_menu = iz_hud_visible = iz_hud_sidebar = false;
     iz_direct_reported_mib = 0;
     iz_learn_stop();
     nup_rom_set_close(&rom);
@@ -508,7 +588,7 @@ static void clear_game(void) {
     nx2_module_count = nx2_whole = 0;
     nup_close(&container);
     close_nup(&input);
-    close_usb_input();
+    close_external_input();
 }
 
 typedef struct {
@@ -520,6 +600,13 @@ static ExefsLimits exefs_limits(const char *self, uint64_t id, IzLaunchError *re
     const unsigned budget = iz_game_exefs_budget(self, id);
     report->stage = "Loader settings";
     report->title = id;
+    if (!iz_game_data_path(self, id, iz_dir, sizeof iz_dir)) {
+        report->reason = "Could not locate game data for this title.";
+        return (ExefsLimits){0};
+    }
+#ifdef __SWITCH__
+    iz_ips_begin(iz_dir);
+#endif
     report->room = iz_loader_room_mib();
     report->saved_budget = budget;
     if (budget > available) {
@@ -528,7 +615,7 @@ static ExefsLimits exefs_limits(const char *self, uint64_t id, IzLaunchError *re
         return (ExefsLimits){0};
     }
     report->total_limit = budget ? budget : available;
-    report->initialized_limit = budget ? budget : IZ_EXEFS_MIN_MIB;
+    report->initialized_limit = budget ? budget : IZ_EXEFS_AUTO_MAX_MIB;
     return (ExefsLimits){
         .budget = (uint64_t)report->total_limit << 20,
         .initialized_limit = (uint64_t)report->initialized_limit << 20,
@@ -545,18 +632,29 @@ static bool add_module(const Nup *nup, const NupFile *file, const char *name,
         return false;
     }
     const unsigned j = nx2_module_count;
-    if (!iz_nso_prepare(nup, file, name, limits.budget, limits.initialized_limit,
-                        &nx2_modules[j], &nx2_images[j], &report->reason, &report->exefs)) return false;
+    const bool automatic = !report->saved_budget && report->room == IZ_ROOM_DEFAULT_MIB;
+    const uint64_t mapping_limit = automatic ? (uint64_t)IZ_EXEFS_MAX_MIB << 20 : limits.budget;
+    const IzModuleRoom room = {.previous = *footprint, .available = limits.budget};
+    if (!iz_nso_prepare_sized(nup, file, name, mapping_limit, limits.initialized_limit,
+                              &nx2_modules[j], &nx2_images[j], &report->reason, &report->exefs,
+                              report->saved_budget ? NULL : &room)) return false;
     ++nx2_module_count;
     *footprint += iz_nso_mapping_bytes(&nx2_modules[j], &nx2_images[j]);
-    if (*footprint > limits.budget) {
+    if (*footprint > mapping_limit) {
         report->reason = IZ_EXEFS_BUDGET_ERROR;
-        report->exefs = (IzExefsFailure){IZ_EXEFS_CHECK_TOTAL, *footprint, limits.budget};
+        report->exefs = (IzExefsFailure){IZ_EXEFS_CHECK_TOTAL, *footprint, mapping_limit};
         return false;
     }
     report->module = NULL;
     report->file_bytes = report->stored_bytes = 0;
     return true;
+}
+
+static bool modules_fit(uint64_t footprint, ExefsLimits limits, IzLaunchError *report) {
+    if (footprint <= limits.budget) return true;
+    report->reason = IZ_EXEFS_BUDGET_ERROR;
+    report->exefs = (IzExefsFailure){IZ_EXEFS_CHECK_TOTAL, footprint, limits.budget};
+    return false;
 }
 
 // Borrow the exact directory parts checked by prepare_loose, keeping loose
@@ -575,6 +673,7 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
         report->reason = "Reopen BreRun to finish the interrupted RomFS conversion before launching.";
         return false;
     }
+    iz_direct_capacity = folder_capacity(path);
     iz_game_startup_account = iz_probe_startup_account(path);
     unsigned char header[128];
     SdNup source;
@@ -618,6 +717,10 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
             return false;
         }
     }
+    if (!modules_fit(footprint, limits, report)) {
+        clear_game();
+        return false;
+    }
     report->stage = "Game data folder";
     if (!game_paths(self, id, &report->reason)) {
         clear_game();
@@ -634,7 +737,14 @@ static int digit(char c) {
 }
 
 
-static int open_usb_game(const char *path, uint64_t *expected_title, NupSource *source) {
+static int open_external_game(const char *path, bool pc, uint64_t *expected_title, NupSource *source) {
+    char address[IZ_PC_HOST_CAP] = {0};
+    if (pc) {
+        const char *slash = strchr(path, '/');
+        if (!slash || slash == path || (size_t)(slash - path) >= sizeof address) return EINVAL;
+        memcpy(address, path, slash - path);
+        path = slash + 1;
+    }
     // The title recorded by the browser protects the handoff if the user
     // replaces the flash drive with another drive containing the same path.
     if (strlen(path) < 19 || path[16] != '/') return EINVAL;
@@ -645,11 +755,18 @@ static int open_usb_game(const char *path, uint64_t *expected_title, NupSource *
         title = (title << 4) | (unsigned)value;
     }
     if (!title) return EINVAL;
-    int error = iz_usb_source_open(&usb_input);
+    int error;
+    if (pc) {
+        if (!iz_network_acquire()) return ENETDOWN;
+        pc_connected = true;
+        error = iz_pc_source_open(&external_input, address, pc_stopping, NULL, address);
+        if (error) close_external_input();
+    } else error = iz_usb_source_open(&external_input);
     if (error) return error;
-    error = iz_usb_nup_reader_open(&usb_input, path + 16, NULL, NULL, &usb_reader, source);
+    error = iz_usb_nup_reader_open(&external_input, path + 16, NULL, NULL, &external_reader, source);
     if (error) {
-        iz_usb_source_close(&usb_input);
+        if (pc) close_external_input();
+        else iz_usb_source_close(&external_input);
         return error;
     }
     *expected_title = title;
@@ -670,9 +787,11 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     report->stage = "Open NUP";
     NupSource source;
     uint64_t expected_title = 0;
-    if (!strncmp(path, "usb:/", 5)) {
-        if (open_usb_game(path + 5, &expected_title, &source)) {
-            report->reason = "Could not open the NUP on the USB drive. Check the drive and keep all split parts together.";
+    const bool pc = !strncmp(path, "pc:/", 4);
+    if (pc || !strncmp(path, "usb:/", 5)) {
+        if (open_external_game(path + (pc ? 4 : 5), pc, &expected_title, &source)) {
+            report->reason = pc ? "Could not open this NUP on the PC. Check the server and all image parts." :
+                "Could not open the NUP on the USB drive. Check the drive and keep all split parts together.";
             return false;
         }
     } else {
@@ -694,12 +813,13 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
         goto fail;
     }
     if (expected_title && expected_title != title) {
-        report->reason = "The NUP on the USB drive changed. Select the game again.";
+        report->reason = "The external NUP changed. Select the game again.";
         goto fail;
     }
     const ExefsLimits limits = exefs_limits(self, title, report);
     if (!limits.budget) goto fail;
     iz_memory = iz_game_memory(&container, layers, layers_count, code);
+    iz_direct_capacity = iz_nup_capacity(&container, layers, layers_count);
     iz_game_startup_account = iz_nup_startup_account(&container, layers, layers_count);
     report->stage = "ExeFS";
     uint64_t footprint = 0;
@@ -718,6 +838,7 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
         report->reason = "No supported executable modules were found.";
         goto fail;
     }
+    if (!modules_fit(footprint, limits, report)) goto fail;
     report->stage = "RomFS";
     if (!nup_rom_set_open(&rom, &container, layers, layers_count,
                           iz_game_dlc(self, title), &report->reason)) goto fail;
@@ -729,7 +850,11 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     nup_display_version(&container, layers, layers_count, iz_game_display_version);
     if (code->version >> 16)
         snprintf(iz_game_update_label, sizeof(iz_game_update_label), "update %u", code->version >> 16);
-    if (!usb_reader) input.parts.read = read_game_part;
+    if (pc && !start_pc_reads()) {
+        report->reason = "Could not start the PC game reader.";
+        goto fail;
+    }
+    if (!external_reader) input.parts.read = read_game_part;
     nx2_whole = (int)nx2_module_count;
     return true;
 
@@ -749,7 +874,8 @@ uint64_t iz_rom_size(unsigned image) {
 bool iz_rom_read(unsigned image, uint64_t offset, void *out, uint64_t bytes) {
     if (image > rom.addons || bytes > SIZE_MAX) return false;
     while (__atomic_exchange_n(&rom_busy, 1u, __ATOMIC_ACQUIRE)) svcSleepThread(20000);
-    const bool ok = virtual_romfs_read(rom.images[image], offset, out, (size_t)bytes);
+    const bool ok = pc_job ? read_pc_image(image, offset, out, bytes) :
+        virtual_romfs_read(rom.images[image], offset, out, (size_t)bytes);
     __atomic_store_n(&rom_busy, 0u, __ATOMIC_RELEASE);
     return ok;
 }
@@ -767,7 +893,7 @@ bool iz_decode_path(const char *arg, char *path, unsigned capacity) {
         path[i] = (char)(a * 16 + b);
     }
     path[length / 2] = 0;
-    return !strncmp(path, "sdmc:/", 6) || !strncmp(path, "usb:/", 5);
+    return !strncmp(path, "sdmc:/", 6) || !strncmp(path, "usb:/", 5) || !strncmp(path, "pc:/", 4);
 }
 
 static bool decode_launch_profile(const char *arg, uint64_t profile[2]) {
@@ -793,8 +919,8 @@ unsigned iz_loader_room_mib(void) {
     return room;
 }
 
-bool iz_queue_game(const char *self, const char *path, uint64_t title, const uint64_t profile[2],
-                   IzLaunchError *report) {
+static bool queue_game_room(const char *self, const char *path, uint64_t title, const uint64_t profile[2],
+                            unsigned room, IzLaunchError *report) {
     static const char alphabet[] = "0123456789abcdef";
     char args[1792];
     report->stage = "Launch request";
@@ -823,7 +949,7 @@ bool iz_queue_game(const char *self, const char *path, uint64_t title, const uin
         NupPreview preview;
         if (iz_probe_nup(path, &preview)) title = preview.title_id;
     }
-    const int suffix = snprintf(args + used, sizeof(args) - used, " room=%u", iz_game_room(self, title));
+    const int suffix = snprintf(args + used, sizeof(args) - used, " room=%u", room ? room : iz_game_room(self, title));
     if (suffix < 0 || (size_t)suffix >= sizeof(args) - used) {
         report->reason = "The selected path is too long.";
         return false;
@@ -844,6 +970,11 @@ bool iz_queue_game(const char *self, const char *path, uint64_t title, const uin
         return false;
     }
     return true;
+}
+
+bool iz_queue_game(const char *self, const char *path, uint64_t title, const uint64_t profile[2],
+                   IzLaunchError *report) {
+    return queue_game_room(self, path, title, profile, 0, report);
 }
 
 #include "switch1/launch.inc"
@@ -891,8 +1022,17 @@ int main(int argc, char **argv) {
                 report.runtime_exit = result;
                 iz_log_launch_error(self, &report);
             }
-            close_usb_input();
+            close_external_input();
             return result;
+        }
+        const unsigned retry_room = iz_auto_bss_room(&report);
+        char initial_room[24];
+        snprintf(initial_room, sizeof initial_room, "room=%u", (unsigned)IZ_ROOM_DEFAULT_MIB);
+        if (retry_room && argc >= 3 && !strcmp(argv[2], initial_room) &&
+            queue_game_room(self, report.path, report.title, argc == 4 ? iz_requested_profile : NULL,
+                            retry_room, &report)) {
+            iz_restore_host_heap();
+            return 0;
         }
         memset(iz_requested_profile, 0, sizeof iz_requested_profile);
         iz_log_launch_error(self, &report);

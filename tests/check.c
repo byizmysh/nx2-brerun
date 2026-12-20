@@ -1,6 +1,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "nup_check.h"
 #include "nup_parts.h"
+#include "nup_lz4b.h"
 #include "nso.h"
 #include "settings.h"
 #include "virtual_romfs.h"
@@ -145,6 +146,8 @@ static void fixture_checks(VirtualRomFs *rom, const unsigned char header[80]) {
     puts("Validated base/update overlay, raw reads, cross-block and backwards Zstandard reads.");
 }
 
+#include "nup_identity.inc"
+
 static void addon_preview_checks(void) {
     unsigned char data[128 + 48 + 4 * 64] = {0};
     unsigned char *table = data + 128, *p = table + 48;
@@ -253,7 +256,44 @@ static void invalid_index_checks(Nup *nup) {
     iz_put64(offset, stored_offset);
 }
 
+enum { block_count = 1025, block_bytes = 4096, data_start = 16 + (block_count + 1) * 8 };
+static bool counted_blocks(void *context, uint64_t at, void *data, size_t bytes) {
+    unsigned char *p = data;
+    if (at >= data_start) {
+        if (bytes != block_bytes || (at - data_start) % bytes) return false;
+        memset(p, (at - data_start) / bytes, bytes);
+    } else {
+        (*(unsigned *)context)++;
+        if (at < 16 || at % 8 || bytes % 8 || bytes > data_start - at) return false;
+        for (size_t i = 0; i < bytes; i += 8) {
+            uint64_t pos = data_start + (at + i - 16) / 8 * block_bytes;
+            for (int j = 0; j < 8; j++) p[i+j] = pos >> (8*j);
+        }
+    }
+    return true;
+}
+
+static void check_paged_index(void) {
+    unsigned reads = 0;
+    NupLz4b extent = {counted_blocks, &reads, 0, data_start + block_count * block_bytes,
+                      block_count * block_bytes, data_start, 12, block_count};
+    NupLz4bCursor cursor = {0};
+    unsigned char data[block_bytes], scratch[block_bytes];
+    size_t written;
+    for (unsigned i = 0; i < block_count; i++)
+        expect(nup_lz4b_next(&extent, &cursor, data, scratch, &written) &&
+               written == sizeof data && data[0] == (unsigned char)i, "paged block");
+    expect(reads == 3 && !nup_lz4b_next(&extent, &cursor, data, scratch, &written), "page count and EOF");
+    printf("LZ4B index reads for %d blocks: %u pages", block_count, reads);
+    reads = 0;
+    for (unsigned i = 0; i < block_count; i++)
+        expect(nup_lz4b_block(&extent, i, data, scratch, &written), "random block");
+    expect(reads == block_count, "random count");
+    printf(" vs %u random lookups.\n", reads);
+}
+
 int main(int argc, char **argv) {
+    check_paged_index();
     expect(argc == 2 || (argc == 3 && !strcmp(argv[2], "fixture")), "usage: check FILE.nup [fixture]");
     memory_profile_checks();
     expect(iz_room_for_exefs(384, 344) == 512 && iz_room_for_exefs(512, 344) == 512 &&
@@ -282,6 +322,8 @@ int main(int argc, char **argv) {
     NupParts parts = {.read = read_slice, .user = file};
     if (argc == 3) {
         addon_preview_checks();
+        identity_checks(source);
+        content_owner_checks(source);
         part_name_checks();
         compressed_file_checks();
         NupPreview preview;

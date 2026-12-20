@@ -1,6 +1,7 @@
 #include "extract.h"
 #include "storage_cleanup.h"
 #include "storage_verify.h"
+#include "switch1/romfs_inventory.h"
 #include "usb_prepare.h"
 #include "layered/prepared_state.h"
 #include "layered/switch_work.h"

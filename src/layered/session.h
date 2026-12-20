@@ -2,6 +2,7 @@
 #define IZ_LAYERED_SESSION_H
 
 #include "bridge.h"
+#include "edit_state.h"
 #include "../external_browser_backend.h"
 #include "modsets.h"
 #include "prepared_romfs.h"
@@ -19,9 +20,10 @@ enum { IZ_LAYERED_CHOICES = 512, IZ_LAYERED_ARCHIVE_TITLES = 32, IZ_LAYERED_HIST
 #define IZ_LAYERED_DONORS_LOG "layered-donors.txt"
 enum {
     IZ_LAYERED_START_ROW, IZ_LAYERED_METHOD_ROW, IZ_LAYERED_DONOR_ROW, IZ_LAYERED_SAVED_DATA_ROW,
-    IZ_LAYERED_SLOT_ROW, IZ_LAYERED_SD_ROW, IZ_LAYERED_SELF_ROW, IZ_LAYERED_SELF_SLOT_ROW, IZ_LAYERED_MODS_ROW,
-    IZ_LAYERED_KEEP_ROW, IZ_LAYERED_IMPORT_ROW, IZ_LAYERED_ASK_ROW, IZ_LAYERED_ROMFS_ROW, IZ_LAYERED_GPU_ROW,
-    IZ_LAYERED_PATCHES_ROW, IZ_LAYERED_STANDIN_ROW, IZ_LAYERED_NGC_ROW, IZ_LAYERED_ROWS
+    IZ_LAYERED_SLOT_ROW, IZ_LAYERED_SD_ROW, IZ_LAYERED_SELF_SLOT_ROW, IZ_LAYERED_IMPORT_ROW,
+    IZ_LAYERED_MODS_ROW, IZ_LAYERED_KEEP_ROW, IZ_LAYERED_ASK_ROW, IZ_LAYERED_SELF_ROW,
+    IZ_LAYERED_STANDIN_ROW, IZ_LAYERED_PATCHES_ROW, IZ_LAYERED_ROMFS_ROW, IZ_LAYERED_GPU_ROW,
+    IZ_LAYERED_NGC_ROW, IZ_LAYERED_ROWS
 };
 typedef enum {
     IZ_LFS_SETTINGS, IZ_LFS_DEFAULTS, IZ_LFS_DUPLICATES, IZ_LFS_CHOOSE_ARCHIVE, IZ_LFS_CHOOSE_DONOR, IZ_LFS_EXTRACT, IZ_LFS_EXTRACTING,
@@ -29,7 +31,7 @@ typedef enum {
     IZ_LFS_MESSAGE, IZ_LFS_CONFIRM_IMPORT, IZ_LFS_CONFIRM_DUPLICATES, IZ_LFS_DELETE_DUPLICATES,
     IZ_LFS_CONFIRM_COPY, IZ_LFS_MODSETS, IZ_LFS_GAME_ERROR, IZ_LFS_DONOR_ERROR, IZ_LFS_RETURN_SELECT, IZ_LFS_RETURN_CONFIRM, IZ_LFS_MODFILES,
     IZ_LFS_MODPROFILES, IZ_LFS_MODPROFILE_REPLACE, IZ_LFS_MODPROFILE_DELETE, IZ_LFS_CLEAN_CONFIRM, IZ_LFS_MODZIP, IZ_LFS_MODZIP_CONFIRM, IZ_LFS_HOME_TITLES, IZ_LFS_HOME_VERSIONS, IZ_LFS_HOME_PACKS, IZ_LFS_HOME_CONFIRM, IZ_LFS_PATCHES, IZ_LFS_PATCH_DETAIL, IZ_LFS_PATCH_CONFIRM, IZ_LFS_PREPARE_IMAGE, IZ_LFS_PATCH_SOURCE, IZ_LFS_ARCHIVE_RECOVERY,
-    IZ_LFS_ATMOSPHERE, IZ_LFS_MODS_MENU, IZ_LFS_MOD_UPLOAD, IZ_LFS_MOD_DELETE, IZ_LFS_SAVED_DATA
+    IZ_LFS_ATMOSPHERE, IZ_LFS_MODS_MENU, IZ_LFS_MOD_UPLOAD, IZ_LFS_MOD_DELETE, IZ_LFS_SAVED_DATA, IZ_LFS_CHOOSE_DIRECT
 } IzLayeredScreen;
 
 enum { IZ_MODS_IMPORT, IZ_MODS_PROFILES, IZ_MODS_CLEAN, IZ_MODS_PATCHES,
@@ -62,6 +64,7 @@ typedef struct {
     LfsPreview preview;
     LfsUserSelector select_user;
     IzLayeredSettings settings, defaults;
+    IzLayeredEdits edits;
     IzLayeredMetadata metadata;
     IzExternalGame external;
     char external_endpoint[22];  // Empty for USB, bound during PC discovery.
@@ -75,7 +78,7 @@ typedef struct {
     char nsz_cache[512], nsz_target[256], romfs_source[544];
     char archive_unfinished[512];
     char name[128], message[640], donor_issue[300];
-    uint64_t id, unpack_bytes, archive_title, import_bytes, import_exefs_bytes, copy_bytes, free_bytes, attempt;
+    uint64_t id, unpack_bytes, member, fresh_image, archive_title, import_bytes, import_exefs_bytes, copy_bytes, free_bytes, attempt;
     IzPreparationSpace space;
     IzLayeredScreen space_screen;
     bool space_checks_donor;
@@ -85,12 +88,16 @@ typedef struct {
     uint64_t host_candidate;  // Live Switch 1 host for this launch only.
     unsigned automatic_slot_from;
     uint64_t fallback_donor;  // cleared on leaving the launch or editing its settings
-    bool free_known, keep_previous, pick_after_measure;
+    bool free_known, keep_previous, pick_after_measure, import_estimated;
+    uint64_t measure_started;
+    bool separate_mods, separate_saves;
     bool archive, direct, nsz, nsz_importing, prepared_switch1, prepared_switch2, settings_only;
     bool sibling_parts;
     bool defaults_unreadable, settings_unreadable;
     bool reuse_romfs, keep_prepared, replace_previous, replace_confirmed, preview_ready, bits_ok, services_ok, cancel_unpack;
     bool save_folder_unavailable;
+    bool (*dlc_progress)(void *, uint64_t, uint64_t);
+    void *dlc_context;
     int cursor, donor_count, archive_count, source_record;
     int profile_slot, edit_profile_slot, mod_focus;
     bool mods_loaded;
@@ -109,6 +116,14 @@ typedef struct {
     LfsStartupUser donor_users[IZ_LAYERED_CHOICES];
     IzLayeredArchiveEntry choices[IZ_LAYERED_ARCHIVE_TITLES];
 } IzLayeredSession;
+
+static inline bool iz_edit_dirty(const IzLayeredSession *l) {
+    const bool defaults=l->screen==IZ_LFS_DEFAULTS;
+    const IzSettingsDraft *d=defaults ? &l->edits.defaults : l->screen==IZ_LFS_SAVED_DATA ?
+        &l->edits.saves : &l->edits.launch;
+    return d->active && (iz_settings_differ(&d->settings,defaults ? &l->defaults : &l->settings) ||
+        (!defaults && d->keep_prepared!=l->keep_prepared));
+}
 
 static inline bool iz_layered_launch_only(const IzLayeredSession *l) {
     return (l->nsz || l->prepared_switch1 || l->prepared_switch2 || l->external.title) && !l->settings_only;
@@ -166,9 +181,13 @@ static inline bool iz_layered_row_visible(const IzLayeredSession *l, int row) {
                row == IZ_LAYERED_MODS_ROW || (row == IZ_LAYERED_STANDIN_ROW && l->metadata.kind != 4) ||
                (row == IZ_LAYERED_GPU_ROW && (iz_gpu_override_available(&l->support) || l->settings.gpu_mib));
     }
+    if (l->screen == IZ_LFS_SAVED_DATA && l->metadata.kind == 4)
+        return row == IZ_LAYERED_SLOT_ROW || (row == IZ_LAYERED_SELF_SLOT_ROW && l->settings.self);
     if (l->screen == IZ_LFS_SAVED_DATA)
         return row == IZ_LAYERED_SLOT_ROW || row == IZ_LAYERED_SD_ROW ||
             (row == IZ_LAYERED_SELF_SLOT_ROW && l->settings.self) || row == IZ_LAYERED_IMPORT_ROW;
+    if (l->settings_only && ((row==IZ_LAYERED_MODS_ROW && l->separate_mods) ||
+                             (row==IZ_LAYERED_SAVED_DATA_ROW && l->separate_saves))) return false;
     if (row == IZ_LAYERED_SLOT_ROW || row == IZ_LAYERED_SD_ROW ||
         row == IZ_LAYERED_SELF_SLOT_ROW || row == IZ_LAYERED_IMPORT_ROW) return false;
     if (row == IZ_LAYERED_GPU_ROW)
@@ -183,6 +202,12 @@ static inline bool iz_layered_row_visible(const IzLayeredSession *l, int row) {
 
 static inline bool iz_layered_has_donor(const IzLayeredSession *l) {
     return l->settings.mode == IZ_DONOR_TITLE && l->settings.donor != 0;
+}
+
+// An unprepared archive may be either 32- or 64-bit. Browsing preferences
+// must not inflate the selected update just to discover that distinction.
+static inline bool iz_layered_donor_candidates(const IzLayeredSession *l) {
+    return l->nsz && !l->nsz_cache[0] && (l->import_estimated || (l->settings_only && !l->import_bytes));
 }
 
 static inline int iz_layered_donor_modes(const IzLayeredSession *l) {
@@ -230,6 +255,7 @@ static inline bool iz_layered_uses_host(const IzLayeredSession *l) {
 int iz_layered_external_options_begin(IzLayeredSession *, const char *app, const IzExternalGame *, const IzExternalOptions *);
 int iz_layered_external_begin(IzLayeredSession *, const char *app, const IzExternalGame *,
                               const char *local_folder, IzExternalKind, const char *endpoint, IzPathHost grant);
+void iz_layered_open_member(IzLayeredSession *, const char *app, const char *path, const char *name, uint64_t id);
 void iz_layered_open(IzLayeredSession *, const char *app, const char *path, const char *name,
                      uint64_t id, bool archive, bool direct, bool nsz);
 void iz_layered_preview(IzLayeredSession *);

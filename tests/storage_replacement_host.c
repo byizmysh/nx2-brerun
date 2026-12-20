@@ -60,8 +60,9 @@ static void threadClose(Thread *t) { (void)t; }
 typedef struct {
     IzStorageReport storage;
     bool options_from_layered, storage_scan, storage_verifying, storage_confirm, storage_pending;
+    const char *storage_app;
     char storage_source[512], storage_import[512], storage_target[256];
-    enum { STORAGE_VERIFY, STORAGE_CLEAN, STORAGE_UNDO } storage_action;
+    enum { STORAGE_VERIFY, STORAGE_CLEAN, STORAGE_UNDO, STORAGE_SCAN } storage_action;
     IzKitCheck storage_check;
     Thread storage_thread;
     atomic_bool storage_done, storage_cancel;
@@ -75,6 +76,7 @@ typedef struct {
         bool switch1;
         uint64_t title_id;
         char name[512];
+        bool collection;
     } options_game;
 } Browser;
 static bool join_path(char out[512], const char *p, const char *q) {
@@ -84,7 +86,8 @@ static const char *view_path(Browser *b) {
     (void)b;
     return "sdmc:/Games";
 }
-static bool iz_switch1_import(const char *p, char out[512], uint64_t *id) {
+static bool iz_switch1_import_member(const char *p, uint64_t m, char out[512], uint64_t *id, unsigned char *flags) {
+    assert(!m && !flags);
     if (strcmp(p, "sdmc:/Games/example.nsz") || access(SRC "/source.id", R_OK))
         return false;
     strcpy(out, SRC);
@@ -174,9 +177,14 @@ int __wrap_unlink(const char *p) {
 }
 void menu_cleanup(const char *command) {
     const char *app = getenv("INSTALL");
-    Browser b = {.options_game = {true, ID, "example.nsz"}};
+    Browser b = {.options_game = {true, ID, "example.nsz",false}};
     open_storage(&b);
-    assert(update_storage(&b, app, 0) && b.storage_target[0]);
+    assert(update_storage(&b, app, 0) && b.storage_verifying && b.storage_scan);
+    for (unsigned i=0; b.storage_verifying && i<30000; ++i) {
+        update_storage(&b, app, 0);
+        if (b.storage_verifying) usleep(1000);
+    }
+    assert(!b.storage_verifying && !b.storage_scan && b.storage_target[0]);
     assert(update_storage(&b, app, !strcmp(command, "undo") ? HidNpadButton_ZL : HidNpadButton_R));
     assert(b.storage_confirm && !b.storage_verifying);
     if (!strcmp(command, "back")) {

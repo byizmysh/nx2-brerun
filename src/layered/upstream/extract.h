@@ -39,12 +39,18 @@ struct Progress {
 /// when it can't even begin.
 bool StartNup(const std::vector<Nup::Part>& parts, const std::string& source, const std::string& into,
               std::uint64_t title, std::string& error);
-bool StartNupVerify(const std::vector<Nup::Part>& parts, const std::string& folder, std::string& error);
+struct PendingNup {
+    std::string source, index;
+    std::uint64_t title{}, bytes{};
+};
+bool CheckPendingNup(const PendingNup& job, const std::string& folder, bool& pending);
+bool StartNupVerify(const std::vector<Nup::Part>& parts, const std::string& folder, std::string& error,
+                    const PendingNup& job = {});
 
 /// Stage an existing Switch NSZ import for a native LayeredFS launch.
 bool StartSwitch(const std::string& imported, const std::string& into, std::uint64_t title, std::uint64_t romfs_size,
                  const char* name, const char* replace, std::uint64_t reclaim, std::string& error,
-                 const std::string& confirmed = {});
+                 const std::string& confirmed = {}, std::uint64_t fresh = 0);
 bool StartUsbRomfs(const std::string& source, const std::string& into, const IzLayeredMetadata&, std::string& error);
 /// Whether the main module of a verified 64-bit Switch import has a Switch 2 code header.
 bool SwitchEditionProgram(const std::string& imported);
@@ -68,8 +74,9 @@ struct Title {
     std::uint64_t title{};
     std::string name;
     std::uint64_t size{};
+    bool selects_user{}, arm32{};
 };
-bool Games(const std::string& path, const std::string& keys, std::vector<Title>& out, std::string& error);
+bool Games(const std::string& path, const std::string& keys, std::vector<Title>& out, std::string& error, IzSwitchArchive* stream = nullptr);
 
 Progress Look();
 /// Asks the one that runs to stop: what it made is deleted, the container stays.

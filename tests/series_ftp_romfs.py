@@ -72,6 +72,12 @@ with tempfile.TemporaryDirectory() as work:
         marker=sd/'switch/nx2-brerun/.brerun-romfs-parts'
         marker.parent.mkdir(parents=True)
         marker.touch();denied('busy');marker.unlink()
+        foreign = sd/'nx2-flow/.layered'
+        foreign.parent.mkdir()
+        foreign.write_bytes(b'partial')
+        denied('foreign')
+        assert not (sd/'Games/foreign').exists() and foreign.read_bytes() == b'partial'
+        foreign.unlink()
         (folder/'romfs.bin').unlink()
         for i,k in enumerate(range(0,len(raw),5000)):
             (folder/f'romfs.bin.{i:02}').write_bytes(raw[k:k+5000])

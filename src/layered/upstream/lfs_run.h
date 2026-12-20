@@ -2,7 +2,7 @@
 
 // A game started by the console itself in place of a title installed on it, through kaiHEN's LayeredFS: what the menu asks of
 // it (lfs_run.c, on the console only). The game's code and files are moved into sdmc:/kaihen/contents/<the title's folder>/,
-// the system asked to start the title. The stock nx2-flow module can serve account saves on SD. The next start of the menu
+// the system asked to start the title. The embedded save module can serve account saves on SD. The next start of the menu
 // restores staged files and any legacy save swap.
 // The way it is done is nx2-layered's (lfs_core.h, lfs_donor.h, shared with it; its layered/launcher.c), with the game's
 // folders given when it starts rather than built in.
@@ -73,7 +73,9 @@ typedef struct {
     const char* romfs_source; // a whole RomFS in a verified Switch import, or NULL to use home
     const char* data;       // Per-game data folder for the active installation
     const char* saves;      // the folder of its saves on the card, one folder per user in it
-    int standin;            // use the nx2-flow module for the session
+    const struct IzAddonCatalog *addons; // Verified local DLC, borrowed during launch
+    int overlay32;          // optional ARMv7 display module, independent of the save route
+    int standin;            // use the embedded save module for the session
     int sdsaves;            // direct account saves requested when the module is active
     uint64_t fallback_donor; // permission for this attempt to use this donor's system saves
     int skip_user_mods;    // one launcher request, independent of donor and save routing
@@ -117,8 +119,24 @@ enum { LFS_DONOR_OK, LFS_DONOR_PLATFORM, LFS_DONOR_SELF, LFS_DONOR_MISSING,
 // not report whether Horizon displayed a picker or supplied a user.
 typedef struct {
     uint8_t read, mode, options, switch_lock, recommended;
-    uint8_t family, current, blocked, low_memory;
+    uint8_t family, current, blocked, low_memory, logo;
 } LfsStartupUser;
+
+// Zero must remain unknown for incomplete control data and old reports.
+enum { BR_LOGO_UNKNOWN, BR_LOGO_AUTO, BR_LOGO_MANUAL };
+static inline unsigned br_logo_policy(unsigned value) {
+    return value == 0 ? BR_LOGO_AUTO : value == 1 ? BR_LOGO_MANUAL : BR_LOGO_UNKNOWN;
+}
+static inline const char *br_logo_name(unsigned mode) {
+    return mode == BR_LOGO_AUTO ? "automatic" : mode == BR_LOGO_MANUAL ? "manual" : "unknown";
+}
+static inline int br_logo_risk(unsigned game, unsigned donor) {
+    return game == BR_LOGO_AUTO && donor == BR_LOGO_MANUAL;
+}
+static inline int br_donor_logo_risk(unsigned game, LfsStartupUser donor) {
+    return donor.read && !donor.blocked && br_logo_risk(game, donor.logo);
+}
+#define BR_LOGO_TIP "If the startup logo stays on screen, try a donor with automatic logo handling."
 
 static inline const char *lfs_family_name(unsigned family) {
     switch (family) {
@@ -155,6 +173,7 @@ static inline const char *lfs_startup_user_label(LfsStartupUser policy) {
 typedef struct {
     uint64_t donor;          // 0: none (`why`)
     LfsStartupUser startup_user;
+    unsigned game_logo;
     int user_selected;        // This attempt only. Never persist the account ID.
     char name[256];
     int self;                // the game itself (its installed copy)
@@ -199,14 +218,18 @@ int lfs_launch(const LfsGame* g, LfsPreview *preview, char* msg, size_t size);
 /// to the card first. It can't be undone: asked first, in red. 0: done; -1: not all, `msg` says what.
 int lfs_enlarge(const LfsPreview *preview, const char *data, char* msg, size_t size);
 
-/// What an earlier start moved, put back (nx2-flow's, and nx2-layered's own). 0: done, or there was nothing; -1: not all
+/// What an earlier start moved, put back (BreRun and nx2-layered). 0: done, or there was nothing; -1: not all
 /// could be: `msg` says what. Its log is layered-restore.txt beside the installed NRO.
 int lfs_put_back(char* msg, size_t size);
 /// Whether a start's moves are still in place (the menu then puts them back before anything else).
 int lfs_in_place(void);
+/// Fresh read-only check for the launcher that must finish recovery first.
+const char *lfs_external_recovery_notice(void);
 int lfs_return_files(uint64_t donor, const char *home, int create, char *message, size_t size);
 int lfs_language_pending(void);
 
+// For listing only. Never pass this value to a preview or a launch.
+enum { LFS_SWITCH1_CANDIDATES = -1 };
 /// With a Switch 2 preview, return the ranked HOME list including disabled
 /// rows. Otherwise return filtered donors. At most max titles, -1 on failure.
 int lfs_titles(int kind, int aspace, uint64_t game, int self, int available_only, int require_known_bits, uint64_t excluded,

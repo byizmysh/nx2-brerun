@@ -16,6 +16,10 @@ def section(first, following, after=0):
 
 host = r'''
 #define _DEFAULT_SOURCE
+#define _XOPEN_SOURCE 700
+#include <ftw.h>
+#include <dirent.h>
+#include <errno.h>
 #include "library_cache.h"
 #include "layered/save_slot.h"
 #include "settings.h"
@@ -34,8 +38,8 @@ typedef unsigned Result;
 typedef struct {pthread_t id;void (*fn)(void*);void *arg;} Thread;
 typedef IzLibraryEntry Entry;
 enum {SWITCH_SAVE_FOLDERS=28, VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES};
-enum {DIALOG_NONE,DIALOG_OPTIONS,DIALOG_SWITCH_SAVES,DIALOG_SAVE_HISTORY,DIALOG_DIRECT_SLOT,DIALOG_LAYERED_WAIT};
-enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,grid_up=8,grid_down=16,HidNpadButton_Y=32,HidNpadButton_R=64};
+enum {DIALOG_NONE,DIALOG_OPTIONS,DIALOG_SWITCH_SAVES,DIALOG_SAVE_HISTORY,DIALOG_DIRECT_SLOT,DIALOG_LAYERED,DIALOG_LAYERED_WAIT,DIALOG_SAVE_BACKUP};
+enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,grid_up=8,grid_down=16,HidNpadButton_Y=32,HidNpadButton_R=64,HidNpadButton_Minus=128};
 enum {HOLD=1,DELAY=2};
 #define R_SUCCEEDED(rc) (!(rc))
 #define R_FAILED(rc) (!!(rc))
@@ -46,13 +50,45 @@ enum {HOLD=1,DELAY=2};
 static pthread_t controller;
 static atomic_int delay_next;
 static atomic_bool in_read,release_read;
-static bool deny_start;
+static bool deny_start,recovering,fail_rename,fail_cleanup,receipt_io;
+typedef uint64_t u64;
+typedef int FsFileSystem;
+static bool lfs_in_place(void){return recovering;}
+static bool iz_return_pending(void){return false;}
+static bool lfs_language_pending(void){return false;}
+static FsFileSystem *fsdevGetDeviceFileSystem(const char *name){
+    static int sd;
+    assert(!pthread_equal(pthread_self(),controller) && !strcmp(name,"sdmc"));return &sd;
+}
+static Result fsFsCommit(FsFileSystem *sd){assert(sd);return 0;}
+static Result fsFsRenameDirectory(FsFileSystem *sd,const char *src,const char *dst){
+    char old[600],newpath[600];assert(sd);
+    snprintf(old,sizeof old,"sdmc:%s",src);snprintf(newpath,sizeof newpath,"sdmc:%s",dst);
+    return fail_rename || rename(old,newpath);
+}
+static int unlink_fixture(const char *p,const struct stat *st,int kind,struct FTW *f){
+    (void)st;(void)kind;(void)f;return remove(p);
+}
+static Result fsFsDeleteDirectoryRecursively(FsFileSystem *sd,const char *path){
+    char tmp[600];assert(sd && strstr(path,"/.deleting-"));
+    snprintf(tmp,sizeof tmp,"sdmc:%s",path);
+    return fail_cleanup || nftw(tmp,unlink_fixture,12,FTW_DEPTH|FTW_PHYS);
+}
+enum {IZ_LFS_SAVED_DATA=1,IZ_LAYERED_SLOT_ROW,IZ_LAYERED_SELF_SLOT_ROW};
+typedef struct {
+    int screen,cursor;uint64_t id;
+    char data[256];
+    struct {bool pending;} edits;
+    struct {unsigned self_slot,slot;} settings;
+} IzLayeredSession;
+static unsigned iz_layered_effective_slot(const IzLayeredSession *l){return l->settings.slot;}
 static uint64_t nanos(void){
     struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;
 }
 int __real_lstat(const char *p,struct stat *st);
 int __wrap_lstat(const char *p,struct stat *st){
     assert(!pthread_equal(pthread_self(),controller));
+    if (receipt_io && strstr(p,"/BreRun-restore.txt")) { errno=EIO;return -1; }
     if(strstr(p,OLD)){
         const int mode=atomic_exchange(&delay_next,0);
         if(mode==HOLD){
@@ -74,26 +110,37 @@ worker_type = section("// Only the reader writes the discovered folders", "typed
 browser = r'''
 typedef struct {
     SaveSlotReader *slot_reader;
+    SaveSlotRemoval slot_removal;
+    IzLayeredSession layered;
     const char *self;
     Entry options_game;
     int view,save_return_view,dialog;
     bool switch_saves_active,switch_saves_loading;
-    unsigned direct_slot,direct_present,direct_cursor,direct_select;
+    unsigned direct_slot,direct_present,direct_reserved,direct_cursor,direct_select;
+    IzDirectBackups direct_backups; bool backup_queued,recovery_retry;
     size_t switch_save_count,switch_save_cursor;
     SwitchSaveFolder switch_saves[SWITCH_SAVE_FOLDERS];
+    uint64_t return_member;
     char save_title[128],return_game[512],save_root[512],save_path[512],switch_save_focus[512],notice[256];
 } Browser;
 static bool join_path(char dst[512],const char *base,const char *leaf){
     return snprintf(dst,512,"%s/%s",base,leaf)<512;
 }
 static const char *display_name(const Entry *e){return e->name;}
-static void notice(Browser *b,const char *s){snprintf(b->notice,sizeof b->notice,"%s",s);}
+static void notice(Browser *b,const char *s){snprintf(b->notice,sizeof b->notice,"%s",s ? s : "");}
 static const char *ui_label(const char *s){return s;}
 static void open_save_history(Browser *b,const char *self){assert(self==b->self);b->dialog=DIALOG_SAVE_HISTORY;}
 static void switch_view(Browser *b,void *s,int v){(void)s;b->view=v;}
 '''
 selector = section("static bool add_switch_save_folder(", '#include "save_history_switch.inc"')
 browser += r'''
+#include "save_slot_actions.inc"
+static bool can_try_direct1(const Browser *b) { return b->options_game.switch1; }
+static void open_game_saves(Browser *b, const char *self) {
+    assert(self==b->self && b->options_game.switch1 && !b->options_game.nup);
+    assert(b->dialog==DIALOG_OPTIONS && !b->switch_saves_loading && !b->switch_saves_active);
+    b->dialog = DIALOG_LAYERED_WAIT;
+}
 static void open_nup_layered_saves(Browser *b, const char *self) {
     assert(self && b->options_game.nup && b->dialog==DIALOG_OPTIONS);
     b->dialog = DIALOG_LAYERED_WAIT;
@@ -101,6 +148,7 @@ static void open_nup_layered_saves(Browser *b, const char *self) {
 '''
 keys = section('    if (b->dialog == DIALOG_DIRECT_SLOT) {', '    if (b->dialog == DIALOG_SWITCH_CONTENT)',
                src.index('static bool update_dialog('))
+keys = section('    if (b->slot_removal.phase == SLOT_REMOVED && keys)', '#ifdef IZ_DIRECT_ENGINE') + keys
 controls = 'static bool key(Browser *b,unsigned keys){const char *self=b->self;void *scan=NULL;\n'+keys+'return false;}\n'
 cases = r'''
 static void game(Browser *b,uint64_t id,bool switch1,const char *name){
@@ -151,6 +199,120 @@ static void return_after_restore(Browser *b){
     b->dialog=DIALOG_SWITCH_SAVES;
     wait_list(b);assert(b->switch_save_count==old_count && !b->switch_save_cursor);
 }
+
+#define SAVES KAIHEN_APP_ROOT "/contents/" NEW "/saves/"
+#define DIRECT SAVES "direct/slot-1"
+#define LAYER SAVES "slot-1"
+#define PROGRESS "/0123456789abcdef0123456789abcdef/progress.bin"
+static void finish_job(Browser *b,SaveSlotPhase expected){
+    for(int i=0;i<5000 && (b->slot_reader || slot_job_pending(&b->slot_removal) || b->switch_saves_loading);i++){
+        poll_save_slots(b);usleep(1000);
+    }
+    assert(!b->slot_reader && b->slot_removal.phase==expected && !b->switch_saves_loading);
+}
+static void review(Browser *b){
+    assert(key(b,HidNpadButton_Minus) && b->slot_removal.phase==SLOT_CHECK);
+    assert(!key(b,HidNpadButton_A));finish_job(b,SLOT_CONFIRM);
+    assert(!key(b,HidNpadButton_A|HidNpadButton_Minus));
+}
+#define GAME_ROOT KAIHEN_APP_ROOT "/contents/" NEW
+static enum { SCAN_OK, BAD_OPEN, BAD_READ, SHORT_READ, BAD_CLOSE } scan_fault;
+static DIR *test_root;
+DIR *__real_opendir(const char *);
+DIR *__wrap_opendir(const char *path) {
+    if (!scan_fault || strcmp(path,GAME_ROOT)) return __real_opendir(path);
+    if (scan_fault==BAD_OPEN) {errno=EIO;return NULL;}
+    test_root=__real_opendir(path);
+    return test_root;
+}
+struct dirent *__real_readdir(DIR *);
+struct dirent *__wrap_readdir(DIR *dir) {
+    if (dir==test_root && (scan_fault==BAD_READ || scan_fault==SHORT_READ)) {
+        errno=scan_fault==BAD_READ ? EIO : 0;
+        return NULL;
+    }
+    return __real_readdir(dir);
+}
+int __real_closedir(DIR *);
+int __wrap_closedir(DIR *dir) {
+    const bool fail=dir==test_root && scan_fault==BAD_CLOSE;
+    if (dir==test_root) test_root=NULL;
+    int rc=__real_closedir(dir);
+    if (fail) {errno=EIO;return -1;}
+    return rc;
+}
+static void uncommitted(Browser *b,const char *path) {
+    FILE *marker=fopen(path,"wx");
+    assert(marker && !fclose(marker));
+    assert(key(b,HidNpadButton_Minus));
+    finish_job(b,SLOT_FAILED);
+    assert(key(b,HidNpadButton_B));
+    assert(!access(LAYER PROGRESS,F_OK) && !unlink(path));
+}
+static void deletion(Browser *b){
+    game(b,NEW_ID,true,"New");wait_list(b);
+    assert(!access(DIRECT PROGRESS,F_OK) && !access(LAYER PROGRESS,F_OK));
+    assert(key(b,HidNpadButton_Y) && b->dialog==DIALOG_DIRECT_SLOT);
+    b->recovery_retry=true;
+    key(b,HidNpadButton_X);assert(!b->backup_queued);
+    b->recovery_retry=false;
+    assert(key(b,HidNpadButton_X) && b->backup_queued && b->dialog==DIALOG_SAVE_BACKUP);
+    assert(b->direct_backups.mode==IZ_DIRECT_DUPLICATE);
+    b->dialog=DIALOG_DIRECT_SLOT;b->backup_queued=false;
+    review(b);assert(b->slot_removal.direct && key(b,HidNpadButton_B));
+    assert(!access(DIRECT PROGRESS,F_OK));
+    review(b);recovering=true;assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);recovering=false;
+    assert(!access(DIRECT PROGRESS,F_OK) && key(b,HidNpadButton_B));
+    review(b);
+    FILE *marker=fopen(DIRECT "/.brerun-snapshot-pending","wb");assert(marker && !fclose(marker));
+    assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);assert(key(b,HidNpadButton_B));
+    assert(!access(DIRECT PROGRESS,F_OK) && !unlink(DIRECT "/.brerun-snapshot-pending"));
+    review(b);fail_rename=true;assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);fail_rename=false;
+    assert(!access(DIRECT PROGRESS,F_OK) && key(b,HidNpadButton_B));
+    review(b);strcpy(b->slot_removal.path,LAYER);
+    assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);assert(key(b,HidNpadButton_B));
+    assert(!access(LAYER PROGRESS,F_OK));
+    review(b);assert(key(b,HidNpadButton_A));finish_job(b,SLOT_REMOVED);
+    assert(access(DIRECT,F_OK) && !access(LAYER PROGRESS,F_OK) && !b->direct_present);
+    assert(!key(b,HidNpadButton_Minus));assert(key(b,HidNpadButton_B));
+    assert(!strcmp(b->switch_saves[0].path,LAYER));
+    review(b);assert(!b->slot_removal.direct && key(b,HidNpadButton_B));
+    b->dialog=DIALOG_LAYERED;
+    b->layered=(IzLayeredSession){.id=NEW_ID,.screen=IZ_LFS_SAVED_DATA,.cursor=IZ_LAYERED_SLOT_ROW,
+        .data=KAIHEN_APP_ROOT "/contents/" NEW,.settings.slot=1};
+    b->layered.edits.pending=true;assert(!key(b,HidNpadButton_Minus));b->layered.edits.pending=false;
+    uncommitted(b,LAYER "/.brerun-import-publication");
+    uncommitted(b,LAYER "/.brerun-restore-publication");
+    for(int fault=BAD_OPEN;fault<=BAD_CLOSE;fault++){
+        review(b);
+        scan_fault=fault;
+        assert(key(b,HidNpadButton_A));
+        finish_job(b,SLOT_FAILED);
+        scan_fault=SCAN_OK;
+        assert(!test_root && !access(LAYER PROGRESS,F_OK) && key(b,HidNpadButton_B));
+    }
+    const char *attempt=GAME_ROOT "/.restore-0a0a0a";
+    const char *receipt=GAME_ROOT "/.restore-0a0a0a/BreRun-restore.txt";
+    assert(!mkdir(attempt,0700));
+    FILE *record=fopen(receipt,"wx");
+    assert(record && fputs("BreRun save restore staging v2\nTarget: slot-1\n",record)>0 && !fclose(record));
+    assert(key(b,HidNpadButton_Minus));finish_job(b,SLOT_FAILED);assert(key(b,HidNpadButton_B));
+    assert(!access(LAYER PROGRESS,F_OK));
+    record=fopen(receipt,"w");
+    assert(record && fputs("BreRun save restore staging v2\nTarget: slot-2\n",record)>0 && !fclose(record));
+    review(b);receipt_io=true;assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);receipt_io=false;
+    assert(key(b,HidNpadButton_B));
+    assert(!access(LAYER PROGRESS,F_OK) && !unlink(receipt) && !rmdir(attempt));
+    review(b);assert(key(b,HidNpadButton_A));finish_job(b,SLOT_REMOVED);
+    assert(access(LAYER,F_OK) && !access(SAVES "slot-2",F_OK));
+    assert(!access(KAIHEN_APP_ROOT "/contents/" NEW "/backups/slot-1",F_OK));
+    b->layered.cursor=IZ_LAYERED_SELF_SLOT_ROW;
+    assert(!key(b,HidNpadButton_Minus)); // Installed game's system save.
+    b->layered.settings.self_slot=2;
+    review(b);fail_cleanup=true;assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);fail_cleanup=false;
+    assert(access(SAVES "slot-2",F_OK) && !access(KAIHEN_APP_ROOT "/contents/" NEW "/.deleting-layered-slot-2",F_OK));
+    assert(key(b,HidNpadButton_B));
+}
 int main(void){
     controller=pthread_self();Browser b={.self=KAIHEN_APP_ROOT "/launcher.nro",.view=VIEW_LIBRARY};
     atomic_store(&delay_next,DELAY);uint64_t t=nanos();game(&b,OLD_ID,false,"Old");double enter=(nanos()-t)/1e6;
@@ -176,13 +338,16 @@ int main(void){
     return_after_restore(&b);
     assert(b.direct_slot==1 && key(&b,HidNpadButton_Y) && b.dialog==DIALOG_DIRECT_SLOT);
     assert(key(&b,grid_down) && b.direct_cursor==2);
+    assert(key(&b,HidNpadButton_A) && !b.switch_saves_loading && strstr(b.notice,"Reserved"));
+    assert(b.direct_slot==1 && key(&b,grid_down) && b.direct_cursor==3);
     assert(key(&b,HidNpadButton_A) && b.switch_saves_loading);
-    wait_list(&b);assert(b.direct_slot==2 && b.dialog==DIALOG_SWITCH_SAVES);
-    assert(key(&b,HidNpadButton_Y) && b.direct_cursor==2);
+    wait_list(&b);assert(b.direct_slot==3 && b.dialog==DIALOG_SWITCH_SAVES);
+    assert(key(&b,HidNpadButton_Y) && b.direct_cursor==3);
+    assert(key(&b,grid_up) && b.direct_cursor==2);
     assert(key(&b,grid_up) && b.direct_cursor==1);
     assert(!mkdir(KAIHEN_APP_ROOT "/contents/" NEW "/loader.cfg.tmp",0777));
     assert(key(&b,HidNpadButton_A));wait_list(&b);
-    assert(b.dialog==DIALOG_DIRECT_SLOT && b.direct_slot==2 && strstr(b.notice,"Previous slot kept"));
+    assert(b.dialog==DIALOG_DIRECT_SLOT && b.direct_slot==3 && strstr(b.notice,"Previous slot kept"));
     assert(!rmdir(KAIHEN_APP_ROOT "/contents/" NEW "/loader.cfg.tmp"));
     assert(key(&b,HidNpadButton_A));wait_list(&b);assert(b.direct_slot==1);
 
@@ -198,8 +363,13 @@ int main(void){
     assert(!b.slot_reader && b.dialog==DIALOG_OPTIONS && strstr(b.notice,"start"));
     deny_start=false;game(&b,UINT64_C(0x0100101000003000),false,"Empty");wait_list(&b);
     assert(b.dialog==DIALOG_SWITCH_SAVES && !b.switch_save_count && !b.slot_reader);
+    assert(key(&b,HidNpadButton_R) && b.dialog==DIALOG_SWITCH_SAVES && b.switch_saves_active);
+    game(&b,NEW_ID,true,"Switch 1 Direct");wait_list(&b);
+    assert(key(&b,HidNpadButton_R) && b.dialog==DIALOG_LAYERED_WAIT && !b.switch_saves_active);
+    game(&b,NEW_ID,false,"Switch 2 Direct");wait_list(&b);
     b.options_game.nup=true;
     assert(key(&b,HidNpadButton_R) && b.dialog==DIALOG_LAYERED_WAIT && !b.switch_saves_active);
+    deletion(&b);
     printf("120 ms lookup: picker entry %.3f ms, worst UI poll %.3f ms, discovery %.1f ms; back/new game/10k polls %.3f ms.\n",
            enter,worst,elapsed,back);
 }
@@ -220,13 +390,18 @@ with tempfile.TemporaryDirectory() as temp:
                  "slot-1/0123456789abcdef0123456789abcdef")
         profile.mkdir()
         (profile/"progress.bin").write_bytes(b"fixture")
+        direct=profile.parents[1]/"direct/slot-1"/profile.name
+        direct.mkdir()
+        (direct/"progress.bin").write_bytes(b"direct")
         (card / "sdmc:/iz2s/modules/nx-brerun/nsz-0100101000002000/save-lfs-4").mkdir(parents=True)
         flags = ["-DIZ_BRERUN_TEST_INSTALL"] if install.endswith("-test") else []
         subprocess.run([os.environ.get("CC", "cc"), "-std=gnu17", "-O2", "-Wall", "-Wextra", "-Werror",
                         "-ffunction-sections", "-fdata-sections", "-DIZ_HAS_SWITCH1", *flags,
                         *shlex.split(os.environ.get("CFLAGS", "")), "-pthread", "-Isrc", tmp / "selector.c",
                         "src/settings.c", "src/save_backup.c", "src/layered/save_slot.c",
-                        "-Wl,--gc-sections,--wrap=lstat", "-lcrypto", "-o", tmp / "picker"],
+                        "-Wl,--gc-sections,--wrap=lstat,--wrap=opendir,--wrap=readdir,--wrap=closedir", "-lcrypto", "-o", tmp / "picker"],
                        cwd=root, check=True)
         subprocess.run([tmp / "picker"], cwd=card, check=True, timeout=20)
-print("Slot picker passed both installation roots, slot order, cancellation, stale games, history, errors and empty results.")
+        other="nx2-brerun-test" if install=="nx2-brerun" else "nx2-brerun"
+        assert (card/"sdmc:/switch"/other/"contents/0100101000002000/saves/direct/slot-1").is_dir()
+print("Slot picker passed both roots, pending import/restore, read/close failure, short scan, cancellation, deletion and recovery.")

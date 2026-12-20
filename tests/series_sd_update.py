@@ -49,7 +49,7 @@ class UpdateTest(unittest.TestCase):
         self.archive = self.root/'release.zip'
         self.files = release_files()
         self.archive.write_bytes(seal(self.files)[0])
-        self.save = self.card / IZ / 'nsz-game/save-lfs-1/профиль/進行.sav'
+        self.save = self.card / IZ / 'nsz-game/save-lfs-1/Profile-Ω/進行.sav'
         self.save.parent.mkdir(parents=True)
         self.save.write_bytes(b'current progress')
         self.original = {}
@@ -93,8 +93,7 @@ class UpdateTest(unittest.TestCase):
         for name in ('switch/nx2-brerun/.layered', 'switch/nx2-brerun/.layered.previous',
                      'switch/nx2-brerun/.brerun-file-return', 'switch/nx2-brerun-test/.layered',
                      'switch/nx2-brerun-test/.layered.previous', 'switch/nx2-brerun-test/.brerun-file-return',
-                     'nx2-flow/.layered', 'nx2-flow/.layered.previous', 'nx2-flow/.brerun-file-return',
-                     'nx2/.layered', 'nx2-relink/.layered', 'nx2-brerun/.layered-language'):
+                     'nx2/.layered', 'nx2-relink/.layered', 'nx2-brerun/.layered-language', 'nx2-flow/.layered'):
             with self.subTest(journal=name):
                 journal = self.card/name
                 journal.parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +109,7 @@ class UpdateTest(unittest.TestCase):
                 self.assertEqual(journal.read_bytes(), b'pending recovery')
                 journal.unlink()
 
-        journal = self.card/'nx2-flow/.layered'
+        journal = self.card/'switch/nx2-brerun/.layered'
         journal.write_bytes(b'save_roster\t2\n')
         (self.card/f'{IZ}/launcher.nro').unlink()
         (self.card/f'{KAI}/nx2-brerun.nro').unlink()
@@ -131,8 +130,8 @@ class UpdateTest(unittest.TestCase):
         base = self.card/updater.CONTROL
         pointer = (base/'current.json').read_bytes()
         transactions = set(base.glob('txn-*'))
-        journal = self.card/'nx2-flow/.layered'
-        journal.parent.mkdir()
+        journal = self.card/'switch/nx2-brerun/.layered'
+        journal.parent.mkdir(parents=True, exist_ok=True)
         stage = updater.stage
 
         def finish_with_pending_recovery(*args):
@@ -158,8 +157,8 @@ class UpdateTest(unittest.TestCase):
                 launcher = card/name
                 launcher.parent.mkdir(parents=True)
                 launcher.write_bytes(self.files[name])
-                journal = card/'nx2-flow/.layered.previous'
-                journal.parent.mkdir()
+                journal = card/'switch/nx2-brerun/.layered.previous'
+                journal.parent.mkdir(parents=True, exist_ok=True)
                 journal.write_bytes(b'pending recovery')
                 companion = launcher.with_name('standin.nso')
                 companion.write_bytes(b'different module')

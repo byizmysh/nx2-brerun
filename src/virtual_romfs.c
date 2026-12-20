@@ -1,4 +1,5 @@
 #include "virtual_romfs.h"
+#include "nup_identity.h"
 #include "romfs_header.h"
 #include "romfs_layout.h"
 #include "nup_lz4b.h"
@@ -7,9 +8,11 @@
 #include <string.h>
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
+#include <zstd_errors.h>
+#include "nup_window.h"
 
-enum { DATA_START = 512, MAX_DEPTH = 64, IO_BLOCK = 256 * 1024, MAX_WINDOW = 16 * 1024 * 1024,
-       LZ4B_CACHE_BLOCKS = 16 };
+enum { DATA_START = 512, MAX_DEPTH = 64, IO_BLOCK = 256 * 1024,
+       LZ4B_CACHE_BLOCKS = 16, ZSTD_RECENT = 8 };
 
 typedef struct {
     const char *name;
@@ -43,16 +46,28 @@ typedef struct {
     Lz4bBlock slots[LZ4B_CACHE_BLOCKS];
 } Lz4bCache;
 
+typedef struct {
+    const Span *span;
+    uint64_t at;
+    size_t bytes;
+    unsigned char *block;
+} RecentBlock;
+
 struct VirtualRomReader {
     unsigned char *input, *block, *raw;
     void *workspace;
+    const unsigned char *whole;
+    size_t workspace_size;
     ZSTD_DStream *decoder;
     ZSTD_inBuffer in;
-    size_t cached_bytes;
+    size_t cached_bytes, window;
     uint64_t compressed_at, decoded, cached_at;
     const VirtualRomFs *image;
     const Span *current;
     Lz4bCache *lz4b;
+    RecentBlock recent[ZSTD_RECENT];
+    unsigned slots, next;
+    size_t max_file_blocks;
 };
 
 struct VirtualRomFs {
@@ -242,6 +257,7 @@ static void virtual_rom_reader_close(VirtualRomReader *reader) {
     if (!reader) return;
     free(reader->input);
     free(reader->block);
+    for (unsigned i = 0; i < reader->slots; ++i) free(reader->recent[i].block);
     free(reader->raw);
     free(reader->workspace);
     free(reader->lz4b);
@@ -249,15 +265,26 @@ static void virtual_rom_reader_close(VirtualRomReader *reader) {
 }
 
 static bool reader_prepare_zstd(VirtualRomReader *reader) {
-    if (reader->decoder) return true;
-    const size_t size = ZSTD_estimateDStreamSize(MAX_WINDOW);
+    if (!reader->window || reader->decoder) return true;
+    const size_t size = ZSTD_estimateDStreamSize(reader->window);
     if (ZSTD_isError(size)) return false;
     if (!reader->input) reader->input = malloc(IO_BLOCK);
     if (!reader->block) reader->block = malloc(IO_BLOCK);
     if (!reader->workspace) reader->workspace = malloc(size);
     if (!reader->input || !reader->block || !reader->workspace) return false;
+    reader->workspace_size = size;
     reader->decoder = ZSTD_initStaticDStream(reader->workspace, size);
-    return reader->decoder != NULL;
+    if (!reader->decoder) return false;
+    // Optional. Keep at most 2 MiB of previously requested data. No I/O,
+    // allocations or eviction of the live decoder on a backwards hit.
+    if (reader->max_file_blocks > 1) {
+        while (reader->slots < ZSTD_RECENT && reader->slots + 1 < reader->max_file_blocks) {
+            unsigned char *spare = malloc(IO_BLOCK);
+            if (!spare) break;
+            reader->recent[reader->slots++].block = spare;
+        }
+    }
+    return true;
 }
 
 static void virtual_romfs_close(VirtualRomFs *rom) {
@@ -299,7 +326,13 @@ static VirtualRomFs *virtual_romfs_open(const Nup *nup, const NupPackage *const 
     reason = "Not enough memory for the RomFS read buffers.";
     for (size_t k = 0; k < rom->count; ++k) {
         const unsigned codec = rom->spans[k].file.codec;
-        if (codec == NUP_ZSTD && !reader_prepare_zstd(reader)) goto fail;
+        if (codec == NUP_ZSTD) {
+            const uint64_t size = rom->spans[k].file.size;
+            const size_t blocks = (size_t)(size / IO_BLOCK) + (size % IO_BLOCK != 0);
+            if (blocks > reader->max_file_blocks) reader->max_file_blocks = blocks;
+            const char *issue = br_nup_window(&nup->source, &rom->spans[k].file, &reader->window);
+            if (issue) { reason = issue; goto fail; }
+        }
         if (codec == NUP_LZ4B && !reader->lz4b && !(reader->lz4b = calloc(1, sizeof(*reader->lz4b)))) goto fail;
     }
     return rom;
@@ -336,27 +369,36 @@ bool nup_rom_set_open(NupRomSet *set, const Nup *nup, const NupPackage *const *l
     set->images[0] = virtual_romfs_open(nup, layers, count, set->reader, false, error);
     if (!set->images[0]) goto fail;
     set->addons_disabled = !addons_enabled;
-    if (!addons_enabled) return true;
 
+    uint64_t owner = 0;
+    if (addons_enabled) nup_program(nup, layers, count, &owner);
     const NupPackage *addons[NUP_PACKAGE_LIMIT];
     size_t used = 0;
     for (unsigned i = 0; i < nup->package_count; ++i) {
         const NupPackage *p = &nup->packages[i];
-        if (nup_addon_index(p)) addons[used++] = p;
+        if (nup_addon_index(p) && br_nup_addon(owner, p->id)) addons[used++] = p;
     }
     qsort(addons, used, sizeof(addons[0]), addon_order);
     for (size_t first = 0; first < used && set->addons < NUP_ADDON_LIMIT;) {
         const unsigned index = nup_addon_index(addons[first]);
         size_t end = first + 1;
-        while (end < used && nup_addon_index(addons[end]) == index) ++end;
-        VirtualRomFs *image = virtual_romfs_open(nup, addons + first, end - first, set->reader, true, NULL);
-        if (!image) {
-            if (error) *error = "Could not prepare DLC. Disable Add-on content in this game's Options to retry.";
-            goto fail;
+        while (end < used && nup_addon_index(addons[end]) == index) {
+            if (addons[end - 1]->version == addons[end]->version &&
+                addons[end - 1]->romfs != addons[end]->romfs) {
+                if (error) *error = "Conflicting copies of the same DLC. Turn off add-ons or check the NUP.";
+                goto fail;
+            }
+            ++end;
         }
+        VirtualRomFs *image = virtual_romfs_open(nup, addons + first, end - first, set->reader, true, error);
+        if (!image) goto fail;
         set->indices[set->addons] = index;
         set->images[++set->addons] = image;
         first = end;
+    }
+    if (!reader_prepare_zstd(set->reader)) {
+        if (error) *error = "Not enough memory for the compressed NUP. Increase Loader room or use an unpacked copy.";
+        goto fail;
     }
     return true;
 
@@ -392,22 +434,81 @@ bool romfs_image_fits(const unsigned char header[80], uint64_t size) {
 
 static size_t min_size(uint64_t a, size_t b) { return a < b ? (size_t)a : b; }
 
+// A short stream can advertise a larger history than its entire output.
+// Reuse the tail of the fixed workspace for that output. The decoder at
+// the front then needs no separate history. Resume normal block streaming
+// on the next entry, even after an interrupted read.
+static bool decode_wide_entry(VirtualRomFs *rom, const NupFile *file) {
+    VirtualRomReader *r = rom->reader;
+    if (file->size > r->window || file->size >= r->workspace_size) return false;
+    const size_t room = r->workspace_size - (size_t)file->size;
+    r->decoder = NULL;
+    r->cached_bytes = 0;
+    ZSTD_DStream *z = ZSTD_initStaticDStream(r->workspace,room);
+    if (!z || ZSTD_isError(ZSTD_initDStream(z)) ||
+        ZSTD_isError(ZSTD_DCtx_setMaxWindowSize(z,BR_WINDOW_LIMIT)) ||
+        ZSTD_isError(ZSTD_DCtx_setParameter(z,ZSTD_d_stableOutBuffer,1))) return false;
+    ZSTD_outBuffer out = {(unsigned char *)r->workspace + room, (size_t)file->size, 0};
+    size_t status = 1;
+    const NupSource *source = &rom->nup->source;
+    for (uint64_t at=0; at<file->stored;) {
+        const size_t take = min_size(file->stored-at, IO_BLOCK);
+        if (!source->read(source->user,file->offset+at,r->input,take)) return false;
+        at += take;
+        ZSTD_inBuffer in = {r->input,take,0};
+        while (in.pos < in.size) {
+            const size_t old_in = in.pos, old_out = out.pos;
+            status = ZSTD_decompressStream(z,&out,&in);
+            if (ZSTD_isError(status) || (old_in == in.pos && old_out == out.pos)) return false;
+        }
+    }
+    if (status || out.pos != out.size) return false;
+    r->whole = out.dst;
+    r->cached_at = 0;
+    r->cached_bytes = out.size;
+    return true;
+}
+
 static bool decode_block(VirtualRomFs *rom, const Span *span, uint64_t offset) {
     VirtualRomReader *reader = rom->reader;
     if (reader->image == rom && reader->current == span && offset >= reader->cached_at && offset - reader->cached_at < reader->cached_bytes)
         return true;
+    if (reader->whole) {
+        reader->whole = NULL;
+        reader->cached_bytes = 0;
+    }
+    if (!reader->decoder) {
+        reader->decoder = ZSTD_initStaticDStream(reader->workspace,reader->workspace_size);
+        if (!reader->decoder) return false;
+        reader->current = NULL;
+    }
+    if (reader->slots && reader->current && reader->cached_bytes) {
+        // Swap buffers once per requested block. Do not retain the blocks
+        // skipped while advancing a long compressed stream.
+        RecentBlock *slot = &reader->recent[reader->next++ % reader->slots];
+        unsigned char *spare = slot->block;
+        *slot = (RecentBlock){reader->current, reader->cached_at, reader->cached_bytes, reader->block};
+        reader->block = spare;
+        reader->cached_bytes = 0;
+    }
     if (reader->image != rom || reader->current != span || offset < reader->decoded) {
         reader->image = rom;
         reader->current = span;
         reader->compressed_at = reader->decoded = reader->cached_bytes = 0;
         reader->in = (ZSTD_inBuffer){0};
         if (ZSTD_isError(ZSTD_initDStream(reader->decoder)) ||
-            ZSTD_isError(ZSTD_DCtx_setMaxWindowSize(reader->decoder, MAX_WINDOW))) return false;
+            ZSTD_isError(ZSTD_DCtx_setMaxWindowSize(reader->decoder, reader->window))) return false;
     }
     const NupFile *file = &span->file;
     while (reader->decoded <= offset) {
         ZSTD_outBuffer out = {reader->block, min_size(file->size - reader->decoded, IO_BLOCK), 0};
-        while (out.pos < out.size) {
+        const bool last = file->size - reader->decoded == out.size;
+        size_t status = 1;
+        // A full output buffer can precede a checksum or the last frame marker.
+        // Consume the full stream before caching its last block. Empty frames
+        // are legal. One extra decoded byte contradicts the index.
+        while (out.pos < out.size || (last && (status != 0 || reader->in.pos < reader->in.size ||
+                                               reader->compressed_at < file->stored))) {
             if (reader->in.pos == reader->in.size && reader->compressed_at < file->stored) {
                 const size_t bytes = min_size(file->stored - reader->compressed_at, IO_BLOCK);
                 if (!rom->nup->source.read(rom->nup->source.user,
@@ -416,8 +517,12 @@ static bool decode_block(VirtualRomFs *rom, const Span *span, uint64_t offset) {
                 reader->in = (ZSTD_inBuffer){reader->input, bytes, 0};
             }
             const size_t old_in = reader->in.pos, old_out = out.pos;
-            const size_t status = ZSTD_decompressStream(reader->decoder, &out, &reader->in);
-            if (ZSTD_isError(status) || (old_in == reader->in.pos && old_out == out.pos)) return false;
+            unsigned char extra;
+            ZSTD_outBuffer tail = {&extra, 1, 0};
+            status = ZSTD_decompressStream(reader->decoder, out.pos == out.size ? &tail : &out, &reader->in);
+            if (ZSTD_isError(status) && ZSTD_getErrorCode(status) == ZSTD_error_frameParameter_windowTooLarge)
+                return decode_wide_entry(rom,file);
+            if (tail.pos || ZSTD_isError(status) || (old_in == reader->in.pos && old_out == out.pos)) return false;
         }
         reader->cached_at = reader->decoded;
         reader->cached_bytes = out.pos;
@@ -483,13 +588,28 @@ static bool payload(VirtualRomFs *rom, const Span *span, uint64_t offset,
         return true;
     }
     while (bytes) {
-        if (!decode_block(rom, span, offset)) {
-            reader->current = NULL;
-            return false;
+        const unsigned char *data = NULL;
+        size_t available = 0;
+        for (unsigned i = 0; i < reader->slots; ++i) {
+            const RecentBlock *slot = &reader->recent[i];
+            if (span != slot->span || offset < slot->at || offset - slot->at >= slot->bytes) continue;
+            const size_t skip = (size_t)(offset - slot->at);
+            data = slot->block + skip;
+            available = slot->bytes - skip;
+            break;
         }
-        const size_t skip = (size_t)(offset - reader->cached_at);
-        const size_t take = min_size(reader->cached_bytes - skip, bytes);
-        memcpy(out, reader->block + skip, take);
+        if (!data) {
+            if (!decode_block(rom, span, offset)) {
+                reader->current = NULL;
+                reader->cached_bytes = 0;
+                return false;
+            }
+            const size_t skip = (size_t)(offset - reader->cached_at);
+            data = (reader->whole ? reader->whole : reader->block) + skip;
+            available = reader->cached_bytes - skip;
+        }
+        const size_t take = min_size(available, bytes);
+        memcpy(out, data, take);
         out += take;
         offset += take;
         bytes -= take;

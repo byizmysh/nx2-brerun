@@ -10,9 +10,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static const IzLibraryFocus previous = {"Games/Previous.nsz", 90};
-static const IzLibraryFocus next = {"Games/Next.nsz", 170};
-static const IzLibraryFocus alternate = {"Games/Alternate.nsz", 170};
+static const IzLibraryFocus previous = {"Games/Previous.nsz", 90, 0};
+static const IzLibraryFocus next = {"Games/Next.nsz", 170, 0};
+static const IzLibraryFocus alternate = {"Games/Alternate.nsz", 170, 0};
 enum Request { ACCEPTED, REFUSED, MANUAL_HOME, RESTART_ACCEPTED, RESTART_FALLBACK, EARLY_RESTART, SAVE_JOURNAL_ERROR,
                NATIVE_SD, NATIVE_SAME_HOST, EDITION_SAME_HOST, EDITION_RESTART_FALLBACK, NATIVE_SWAP,
                NATIVE_REFUSED, NATIVE_SAME_REFUSED, NATIVE_PENDING };
@@ -72,7 +72,7 @@ bool iz_split_stage(const char *home, uint64_t title, uint64_t bytes, unsigned p
     ++stages;
     return split == STAGE_OK;
 }
-typedef struct { int saves; } FlowState;
+typedef struct { int saves; } BrLaunchState;
 typedef unsigned Result;
 typedef struct { uint64_t uid[2]; } AccountUid;
 static bool accountUidIsValid(const AccountUid *user) { return user->uid[0] || user->uid[1]; }
@@ -89,7 +89,7 @@ static uint32_t layered_select_user(void *context, uint64_t uid[2]) {
     if (picker == SELECT) { uid[0] = 17; uid[1] = policy + 7; }
     return 0;
 }
-static bool commit_swap_phase(const FlowState *s) {
+static bool commit_swap_phase(const BrLaunchState *s) {
     assert(s->saves == 1 && !observation_reads && !save_promotions);
     ++save_promotions;
     return request != SAVE_JOURNAL_ERROR;
@@ -104,7 +104,7 @@ static uint64_t expected_donor(void) {
     return request >= NATIVE_SD ? UINT64_C(0x040012f028bc2000) : UINT64_C(0x0100b04011742000);
 }
 static char recovery_save_warning[100];
-static int flow_put_back(bool rollback) {
+static int br_lfs_put_back(bool rollback) {
     assert(rollback && (picker || request == SAVE_JOURNAL_ERROR || request >= NATIVE_REFUSED));
     assert(save_promotions == (!picker && uses_exchange()));
     ++save_rollbacks;
@@ -183,7 +183,7 @@ static int iz_layered_start(Session *l, const char *self, LfsHandoffObserver han
     size_t size = sizeof l->message;
     int result = -1;
     bool reached_launch = false;
-    FlowState s = {.saves=uses_exchange() ? 2 : 0};
+    BrLaunchState s = {.saves=uses_exchange() ? 2 : 0};
     picks = observation_reads = save_promotions = save_rollbacks = 0;
 #include "pick.inc"
     assert(preview->user_selected == with_user());

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Olmectron
-// From nx2-flow v0.6.5, compatibility work originally contributed by ptichalouf.
+// From upstream v0.6.5, compatibility work originally contributed by ptichalouf.
 // See THIRD_PARTY_LICENSES.txt for the license text.
 // Fallback for appletOE IApplicationFunctions::PopLaunchParameter(PreselectedUser).
 // Runs on the game's threads: no C library, no TLS, lock-free atomics only.

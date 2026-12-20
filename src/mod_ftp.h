@@ -8,6 +8,9 @@ typedef struct { uint64_t received; unsigned clients; bool running, finished, tr
 // Shared ownership with the existing HTTP receiver, on the main thread only.
 bool iz_network_acquire(void);
 void iz_network_release(void);
+// NULL atmosphere selects the game-local IPS inbox only. Read paths after close.
+unsigned iz_ips_ftp_count(void);
+const char *iz_ips_ftp_path(unsigned i);
 bool iz_mod_ftp_start(const char *data, const char *atmosphere, char *address, size_t room);
 void iz_mod_ftp_stop_request(void);
 IzModFtpStatus iz_mod_ftp_status(void);

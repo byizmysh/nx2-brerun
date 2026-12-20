@@ -18,10 +18,14 @@ test = r'''
 enum { NUP_ADDONS_NONE, NUP_ADDONS_PRESENT };
 typedef struct {
     uint64_t title_id, bytes;
-    unsigned nup_addons, package_version;
+    bool nup; unsigned nup_addons, package_version;
     char name[64], nup_index[65];
 } Entry;
-typedef struct { Entry game; bool marked; } Duplicate;
+typedef struct { Entry game; bool marked; char keep[512]; } Duplicate;
+static bool br_base_source(const Entry *e) { (void)e; return false; }
+static bool iz_library_game_path(const char *p){ (void)p;return true; }
+static bool iz_delete_switch_archive(const char *s,uint64_t n,bool v,unsigned *r){ (void)s;(void)n;(void)v;(void)r;assert(0);return false; }
+#define br_review_match(a,b,c,d,e,f) false
 typedef struct { bool cancelled; } LayeredWork;
 typedef struct { bool finished, cancelled; char error[64]; } IzLayeredProgress;
 typedef struct {
@@ -56,7 +60,9 @@ static const char *display_name(const Entry *game) { return game->name; }
 static void layered_progress_line(LayeredWork *work, const char *line) { assert(work && *line); }
 static void iz_layered_cancel(void) {}
 static void svcSleepThread(int delay) { (void)delay; assert(false); }
+static bool donor_during_check;
 static void iz_layered_poll(IzLayeredProgress *progress) {
+    if (donor_during_check) pending_donor=true;
     *progress = (IzLayeredProgress){.finished=true,.cancelled=cancel_verify};
     if (corrupt_copy) strcpy(progress->error, "RomFS mismatch");
     if (replace_source) assert(!rename("replacement.nup", original));
@@ -112,7 +118,11 @@ int main(void) {
     observed_addons=NUP_ADDONS_NONE;
     pending_donor=true;
     delete_verified_duplicates(&browser);
+    assert(starts==4 && deletes==0 && !access(original,F_OK)); // preflight does not start reading game data
+    pending_donor=false; donor_during_check=true;
+    delete_verified_duplicates(&browser);
     assert(starts==5 && deletes==0 && !access(original,F_OK));
+    donor_during_check=false;
     pending_donor=false;
     put("replacement.nup");
     replace_source=true;

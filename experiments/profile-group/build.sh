@@ -37,7 +37,7 @@ with zipfile.ZipFile(zipfile_path,'w',zipfile.ZIP_DEFLATED) as z:
     for folder in ('switch/'+name,'iz2s/modules/'+name):
         z.writestr(folder+'/'+name+'.nro',nro)
         if folder.startswith('iz2s/'):z.writestr(folder+'/launcher.nro',nro)
-        for doc in ('README.md','README.ru.md'):z.write(project/doc,folder+'/'+doc)
+        z.write(project/'README.md',folder+'/README.md')
         z.write(project.parents[1]/'LICENSE',folder+'/LICENSE')
 with zipfile.ZipFile(zipfile_path) as z: assert z.testzip() is None
 os.replace(zipfile_path,out/zipfile_path.name)

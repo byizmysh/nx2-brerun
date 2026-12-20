@@ -1,6 +1,8 @@
 /* Compile with the real preview renderer, once per revision. Only the test
  * fixture's covers and clock are synthetic; draw() paints the whole scene. */
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdlib.h>
 #include <time.h>
 static void *scene_malloc(size_t size);
@@ -9,6 +11,18 @@ static void *scene_malloc(size_t size);
 #include "browser.c"
 #undef main
 #undef malloc
+
+#ifndef ORIGINAL_RENDERER
+// This fixture opens only the library. It has no SD patch catalog.
+#include "direct_ips.h"
+const char *iz_ips_source(int i, bool *dir) { (void)i; *dir=false; return NULL; }
+const char *iz_ips_pack(unsigned i) { (void)i; return "Forest"; }
+const char *iz_ips_linked(int i) { (void)i; return ""; }
+const char *iz_ips_build(int i) { (void)i; return ""; }
+const char *iz_ips_name(int i) { (void)i; return ""; }
+bool iz_ips_on(int i) { (void)i; return false; }
+IzIpsResult iz_ips_result(int i) { (void)i; return IZ_IPS_UNKNOWN; }
+#endif
 
 #define VIEW_API __attribute__((visibility("default")))
 enum { SCENE_GAMES = 36 };
@@ -34,10 +48,12 @@ static void *scene_malloc(size_t size) {
     return malloc(size);
 }
 
+#ifndef BR_PREVIEW_ART
 void cover_clear(Cover *cover) {
     free(cover->pixels);
     *cover = (Cover){0};
 }
+#endif
 
 static void set_cover(Fixture *f, unsigned slot, unsigned index, unsigned version, bool reuse) {
     CoverSlot *s = &f->browser.covers[slot];
@@ -92,7 +108,7 @@ VIEW_API void *scene_new(int fail, unsigned width, unsigned height, unsigned str
     for (unsigned i = 0; i < SCENE_GAMES; ++i) {
         Entry *e = &f->entries[i];
         snprintf(e->name,sizeof e->name,"Games/Library fixture game %02u.%s",i,i%3 ? "nup" : "xci");
-        snprintf(e->title,sizeof e->title,"Game %02u — История and adventures",i);
+        snprintf(e->title,sizeof e->title,"Game %02u — Story ★ and adventures",i);
         e->title_id=(i%3 ? UINT64_C(0x0400000000010000) : UINT64_C(0x0100000000010000)) + 4096*i;
         e->nup = i%3 != 0;
         e->switch1 = !e->nup;
@@ -118,7 +134,7 @@ static void advance(Fixture *f, unsigned frame) {
     if (frame == 32) clear_covers(b);
     if (frame >= 33 && frame < 49) set_cover(f,frame-33,frame-33,5,false);
     if (frame == 52) {
-        strcpy(f->entries[2].title,"Обновлённое имя");
+        strcpy(f->entries[2].title,"Updated name — Café");
         f->entries[2].bytes *= 8;
         f->entries[3].layered_prepared = !f->entries[3].layered_prepared;
         f->entries[6].directory = true;
@@ -128,7 +144,6 @@ static void advance(Fixture *f, unsigned frame) {
     }
     b->scanning = frame < 5;
     b->host_platform = frame < 90 ? IZ_HOST_SWITCH1 : IZ_HOST_SWITCH2;
-    ui_set_console_language(frame >= 110 && frame < 160 ? 0x7572 : 0);
     b->view = frame == 126 ? VIEW_FILES : VIEW_LIBRARY;
     // Keep an unchanged modal in the reference scene to exercise repaint on both sides of it.
     b->dialog = frame == 132 ? DIALOG_DELETE : DIALOG_NONE;

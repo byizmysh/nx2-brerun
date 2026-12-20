@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <string.h>
+#include <strings.h>
 #include "external_browser_backend.h"
 #include "layered/external_image.h"
 #include "layered/bridge.h"
@@ -61,7 +62,9 @@ typedef struct {
 } ExternalLibraryJob;
 
 typedef struct {
-    uint64_t title;
+    uint64_t title, bytes, npdm_bytes;
+    unsigned parts;
+    int kind;
     char folder[IZ_EXT_PATH], endpoint[22];
 } ExternalLibraryFocus;
 
@@ -71,7 +74,7 @@ typedef struct {
     unsigned source_row, invalid;
     IzExternalKind kind;
     bool rescan, watch_attempted, watching, sd_changed, delete_confirmation;
-    bool show_all_files, has_usb_game;
+    bool show_all_files, has_usb_game, usb_disconnected;
     bool mod_picker, mod_changed, mod_return;
     uint64_t mod_program;
     char mod_data[512], mod_game[256], mod_focus[96];
@@ -80,12 +83,15 @@ typedef struct {
     char installed_game[512];
     // A nonempty absolute path selects the USB file browser.
     char file_path[IZ_EXT_PATH], file_focus[IZ_EXT_PATH], prep_confirmation[512];
+    uint64_t file_focus_bytes;
+    bool file_focus_directory;
     UsbDirectory files, archives;
     size_t file_selected;
     ExternalLibraryJob *job, *review;
     IzExternalGame *items;
     size_t count, selected;
     ExternalLibraryFocus focus[3];
+    char last_scan[3][80];
 } ExternalLibrary;
 
 static inline size_t external_total(const ExternalLibrary *ext) {
@@ -95,4 +101,23 @@ static inline size_t external_total(const ExternalLibrary *ext) {
 static inline const char *usb_archive_name(const UsbFileRow *row) {
     const char *slash = strrchr(row->name, '/');
     return slash ? slash + 1 : row->name;
+}
+
+static inline bool br_external_image(const char *name) {
+#ifdef IZ_DIRECT_ENGINE
+    size_t n = strlen(name);
+    return n > 4 && (!strcasecmp(name+n-4, ".nsp") || !strcasecmp(name+n-4, ".xci"));
+#else
+    (void)name;
+    return false;
+#endif
+}
+
+static inline bool br_external_prepared(const IzExternalGame *game) {
+#ifdef IZ_DIRECT_ENGINE
+    return (game->title >> 56) == 1 && (game->kind == 1 || game->kind == 4);
+#else
+    (void)game;
+    return false;
+#endif
 }

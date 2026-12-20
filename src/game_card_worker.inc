@@ -1,7 +1,8 @@
 static bool card_key_equal(const Entry *a, const Entry *b) {
-    return a->title_id == b->title_id && a->source_key == b->source_key && a->switch1 == b->switch1 &&
+    return a->title_id == b->title_id && a->bytes == b->bytes && a->parts == b->parts &&
+        !strcmp(a->display_version, b->display_version) && a->source_key == b->source_key && a->switch1 == b->switch1 &&
         a->nup == b->nup && a->archive == b->archive && a->needs_exefs == b->needs_exefs &&
-        a->layered_only == b->layered_only && a->layered_prepared == b->layered_prepared && !strcmp(a->name, b->name);
+        a->arm32 == b->arm32 && a->layered_only == b->layered_only && a->layered_prepared == b->layered_prepared && !strcmp(a->name, b->name);
 }
 
 static bool card_still_wanted(void *context) {
@@ -13,6 +14,38 @@ static void write_card_export(CardWorker *work);
 static void finish_card_export(Browser *b);
 static void queue_selected_detail(Browser *b, const Entry *game);
 
+#ifdef IZ_HAS_SWITCH1
+#include "switch1/card_content.h"
+// Only the selected card and exported shortcuts need an active content summary.
+// Never enumerate all available patches or read full game payloads for a card.
+static void card_content(CardWorker *work) {
+    const Entry *game = &work->request;
+    char path[512], data[704];
+    if (!game->switch1 || game->directory || game->loose || game->incomplete ||
+        !work->archive_reader[0] || !card_still_wanted(work) || !join_path(path, sd_root, game->name)) return;
+    IzSwitchArchivePreview meta;
+    if (!iz_switch1_member_preview(path, work->archive_reader, game->collection ? game->title_id : 0, false, false, NULL, &meta) ||
+        (game->title_id && meta.title != game->title_id) || !card_still_wanted(work)) return;
+    IzDlcList *list = calloc(1, sizeof *list);
+    if (list) list->game = meta.title;
+    bool scanned = list && iz_game_data_path(work->self, meta.title, data, sizeof data) &&
+                   iz_dlc_scan(list, path, data);
+    br_card_content(&work->result, &meta, scanned ? list : NULL);
+    free(list);
+}
+#endif
+
+static void card_launch_details(CardWorker *work) {
+#ifdef IZ_DIRECT_ENGINE
+    if (!work->layered1 && work->request.title_id && (work->request.switch1 || work->request.loose) &&
+        switch1_can_direct(&work->request)) {
+        iz_game_card_direct(work->self,work->request.title_id,&work->result);
+        return;
+    }
+#endif
+    iz_game_card_read(work->self,&work->request,work->host_usable,work->host_id,history_profile_names,&work->result);
+}
+
 static void card_worker_read(void *context) {
     CardWorker *work = context;
     for (;;) {
@@ -22,8 +55,17 @@ static void card_worker_read(void *context) {
             write_card_export(work);
         else if (work->reading_dates)
             iz_game_card_times(work->self, &work->request, &work->result, card_still_wanted, work, &work->times);
-        else
-            iz_game_card_read(work->self, &work->request, work->host_usable, work->host_id, history_profile_names, &work->result);
+        else {
+            card_launch_details(work);
+#ifdef IZ_HAS_SWITCH1
+            card_content(work);
+            char data[704];
+            if (work->request.title_id && card_still_wanted(work) &&
+                iz_game_data_path(work->self,work->request.title_id,data,sizeof data))
+                work->result.graphics=switch1_can_direct(&work->request) ?
+                    br_direct_graphics_history(data,work->request.title_id) : br_graphics_history(data);
+#endif
+        }
         atomic_store_explicit(&work->done, true, memory_order_release);
     }
 }
@@ -34,7 +76,7 @@ static bool start_card_reader(CardWorker *work) {
     atomic_init(&work->done, false);
     atomic_init(&work->stopping, false);
     atomic_init(&work->stop, false);
-    Result rc = threadCreate(&work->thread, card_worker_read, work, NULL, 0x18000, 0x32, -2);
+    Result rc = threadCreate(&work->thread, card_worker_read, work, NULL, 0x80000, 0x32, -2);
     if (R_SUCCEEDED(rc)) {
         rc = threadStart(&work->thread);
         if (R_FAILED(rc)) threadClose(&work->thread);
@@ -127,10 +169,14 @@ static bool update_game_card(Browser *b, const char *self, uint64_t now, bool id
     work->reading_dates = b->card_ready;
     if (work->reading_dates) work->result = b->card_details;
     work->self = self;
+#ifdef IZ_HAS_SWITCH1
+    strcpy(work->archive_reader, b->switch_keys);
+#endif
     work->request = work->key;
     work->request_generation = work->generation;
     work->host_usable = b->layered.support.usable;
     work->host_id = b->host_program_id;
+    work->layered1 = b->original_global_settings.layered1;
     atomic_store_explicit(&work->done, false, memory_order_relaxed);
     atomic_store_explicit(&work->stop, false, memory_order_relaxed);
     work->active = true;

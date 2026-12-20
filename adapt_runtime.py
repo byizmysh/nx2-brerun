@@ -2,11 +2,15 @@
 from pathlib import Path
 import shutil
 import sys
+from tools.runtime_safety import remove_fault_test, protect_host_thumbnail, guard_exit_report
 
 upstream, output = map(Path, sys.argv[1:])
 shutil.copytree(upstream / "runtime", output)
 for file in (Path(__file__).resolve().parent / "src/runtime-upstream").iterdir():
     shutil.copyfile(file, output / file.name)
+remove_fault_test(output / "loader.c")
+protect_host_thumbnail(output)
+guard_exit_report(output)
 
 
 def replace(name, old, new):
@@ -17,6 +21,14 @@ def replace(name, old, new):
     path.write_text(source.replace(old, new))
 
 
+replace("gl2.c", '#define HOST_MAX 1024', '#include "direct_capacity.inc"\n#define HOST_MAX 1024')
+replace("gl2.c", '        void *watch = nx2_nvn_watch(name);',
+        '        extern void *br_hud_controller(const char *);\n'
+        '        void *controller = br_hud_controller(name);\n'
+        '        if (controller) return controller;\n'
+        '        void *quota = iz_sd_size_binding(name);\n'
+        '        if (quota) return quota;\n        void *watch = nx2_nvn_watch(name);')
+
 # Bound the shared read-only error summary to bytes returned by the service.
 replace("erpt.c", "for (u32 at = 0; at + 24 < got; at++) {",
         "for (u32 at = 0; got <= sizeof head && at + 10 <= got; at++) {")
@@ -26,11 +38,11 @@ replace("erpt.c", "const u32 len = head[at + 9] & 31;",
 replace("erpt.c", 'if (strncmp(code, "2168-", 5)) break;',
         'if (strncmp(code, "2168-", 5) || strspn(code + 5, "0123456789") != 4) break;')
 
-# nx2-flow 0.7.1, 8d87d27ea0: noplt permits RELRO to become read-only.
+# upstream 0.7.1, 8d87d27ea0: noplt permits RELRO to become read-only.
 # Keep the resolved address in our own table without writing into the game.
 replace("loader.c", "plt[i].target != (void *)unresolved && !nx2_tracein_count",
         "plt[i].target != (void *)unresolved && !nx2_noplt && !nx2_tracein_count")
-# nx2-flow 0.7.1, 6648fe5be0: SDK 20 adds a caller argument to manual lookup.
+# upstream 0.7.1, 6648fe5be0: SDK 20 adds a caller argument to manual lookup.
 replace("loader.c", "static void *manual_lookup;",
         "static void *manual_lookup;\nstatic int manual_lookup_two_args;")
 replace("loader.c", "        if (!v && manual_lookup) v = (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);",
@@ -88,7 +100,9 @@ replace("main.c", "const u64 keep = heap_given ? size : 512ull << 20, most = (u6
 replace("main.c", "int main(int argc, char **argv) {",
         "void iz_restore_host_heap(void) { heap_back(); }\n\nint nx2_game_main(int argc, char **argv) {")
 replace("main.c", '#include "nx2.h"',
-        '#include "nx2.h"\n#include "settings.h"\n#include "preselected.h"\n#include "preselected_host.inc"\n#include "game_stack.inc"')
+        '#include "nx2.h"\n#include "settings.h"\n#include "direct_ips.h"\n#include "preselected.h"\n#include "preselected_host.inc"\n#include "game_stack.inc"')
+replace("main.c", "int nx2_game_main(int argc, char **argv) {",
+        '#include "direct_boost.inc"\nint nx2_game_main(int argc, char **argv) {')
 replace("main.c", '    if (nx2_load()) {',
         '''    u64 current_sp;
     __asm__ volatile("mov %0, sp" : "=r"(current_sp));
@@ -103,7 +117,7 @@ replace("main.c", '    if (nx2_load()) {',
     if (game_stack.address)
         nx2_log("[stack] requested %u KiB; available below SP %u KiB; mapped %u KiB\\n",
                 (u64)iz_memory.stack_bytes >> 10, game_stack.host_available >> 10, game_stack.size >> 10);
-    if (nx2_load()) {
+    if (br_load_program()) {
         if (!iz_runtime_stack_release(&game_stack)) {
             nx2_log("[stack] could not release the mapped stack after a load error\\n");
             nx2_log_flush();
@@ -117,6 +131,7 @@ replace("main.c", '    nx2_start(envGetMainThreadHandle());',
         '    }\n'
         '    nx2_start(envGetMainThreadHandle());')
 replace("main.c", "    // The system gives a program one applet session",
+        '    iz_ips_report(nx2_log);\n'
         '    if (!nx2_ownapplet) {\n'
         '        capture_preselected_user();\n'
         '        if (iz_game_startup_account == 0) nx2_log("[applet] the game selects its own user\\n");\n'
@@ -126,6 +141,7 @@ replace("main.c", "    // The system gives a program one applet session",
 replace("main.c", "    nx2_log_start();",
         '    nx2_log_start();\n'
         '    nx2_log("[nx2] requested loader room: %u MiB\\n", (u64)iz_loader_room_mib());\n'
+        '    if (iz_hud_no_memory) nx2_log("[overlay] HUD allocation failed. Continuing without the panel.\\n");\n'
         '    if (iz_game_display_version[0])\n'
         '        nx2_log("[game] display version from NUP: %s\\n", iz_game_display_version);\n'
         '    if (iz_game_language_override)\n'
@@ -203,6 +219,9 @@ replace("log.c", """    // ring, and the writer thread has it on the card in its
         "    // queue when space is available. The writer thread handles it separately.")
 replace("log.c", "    if (waiting)\n        for (int k = 0;",
         "    if (allow_wait && __atomic_load_n(&waiting, __ATOMIC_RELAXED))\n        for (int k = 0;")
+# Routine output uses the existing queue. Explicit diagnostic and shutdown
+# flushes still wait for the SD writer.
+replace("loader.c", "    nx2_log_wait(1);", "    nx2_log_wait(nx2_debug != 0);")
 replace("log.c", "void nx2_log_wait(int on) { waiting = on; }",
         """void nx2_log(const char *fmt, ...) {
     va_list ap;
@@ -376,7 +395,13 @@ replace("log.c", "    int closed_said = 0;", "    int closed_said = 0;\n    bool
 replace("log.c", """        if (crash_now) {
             crash_file(crash_why, NULL, NX2_F("log.txt"));
             remove(NX2_F("running"));""",
-        """        if (crash_now) {
+        """        extern int iz_overlay_flush(void);
+        extern int iz_ips_flush(void);
+        if (!crash_now && iz_ips_flush()<0)
+            log_from_writer("[overlay] IPS selection failed. Check file and overlaps.\\n");
+        if (!crash_now && iz_overlay_flush()<0)
+            log_from_writer("[overlay] Could not save the selected view.\\n");
+        if (crash_now) {
             log_finish_run(&crash_attempted);""")
 replace("log.c", """            if (crash_why) crash_file(crash_why, NULL, NX2_F("log.txt"));
             remove(NX2_F("running"));
@@ -462,7 +487,8 @@ replace("rom.c", 'static char path[FS_MAX_PATH] = NX2_HOME "/romfs.bin";\n    im
         '    if (virtual_size) images[0] = (Image){.size = (s64)virtual_size, .ok = 1};\n'
         '    else if (directory_image) images[0].ok = 1;\n'
         '    else image_open(&images[0], path);')
-replace("rom.c", "    mods_open(&images[0]);", """    if (virtual_size) {
+replace("rom.c", "    mods_open(&images[0]);", """    mods_open(&images[0]);
+    if (virtual_size) {
         if (iz_rom_addons_disabled()) nx2_log("[rom] add-on content disabled in loader.cfg\\n");
         for (unsigned i = 0; i < iz_rom_addon_count(); ++i) {
             Image *image = &images[image_count++];
@@ -470,8 +496,7 @@ replace("rom.c", "    mods_open(&images[0]);", """    if (virtual_size) {
             nx2_log("[rom] add-on content %u from NUP: %u KiB\\n", (u64)image->index, (u64)image->size >> 10);
         }
         return;
-    }
-    mods_open(&images[0]);""")
+    }""")
 replace("rom.c", 'const char *head = NX2_HOME "/aoc";', 'char head[FS_MAX_PATH];\n        snprintf(head, sizeof head, "%s/aoc", iz_content_home);')
 replace("rom.c", """static u32 rom_read(Image *im, u64 offset, u8 *to, u64 size, u64 *got) {
     *got = 0;""", """static u32 rom_read(Image *im, u64 offset, u8 *to, u64 size, u64 *got) {
@@ -483,7 +508,7 @@ replace("rom.c", """static u32 rom_read(Image *im, u64 offset, u8 *to, u64 size,
     }""")
 replace("rom.c", "if (id >> 12 == 0x0100000000000ull)",
         "if (id >> 12 == 0x0100000000000ull || id >> 12 == 0x0400000000000ull)")
-# OpenDataStorageWithProgramIndex follows nx2-flow PR #24 (MIT, ptichalouf).
+# OpenDataStorageWithProgramIndex follows upstream PR #24 (MIT, ptichalouf).
 replace("rom.c", "static const u8 *data_of(const u8 *m, u64 *buf, u64 *buf_size) {",
         "static const u8 *data_bounds(const u8 *m, u64 *buf, u64 *buf_size, u32 *end) {")
 replace("rom.c", "    *buf = *buf_size = 0;\n    if (w0 >> 24 & 15) {",
@@ -531,7 +556,7 @@ replace("rom.c", "    if (object < ROM_OBJECT || object >= ROM_OBJECT + image_co
         if (kind != 1 || !has_cmd) return 0;""")
 replace("rom.c", 'if (image_count < 2 || (type != 4 && type != 6)) return 0;',
         'if ((!images[0].ok && image_count < 2 && !iz_rom_addons_disabled()) || (type != 4 && type != 6)) return 0;')
-# nx2-flow 0.7.1, 6e22969ea8: a mounted game with no DLC must report zero,
+# upstream 0.7.1, 6e22969ea8: a mounted game with no DLC must report zero,
 # not the donor's DLC. Keep BreRun's explicit add-on switch authoritative.
 replace("rom.c", "count = image_count - 1;",
         "count = !iz_rom_addons_disabled() && image_count > 1 ? image_count - 1 : 0;")
@@ -545,10 +570,10 @@ replace("rom.c",
         'nx2_log("[rom] the SDK asks for data %x: add-on content %u, given the file on the card\\n", id, (u64)images[k].index);',
         'nx2_log("[rom] the SDK asks for data %x: add-on content %u, served from %s\\n", id, '
         '(u64)images[k].index, iz_rom_size(0) ? "the NUP" : "the card");')
-replace("rom.c", 'static const char folder[] = NX2_HOME "/mods";',
-        'char folder[FS_MAX_PATH];\n    snprintf(folder, sizeof folder, "%s/mods", NX2_HOME);')
-replace("rom.c", 'static const char home[] = NX2_HOME "/mods/";',
-        'char home[FS_MAX_PATH];\n    snprintf(home, sizeof home, "%s/mods/", NX2_HOME);')
+rom = (output / "rom.c").read_text()
+start = rom.index("// ---------------------------------------------------------------- <folder>/mods:")
+replace("rom.c", rom[start:rom.index("static u32 buf_mode;", start)], '#include "direct_overlay.inc"\n\n')
+replace("rom.c", "static void mods_start(void);\n", "")
 replace("rom.c", '#define SAVE_DIR NX2_HOME "/save"', '#define SAVE_DIR iz_save_dir')
 
 replace("rom.c", "static u32 save_objects[SAVE_OBJECTS];",
@@ -731,10 +756,29 @@ replace("nx2.h", "int nx2_save_before(u8 *message, char (*paths)[0x301], u32 *ha
         "int nx2_save_before(u8 *message, char (*paths)[0x301], u32 *handle, u32 *opening_fs);\n"
         "void nx2_save_after(u8 *message, int how, u32 opening_fs);\n"
         "bool iz_has_sd_cache_storage(void);\nu32 iz_create_cache_storage(s32 index, s64 data_size, s64 journal_size);")
+# Session names for purchase objects carry a suffix. Only the root
+# service implements the add-on catalog commands.
+replace("svc.c", "static void send_sync(u64 *r, const char *module, u64 off, int log) {",
+        """static int iz_addon_service(const char *service) {
+    return service[0] == 'a' && service[1] == 'o' && service[2] == 'c' &&
+           service[3] == ':' && service[4] && !service[5];
+}
+
+static void send_sync(u64 *r, const char *module, u64 off, int log) {""")
+replace("svc.c", "who[0] == 'a' && who[1] == 'o' && who[2] == 'c' && nx2_aoc_ipc(m)",
+        "iz_addon_service(who) && nx2_aoc_ipc(m)")
+
 replace("svc.c", "    u32 save_handle = 0;", "    u32 save_handle = 0, opening_fs = 0;")
 replace("svc.c", "nx2_save_before(m, save_paths, &save_handle)",
         "nx2_save_before(m, save_paths, &save_handle, &opening_fs)")
 replace("svc.c", "nx2_save_after(m, save);", "nx2_save_after(m, save, opening_fs);")
+replace("gl2.c", 'void *nx2_override(const char *name) {',
+        '#include "direct_read.inc"\nvoid *nx2_override(const char *name) {')
+replace("gl2.c", '        extern void *nx2_nvn_watch(const char *name);',
+        '        void *read_binding = iz_direct_read_binding(name);\n'
+        '        if (read_binding) return read_binding;\n'
+        '        extern void *nx2_nvn_watch(const char *name);')
+
 replace("gl2.c", "        if (watch) return watch;",
         "        if (watch) return watch;\n"
         '        if (!strcmp(name, "_ZN2nn2fs18CreateCacheStorageEill") && iz_has_sd_cache_storage())\n'
@@ -749,7 +793,7 @@ replace("svc.c", "static void session_forget(u32 h) {",
 replace("svc.c", "    applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;",
         """    applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;
     nx2_preselected_reset(0);
-    if (iz_game_language_override || iz_game_display_version[0]) {
+    {
         Service *functions = appletGetServiceSession_Functions();
         language_host_functions = serviceIsActive(functions) && functions->session == applet_host ?
             functions->object_id : 0;
@@ -757,6 +801,11 @@ replace("svc.c", "    applet_host = p->session, applet_proxy = p->object_id, app
     }""")
 replace("svc.c", "    const u32 rc = forced ? 0 : svcSendSyncRequest(h);",
         """    const LanguageRequest language = language_request(m, q, (u32)r[0], type, cmd, who);
+    if (language.call == AppletSwitchProgram) {
+        nx2_log("[applet] Direct does not support ExecuteProgram. Closing before switching applications.\\n");
+        nx2_crash("This game requested a different program. Direct cannot switch programs. Try LayeredFS.");
+        nx2_exit();
+    }
     if (language.call == AppletDisplayVersion) {
         nx2_ipc_answer(m, 0, (const u8 *)iz_game_display_version, sizeof(iz_game_display_version), 0);
         if (language_report_once(7))
@@ -803,7 +852,7 @@ replace("svc.c", '(u64)k, now >> 10, (total - used) >> 10);',
         '(u64)k, now >> 10, total > used ? (total - used) >> 10 : 0);')
 
 
-# Direct loader changes from nx2-flow 0.1.8. Keep the existing BreRun heap
+# Direct loader changes from upstream 0.1.8. Keep the existing BreRun heap
 # policy on hosts with a nonzero system resource and the usual direct path.
 replace("nx2.h", "void nx2_heap_live(u64 base, u64 host, u64 most);",
         """void nx2_heap_live(u64 base, u64 host, u64 most);
@@ -836,7 +885,7 @@ replace("gl2.c", "void *nx2_override(const char *name) {",
     if (override) return override;""")
 replace("svc.c", "static u64 heap_max, heap_now;",
         """static u64 heap_max, heap_now;
-/* Based on Kupie's nx2-flow change for memory queries after initial heap sizing. */
+/* Based on Kupie's upstream change for memory queries after initial heap sizing. */
 static u32 heap_size_called;""")
 replace("svc.c", "void nx2_heap_live(u64 base, u64 host, u64 most) { live_base = base, live_host = host, heap_max = most; }",
         """void nx2_heap_live(u64 base, u64 host, u64 most) {
@@ -948,6 +997,20 @@ replace("svc.c", "        const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void 
 replace("svc.c", "            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);",
         """            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);
             if (rc == KERNELRESULT(OutOfMemory)) iz_learn_physical_refusal();""")
+replace("nvnwatch.c", "static int nogpu;", 'static int nogpu;\n#include "direct_hud.inc"')
+replace("nvnwatch.c", '    const int work = !strcmp(name, "nvnQueueSubmitCommands")',
+        """    const int panel = iz_game_hud_mode && (!strcmp(name, "nvnWindowBuilderSetTextures") ||
+        !strcmp(name, "nvnWindowBuilderSetDevice") || !strcmp(name, "nvnWindowFinalize"));
+    const int pace = iz_direct_unlock && (!strcmp(name, "nvnWindowSetPresentInterval") ||
+        !strcmp(name, "nvnWindowBuilderSetPresentInterval"));
+    const int work = pace || panel || !strcmp(name, "nvnQueueSubmitCommands")""")
+replace("nvnwatch.c", "    const u64 r = watched[k].real(a, b, c, d);",
+        """    if (iz_game_hud_mode && !nogpu && watched[k].shows) br_observe(watched[k].name,a,b,c);
+    if (iz_direct_unlock && (!strcmp(watched[k].name, "nvnWindowSetPresentInterval") ||
+        !strcmp(watched[k].name, "nvnWindowBuilderSetPresentInterval"))) b=0;
+    const u64 r = watched[k].real(a, b, c, d);
+    if (iz_game_hud_mode && !nogpu && !strncmp(watched[k].name,"nvnWindow",9) &&
+        (r || strcmp(watched[k].name,"nvnWindowInitialize"))) br_observe(watched[k].name,a,b,c);""")
 replace("nvnwatch.c", "    return (void *)entries[k];\n}", """    if (watched[k].shows && !nogpu && !iz_game_nvn_native) iz_learn_present_observable();
     return (void *)entries[k];
 }""")
@@ -961,3 +1024,11 @@ replace("loader.c", "        ThreadContext c;\n        if (R_FAILED(svcSetThread
 replace("loader.c", "        nx2_where(c.pc.x, &m1, &o1), nx2_where(c.lr, &m2, &o2);",
         """        nx2_where(c.pc.x, &m1, &o1), nx2_where(c.lr, &m2, &o2);
         if (RUNNING_ONLY) iz_learn_sample(n, !strcmp(m1, "main"), o1);""")
+
+from tools.direct_saves import add_slot_saves
+add_slot_saves(output, False)
+
+from tools.runtime_safety import add_startup_detail
+add_startup_detail(output)
+from tools.direct_mod_paths import check_mod_paths
+check_mod_paths(output)

@@ -9,7 +9,7 @@ import re
 import struct
 import uuid
 
-from recovery_guard import RECORDS
+from recovery_guard import RECORDS, EXTERNAL_OWNER
 
 BLOCK = 256 * 1024
 
@@ -83,12 +83,15 @@ def listing(ftp, path):
 
 def check_idle(ftp):
     root = listing(ftp, '/')
+    if EXTERNAL_OWNER in root:
+        require('.layered' not in listing(ftp, '/' + EXTERNAL_OWNER),
+                f"Finish donor recovery in {EXTERNAL_OWNER} first")
     if 'switch' in root:
         switch = listing(ftp, '/switch')
         for folder in ('nx2-brerun', 'nx2-brerun-test'):
             if folder in switch:
                 require(not RECORDS.intersection(listing(ftp, '/switch/' + folder)), "Finish donor recovery in BreRun first")
-    for folder in ('nx2-flow', 'nx2-relink', 'nx2'):
+    for folder in ('nx2-relink', 'nx2'):
         if folder in root:
             require(not RECORDS.intersection(listing(ftp, '/' + folder)), "Finish donor recovery first")
     return root

@@ -12,7 +12,8 @@ typedef enum {
     IZ_EXEFS_CHECK_FILE,
     IZ_EXEFS_CHECK_SEGMENTS,
     IZ_EXEFS_CHECK_MAPPING,
-    IZ_EXEFS_CHECK_TOTAL
+    IZ_EXEFS_CHECK_TOTAL,
+    IZ_EXEFS_CHECK_WORKSPACE
 } IzExefsCheck;
 
 typedef struct {

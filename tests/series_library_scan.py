@@ -19,6 +19,7 @@ adapter=r'''
 #include <inttypes.h>
 #include <openssl/sha.h>
 #include "archive_inventory.h"
+#include "save_backup.h"
 #include "layered/save_slot.h"
 #include <assert.h>
 #include <dirent.h>
@@ -89,8 +90,14 @@ typedef struct {
     int profile_launch_return;
     struct { bool active; } layered_options;
     IzLibraryFocus launch_focus;
+    uint64_t return_member;
     struct {uint64_t epoch;} cover_worker;
-    struct {bool wanted;unsigned recent_count,next_recent,generation;} card;
+    struct {bool wanted;unsigned recent_count,next_recent,generation;Entry key;} card;
+    struct {bool offer_import;char accounts[128];} card_details;
+    IzDirectBackups direct_backups;
+    bool backup_queued;
+    uint64_t import_offered[32];
+    unsigned import_offer_next;
     struct {bool used;struct {void *pixels;} image;} covers[2];
     IzLaunchError launch_error;
     Entry options_game;
@@ -103,7 +110,8 @@ typedef struct {
 } Browser;
 static bool join_path(char o[512],const char *a,const char *b){return snprintf(o,512,"%s%s%s",a,a[strlen(a)-1]=='/'?"":"/",b)<512;}
 typedef int View;
-enum {DIALOG_NONE,DIALOG_DELETE,DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUNCH_ERROR,DIALOG_ARCHIVES,DIALOG_EXTERNAL_SOURCES};
+enum {DIALOG_NONE,DIALOG_DELETE,DIALOG_SWITCH_SAVES=5,DIALOG_OPTIONS,DIALOG_LAUNCH_ERROR,DIALOG_ARCHIVES,DIALOG_EXTERNAL_SOURCES,DIALOG_SAVE_BACKUP};
+static bool card_key_equal(const Entry *a,const Entry *b) { return a->title_id==b->title_id && !strcmp(a->name,b->name); }
 enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8,HidNpadButton_Minus=16,
     HidNpadButton_L=32,HidNpadButton_R=64,HidNpadButton_Left=128,HidNpadButton_Right=256,
     HidNpadButton_StickLLeft=512,HidNpadButton_StickLRight=1024,grid_up=2048,grid_down=4096,GAME_ROWS=2};
@@ -467,9 +475,10 @@ with tempfile.TemporaryDirectory() as temp:
     tmp=Path(temp); (tmp/"scanner.c").write_text(code)
     for edition in ("nx2-brerun","nx2-brerun-test"):
         card=tmp/edition; (card/"cache").mkdir(parents=True)
-        for i,leaf in enumerate(("Games","nx2-relink","iz2s/modules/"+edition,"nx2-flow/games",edition+"/games",
+        for i,leaf in enumerate(("Games","nx2-relink","iz2s/modules/"+edition,edition+"/games",
                                  "nx2","switch/"+edition,"switch/nx2-relink")):
-            d=card/"sdmc:"/leaf;d.mkdir(parents=True,exist_ok=True);(d/(chr(97+i)+".nup")).touch()
+            d=card/"sdmc:"/leaf;d.mkdir(parents=True,exist_ok=True);(d/(chr(97+i+(i>=3))+".nup")).touch()
+        (card/"sdmc:/Games/d.nup").touch()
         for sub,leaves in (("browse-old/child",("stale.nup",)),("browse-old",("zeta.nup","beta.nup","hidden.txt")),
                            ("browse-new",("notes.txt","alpha.nup"))):
             d=card/"sdmc:"/sub;d.mkdir(parents=True,exist_ok=True)

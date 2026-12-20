@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-http-') as work:
         assert 'maxlength=4' in text and "pattern='[0-9]{4}'" in text
         assert len(code)==4 and re.fullmatch('[0-9]{4}',code)
         status,body=request('GET','/config'); config=json.loads(body)
-        assert status==200 and config=={'mods':True,'destination':'Игра <test> "quoted"','directory':str(root/'mods1/mods')}
+        assert status==200 and config=={'mods':True,'destination':'Game Ω <test> "quoted"','directory':str(root/'mods1/mods')}
         # Exact string comparison preserves leading zeroes. Success resets mistakes.
         for wrong in ['42','00000042','0043','abcd']:
             assert resume(pin=wrong)[0]==403

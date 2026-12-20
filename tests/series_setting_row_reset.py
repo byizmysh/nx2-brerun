@@ -18,15 +18,16 @@ code = r'''
 typedef uint64_t u64;
 typedef struct { bool switch1,layered_only,nup,loose; } Entry;
 typedef struct {
-    Entry options_game; IzGameSettings settings,original_settings;
+    Entry options_game; IzGameSettings settings,original_settings; IzLibrarySettings original_global_settings;
     uint64_t game_settings_title;
-    unsigned game_setting,requested_room,dialog,settings_return;
+    unsigned game_setting,requested_room,perf_cursor,dialog,settings_return;
     bool settings_discard,settings_error,settings_exit,exit_requested;
 } Browser;
 enum { HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Up=8,HidNpadButton_Down=16,
-       HidNpadButton_StickLUp=32,HidNpadButton_StickLDown=64,HidNpadButton_Y=128 };
-enum { DIALOG_SETTINGS,DIALOG_OPTIONS,DIALOG_ROOM,DIALOG_EXEFS,DIALOG_REPORTED_MEMORY,DIALOG_LANGUAGE,
+       HidNpadButton_StickLUp=32,HidNpadButton_StickLDown=64,HidNpadButton_Y=128,HidNpadButton_Left=256,HidNpadButton_Right=512,HidNpadButton_L=1024,HidNpadButton_R=2048 };
+enum { DIALOG_SETTINGS,DIALOG_OPTIONS,DIALOG_ROOM,DIALOG_EXEFS,DIALOG_REPORTED_MEMORY,DIALOG_PERFORMANCE,DIALOG_LANGUAGE,
        DIALOG_CONFIRM_SETTINGS,LAYERED_SAVE_SWITCH_SETTINGS };
+static bool switch1_can_direct(const Entry *e) {return e->switch1;}
 static unsigned saves;
 static bool fail;
 static bool save_settings(const char *self,uint64_t id,bool switch1,const IzGameSettings *settings) {
@@ -45,29 +46,63 @@ for signature in ('static bool game_setting_visible(', 'static bool settings_dir
     code += function(signature)
 code += r'''
 static void press(Browser *b, unsigned keys) {update_game_settings(b,"app",keys);}
-static void reset(Browser *b,unsigned row) {b->game_setting=row;press(b,HidNpadButton_X);}
+static void reset(Browser *b,unsigned row) {b->game_setting=row;press(b,HidNpadButton_Y);}
 int main(void) {
     Browser b={.game_settings_title=IZ_SPORTS_RESORT_TITLE_ID,.options_game={.nup=true}};
     b.settings=(IzGameSettings){.learned={true,8192,7,6400},.room=1024,.exefs_budget=800,
         .reported_mib=8192,.direct_slot=8,.language=IZ_LANGUAGE_RUSSIAN,.native_nvn=true,.dlc_enabled=false};
     b.original_settings=b.settings;b.requested_room=1024;
-    reset(&b,GAME_SETTING_LANGUAGE);assert(b.settings.language==IZ_LANGUAGE_DEFAULT && b.settings.reported_mib==8192);
+    b.dialog=DIALOG_LANGUAGE;
+    press(&b,HidNpadButton_Y);assert(b.settings.language==IZ_LANGUAGE_DEFAULT && b.settings.reported_mib==8192);
+    press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_OPTIONS && !saves && b.settings.language==IZ_LANGUAGE_RUSSIAN);
+    b.dialog=DIALOG_LANGUAGE;press(&b,HidNpadButton_Y);press(&b,HidNpadButton_A);
+    assert(b.dialog==DIALOG_OPTIONS && saves==1 && b.settings.language==IZ_LANGUAGE_DEFAULT);
+    b.settings=b.original_settings;saves=0;b.dialog=DIALOG_SETTINGS;
+    b.original_global_settings.in_game_menu=true;
+    b.game_setting=GAME_SETTING_HUD;press(&b,HidNpadButton_Up);assert(b.game_setting==GAME_SETTING_MENU);
+    press(&b,HidNpadButton_Up);assert(b.game_setting==GAME_SETTING_MENU);
+    press(&b,HidNpadButton_A);assert(b.settings.menu_override==IZ_FORCE_OFF);
+    press(&b,HidNpadButton_Right);assert(b.settings.menu_override==IZ_FORCE_ON);
+    reset(&b,GAME_SETTING_MENU);assert(b.settings.menu_override==IZ_INHERIT);
     reset(&b,GAME_SETTING_ROOM);assert(b.requested_room==IZ_ROOM_DEFAULT_MIB && b.settings.room==iz_room_for_exefs(0,800));
     reset(&b,GAME_SETTING_EXEFS);assert(b.settings.exefs_budget==184 && b.settings.room==IZ_ROOM_DEFAULT_MIB);
     assert(b.settings.learned.enabled && b.settings.learned.good_mask==7 && b.settings.reported_mib==8192);
     reset(&b,GAME_SETTING_REPORTED);assert(!b.settings.reported_mib && !b.settings.learned.enabled &&
         !b.settings.learned.next && !b.settings.learned.good_mask && !b.settings.learned.blocked);
     assert(!b.settings.dlc_enabled && b.settings.native_nvn && b.settings.direct_slot==8);
+    b.game_setting=GAME_SETTING_HUD;
+    press(&b,HidNpadButton_A);assert(b.settings.hud_override==IZ_FORCE_ON && !b.settings.hud);
+    press(&b,HidNpadButton_A);assert(b.settings.hud_override==IZ_FORCE_OFF);
+    press(&b,HidNpadButton_R);assert(b.settings.hud==4 && b.settings.hud_override==IZ_FORCE_OFF);
+    press(&b,HidNpadButton_R);assert(b.settings.hud==1);
+    press(&b,HidNpadButton_L);assert(b.settings.hud==4);
+    press(&b,HidNpadButton_Right);assert(b.settings.hud_override==IZ_FORCE_ON);
+    press(&b,HidNpadButton_Left);assert(b.settings.hud_override==IZ_FORCE_OFF);
+    reset(&b,GAME_SETTING_HUD);assert(b.settings.hud==4 && b.settings.hud_override==IZ_INHERIT && b.settings.direct_slot==8);
+    b.settings.hud=0;
+    b.game_setting=GAME_SETTING_PERFORMANCE;
+    press(&b,HidNpadButton_A);assert(b.dialog==DIALOG_PERFORMANCE);
+    press(&b,HidNpadButton_Right);assert(b.settings.performance.value[BR_PACING]==1);
+    press(&b,HidNpadButton_Right);assert(!b.settings.performance.value[BR_PACING]);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(b.settings.performance.value[BR_BOOST]);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(!b.settings.performance.value[BR_BOOST] && b.settings.direct_slot==8 && b.settings.native_nvn);
+    press(&b,HidNpadButton_B);
+    assert(b.dialog==DIALOG_SETTINGS);
     Browser launch_reset=b;
     launch_reset.game_setting=GAME_SETTING_RESET; press(&launch_reset,HidNpadButton_A);
-    assert(!launch_reset.settings.dlc_enabled && launch_reset.settings.direct_slot==8);
+    assert(!launch_reset.settings.dlc_enabled && launch_reset.settings.direct_slot==8 && launch_reset.settings.language==IZ_LANGUAGE_RUSSIAN);
     reset(&b,GAME_SETTING_NATIVE_NVN);assert(!b.settings.native_nvn);
-    press(&b,HidNpadButton_Y);assert(b.dialog==DIALOG_OPTIONS && !saves && !settings_dirty(&b));
+    press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_CONFIRM_SETTINGS && !saves);
+    press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_SETTINGS && settings_dirty(&b));
+    press(&b,HidNpadButton_B);press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(b.dialog==DIALOG_OPTIONS && !saves && !settings_dirty(&b));
     b.dialog=DIALOG_SETTINGS;press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_OPTIONS && !saves);
     b.dialog=DIALOG_SETTINGS;b.settings=b.original_settings;b.requested_room=b.settings.room;
-    reset(&b,GAME_SETTING_REPORTED);press(&b,HidNpadButton_B);
+    reset(&b,GAME_SETTING_REPORTED);press(&b,HidNpadButton_X);
     assert(b.dialog==DIALOG_OPTIONS && saves==1 && b.settings.exefs_budget==800);
-    b.dialog=DIALOG_SETTINGS;fail=true;press(&b,HidNpadButton_B);
+    b.dialog=DIALOG_SETTINGS;fail=true;press(&b,HidNpadButton_B);assert(saves==1);press(&b,HidNpadButton_A);
     assert(b.dialog==DIALOG_CONFIRM_SETTINGS && b.settings_error && saves==2);
     fail=false;press(&b,HidNpadButton_A);assert(b.dialog==DIALOG_OPTIONS && saves==3);
     b.dialog=DIALOG_SETTINGS;b.settings.room=1;press(&b,HidNpadButton_B);
@@ -77,6 +112,33 @@ int main(void) {
     b.settings.exefs_budget=0;reset(&b,GAME_SETTING_ROOM);assert(b.settings.room==544);
     b.settings.learned.enabled=true;reset(&b,GAME_SETTING_REPORTED);assert(b.settings.learned.enabled);
     reset(&b,GAME_SETTING_RESET);assert(b.settings.learned.enabled && b.settings.direct_slot==8);
+    b.game_setting=GAME_SETTING_PERFORMANCE;press(&b,HidNpadButton_A);
+    b.settings.performance.value[BR_FORCE_FPS]=2;
+    press(&b,HidNpadButton_A);
+    assert(!b.settings.performance.value[BR_FORCE_FPS] && !b.settings.performance.value[BR_PACING]);
+    for(unsigned i=0;i<br_tuning_rows(true);i++){
+        assert(b.perf_cursor==i);
+        press(&b,HidNpadButton_Left);
+        unsigned field=br_tuning_row(i,true);
+        if(field==BR_POWER) {
+            assert(!b.settings.performance.value[field]);
+            press(&b,HidNpadButton_Right);assert(b.settings.performance.value[field]==1);
+            press(&b,HidNpadButton_Right);assert(b.settings.performance.value[field]==1);
+            press(&b,HidNpadButton_Left);assert(!b.settings.performance.value[field]);
+            press(&b,HidNpadButton_Left);assert(!b.settings.performance.value[field]);
+            press(&b,HidNpadButton_A);assert(b.settings.performance.value[field]==1);
+            press(&b,HidNpadButton_Y);assert(!b.settings.performance.value[field]);
+            press(&b,HidNpadButton_A);
+        }
+        assert(b.settings.performance.value[field]==br_choices(field,true)-1);
+        for(unsigned j=0;j<i;++j) assert(br_tuning_row(j,true)!=field);
+        press(&b,HidNpadButton_Down);
+    }
+    assert(br_needs_overlay(b.settings.performance));
+    assert(!strcmp(br_engine_preference(b.settings.performance,"framerate"),"120"));
+    assert(!strcmp(br_engine_preference(b.settings.performance,"fsr"),"sharper"));
+    press(&b,HidNpadButton_A);
+    assert(!br_needs_overlay(b.settings.performance) && b.settings.direct_slot==8 && b.settings.learned.enabled);
 }
 '''
 with tempfile.TemporaryDirectory() as work:

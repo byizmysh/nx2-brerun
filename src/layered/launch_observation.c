@@ -125,13 +125,17 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
         if (stamp > 0) snprintf(started,sizeof started,"Native request epoch %016" PRIx64 "\n",(uint64_t)stamp);
     }
     fprintf(f, "Attempt %016llx\nGame %016llx\nDonor %016llx\nExpected program %016llx\n"
-            "Recovery ID %016llx\nReport folder %s\nAccount saves: %s\nRequested slot: %s\nPost-session copy: %s\n%sPrepared folder: %s\nRequested RomFS mods:\n%.*s\n%s\n%s\n",
+            "Recovery ID %016llx\nReport folder %s\nAccount saves: %s\nRequested slot: %s\nPost-session copy: %s\n%sPrepared folder: %s\n",
             (unsigned long long)g->attempt, (unsigned long long)g->title,
             (unsigned long long)preview->donor,(unsigned long long)program,
             (unsigned long long)g->recovery_nonce,g->data,route, slot ? slot+1 : own ? "none" : "unavailable",
             allow_host_evidence && preview->donor && program && preview->sdsaves ? "confirm play and closure" : "unavailable",
-            started, kit, IZ_MOD_REPORT_CAP-1,
-            mod_request, request_state, iz_match_launch_observation(program,before,after));
+            started, kit);
+    if (preview->donor) {
+        fprintf(f, "Startup logo: game %s, donor %s.\n", br_logo_name(preview->game_logo),
+                br_logo_name(preview->startup_user.logo));
+        if (br_logo_risk(preview->game_logo, preview->startup_user.logo)) fprintf(f, "%s\n", BR_LOGO_TIP);
+    }
     if (preview->donor && (g->kind == 2 || g->kind == 3))
         fprintf(f, "Donor startup user: %s. %s\n", lfs_startup_user_label(preview->startup_user),
                 !g->require_user ? "Profile selection by Horizon is unconfirmed." :
@@ -139,6 +143,10 @@ bool iz_write_launch_observation(const LfsGame *g, const LfsPreview *preview, ui
                 "No user selected for this request.");
     if (native && preview->sdsaves && !preview->self && slot)
         fprintf(f, "Shared device save requested: %s/device. In-game access is unconfirmed.\n", slot + 1);
+    // Keep the terminal request/outcome/sample group contiguous. The viewer
+    // uses this boundary to discard stale evidence after a refused launch.
+    fprintf(f, "Requested RomFS mods:\n%.*s\n%s\n%s\n", IZ_MOD_REPORT_CAP-1,
+            mod_request, request_state, iz_match_launch_observation(program,before,after));
     if (after && after->valid) {
         const IzHostLaunchEvent *e = &after->event;
         fprintf(f, "%s: PID %llu, program %016llx, stage %u, RomFS result 0x%x, files %u, route %u.\n",

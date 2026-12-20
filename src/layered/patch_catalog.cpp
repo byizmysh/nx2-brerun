@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "patch_catalog.h"
+#include "pack_selection.hpp"
 #include "resource_io.hpp"
 #include "recovery_paths.h"
 #include <algorithm>
@@ -18,7 +19,7 @@ using namespace brerun_resources;
 using std::string;
 constexpr size_t MaxPatches = 512, MaxRecords = 8192, MaxRanges = 65536;
 constexpr uint64_t MaxBytes = 16 * 1024 * 1024;
-enum class Scope { game, nso, nro };
+enum class Scope { game, nso, nro, direct };
 struct Module {
     string name, id;
     uint64_t end;
@@ -29,11 +30,11 @@ struct Range {
 };
 struct Patch {
     Scope scope;
-    string name, path, id, status, detail, digest;
+    string name, path, id, status, detail, digest, group, key, marker, follow;
     std::vector<Range> ranges;
     size_t records = 0, peers = 0;
     string peer;
-    bool valid = false, eligible = false, held = false;
+    bool valid = false, eligible = false, held = false, changed = false;
 };
 std::vector<Module> modules;
 std::vector<Patch> patches;
@@ -88,12 +89,7 @@ bool nso_name(const string &name) {
     return name == "main" || name == "rtld" || name == "sdk" ||
            (name.size() == 7 && !name.compare(0, 6, "subsdk") && name[6] >= '0' && name[6] <= '9');
 }
-bool module_header(FILE *file, uint64_t start, uint64_t size, const string &name, bool nro, bool loose) {
-    unsigned char h[0x100] = {};
-    const size_t header_size = nro ? 0x80 : sizeof h;
-    if (header_size > size || fseeko(file, static_cast<off_t>(start), SEEK_SET) ||
-        std::fread(h, 1, header_size, file) != header_size)
-        return false;
+bool catalog_header(const unsigned char *h, uint64_t size, const string &name, bool nro, bool loose) {
     uint64_t end = 0;
     bool zbic = false;
     if (nro) {
@@ -124,6 +120,14 @@ bool module_header(FILE *file, uint64_t start, uint64_t size, const string &name
         return false;
     modules.push_back({name, id, end, nro, loose, zbic});
     return true;
+}
+bool module_header(FILE *file, uint64_t start, uint64_t size, const string &name, bool nro, bool loose) {
+    unsigned char h[0x100] = {};
+    const size_t header_size = nro ? 0x80 : sizeof h;
+    if (header_size > size || fseeko(file, static_cast<off_t>(start), SEEK_SET) ||
+        std::fread(h, 1, header_size, file) != header_size)
+        return false;
+    return catalog_header(h, size, name, nro, loose);
 }
 bool loose_header(const string &path, const string &name, bool nro) {
     struct stat st{};
@@ -231,6 +235,14 @@ void loose_nros(const string &path, const string &relative, unsigned depth) {
     });
 }
 void read_nso_modules(const string &home) {
+#ifdef __SWITCH__
+    if (!home.empty() && kind(home) == Kind::file) {
+        if (!iz_patch_nup_headers(home.c_str(), [](const char *name, const unsigned char *header, size_t size) {
+                return catalog_header(header, size, name, false, false);
+            }) || modules.empty()) unknown_nso = true;
+        return;
+    }
+#endif
     if (home.empty() || kind(home) != Kind::dir) {
         unknown_nso = true;
         return;
@@ -261,7 +273,7 @@ bool file_build_id(const string &name, string &id) {
     id.resize(64, '0');
     return id.find_first_not_of('0') != string::npos;
 }
-bool records(Patch &p, const std::vector<unsigned char> &bytes) {
+bool records(Patch &p, const std::vector<unsigned char> &bytes, unsigned char *image = nullptr, size_t size = 0) {
     if (bytes.size() < 8)
         return false;
     const bool wide = !std::memcmp(bytes.data(), "IPS32", 5);
@@ -280,6 +292,8 @@ bool records(Patch &p, const std::vector<unsigned char> &bytes) {
             return false;
         uint64_t length = big(at, 2);
         at += 2;
+        const unsigned char *payload = at;
+        const bool repeat = !length;
         if (!length) {
             if (end - at < 3)
                 return false;
@@ -290,6 +304,19 @@ bool records(Patch &p, const std::vector<unsigned char> &bytes) {
                 return false;
             at += length;
         }
+        if (image && length) {
+            if (start < 0x100 || start - 0x100 > size || length > size - (start - 0x100)) return false;
+            auto *dest = image + (start - 0x100);
+            const bool same = repeat
+                ? std::all_of(dest, dest + length, [payload](unsigned char b) { return b == payload[2]; })
+                : !std::memcmp(dest, payload, length);
+            if (!same) {
+                if (repeat) std::memset(dest, payload[2], length);
+                else std::memcpy(dest, payload, length);
+                p.changed = true;
+            }
+        }
+        if (p.scope == Scope::direct && (start < 0x100 || !length)) return false;
         if (++p.records > MaxRecords)
             return false;
         const uint64_t protected_size = p.scope == Scope::nro ? 0x80 : 0x100;
@@ -298,7 +325,7 @@ bool records(Patch &p, const std::vector<unsigned char> &bytes) {
     }
     return false;
 }
-bool read_patch(Patch &p) {
+bool read_patch(Patch &p, std::vector<unsigned char> *keep = nullptr) {
     struct stat st{};
     if (lstat(p.path.c_str(), &st) || !S_ISREG(st.st_mode)) {
         p.status = "Unreadable patch file";
@@ -333,7 +360,7 @@ bool read_patch(Patch &p) {
         p.status = "Incomplete patch read";
         return false;
     }
-    if (p.scope == Scope::game)
+    if (p.scope == Scope::game || p.scope == Scope::direct)
         p.digest = fingerprint(bytes);
     if (!records(p, bytes)) {
         p.status =
@@ -341,9 +368,11 @@ bool read_patch(Patch &p) {
         p.ranges.clear();
         return false;
     }
+    if (keep) *keep = std::move(bytes);
     return true;
 }
 const char *scope_name(Scope scope) {
+    if (scope == Scope::direct) return "Direct patch";
     return scope == Scope::game ? "Game folder" : scope == Scope::nso ? "kaiHEN NSO" : "kaiHEN NRO";
 }
 void inspect(Scope scope, const string &directory, const string &folder, const string &name) {
@@ -362,7 +391,7 @@ void inspect(Scope scope, const string &directory, const string &folder, const s
     p.detail = string(scope_name(scope)) + " · " + p.path;
     const auto choice = holds.find(fold(name));
     p.held = scope == Scope::game && choice != holds.end();
-    if (!file_build_id(name, p.id)) {
+    if (!file_build_id(scope==Scope::direct ? lower : name, p.id)) {
         p.status = "Invalid Build ID filename";
         return;
     }
@@ -391,7 +420,7 @@ void inspect(Scope scope, const string &directory, const string &folder, const s
             continue;
         match = true;
         p.detail += " · " + m.name;
-        if (m.compressed)
+        if (m.compressed && scope != Scope::direct)
             continue;
         supported = true;
         if (!p.ranges.empty() && p.ranges.back().end > m.end)
@@ -416,6 +445,10 @@ void inspect(Scope scope, const string &directory, const string &folder, const s
         p.status = "ID matches · loose ExeFS takes priority";
     else
         p.status = "Build ID matches";
+    if (scope == Scope::direct) {
+        p.eligible = supported && fits && !p.ranges.empty() && !p.digest.empty();
+        if (p.eligible) p.status = "Build ID matches";
+    }
     if (scope == Scope::game) {
         const bool same =
             choice == holds.end() || (!choice->second.digest.empty() && choice->second.digest == p.digest);
@@ -453,6 +486,9 @@ void conflict(Patch &p, const Patch &other) {
 }
 const Patch *row(int i) { return i >= 0 && size_t(i) < patches.size() ? &patches[i] : nullptr; }
 } // namespace
+namespace { bool empty_marker(const string &path); }
+#include "direct_patches.inc"
+
 void iz_patch_catalog_scan(const char *data, const char *prepared) {
     modules.clear();
     patches.clear();
@@ -466,6 +502,7 @@ void iz_patch_catalog_scan(const char *data, const char *prepared) {
     if (prepared && *prepared && kind(prepared) == Kind::dir)
         loose_nros(string(prepared) + "/romfs", "", 0);
     if (data && *data && kind(data) == Kind::dir) {
+        direct_variants(data);
         const string dir = string(data) + "/exefs_patches";
         list_directory(dir, [&](const string &name) { inspect(Scope::game, dir, "", name); });
     }
@@ -480,6 +517,8 @@ void iz_patch_catalog_scan(const char *data, const char *prepared) {
             continue;
         for (size_t j = 0; j < i; ++j) {
             auto &b = patches[j];
+            if ((a.scope == Scope::direct) != (b.scope == Scope::direct)) continue;
+            if (a.scope == Scope::direct && a.key == b.key) continue;
             if (b.valid && a.id == b.id && (a.scope == Scope::nro) == (b.scope == Scope::nro) &&
                 overlaps(a.ranges, b.ranges)) {
                 if (!b.held)
@@ -638,7 +677,7 @@ bool iz_patch_publish_selected(const char *name, const char *staged, const char 
 }
 bool iz_patch_catalog_can_toggle(int i) {
     const auto *p = row(i);
-    return p && p->scope == Scope::game && p->eligible && (!p->held || !p->peers);
+    return p && (p->scope == Scope::game || (p->scope == Scope::direct && !incomplete)) && p->eligible && (!p->held || !p->peers);
 }
 bool iz_patch_catalog_held(int i) {
     const auto *p = row(i);
@@ -658,12 +697,24 @@ bool iz_patch_catalog_toggle(const char *data, const char *home, int i, char *me
     const auto &selected = patches[static_cast<size_t>(i)];
     const string name = selected.name, path = selected.path, digest = selected.digest;
     const bool held = selected.held;
+    const auto scope = selected.scope;
+    const string marker = selected.marker;
     iz_patch_catalog_scan(data, home);
     const auto found = std::find_if(patches.begin(), patches.end(),
-                                    [&](const Patch &p) { return p.scope == Scope::game && p.path == path; });
+                                    [&](const Patch &p) { return p.scope == scope && p.path == path; });
     if (found == patches.end() || found->name != name || found->digest != digest || found->held != held ||
         !iz_patch_catalog_can_toggle(static_cast<int>(found - patches.begin())))
         return fail("The file, build or overlapping selection changed. Review the current catalog.");
+    if (scope == Scope::direct) {
+        if (found->marker != marker || !switch_variant(data, *found))
+            return fail("The Direct patch group changed or could not be saved.");
+        iz_patch_catalog_scan(data, home);
+        const auto *saved = row(i);
+        if (!saved || saved->marker != marker || saved->held == held)
+            return fail("Could not verify the new Direct patch selection.");
+        if (message && room) std::snprintf(message, room, "%s", held ? "Direct variant selected." : "Direct variant disabled.");
+        return true;
+    }
     const auto prior = holds.find(fold(name));
     const string root = string(data) + HoldRoot, leaf = fold(name) + (held ? ".on." : ".off.") + digest,
                  flag = root + "/" + leaf;

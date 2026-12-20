@@ -80,3 +80,39 @@ int main(int argc, char **argv) {
     std::puts(text);
     return ok ? 0 : 1;
 }
+
+extern "C" size_t __real_fread(void *,size_t,size_t,FILE *);
+extern "C" int __real_fseeko(FILE *,off_t,int);
+static unsigned long long bytes_in, bytes_out, seeks_in;
+static int traced(FILE *f) {
+    if (!std::getenv("TRACE_ORDERED")) return 0;
+    char link[64], path[1024];
+    std::snprintf(link,sizeof link,"/proc/self/fd/%d",fileno(f));
+    ssize_t n=readlink(link,path,sizeof path-1);
+    if (n<=0) return 0;
+    path[n]=0;
+    if (std::strstr(path,"/ordered-input/romfs.")) return 1;
+    return std::strstr(path,"/ordered-cache/") && std::strstr(path,"/romfs.bin") ? 2 : 0;
+}
+extern "C" size_t __wrap_fread(void *dst,size_t size,size_t n,FILE *f) {
+    int file=traced(f);
+    const char *fault=std::getenv("FAIL_ORDERED");
+    if (file && fault && !std::strcmp(fault,file==1?"input":"output") && n*size>4096) {
+        errno=EIO;
+        return 0;
+    }
+    size_t read=__real_fread(dst,size,n,f);
+    if (file==1) bytes_in+=size*read;
+    if (file==2) bytes_out+=size*read;
+    return read;
+}
+extern "C" int __wrap_fseeko(FILE *f,off_t offset,int origin) {
+    if (traced(f)==1) ++seeks_in;
+    return __real_fseeko(f,offset,origin);
+}
+static struct Trace {
+    ~Trace() {
+        if (std::getenv("TRACE_ORDERED"))
+            std::fprintf(stderr,"romfs-read %llu %llu %llu\n",bytes_in,bytes_out,seeks_in);
+    }
+} trace;

@@ -15,6 +15,8 @@ typedef struct {
     struct { bool active; } layered_work;
 } Browser;
 static bool answered, pending, file_work, language;
+static const char *external_owner;
+const char *lfs_external_recovery_notice(void) { return external_owner; }
 static int workers, opened;
 static const char *expected_app;
 static const char *ui_label(const char *text) { return text; }
@@ -69,6 +71,12 @@ static void check(const char *app) {
     b.dialog = DIALOG_NONE; // Back does not clear a pending return.
     assert(b.recovery_retry && !b.layered.support.usable);
     assert(open_pending_recovery(&b) && opened == 2 && !workers);
+    external_owner = "Restore the donor using the other launcher.";
+    retry_previous_recovery(&b, app);
+    assert(!workers && !b.diagnostic_ok && b.diagnostic_status == external_owner);
+    b.dialog = DIALOG_NONE;
+    assert(open_pending_recovery(&b) && b.diagnostic_status == external_owner);
+    external_owner = NULL;
     answered = false;
     retry_previous_recovery(&b, app);
     assert(!workers && b.recovery_retry && strstr(b.diagnostic_status, "unavailable"));
@@ -78,7 +86,7 @@ static void check(const char *app) {
     assert(workers == 1 && b.layered.support.usable && !b.layered.support.confirmed_paths && !b.layered.paths_grant.pid);
     b.layered_work.active = false;
     recovery_interrupted(&b, app, "Still busy");
-    assert(opened == 2 && b.dialog == DIALOG_DIAGNOSTICS && strstr(b.diagnostic_status, "restore log"));
+    assert(opened == 3 && b.dialog == DIALOG_DIAGNOSTICS && strstr(b.diagnostic_status, "restore log"));
     pending = answered = false;
     file_work = true;
     retry_previous_recovery(&b, app);
@@ -96,7 +104,7 @@ static void check(const char *app) {
     assert(!open_pending_recovery(&b));
     b.dialog = DIALOG_LAYERED_WAIT;
     recovery_interrupted(&b, app, "Manual file return failed");
-    assert(opened == 3 && b.dialog == DIALOG_DIAGNOSTICS && b.diagnostic == DIAG_RECOVERY);
+    assert(opened == 4 && b.dialog == DIALOG_DIAGNOSTICS && b.diagnostic == DIAG_RECOVERY);
 }
 
 int main(void) {

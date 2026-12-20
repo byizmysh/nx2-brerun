@@ -42,9 +42,12 @@ with tempfile.TemporaryDirectory() as work:
         'pages': section(session, 'void iz_layered_show(', 'void iz_layered_choose_archive(') +
                  section(ui, 'static void layered_note(', 'static void layered_end_clean('),
         'actions': section(draw, 'static const char *const layered_actions', 'static void draw_return_snapshot('),
+        'usb_return': section(browser, '        if (b->external.mod_return) {', '        return changed;'),
+        'home_refresh': section(session, 'bool iz_layered_data_candidates(', 'bool iz_layered_recover_home(') +
+                        section(ui, 'static bool refresh_home_packs(', 'static bool prepare_home_packs('),
         'reads': section(ui, lists_start, lists_end),
         'update_read': section(browser, 'static void read_switch_content(Browser *b) {', 'static void open_switch_content('),
-        'update_archive': section((src/'switch1/launch.inc').read_text(), 'static bool switch1_update_file(', 'static bool switch1_archive_preview('),
+        'update_archive': section((src/'switch1/launch.inc').read_text(), 'static bool switch1_update_file(', 'bool iz_switch1_member_preview('),
         'update_jobs': case(ui, 'LAYERED_UPDATE_READ') + case(ui, 'LAYERED_UPDATE_CHANGE'),
         'show_update': case(update, 'LAYERED_UPDATE_READ') + case(update, 'LAYERED_UPDATE_CHANGE'),
         'update_buttons': section(browser[browser.index('static bool update_dialog('):],
@@ -63,6 +66,7 @@ with tempfile.TemporaryDirectory() as work:
         'complete_worker': section(ui, '    lfs_hooks(NULL, NULL, NULL);', '\n}\n\nstatic void start_layered_work('),
         'schedule': section(ui, 'static void start_layered_work(', 'static void layered_prepare(') +
                     section(ui, 'static void open_mod_upload(', 'static bool layered_recovery_action('),
+        'finish_mod_refresh': section(ui, 'static void finish_mod_refresh(', 'static bool update_layered_work('),
         'poll': section(update, '    if ((keys & HidNpadButton_B)', '    switch (work->action)'),
         'show_lists': section(update, lists_start, lists_end),
         'show_install': section(update, install_start, install_end) + case(update, 'LAYERED_MOD_DELETE_REVIEW') + case(update, 'LAYERED_MOD_DELETE'),
@@ -96,7 +100,7 @@ with tempfile.TemporaryDirectory() as work:
     cc = [os.environ.get('CC', 'cc'), *shlex.split(os.environ.get('CFLAGS', ''))]
     cxx = [os.environ.get('CXX', 'c++'), *shlex.split(os.environ.get('CXXFLAGS', ''))]
     objects = []
-    for name in ('tests/mod_lists_ui.c', 'src/settings.c', 'src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c'):
+    for name in ('tests/mod_lists_ui.c', 'src/layered/switch_dlc.c', 'src/settings.c', 'src/switch_archive.c', 'src/nup.c', 'src/nup_parts.c'):
         obj = directory / (Path(name).stem + '.o')
         subprocess.run([*cc, '-std=gnu17', *flags, '-pthread', '-c', name, '-o', obj], cwd=repo, check=True)
         objects.append(obj)
@@ -123,6 +127,12 @@ with tempfile.TemporaryDirectory() as work:
         (game / 'profiles/presets/Default/selection.txt').write_text(selection)
         with ZipFile(game / 'downloads/NewPack.zip.ready', 'w') as archive:
             archive.writestr('romfs/menu.txt', 'translation resources')
+        usb_game = card / install / 'nx2-brerun/contents/0100000000004000'
+        (usb_game / 'mods/Alpha/romfs').mkdir(parents=True)
+        (usb_game / 'downloads').mkdir()
+        for pack in ('Frost', 'Pixel', 'ZetaHD', 'Zeta'):
+            with ZipFile(usb_game / f'downloads/{pack}.zip.ready', 'w') as archive:
+                archive.writestr('romfs/menu.txt', pack)
         subprocess.run([executable], cwd=root, check=True, timeout=15)
         assert not (game / 'mods/NewPack').exists()
         assert not (game / 'downloads/NewPack.zip').exists()

@@ -365,13 +365,20 @@ void iz_transfer_filename(const IzTransfer *transfer, char name[IZ_TRANSFER_NAME
     name[NAME_CAP - 1] = 0;
 }
 
-static void staged_path(const Output *out, unsigned part, char path[PATH_CAP]) {
+static bool staged_path(const Output *out, unsigned part, char path[PATH_CAP]) {
+    path[0]=0;
+    if (part>=NUP_PART_LIMIT || (!out->saved.part_size && part)) { errno=EINVAL; return false; }
+    int length;
     if (out->saved.part_size && switch_upload(out->saved.name))
-        snprintf(path, PATH_CAP, "%s/data/%s.%03u", out->staging, out->saved.name, part + 1);
+        length=snprintf(path, PATH_CAP, "%s/data/%s.%03u", out->staging, out->saved.name, part + 1);
     else if (out->saved.part_size)
-        snprintf(path, PATH_CAP, "%s/data/%03u", out->staging, part + 1);
+        length=snprintf(path, PATH_CAP, "%s/data/%03u", out->staging, part + 1);
     else
-        snprintf(path, PATH_CAP, "%s/data/original", out->staging);
+        length=snprintf(path, PATH_CAP, "%s/data/original", out->staging);
+    if (length>0 && length<PATH_CAP) return true;
+    path[0]=0;
+    errno=ENAMETOOLONG;
+    return false;
 }
 
 static bool stage_path(Output *out, const char *directory, const char *filename, uint64_t size, const char *key) {
@@ -401,8 +408,7 @@ static bool publish(const Output *out) {
     char source[PATH_CAP];
     if (out->saved.part_size)
         snprintf(source, sizeof(source), "%s/data", out->staging);
-    else
-        staged_path(out, 0, source);
+    else if (!staged_path(out, 0, source)) return false;
 #ifdef __SWITCH__
     FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
     if (!sd || strncmp(source, "sdmc:/", 6) || strncmp(out->target, "sdmc:/", 6)) return false;
@@ -483,8 +489,12 @@ static bool remove_job(const Output *out) {
 
 static int reserve(const Output *out, unsigned part) {
     char path[PATH_CAP];
-    staged_path(out, part, path);
+    if (!staged_path(out, part, path)) return -1;
     uint64_t size = out->saved.size;
+    if (!size || (out->saved.part_size && part>(size-1)/out->saved.part_size)) {
+        errno=EINVAL;
+        return -1;
+    }
     if (out->saved.part_size) {
         size -= part * out->saved.part_size;
         if (size > out->saved.part_size) size = out->saved.part_size;
@@ -519,7 +529,7 @@ static bool output_read(void *user, uint64_t offset, void *data, size_t size) {
         const uint64_t at = part ? offset % part : offset;
         const size_t amount = part && part - at < size ? (size_t)(part - at) : size;
         char path[PATH_CAP];
-        staged_path(out, index, path);
+        if (!staged_path(out, index, path)) { out->read_error=true; return false; }
         const int fd = open(path, O_RDONLY);
         if (fd < 0) { out->read_error = true; return false; }
         size_t read_size = 0;
@@ -656,7 +666,7 @@ static bool verify_checkpoint(Output *out) {
     for (unsigned i = 0; i < parts; ++i) {
         char path[PATH_CAP];
         struct stat status;
-        staged_path(out, i, path);
+        if (!staged_path(out, i, path)) { out->read_error=true; return false; }
         const uint64_t remaining = out->saved.size - i * step;
         const uint64_t expected = remaining < step ? remaining : step;
         if (stat(path, &status)) {

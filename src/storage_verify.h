@@ -15,7 +15,10 @@ typedef struct {
     char message[160];
 } IzKitCheck;
 
-void iz_storage_verify_staged(const char *imported, const char *prepared, uint64_t title, IzStorageProgress progress,
+// In-memory only. Take immediately after the importer completes its full readback.
+uint64_t iz_storage_fresh_image(const char *imported, uint64_t title, uint64_t size);
+void iz_storage_verify_staged(const char *imported, const char *prepared, uint64_t title, uint64_t fresh,
+                              IzStorageProgress progress,
                               void *context, IzKitCheck *result);
 void iz_storage_verify_kit(const char *imported, const char *prepared, uint64_t title,
                            IzStorageProgress progress, void *context, IzKitCheck *result);

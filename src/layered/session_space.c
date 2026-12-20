@@ -33,6 +33,8 @@ void iz_layered_measure_space(IzLayeredSession *l, const char *app) {
         (iz_layered_switch2_session(l) && iz_game_language_code(iz_game_language(app, l->id)))) {
         /* The language override may temporarily expand a compressed resource. */
         plan.temporary = (IzSpaceAmount){0};
+    } else if (l->metadata.kind == 4 && l->settings.overlay32 && !l->external.title) {
+        plan.temporary = (IzSpaceAmount){BR_OVERLAY32_BYTES, IZ_SPACE_LIMIT};
     } else if (!self && iz_layered_standin_on(l)) {
         size_t bytes;
         iz_embedded_standin(&bytes);
@@ -40,6 +42,11 @@ void iz_layered_measure_space(IzLayeredSession *l, const char *app) {
             size_t native_bytes;
             iz_embedded_device_standin(&native_bytes);
             if (native_bytes > bytes) bytes = native_bytes;
+        }
+        if (l->metadata.kind == 2 && l->metadata.nup_index[0]) {
+            size_t addon_bytes;
+            iz_embedded_addon_standin(&addon_bytes);
+            if (addon_bytes > bytes) bytes = addon_bytes;
         }
         plan.temporary = (IzSpaceAmount){bytes, IZ_SPACE_LIMIT};
     }

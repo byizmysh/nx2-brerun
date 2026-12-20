@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <zlib.h>
+static int format;
 
 static const uint64_t game = UINT64_C(0x010013c00e930000), edition = UINT64_C(0x040013c00e930000);
 static bool unavailable, listing_failure, unknown_name, only_patch, changed, empty, absent_base;
@@ -23,10 +25,29 @@ Result nsListApplicationRecord(NsApplicationRecord *out, s32 size, s32 offset, s
 Result nsGetApplicationControlData(int source, uint64_t id, NsApplicationControlData *out, size_t room, u64 *size) {
     (void)source; assert(room >= sizeof *out);
     if (unknown_name) return 1;
-    snprintf(out->nacp.name.name, sizeof out->nacp.name.name, "%s", id == game ? "Original" : "Edition");
+    memset(out,0,sizeof *out);
+    if (format && id==edition) {
+        NacpLanguageEntry text[32]={0};
+        strcpy(text[format==2 ? 31 : 0].name,"Edition™ 日本語");
+        if (format==4) {
+            strcpy(text[0].name,"\xff\xfe");
+            memset(text[1].name,'A',126);
+            strcpy(text[1].name+126,"界");
+        }
+        out->nacp.titles_data_format=1;
+        z_stream z={.next_in=(Bytef *)text,.avail_in=sizeof text,
+            .next_out=out->nacp.lang_data.compressed_data.buffer,.avail_out=0x2ffe};
+        assert(deflateInit2(&z,6,Z_DEFLATED,-15,8,Z_DEFAULT_STRATEGY)==Z_OK);
+        assert(deflate(&z,Z_FINISH)==Z_STREAM_END);
+        out->nacp.lang_data.compressed_data.buffer_size=z.total_out-(format==3);
+        deflateEnd(&z);
+    } else strcpy(out->nacp.lang_data.lang[0].name, id==game?"Original":"Edition");
     *size = sizeof *out; return 0;
 }
-Result nacpGetLanguageEntry(NacpStruct *control,NacpLanguageEntry **entry) { *entry = &control->name; return 0; }
+Result nacpGetLanguageEntry(NacpStruct *control,NacpLanguageEntry **entry) {
+    assert(!control->titles_data_format);
+    *entry = control->lang_data.lang; return 0;
+}
 Result nsListApplicationContentMetaStatus(uint64_t id, s32 offset, NsApplicationContentMetaStatus *out, s32 size, s32 *count) {
     assert(id == game && size == 32);
     if (empty) { *count = 0; return 0; }
@@ -48,6 +69,14 @@ Result nsListApplicationContentMetaStatus(uint64_t id, s32 offset, NsApplication
 int main(void) {
     assert(iz_home_titles_refresh() && iz_home_titles_count() == 2);
     assert(iz_home_title_at(0)->id == edition && iz_home_title_at(1)->id == game);
+    for (format=1;format<=4;++format) {
+        assert(iz_home_titles_refresh());
+        const char *label=iz_home_title_at(0)->name;
+        if (format==3) assert(!strcmp(label,"040013C00E930000"));
+        else if (format==4) assert(strlen(label)==126 && strspn(label,"A")==126);
+        else assert(!strcmp(label,"Edition™ 日本語"));
+    }
+    format=0;
     unknown_name = true;
     assert(iz_home_titles_refresh() && !strcmp(iz_home_title_at(0)->name,"010013C00E930000"));
     assert(iz_home_versions_refresh(game) && iz_home_versions_count() == 3);

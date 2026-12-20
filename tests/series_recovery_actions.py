@@ -46,14 +46,15 @@ static const char* receipt_path;
 static bool expected_match;
 static int nup_checks;
 bool iz_layered_source_nup(const char *folder,uint64_t id,char *out,size_t cap) {
-    assert(!strcmp(folder,"sdmc:/nx2-flow/prepared/0400000000010000") && id==99);
+    assert(!strcmp(folder,"sdmc:/switch/nx2-brerun/games/0400000000010000") && id==99);
     return receipt_path && snprintf(out,cap,"%s",receipt_path) < (int)cap;
 }
-static bool iz_check_game_image(const char *source,bool loose,uint64_t id,const char **why) {
-    assert(!strcmp(source,"sdmc:/Games/source.nup") && !loose && id==99);
+static void start_image_check(Browser *b,const char *source,uint64_t id,bool full) {
+    assert(full==(nup_checks==1));
+    assert(!strcmp(source,"sdmc:/Games/source.nup") && id==99);
     ++nup_checks;
-    if (!expected_match) *why="Different game";
-    return expected_match;
+    b->diagnostic_ok=expected_match;
+    if (!expected_match) b->diagnostic_status="Different game";
 }
 '''
 code += function(actions, 'static Entry layered_game(')
@@ -88,17 +89,17 @@ int main(void) {
     assert(return_from_recovery_tool(&b) && b.dialog==DIALOG_LAYERED && !b.layered_recovery_tools && l->screen==IZ_LFS_DONOR_ERROR);
     assert(diagnostic_image_path(&b,&b.options_game,path) && !strcmp(path,"other-folder/Archive.nsz"));
     b.options_from_layered=true;
-    strcpy(l->path,"sdmc:/nx2-flow/prepared/0400000000010000");
+    strcpy(l->path,"sdmc:/switch/nx2-brerun/games/0400000000010000");
     assert(diagnostic_image_path(&b,&b.options_game,path) && !strcmp(path,l->path));
     receipt_path="sdmc:/Games/source.nup";strcpy(b.diagnostic_nup,receipt_path);
     expected_match=true;
-    check_diagnostic_source(&b);assert(b.diagnostic_ok && nup_checks==1);
+    check_diagnostic_source(&b,false);assert(b.diagnostic_ok && nup_checks==1);
     expected_match=false;
-    check_diagnostic_source(&b);assert(!b.diagnostic_ok && nup_checks==2 && !strcmp(b.diagnostic_status,"Different game"));
+    check_diagnostic_source(&b,true);assert(!b.diagnostic_ok && nup_checks==2 && !strcmp(b.diagnostic_status,"Different game"));
     receipt_path="sdmc:/Games/other.nup";
-    check_diagnostic_source(&b);assert(!b.diagnostic_ok && !b.diagnostic_nup[0] && nup_checks==2);
+    check_diagnostic_source(&b,false);assert(!b.diagnostic_ok && !b.diagnostic_nup[0] && nup_checks==2);
     strcpy(b.diagnostic_nup,"sdmc:/Games/source.nup");receipt_path=NULL;
-    check_diagnostic_source(&b);assert(!b.diagnostic_ok && !b.diagnostic_nup[0] && nup_checks==2);
+    check_diagnostic_source(&b,false);assert(!b.diagnostic_ok && !b.diagnostic_nup[0] && nup_checks==2);
     b.options_from_layered=false;
     assert(!return_from_recovery_tool(&b));
     l->profile_slot=7; l->settings.slot=2;
@@ -139,3 +140,11 @@ with tempfile.TemporaryDirectory() as temp:
     subprocess.run(['cc','-std=c17','-Wall','-Wextra','-Werror','-Isrc',str(source),'-o',str(exe)],cwd=repo,check=True)
     subprocess.run([exe], check=True)
 print('Recovery actions keep the failing file, game and slot, preserve manual approvals and return to the same error.')
+
+with tempfile.TemporaryDirectory() as test_dir:
+    test = Path(test_dir) / 'image-check'
+    subprocess.run(['cc','-std=gnu17','-Wall','-Werror','-Isrc','-ffunction-sections','-Wl,--gc-sections',
+                    '-no-pie','-fsanitize=address,undefined','tests/image_check.c','src/diagnostic_log.c','-o',test],
+                   cwd=repo, check=True)
+    subprocess.run([test], check=True)
+    print('PASS NUP check worker startup, failure, cancellation, join and report')

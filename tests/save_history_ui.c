@@ -520,6 +520,10 @@ static int blocked_lists(void) {
     Browser b={.options_game={UINT64_C(0x0100000000001000),true}};
     fixture(KAI GAME "/saves/slot-4/" UID);
     fixture(KAI GAME "/backups/slot-3/manual-deadbeef-000/" UID);
+    fixture(KAI GAME "/backups/slot-3/.retired-0000000000abcdef-001/" UID);
+    folders(KAI "/contents/0100000000002000/backups/slot-1/.retired-manual-deadbeef-000");
+    write_text(KAI "/contents/0100000000002000/backups/slot-1/.retired-0000000000abcdef-003","file");
+    folders(KAI "/contents/0100000000002000/backups/slot-1/.retired-0000000000abcdef-001.tmp");
     assert(iz_save_history_activate(app, KAI GAME, history_game(&b), 4));
     fixture(KAI "/contents/0100000000002000/saves/slot-1/" UID);
     // Cold start and a failed creation can both return before opening any slot.
@@ -536,6 +540,7 @@ static int blocked_lists(void) {
     assert(!b.history_slot && b.history_list_loading && !joins && starts==1);
     uint64_t elapsed=nanos()-start;
     atomic_store(&block_read,false); wait_list(&b,app);
+    assert(b.history.retired_folder);
     assert(b.history_active==4 && b.history_slot==3 && b.history.count==1 &&
            !strcmp(b.history.items[0].name,"manual-deadbeef-000"));
     // A previous game's still-running refresh can't publish into a new game,
@@ -547,6 +552,7 @@ static int blocked_lists(void) {
     b.options_game.title_id=UINT64_C(0x0100000000002000);
     open_save_history(&b,app);
     atomic_store(&block_read,false); wait_list(&b,app);
+    assert(!b.history.retired_folder);
     assert(b.history_active==1 && b.history_slot==1 && b.history.count==1 &&
            strstr(b.history.slots[0],"0100000000002000") && !b.history.items[0].name[0]);
     // A real listing error has a retry affordance and recovers in place.
@@ -556,8 +562,14 @@ static int blocked_lists(void) {
     for(unsigned i=0;i<10000 && b.history_list_loading;++i) { update_save_history(&b,app,0); usleep(100); }
     assert(b.history_list_failed && !b.history_list_loading && b.history_slot==2);
     assert(!unlink(broken));
+    const char *parked=KAI "/contents/0100000000002000/backups/slot-2/.retired-0000000000ABCDEF-123";
+    folders(parked);
     update_save_history(&b,app,HidNpadButton_A); wait_list(&b,app);
     assert(!b.history.count && b.history_active==1 && b.history_slot==2);
+    assert(b.history.retired_folder);
+    update_save_history(&b,app,HidNpadButton_A);
+    assert(!b.history_menu && !b.history_target && !access(parked,F_OK));
+    puts("PASS interrupted cleanup is reported per slot without enabling actions on partial snapshots");
     update_save_history(&b,app,HidNpadButton_B);
     stop_history_reader(&b.history_reader);
     assert(starts==1 && joins==1);
@@ -953,6 +965,37 @@ int main(int argc, char **argv) {
     assert(argc==1);
     Browser b = {.options_game={UINT64_C(0x010000000000100a),true}};
     const char *apps[] = {KAI "/launcher.nro", IZ "/launcher.nro"};
+    {
+        assert(!mkdir("separate-duplicate",0700) && !chdir("separate-duplicate"));
+        const char *app=apps[0];
+        Browser dup = {.options_game={UINT64_C(0x0100000000001000),true}};
+        fixture(KAI GAME "/saves/slot-1/" UID);
+        fixture(KAI GAME "/saves/direct/slot-2");
+        open_and_wait(&dup,app);
+        update_save_history(&dup,app,HidNpadButton_Y);
+        HistoryAction rows[HISTORY_ACTION_COUNT];
+        size_t count=history_actions(&dup.history,dup.history_cursor,rows);
+        size_t index=0;
+        while(index<count && rows[index]!=HISTORY_DUPLICATE) ++index;
+        assert(index<count);
+        dup.history_action=index;
+        write_text(KAI GAME "/saves/slot-1/.brerun-import-publication","incomplete");
+        update_save_history(&dup,app,HidNpadButton_A);
+        assert(!dup.history_target && strstr(dup.history_message,"Confirm"));
+        assert(!unlink(KAI GAME "/saves/slot-1/.brerun-import-publication"));
+        update_save_history(&dup,app,HidNpadButton_A);
+        assert(dup.history_target==3);
+        update_save_history(&dup,app,HidNpadButton_A);
+        update_save_history(&dup,app,0);
+        assert(dup.history_slot==3 && dup.history_active==1 && dup.history.count==1);
+        assert(!access(KAI GAME "/saves/slot-3/" UID "/save.bin",F_OK));
+        assert(!access(KAI GAME "/saves/slot-1/" UID "/save.bin",F_OK));
+        update_save_history(&dup,app,HidNpadButton_B);
+        stop_history_reader(&dup.history_reader);
+        assert(!chdir(".."));
+        target_dispatches=save_dispatches[HISTORY_RESTORE]=0;
+        puts("PASS duplicate a live LayeredFS slot, skip Direct and keep the active slot.");
+    }
     interrupted_metadata(apps[0]);
     fixture(KAI GAME "/saves/slot-1/" UID);
     {

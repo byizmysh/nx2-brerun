@@ -1,0 +1,15 @@
+{
+  "upstream": "nx2-flow",
+  "classic": {
+    "variable": "NX2_FLOW_SOURCE",
+    "directory": "nx2-flow-upstream-0.2.6"
+  },
+  "game": {
+    "archive": "nx2-flow-0.8.0",
+    "sha256": "d3ff9936b99f0f2dbffe307c4a5d38e4ba83ebd54589159228b5fd149bdab0da"
+  },
+  "graphics": {
+    "archive": "nx2-flow-0.8.2",
+    "sha256": "7bf0ad000f72e3c77b017116b727783de8a066ffa9a9bb0d0a62b76d8871fd98"
+  }
+}

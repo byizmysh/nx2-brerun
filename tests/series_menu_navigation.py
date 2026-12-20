@@ -25,16 +25,17 @@ enum { HidNpadButton_Left=1, HidNpadButton_Right=2, HidNpadButton_Up=4, HidNpadB
        HidNpadButton_X=1<<16, HidNpadButton_Y=1<<17, HidNpadButton_Minus=1<<18 };
 #include "grid_navigation.h"
 #include "content_grid.h"
+#include "menu_keys.h"
 '''
 code += portion(browser, 'typedef enum { VIEW_LIBRARY', 'enum { DIAG_IMAGE')
 code += portion(session, 'typedef enum {\n    IZ_LFS_SETTINGS', '} IzLayeredScreen;') + '} IzLayeredScreen;\n'
 code += r'''
 enum { GAME_COLUMNS=4,GAME_ROWS=2,GAME_PAGE=8,FILE_PAGE=10,HISTORY_NO_ACTION=0,IZ_DONOR_TITLE=2,IZ_LANGUAGE_DEFAULT=16 };
 typedef unsigned IzGameLanguage;
-typedef struct { unsigned language,save_slot; bool auto_clean,progress_screens; } Settings;
+typedef struct { unsigned language,save_slot,menu_keys; bool auto_clean,progress_screens,overlay_sidebar,remember_overlay,in_game_menu,show_hud,layered1,layered2,route_error; } Settings;
 typedef struct { bool switch1; } Entry;
 typedef struct {
-    IzLayeredScreen screen; int cursor,donor_count;
+    IzLayeredScreen screen; int cursor,donor_count; struct {unsigned pending;} edits;
     char data[20],donor_issue[20]; u64 donors[12];
     struct { u64 program; char message[200]; } atmosphere;
     struct { int mode; u64 donor; bool pinned_donor; } settings;
@@ -43,7 +44,7 @@ typedef struct {
     Dialog dialog; View view, save_return_view; IzLayeredSession layered;
     bool history_policy,history_menu,history_details,switch_saves_active,show_all,settings_discard,settings_error;
     bool game_options_tools, draft_paths, session_paths;
-    unsigned history_job,history_target,global_setting;
+    unsigned history_job,history_target,global_setting,global_top;
     size_t count,selected,first,library_column;
     struct { char path[512]; } launch_focus;
     Entry items[32]; Settings global_settings,original_global_settings;
@@ -120,12 +121,52 @@ static void files_and_dialog(void) {
     assert(b.global_setting==GLOBAL_LANGUAGE);
     release(&b,&p);
     for (unsigned i=0;i<5;i++) update_global_settings(&b,frame(&b,&p,0,0,down,neutral));
+    assert(b.global_setting==GLOBAL_LAUNCH1);
+    update_global_settings(&b,HidNpadButton_Right);
+    assert(b.global_settings.layered1 && !b.global_settings.layered2);
+    update_global_settings(&b,HidNpadButton_Down);
+    assert(b.global_setting==GLOBAL_LAUNCH2);
+    update_global_settings(&b,HidNpadButton_A);
+    assert(b.global_settings.layered2);
+    update_global_settings(&b,HidNpadButton_Left);
+    assert(b.global_settings.layered1 && !b.global_settings.layered2);
+    update_global_settings(&b,HidNpadButton_Down);
+    assert(b.global_setting==GLOBAL_GAME_MENU);
+    update_global_settings(&b,HidNpadButton_A);
+    assert(b.global_settings.in_game_menu && !b.global_settings.show_hud);
+    update_global_settings(&b,HidNpadButton_Down);
+    assert(b.global_setting==GLOBAL_SHORTCUT);
+    update_global_settings(&b,HidNpadButton_Left);
+    assert(b.global_settings.menu_keys==BR_KEYS_COUNT-1);
+    update_global_settings(&b,HidNpadButton_Right);
+    update_global_settings(&b,HidNpadButton_A);
+    assert(b.global_settings.menu_keys==BR_KEYS_HOLD);
+    update_global_settings(&b,HidNpadButton_Down);
+    assert(b.global_setting==GLOBAL_HUD);
+    update_global_settings(&b,HidNpadButton_Right);
+    update_global_settings(&b,HidNpadButton_Right);
+    assert(b.global_settings.in_game_menu && b.global_settings.show_hud);
+    update_global_settings(&b,HidNpadButton_Left);
+    assert(b.global_settings.in_game_menu && !b.global_settings.show_hud);
+    update_global_settings(&b,HidNpadButton_Down);
+    assert(b.global_setting==GLOBAL_OVERLAY);
+    update_global_settings(&b,HidNpadButton_A);
+    assert(b.global_settings.overlay_sidebar);
+    update_global_settings(&b,HidNpadButton_Down);
+    assert(b.global_setting==GLOBAL_REMEMBER);
+    update_global_settings(&b,HidNpadButton_A);
+    assert(b.global_settings.remember_overlay);
+    update_global_settings(&b,HidNpadButton_Down);
     assert(b.global_setting==GLOBAL_PROGRESS);
     release(&b,&p);
     for (unsigned i=0;i<15;i++) update_global_settings(&b,frame(&b,&p,0,0,neutral,right));
     assert(b.global_settings.progress_screens); // toggle once
     release(&b,&p);
-    b.global_setting=GLOBAL_PATHS;
+    while (b.global_setting<GLOBAL_PATHS) update_global_settings(&b,HidNpadButton_Down);
+    assert(b.global_top==GLOBAL_SETTING_COUNT-GLOBAL_VISIBLE && !toggles);
+    update_global_settings(&b,HidNpadButton_Up);
+    assert(b.global_top==GLOBAL_SETTING_COUNT-GLOBAL_VISIBLE);
+    update_global_settings(&b,HidNpadButton_Down);
     for (unsigned i=0;i<14;i++) update_global_settings(&b,frame(&b,&p,HidNpadButton_Right,i?0:HidNpadButton_Right,neutral,neutral));
     assert(toggles==1);
     release(&b,&p);
@@ -139,17 +180,22 @@ static void files_and_dialog(void) {
     update_global_settings(&b,frame(&b,&p,HidNpadButton_A,HidNpadButton_A,neutral,neutral));
     assert(saves==1 && b.dialog==DIALOG_NONE);
     b.dialog=DIALOG_GLOBAL_SETTINGS;b.global_settings.language=9;
-    update_global_settings(&b,HidNpadButton_Y);
+    update_global_settings(&b,HidNpadButton_B);
+    assert(b.dialog==DIALOG_CONFIRM_GLOBAL && saves==1);
+    update_global_settings(&b,HidNpadButton_Down);
+    update_global_settings(&b,HidNpadButton_A);
     assert(saves==1 && b.dialog==DIALOG_NONE && b.global_settings.language==8);
     b.dialog=DIALOG_GLOBAL_SETTINGS;b.global_settings.language=9;
     update_global_settings(&b,HidNpadButton_B);
+    assert(saves==1 && b.dialog==DIALOG_CONFIRM_GLOBAL);
+    update_global_settings(&b,HidNpadButton_A);
     assert(saves==2 && b.dialog==DIALOG_NONE && b.original_global_settings.language==9);
     b.dialog=DIALOG_GLOBAL_SETTINGS;b.draft_paths=true;
     update_global_settings(&b,HidNpadButton_B);
     assert(saves==2 && b.dialog==DIALOG_CONFIRM_GLOBAL);
     b.dialog=DIALOG_GLOBAL_SETTINGS;b.draft_paths=false;b.global_settings.auto_clean=true;
-    update_global_settings(&b,HidNpadButton_B);
-    assert(saves==2 && b.dialog==DIALOG_CONFIRM_GLOBAL);
+    update_global_settings(&b,HidNpadButton_X);
+    assert(saves==3 && b.dialog==DIALOG_NONE && b.original_global_settings.auto_clean);
     b.dialog=DIALOG_NONE;
     for (unsigned i=0;i<8;i++) browse(&b,NULL,"app",frame(&b,&p,HidNpadButton_A,0,neutral,neutral));
     assert(!actions); // the held confirmation cannot open a file
@@ -178,20 +224,23 @@ static void donor_and_mods(void) {
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,0,0,down,neutral));
     assert(!b.layered.cursor && toggles==old_toggles && launches==1);
     release(&b,&p);
-    for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,0,0,neutral,down));
-    assert(b.layered.cursor==12 && toggles==old_toggles); // Atmosphere card
+    donor_or_mods(&b,frame(&b,&p,HidNpadButton_Right,HidNpadButton_Right,neutral,neutral));
+    assert(b.layered.cursor==8);
+    release(&b,&p);
+    for(unsigned i=0;i<6;i++) donor_or_mods(&b,frame(&b,&p,0,0,neutral,down));
+    assert(b.layered.cursor==12 && toggles==old_toggles); // Atmosphere row
     release(&b,&p);
     donor_or_mods(&b,frame(&b,&p,HidNpadButton_R,HidNpadButton_R,neutral,neutral));
-    assert(b.layered.cursor==12); // source card cannot reorder local packs
+    assert(b.layered.cursor==12); // source row cannot reorder local packs
     release(&b,&p);
     donor_or_mods(&b,frame(&b,&p,HidNpadButton_Up,HidNpadButton_Up,neutral,neutral));
-    assert(b.layered.cursor==9);
+    assert(b.layered.cursor==11);
     release(&b,&p);
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,HidNpadButton_A,i?0:HidNpadButton_A,neutral,neutral));
     assert(toggles==old_toggles+1);
     release(&b,&p);
     for(unsigned i=0;i<9;i++) donor_or_mods(&b,frame(&b,&p,HidNpadButton_L,i?0:HidNpadButton_L,neutral,neutral));
-    assert(b.layered.cursor==8); // held L cannot keep moving a mod's priority
+    assert(b.layered.cursor==10); // held L cannot keep moving a mod's priority
 }
 static void startup_and_empty_list(void) {
     Browser b={.view=VIEW_LIBRARY}; Pad p={0};

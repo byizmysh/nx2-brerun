@@ -16,6 +16,7 @@ typedef enum {
     IZ_SD_PARTS_IO_ERROR, IZ_SD_PARTS_LARGE_CONFIRM
 } IzSdPartsStatus;
 
+/* Total work covers copy, source readback and destination readback. */
 typedef bool (*IzSdPartsProgress)(void *user, uint64_t copied, uint64_t total);
 
 typedef struct {

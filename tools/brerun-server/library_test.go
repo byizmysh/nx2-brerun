@@ -113,3 +113,27 @@ func TestFolderScope(t *testing.T) {
 		t.Fatal("file outside share opened")
 	}
 }
+
+func TestGameArchives(t *testing.T) {
+	l, dir := testLibrary(t)
+	for _, name := range []string{"Game.NUP", "Games/Game.nup.001", "Game.nup.00", "Games/Title.NSP", "Card.xci", "Games/Title.nsp.001", "Card.XCI.02"} {
+		if err := l.checkGamePath(name); err != nil {
+			t.Fatal(name, err)
+		}
+		put(t, dir, name, []byte("demo"))
+		im, err := l.openImage(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		im.close()
+		put(t, dir, name, []byte("different"))
+		if _, err = l.openImage(name); !errors.Is(err, errChanged) {
+			t.Fatalf("unnoticed change to %q", name)
+		}
+	}
+	for _, name := range []string{"note.nup.bak", "Game.nup.1x", "game.nup.0000", "private.txt", "game.nup.", "Game.xci.bak", "Game.nsp.txt", "Game.nsz"} {
+		if l.checkGamePath(name) == nil {
+			t.Fatal(name)
+		}
+	}
+}

@@ -1,5 +1,5 @@
 // From nx2-layered (MIT; layered/lfs_donor.h of its development, e4708f5), shared with it unchanged: changes made here go there
-// too, and back. (cfg_read and cfg_write are nx2-layered's own: nx2-flow keeps a game's choice in its game.cfg.)
+// too, and back. (cfg_read and cfg_write are nx2-layered's own: BreRun keeps a game's choice in its game.cfg.)
 //
 // Which titles a direct program's game can run in place of (its "donor"), and what Donor options chose for it. Shared by the
 // direct programs (launcher.c) and Donor options (options.c). After lfs_core.h; ns is opened around all of this by the program.

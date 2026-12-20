@@ -25,15 +25,15 @@ probe = r'''
 static const char *fault;
 static bool journal;
 static int restored;
-typedef struct { uint64_t folder; int locale_sdk; } FlowState;
+typedef struct { uint64_t folder; int locale_sdk; } BrLaunchState;
 void sha256CalculateHash(void *h,const void *p, size_t n) { SHA256(p,n,h); }
-static int state_write(const FlowState *s) {
+static int state_write(const BrLaunchState *s) {
     assert(s->locale_sdk && !journal);
     if (!strcmp(fault,"journal")) return -1;
     journal = true;
     return 0;
 }
-static int flow_put_back(bool rollback) {
+static int br_lfs_put_back(bool rollback) {
     assert(rollback && !restored++);
     return journal && !iz_layered_restore_game_sdk(EXEFS) ? -1 : 0;
 }
@@ -53,7 +53,7 @@ int __wrap_renameat2(int a,const char *src,int b,const char *dest,unsigned flags
     return rc;
 }
 static bool launch(const LfsGame *g) {
-    FlowState s={.folder=UINT64_C(0x0400ddb020648000)};
+    BrLaunchState s={.folder=UINT64_C(0x0400ddb020648000)};
     const char *report_step=NULL;
     char msg[512]={0};
     size_t size=sizeof msg;

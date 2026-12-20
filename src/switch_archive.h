@@ -24,11 +24,33 @@ IzArchiveKind iz_archive_kind(const char *path, size_t *name_length);
 bool iz_archive_first(const char *path);
 /* Resolve the name of a whole archive or its first part. 1 found, 0 absent, -1 unreadable or missing the first part. */
 int iz_archive_find(const char *name, char path[IZ_ARCHIVE_PATH_CAP]);
+enum { IZ_UPDATE_LIMIT = 64 };
+typedef struct {
+    char path[IZ_ARCHIVE_PATH_CAP];
+    uint32_t revision_hint;
+    unsigned priority;
+    bool enabled, incomplete;
+} IzUpdateRow;
+typedef struct {
+    uint64_t member; // A game within a shared XCI, or zero for a standalone archive.
+    unsigned count, active; // active is one-based, zero means base game
+    bool default_on;
+    IzUpdateRow rows[IZ_UPDATE_LIMIT];
+} IzUpdateList;
+
+bool iz_archive_updates_for(const char *source, uint64_t member, IzUpdateList *list);
+int iz_archive_resolve_for(const char *source, uint64_t member, char path[IZ_ARCHIVE_PATH_CAP], bool inspect, bool *enabled);
+bool iz_archive_updates(const char *source, IzUpdateList *list);
+bool iz_archive_toggle_group(const char *source, const IzUpdateList *list, uint64_t mask, bool only);
+bool iz_archive_toggle_update(const char *source, const IzUpdateList *list, unsigned row, bool only);
 int iz_archive_find_update(const char *source, char path[IZ_ARCHIVE_PATH_CAP]);
 /* Unfiltered discovery for the UI; import and launch use the selection above. */
 int iz_archive_find_update_source(const char *source, char path[IZ_ARCHIVE_PATH_CAP]);
+int iz_archive_inspect_update(const char *source, const char *selected, char path[IZ_ARCHIVE_PATH_CAP]);
 bool iz_archive_updates_enabled(const char *source, bool *enabled);
 bool iz_archive_set_updates_enabled(const char *source, bool enabled);
+bool iz_archive_copy_update_settings_for(uint64_t member,const char *from,const char *to,const char *old_patch,const char *new_patch);
+bool iz_archive_copy_update_settings(const char *from,const char *to,const char *old_patch,const char *new_patch);
 bool iz_archive_check_xci(bool (*read)(void *, uint64_t, void *, size_t), void *context, uint64_t size);
 /* Secure partition files, with offsets relative to the complete dump. Names
    are valid only during the call. Discard partial results on failure. */

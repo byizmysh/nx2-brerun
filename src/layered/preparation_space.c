@@ -17,9 +17,9 @@ static bool add_bytes(uint64_t *total, uint64_t add) {
 
 IzSpaceAmount iz_space_first_kit(uint64_t imported, uint64_t exefs) {
     if (!exefs || exefs >= imported) return (IzSpaceAmount){0};
-    /* The Switch importer writes romfs.bin below 4 GiB and numbered parts at
-     * or above it. The prepared kit can refer back to a single romfs.bin. */
-    return (IzSpaceAmount){imported - exefs < (UINT64_C(4) << 30) ? exefs : imported, IZ_SPACE_ESTIMATE};
+    /* A new import publishes romfs.bin as one file or a directory of
+     * numbered parts. Both are shared by Direct and LayeredFS. */
+    return (IzSpaceAmount){exefs, IZ_SPACE_ESTIMATE};
 }
 
 IzSpaceAmount iz_space_total(const IzPreparationSpace *plan) {

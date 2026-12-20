@@ -18,6 +18,7 @@ code = r'''
 #include "layered/host_donor.h"
 #include "layered/save_audit.h"
 #include "layered/save_slot.h"
+#include "layered/switch_dlc.h"
 #include "layered/session.h"
 #include "settings.h"
 #include <assert.h>
@@ -29,6 +30,15 @@ code = r'''
 #define TITLE UINT64_C(0x0100000000001000)
 #define DONOR UINT64_C(0x0100000000002000)
 
+// Only the package reader is simulated. The launch request must keep the
+// selected save route even when a provider has a matching add-on.
+bool iz_dlc_for_launch(const char *source,const char *data,uint64_t id,IzDlcRequest *job,
+                       IzAddonCatalog *out,char *error,size_t room) {
+    (void)source; (void)error; (void)room;
+    assert(id==TITLE && *data && job);
+    *out=(IzAddonCatalog){.path="/fixture/dlc/aoc",.ids={1},.count=1};
+    return true;
+}
 static const char *fault;
 static char launched[256];
 static unsigned launches, recoveries;
@@ -64,6 +74,10 @@ code += section(session, "static void find_launch_slots(", "bool iz_layered_impo
 code += section(session, "int iz_layered_start(", "const char *iz_layered_kind(")
 code += r'''
 int lfs_launch(const LfsGame *game, LfsPreview *preview, char *message, size_t room) {
+    if (game->addons) {
+        assert(game->title==TITLE && game->addons->count==1 && game->addons->ids[0]==1);
+        assert(!strcmp(game->addons->path,"/fixture/dlc/aoc"));
+    }
     assert(!game->prefer_running);  // the actual request must match the preview
     assert(game->chosen == preview->donor && game->recovery_nonce == 7);
     assert(game->title == guest && game->language == expected_language);
@@ -299,7 +313,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
                     "src/game_card.c", "src/save_history.c", "src/save_backup.c",
                     "src/layered/save_slot.c", "src/layered/preparation_space.c",
                     "-Itests/save_audit_host", "-Wno-deprecated-declarations", "src/layered/save_audit.c", audit_host,
-                    *objects, "-lstdc++", "-lcrypto", "-Wl,--gc-sections,--wrap=lstat,--wrap=fsync", "-o", exe], cwd=repo, check=True)
+                    *objects, "-lstdc++", "-lcrypto", "-Wl,--gc-sections,--wrap=lstat,--wrap=fsync,--wrap=rename", "-o", exe], cwd=repo, check=True)
     roots = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
     for layout, root in enumerate(roots):
         name = "launcher.nro" if layout else "nx2-brerun.nro"

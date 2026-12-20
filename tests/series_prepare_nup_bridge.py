@@ -65,7 +65,24 @@ static void fixture(unsigned char (&data)[0x80 + 0x70]) {
     std::memcpy(data + 0x80, "TOC\1", 4);
     u64(data + 0x80 + 0x30, chosen);
 }
+static void edition_test() {
+    unsigned char d[128 + 48 + 128]{};
+    std::memcpy(d, "NUP\1", 4);
+    u64(d + 8, 128); u64(d + 16, sizeof d - 128); u32(d + 72, 2);
+    std::memcpy(d + 128, "TOC\1", 4); u32(d + 132, 2);
+    for (unsigned flip = 0; flip < 3; ++flip) {
+        u64(d + 176 + 64 * (flip % 2), chosen);
+        u64(d + 176 + 64 * (1 - flip % 2), (chosen ^ (5ull << 56)) + (flip == 2 ? 0x2000 : 0));
+        put("edition.nup", reinterpret_cast<const char*>(d), sizeof d);
+        Nup::Info info{};
+        std::string error;
+        if (flip == 2) assert(!Nup::Read("edition.nup", info, error));
+        else assert(Nup::Read("edition.nup", info, error) && info.title_id == chosen);
+        assert(!unlink("edition.nup"));
+    }
+}
 int main() {
+    edition_test();
     assert(mkdir("Games", 0777) == 0);
     assert(mkdir("prepared", 0777) == 0);
     unsigned char data[0x80 + 0x70];

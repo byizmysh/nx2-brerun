@@ -13,6 +13,7 @@ typedef enum {
 
 typedef enum {
     IZ_ARCHIVE_EXCLUDED_UPDATE,
+    IZ_ARCHIVE_EXCLUDED_DLC,
     IZ_ARCHIVE_EXCLUDED_DUPLICATE
 } IzArchiveExclusion;
 

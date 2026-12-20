@@ -108,7 +108,8 @@ int main(void) {
     assert(!symlink("missing", IZ GAME "/saves/slot-2/" UID "/bad"));
     amount(iz_space_slot_files(IZ GAME, 2), IZ_SPACE_UNKNOWN, 0);
     uint64_t threshold = UINT64_C(4) << 30;
-    amount(iz_space_first_kit(threshold + 10, 10), IZ_SPACE_ESTIMATE, threshold + 10);
+    amount(iz_space_first_kit(threshold + 10, 10), IZ_SPACE_ESTIMATE, 10);
+    amount(iz_space_first_kit(threshold * 4 + 128, 128), IZ_SPACE_ESTIMATE, 128);
     amount(iz_space_first_kit(threshold + 9, 10), IZ_SPACE_ESTIMATE, 10);
     amount(iz_space_first_kit(10, 10), IZ_SPACE_UNKNOWN, 0);
     l.space.imported = (IzSpaceAmount){UINT64_MAX, IZ_SPACE_ESTIMATE};

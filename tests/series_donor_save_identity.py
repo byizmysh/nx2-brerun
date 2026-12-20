@@ -5,12 +5,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 from layered_stage_errors import ROOT, RUN, CORE, function, section
 
 
 def compile_harness(temp):
-    source = section(RUN, 'enum { FLOW_ROMFS_SOURCE_CAPACITY', 'static bool switch_romfs_source(')
+    source = section(RUN, 'enum { BR_LFS_ROMFS_SOURCE_CAPACITY', 'static bool switch_romfs_source(')
     for name in ('exists', 'is_dir', 'listed_in', 'listed_path'):
         source += function(CORE, f'static int {name}(')
     for name in ('save_directory', 'sync_close', 'clear_state', 'rm_tree', 'remove_generated_dir'):
@@ -26,13 +27,13 @@ def compile_harness(temp):
     source += CORE[CORE.index('// the donor\'s account saves (one per user)'):]
     for name in ('original_backup_valid', 'original_backup_stage', 'back_up_saves'):
         source += function(RUN, f'static bool {name}(')
-    for name in ('state_write', 'state_read', 'move_back', 'flow_clear_state', 'flow_restore_files', 'stage_error', 'swap_in'):
+    for name in ('state_write', 'state_read', 'move_back', 'br_lfs_clear_state', 'br_lfs_restore_files', 'stage_error', 'swap_in'):
         source += function(RUN, f'static int {name}(')
         if name == 'state_read':
             for helper in ('record_swap_phase', 'commit_swap_phase'):
                 source += function(RUN, f'static bool {helper}(')
-        if name == 'flow_clear_state':
-            source += function(RUN, 'static bool flow_home_ready(')
+        if name == 'br_lfs_clear_state':
+            source += function(RUN, 'static bool br_lfs_home_ready(')
     (temp/'donor_save_identity.inc').write_text(source)
     executable = temp/'identity'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
@@ -40,7 +41,7 @@ def compile_harness(temp):
                     '-Wno-unused-function', '-Wno-format-truncation', '-Isrc', '-I'+str(temp),
                     'tests/donor_save_identity.c', 'src/save_backup.c', 'src/settings.c',
                     '-Wl,--gc-sections,--wrap=readdir,--wrap=fopen,--wrap=fsync,--wrap=rename,--wrap=remove',
-                    '-lcrypto', '-o', executable], cwd=ROOT, check=True)
+                    '-lcrypto', '-lz', '-o', executable], cwd=ROOT, check=True)
     return executable
 
 
@@ -55,9 +56,23 @@ def check(exe, temp, layout):
     current_roster = b'save_roster\t6\n'
     all_started = b'save_started\t2 14\n'
 
+    def unsealed(history):
+        return b''.join(line for line in history.splitlines(True)
+                        if not line.startswith((b'record_format\t',b'record_crc32\t')))
+
+    def new_phase(history, phase):
+        # Independent check of the C serializer, including the final phase.
+        assert b'record_format\t2\n' in history
+        payload=b''.join(line for line in history.splitlines(True) if not line.startswith(b'record_crc32\t'))
+        assert f'record_crc32\t{zlib.crc32(payload):08x}\n'.encode() in history
+        end=payload.rindex(b'\nsaves\t')+1
+        tail=f'saves\t{phase}\n'.encode()
+        check=f'record_crc32\t{zlib.crc32(payload[:end]+tail):08x}\n'.encode()
+        return payload[:end]+check+tail
+
     def older_journal(history, version):
         legacy = f'save_roster\t{version}\n'.encode() if version else b''
-        return history.replace(current_roster, legacy).replace(all_started, b'')
+        return unsealed(history).replace(current_roster, legacy).replace(all_started, b'')
 
     def write(path, value):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -134,14 +149,48 @@ def check(exe, temp, layout):
     # The complete save phase is essential for interpreting every earlier field.
     last_phase = b'saves\t1\n'
     assert pending.endswith(last_phase)
+    assert new_phase(pending,1)==pending
+    version=b'record_format\t2\n'
+    check=next(line for line in pending.splitlines(True) if line.startswith(b'record_crc32\t'))
     for cut in (pending.index(b'romfs_dir\t'), pending.index(current_roster),
                 len(pending) - len(last_phase), len(pending) - 2, len(pending) - 1):
         incomplete = pending[:cut]
         write(journal, incomplete)
         run('recover', status=1)
         assert journal.read_bytes() == incomplete and save_signatures() == stable
+    # Even a valid-looking one-byte change can turn an export into donor-only
+    # rollback. No file or native profile may change under either journal name.
+    for damaged in (pending.replace(last_phase,b'saves\t2\n'),
+                    pending.replace(b'home\tsdmc:/game',b'home\tsdmc:/xame'),
+                    pending.replace(b'kept\t0',b'kept\t1'),
+                    pending.replace(version,b''),
+                    pending.replace(version,b'record_format\t3\n'),
+                    pending.replace(check,b''),
+                    pending.replace(check,check+check),
+                    pending.replace(check,b'record_crc32\tzzzzzzzz\n'),
+                    pending+b'unknown\t1\n', pending+b'x'*4096, pending+b'\0'):
+        assert damaged!=pending
+        for path in (journal, journal.with_name('.layered.previous')):
+            if path!=journal: journal.unlink()
+            write(path,damaged)
+            run('probe',status=1)
+            run('recover',status=1)
+            assert path.read_bytes()==damaged and save_signatures()==stable
+            if path!=journal:
+                path.unlink()
+                write(journal,pending)
+    # A damaged active record must never roll back to an older phase.
+    older_path=journal.with_name('.layered.previous')
+    write(older_path,pending)
+    damaged=pending.replace(last_phase,b'saves\t2\n')
+    write(journal,damaged)
+    run('probe',status=1)
+    run('recover',status=1)
+    assert older_path.read_bytes()==pending and journal.read_bytes()==damaged
+    assert save_signatures()==stable
+    older_path.unlink()
     # A complete journal from the previous writer has the phase before the slot.
-    prior = pending[:-len(last_phase)].replace(b'\nslot\t', b'\n' + last_phase + b'slot\t', 1)
+    prior = unsealed(pending)[:-len(last_phase)].replace(b'\nslot\t', b'\n' + last_phase + b'slot\t', 1)
     write(journal, prior)
     assert 'recovery remains pending' in run('recover', 'recreated', status=1)
     assert journal.read_bytes() == prior and save_signatures() == stable
@@ -168,7 +217,7 @@ def check(exe, temp, layout):
     write(journal, pending)
     assert save_signatures() == stable
 
-    published = pending.replace(b'saves\t1\n', b'saves\t3\n')
+    published = new_phase(pending, 3)
     assert 'recovery remains pending' in run('recover', 'change-on-write-open', status=1)
     assert journal.read_bytes() == published
     assert (native/'100').read_bytes() == b'after-play-1' and (native/'200').read_bytes() == b'after-play-2'
@@ -282,7 +331,7 @@ def check(exe, temp, layout):
     missing_profile.parent.rmdir()
     run('stage')
     assert (native/'200').read_bytes() == b''
-    write(journal, journal.read_bytes().replace(b'saves\t1\n', b'saves\t2\n'))
+    write(journal, new_phase(journal.read_bytes(), 2))
     write(profile(slot, 1), b'updated slot after preparation')
     run('recover')
     assert not journal.exists() and (native/'100').read_bytes() == b'original-1' and (native/'200').read_bytes() == b'original-2'
@@ -399,7 +448,7 @@ def check(exe, temp, layout):
 
     assert 'donor save restoration incomplete' in run('recover', 'backup-changed-during-copy', status=1)
     assert backup.read_bytes() == b'corrupt--2'
-    assert journal.read_bytes() == history.replace(b'saves\t1\n', b'saves\t3\n')
+    assert journal.read_bytes() == new_phase(history, 3)
     assert (native/'200').read_bytes() == b'after-play-2'
     assert (native/'100').read_bytes() == b'original-1' and profile(slot, 2).read_bytes() == b'after-play-2'
     backup.write_bytes(original)
@@ -434,17 +483,17 @@ def check(exe, temp, layout):
         assert not journal.exists() and (native/'200').read_bytes() == b'original-2'
 
     for fault in ('short-native-list', 'native-read-error', 'file-fsync-error', 'marker-fsync-error',
-                  'cut-before-marker-fsync', 'corrupt-export', 'phase-fsync-error', 'corrupt-phase',
+                  'cut-before-marker-fsync', 'corrupt-export', 'phase-fsync-error', 'corrupt-phase', 'changed-home', 'journal-read-error',
                   'sd-commit-error', 'cut-before-sd-commit'):
         reset_saves()
         after_play()
         history = journal.read_bytes()
         run('recover', fault, status=84 if fault.startswith('cut-') else 1)
         if fault in ('sd-commit-error', 'cut-before-sd-commit'):
-            history = history.replace(b'saves\t1\n', b'saves\t3\n')
+            history = new_phase(history, 3)
         assert journal.read_bytes() == history
         assert all((native/str(index * 100)).read_bytes() == f'after-play-{index}'.encode() for index in (1, 2))
-        if fault not in ('phase-fsync-error', 'corrupt-phase', 'sd-commit-error', 'cut-before-sd-commit'):
+        if fault not in ('phase-fsync-error', 'corrupt-phase', 'changed-home', 'journal-read-error', 'sd-commit-error', 'cut-before-sd-commit'):
             assert not received(2).exists() and profile(slot, 2).read_bytes() == b'before-play-2'
         run('recover')
         assert not journal.exists() and unrelated.read_bytes() == b'other installation progress'
@@ -461,7 +510,7 @@ def check(exe, temp, layout):
         assert previous(1).read_bytes() == b'before-play-1'
         assert received(1).read_bytes().startswith(b'BREXPT1\0')
         if fault == 'cut-after-native-commit':
-            history = history.replace(b'saves\t1\n', b'saves\t3\n')
+            history = new_phase(history, 3)
             assert (native/'100').read_bytes() == b'original-1'
             assert (native/'200').read_bytes() == b'after-play-2'
             receipt = received(1)
@@ -515,7 +564,7 @@ def check(exe, temp, layout):
     for fault in ('return-fsync-error', 'cut-before-return-fsync', 'return-sd-commit-error', 'live-read-error'):
         reset_saves()
         after_play()
-        history = journal.read_bytes().replace(b'saves\t1\n', b'saves\t3\n')
+        history = new_phase(journal.read_bytes(), 3)
         run('recover', fault, status=84 if fault.startswith('cut-') else 1)
         assert journal.read_bytes() == history
         assert (native/'100').read_bytes() == b'original-1' and (native/'200').read_bytes() == b'after-play-2'

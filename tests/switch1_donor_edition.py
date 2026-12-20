@@ -81,8 +81,9 @@ static int bits_unknown(u64 id) {(void)id;return 0;}
 static int donor_resources(u64 id,unsigned reserve,unsigned stack) {
     (void)id;(void)reserve;(void)stack;return IZ_DONOR_MEMORY_FITS;
 }
+static LfsStartupUser donor_policy;
 static void name_and_user_of(u64 id,char *name,size_t size,LfsStartupUser *user) {
-    name_of(id,name,size);*user=(LfsStartupUser){0};
+    name_of(id,name,size);*user=donor_policy;
 }
 '''
 code += section(donors, "static int is_32bit(", "static int lfs_aspace")
@@ -145,6 +146,19 @@ int main(void) {
         assert(rows[0].current==(evidence==0));
         assert(rows[0].blocked==(edition_name ? LFS_DONOR_EDITION_UNKNOWN : LFS_DONOR_OK));
         assert(rows[0].recommended==(process==edition) && rows[1].family==LFS_FAMILY_SWITCH1 && rows[1].blocked);
+        for (int game=0; game<=BR_LOGO_MANUAL; ++game)
+            for (int logo=0; logo<=BR_LOGO_MANUAL; ++logo)
+                for (int read=0; read<=1; ++read) {
+                    request.game_logo=game;
+                    donor_policy=(LfsStartupUser){.read=read,.logo=logo};
+                    assert(switch2_catalog(2,guest,0,0,ids,names,rows,4,&request)==2);
+                    const int hazard=read && game==BR_LOGO_AUTO && logo==BR_LOGO_MANUAL;
+                    assert(ids[0]==base && ids[1]==ordinary && !br_donor_logo_risk(game,rows[1]));
+                    assert(br_donor_logo_risk(game,rows[0])==(hazard && !edition_name));
+                    assert(rows[0].recommended==(process==edition && !hazard));
+                }
+        donor_policy=(LfsStartupUser){0};
+        request.game_logo=BR_LOGO_UNKNOWN;
         LfsGame native={.kind=2,.title=guest,.chosen=base,.name="Native guest",.sdsaves=1};
         G=&native;
         native.prefer_running=true;

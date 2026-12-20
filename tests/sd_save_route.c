@@ -28,9 +28,9 @@ static void check_kind(int kind, bool expected_default) {
         assert(!iz_layered_row_visible(&session, IZ_LAYERED_SLOT_ROW));
         assert(!iz_layered_row_visible(&session, IZ_LAYERED_IMPORT_ROW));
         session.screen = IZ_LFS_SAVED_DATA;
-        assert(iz_layered_row_visible(&session, IZ_LAYERED_SD_ROW));
+        assert(iz_layered_row_visible(&session, IZ_LAYERED_SD_ROW) == (kind != 4));
         assert(iz_layered_row_visible(&session, IZ_LAYERED_SLOT_ROW));
-        assert(iz_layered_row_visible(&session, IZ_LAYERED_IMPORT_ROW));
+        assert(iz_layered_row_visible(&session, IZ_LAYERED_IMPORT_ROW) == (kind != 4));
         session.settings.self = false;
         assert(!iz_layered_row_visible(&session, IZ_LAYERED_SELF_SLOT_ROW));
         session.settings.self = true;

@@ -23,7 +23,7 @@ g++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -fsanitize=address,undefined -I"$project/tests/save_audit_host" \
     "$project/src/layered/save_audit.c" "$project/tests/save_audit_host.c" \
-    -Wl,--wrap=fsync -lcrypto -o "$test_dir/audit"
+    -Wl,--wrap=fsync,--wrap=rename -lcrypto -o "$test_dir/audit"
 mkdir "$test_dir/audit-data"
 (
     cd "$test_dir/audit-data"
@@ -42,5 +42,5 @@ bash "$project/tests/check_install_paths.sh"
 cc -D_POSIX_C_SOURCE=200809L -std=c11 -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -ffunction-sections -fdata-sections -I"$project/src" \
     "$project/tests/layered_save_snapshot.c" "$project/src/save_backup.c" \
-    -Wl,--gc-sections -Wl,--wrap=fsync -Wl,--wrap=renameat2 -lcrypto -o "$test_dir/snapshot"
+    -Wl,--gc-sections -Wl,--wrap=fsync -Wl,--wrap=renameat2 -Wl,--wrap=readdir -lcrypto -o "$test_dir/snapshot"
 "$test_dir/snapshot" "$test_dir/snapshot-work"

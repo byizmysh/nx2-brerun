@@ -25,7 +25,7 @@ class Card:
         self.mutations+=1
         if self.mutations==self.cut:raise Cut()
 def guard(card):
-    assert not card.path('/nx2-flow/.layered').exists(),'donor pending'
+    assert not card.path('/switch/nx2-brerun/.layered').exists(),'donor pending'
 def put(root,path,payload):
     target=root/path.lstrip('/');target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(payload)
 def hashes(root):
@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix='brerun-migrate-test-') as tmp:
         if scenario=='changed':put(card,old+'/save-lfs-1/user/slot',b'new user progress')
         if scenario=='backup':(audit/'backup/0/save-lfs-1/user/slot').write_bytes(b'bad backup')
         if scenario=='foreign-stage':put(card,m.ROOTS[0]+'/'+m.STAGE+'/owner',b'other owner')
-        if scenario=='donor':put(card,'/nx2-flow/.layered',b'pending donor')
+        if scenario=='donor':put(card,'/switch/nx2-brerun/.layered',b'pending donor')
         if scenario=='wrong-version':put(card,'/switch/nx2-brerun-test/brerun-test-install.json',b'{"version":"0.9.0-190"}')
         saved=hashes(card)
         try:job.apply();raise RuntimeError('unexpected success '+scenario)

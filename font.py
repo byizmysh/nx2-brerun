@@ -30,7 +30,7 @@ latin_cyrillic = (
     | set(range(0x0300, 0x0530))
     | set(range(0x1E00, 0x1F00))
     | set(range(0x2000, 0x2070))
-    | {0x20AC, 0x2191, 0x2193, 0x2212, 0x25A1, 0xFFFD}
+    | {0x20AC, 0x2122, 0x2191, 0x2193, 0x2212, 0x25A1, 0xFFFD}
 )
 cjk = (
     set(range(0x3000, 0x3130))
@@ -63,8 +63,9 @@ for size, points, face, characters in (
             opacity.append(0)
         image.extend(low | high << 4 for low, high in zip(opacity[::2], opacity[1::2]))
     tables.append(table)
-assert set(map(ord, "Покемон — Café 新しい冒険.")) <= {entry[0] for entry in tables[0]}
-assert set(map(ord, "Выбрать Ёжик · Café — …")) <= {entry[0] for entry in tables[2]}
+# Check international glyph coverage for user-supplied game and profile names.
+assert {0x041F, 0x043E, 0x043A, 0x0435, 0x043C, 0x043D, *map(ord, " — Café 新しい冒険.")} <= {entry[0] for entry in tables[0]}
+assert {0x0412, 0x044B, 0x0431, 0x0440, 0x0430, 0x0442, 0x044C, 0x0401, 0x0436, 0x0438, 0x043A, *map(ord, " · Café — …")} <= {entry[0] for entry in tables[2]}
 assert set(map(ord, "Slot 1 · Checking progress…")) <= {entry[0] for entry in tables[3]}
 record = struct.Struct("<IIbbBBB3x")
 data_at = sum(len(table) * record.size for table in tables)

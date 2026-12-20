@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define IZ_LOG_EXPORT_DIRECTORY "nx2-brerun-logs"
 enum { IZ_LOG_EXPORT_NAME_CAP = 128 };
@@ -16,6 +17,9 @@ typedef struct {
 bool iz_read_diagnostic_log(const char *path, IzDiagnosticLog *, const char **error);
 bool iz_read_last_launch_log(const char *path, IzDiagnosticLog *, const char **error);
 bool iz_diagnostic_profile_failure(const IzDiagnosticLog *log);
+const char *iz_wireless_note(const IzDiagnosticLog *log);
+bool iz_wireless_report(IzDiagnosticLog *log,uint64_t title,uint64_t host,const char *version);
+const char *iz_direct_media_note(const IzDiagnosticLog *log);
 bool iz_diagnostic_previous_log_path(char *folder, size_t capacity);
 bool iz_diagnostic_crash_path(char *folder, size_t capacity, bool previous);
 bool iz_append_diagnostic_note(IzDiagnosticLog *log, const char *note);

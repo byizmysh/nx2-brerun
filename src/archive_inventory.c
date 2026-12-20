@@ -7,7 +7,9 @@ size_t iz_content_inventory_collect(const IzLibraryEntry *entries, size_t count,
     size_t written = 0;
     for (size_t i = 0; i < count && written < capacity; ++i) {
         const IzLibraryEntry *e = &entries[i];
-        if (e->title_id && !e->incomplete && (e->nup ? e->nup_addons == NUP_ADDONS_PRESENT : e->switch1 || e->loose || e->archive || e->layered_only))
+        if (e->incomplete || (e->switch1 && (iz_library_update_file(e->name) || iz_library_addon_file(e->name)))) continue;
+        if (e->switch1 || (e->title_id && (e->nup ? e->nup_addons == NUP_ADDONS_PRESENT :
+                                         e->loose || e->archive || e->layered_only)))
             indices[written++] = i;
     }
     return written;
@@ -39,7 +41,8 @@ size_t iz_archive_inventory_excluded(const IzLibraryEntry *scanned, size_t scann
         if (shown) continue;
         if (found < capacity) out[found] = (IzArchiveExcluded){
             .entry = *entry,
-            .reason = iz_library_update_file(entry->name) ? IZ_ARCHIVE_EXCLUDED_UPDATE : IZ_ARCHIVE_EXCLUDED_DUPLICATE
+            .reason = iz_library_update_file(entry->name) ? IZ_ARCHIVE_EXCLUDED_UPDATE :
+                      iz_library_addon_file(entry->name) ? IZ_ARCHIVE_EXCLUDED_DLC : IZ_ARCHIVE_EXCLUDED_DUPLICATE
         };
         ++found;
     }

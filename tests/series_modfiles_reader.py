@@ -56,6 +56,7 @@ static void threadWaitForExit(Thread *t) {
 static void threadClose(Thread *t) { (void)t; ++closed; }
 
 #include "layered/modfiles_reader.h"
+enum { DIALOG_ARCHIVES=733 };
 #include "settings.h"
 
 static atomic_bool blocked, hold, fail_directory;
@@ -233,7 +234,7 @@ with tempfile.TemporaryDirectory() as work:
             second/'profiles/presets/Story/selection.txt': '/slot=3\nTranslation\nTextures\n',
             second/'mods/Translation/about.txt': 'Verified translation',
             second/'mods/Translation/romfs/menu.bin': 'translation',
-            second/'mods/Translation/romfs/текст.bin': 'second file',
+            second/'mods/Translation/romfs/Text-Ω.bin': 'second file',
             second/'mods/Textures/romfs/menu.bin': 'textures',
         }
         for path, content in fixtures.items():

@@ -35,6 +35,22 @@ static bool fd_names_path(int fd, const char *path) {
     return !strcmp(absolute, actual);
 }
 
+// Simulate a single incomplete listing. Later verification and cleanup see
+// every entry, as they would if an intermittent read fault cleared.
+static const char *fault_directory, *fault_name;
+static bool directory_error;
+struct dirent *__real_readdir(DIR *);
+struct dirent *__wrap_readdir(DIR *dir) {
+    struct dirent *entry = __real_readdir(dir);
+    if (entry && fault_directory && !strcmp(entry->d_name, fault_name) &&
+        fd_names_path(dirfd(dir), fault_directory)) {
+        fault_directory = NULL;
+        if (directory_error) { errno = EIO; return NULL; }
+        return __real_readdir(dir);
+    }
+    return entry;
+}
+
 static void write_file(const char *p, const void *bytes, size_t count);
 int __real_fsync(int fd);
 int __wrap_fsync(int fd) {
@@ -80,6 +96,8 @@ static void write_file(const char *p, const void *bytes, size_t count) {
     FILE *f = fopen(p, "wb"); assert(f);
     assert(fwrite(bytes, 1, count, f) == count); assert(!fclose(f));
 }
+static const char *retiring;
+static unsigned retirement_event;
 int __real_renameat2(int from, const char *old_path, int to, const char *new_path, unsigned flags);
 int __wrap_renameat2(int from, const char *old_path, int to, const char *new_path, unsigned flags) {
     const bool publishing = watched_target && !strcmp(new_path, watched_target);
@@ -92,6 +110,25 @@ int __wrap_renameat2(int from, const char *old_path, int to, const char *new_pat
         rename_fault = RENAME_NORMAL;
     }
     const int rc = __real_renameat2(from, old_path, to, new_path, flags);
+    if (!rc && retiring && !strcmp(retiring,old_path)) {
+        retiring = NULL;
+        char root[512], child[512];
+        if (retirement_event==1) {
+            path(child,new_path,"photo");
+            write_file(child,"keep",4);
+        } else if (retirement_event==2) {
+            path(root,new_path,uid);
+            path(child,root,"save.bin");
+            write_file(child,"different-save",14);
+        } else if (retirement_event==4) {
+            folder(old_path);
+            path(child,old_path,"unrelated");
+            write_file(child,"other",5);
+        } else {
+            side_path(child,old_path,".pin");
+            write_file(child,"pinned",6);
+        }
+    }
     if (!rc && publishing) {
         target_renamed = true;
         if (rename_fault == RENAME_CUT_AFTER) _exit(86);
@@ -140,6 +177,92 @@ static void cut_snapshot_with(const char *slot, const char *attempt, bool after_
 
 static void cut_snapshot(const char *slot, const char *attempt, bool after_rename) {
     cut_snapshot_with(slot, attempt, after_rename, false);
+}
+
+static void test_retention_listing(const char *root) {
+    char slot[512], user[512], file[512], backups[512], preference[512], note[512], copies[9][512];
+    slot_file(root, "retention-list", slot, user, file);
+    side_path(backups, slot, ".backups");
+    for (unsigned i = 0; i < 5; ++i)
+        assert(iz_snapshot_layered_saves(slot, "0000000000004500", copies[i], 512) == IZ_SAVE_BACKUP_DONE);
+    // Ensure the two oldest candidates have deterministic timestamps.
+    path(note, copies[0], "user-note");
+    write_file(note, "keep this", 9);
+    for (unsigned i = 0; i < 2; ++i) {
+        struct timespec times[2] = {{100+i, 0}, {100+i, 0}};
+        assert(!utimensat(AT_FDCWD, copies[i], times, 0));
+    }
+    side_path(preference, slot, ".retention");
+    const char keep[] = "BreRun duplicates v1 keep=5\n";
+    write_file(preference, keep, sizeof keep - 1);
+
+    // One foreign file hidden by a short read must block deletion of the tree.
+    fault_directory = copies[0]; fault_name = "user-note";
+    assert(iz_snapshot_layered_saves(slot, "0000000000004500", copies[5], 512) == IZ_SAVE_BACKUP_DONE);
+    assert(!fault_directory && exists(note));
+    expect_file(note, "keep this", 9);
+    check_payload(copies[0]);
+
+    // Never choose victims from a partial inventory, even if it still contains
+    // enough candidates to trigger trimming. A later healthy pass may retry.
+    for (unsigned i = 6; i <= 7; ++i) {
+        fault_directory = backups; fault_name = "0000000000004500-000.managed";
+        directory_error = i == 7;
+        assert(iz_snapshot_layered_saves(slot, "0000000000004500", copies[i], 512) == IZ_SAVE_BACKUP_DONE);
+        assert(!fault_directory && exists(copies[1]));
+        for (unsigned j = 0; j <= i; ++j) check_payload(copies[j]);
+    }
+    directory_error = false;
+    assert(iz_snapshot_layered_saves(slot, "0000000000004500", copies[8], 512) == IZ_SAVE_BACKUP_DONE);
+    assert(!exists(copies[1]));
+    check_payload(copies[0]);
+    expect_file(note, "keep this", 9);
+    check_payload(copies[8]);
+    expect_file(file, "confirmed-save", 14);
+    puts("PASS retention skips incomplete or failed listings, keeps unknown files and later trims valid duplicates.");
+}
+
+static void test_retiring_changes(const char *root) {
+    for (unsigned event = 1; event <= 4; ++event) {
+        char slot[512], user[512], file[512], preference[512], first[512], next[512], leaf[32], note[512];
+        snprintf(leaf,sizeof leaf,"changed-at-retirement-%u",event);
+        slot_file(root,leaf,slot,user,file);
+        assert(iz_snapshot_layered_saves(slot,"0000000000004600",first,sizeof first)==IZ_SAVE_BACKUP_DONE);
+        struct timespec times[2]={{110,0},{110,0}};
+        assert(!utimensat(AT_FDCWD,first,times,0));
+        for (unsigned i=1;i<5;++i)
+            assert(iz_snapshot_layered_saves(slot,"0000000000004600",next,sizeof next)==IZ_SAVE_BACKUP_DONE);
+        side_path(preference,slot,".retention");
+        const char keep[]="BreRun duplicates v1 keep=5\n";
+        write_file(preference,keep,sizeof keep-1);
+        retiring=first;
+        retirement_event=event;
+        assert(iz_snapshot_layered_saves(slot,"0000000000004600",next,sizeof next)==IZ_SAVE_BACKUP_DONE);
+        assert(!retiring && exists(first));
+        if (event==1) {
+            path(note,first,"photo");
+            expect_file(note,"keep",4);
+            check_payload(first);
+        } else if (event==2) {
+            char profile[512];
+            path(profile,first,uid);path(note,profile,"save.bin");
+            expect_file(note,"different-save",14);
+        } else if (event==4) {
+            char parked[512],backups[512];
+            path(note,first,"unrelated");
+            expect_file(note,"other",5);
+            side_path(backups,slot,".backups");
+            path(parked,backups,".retired-0000000000004600-000");
+            check_payload(parked);
+        } else {
+            side_path(note,first,".pin");
+            expect_file(note,"pinned",6);
+            check_payload(first);
+        }
+        check_payload(next);
+        expect_file(file,"confirmed-save",14);
+    }
+    puts("PASS retention preserves new files, changed profile data and a new pin during retirement.");
 }
 
 static void test_durability(const char *root) {
@@ -1075,6 +1198,8 @@ int main(int argc, char **argv) {
     assert(iz_snapshot_layered_saves(other, "links", output, sizeof output) == IZ_SAVE_BACKUP_ERROR);
     assert(iz_snapshot_layered_saves(slot, "../escape", output, sizeof output) == IZ_SAVE_BACKUP_ERROR);
     assert(iz_snapshot_layered_saves(slot, "tiny", output, 1) == IZ_SAVE_BACKUP_ERROR);
+    test_retention_listing(argv[1]);
+    test_retiring_changes(argv[1]);
     test_durability(argv[1]);
     test_sealed_confirmation(argv[1]);
     test_invalid_seal(argv[1]);

@@ -6,7 +6,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 reader = (ROOT / "src/layered/upstream/lfs_run.c").read_text()
 browser = (ROOT / "src/browser.c").read_text()
-status = reader[reader.index("enum { RO_GET_HOMEBREW_SESSION"):reader.index("// ---------------------------------------------------------------- nx2-flow")]
+status = reader[reader.index("enum { RO_GET_HOMEBREW_SESSION"):reader.index("// ---------------------------------------------------------------- BreRun")]
 start = reader.index("static bool sd_layered_ready(")
 ready = reader[start:reader.index("\n}\n", start) + 2]
 gpu_start = reader.index("static bool launch_host_ready(")
@@ -80,7 +80,7 @@ typedef struct {
     IzLayeredSession layered;
     IzPathHost draft_paths_host;
     bool session_paths, draft_paths, known_paths_file, paths_host_unavailable;
-    int global_settings, original_global_settings, global_setting, dialog;
+    int global_settings, original_global_settings, global_setting, global_top, dialog;
     char note[200];
 } Browser;
 static const char *ui_label(const char *text) {
@@ -104,7 +104,7 @@ static bool external_pair_valid = true;
 static int iz_external_image_check(IzPathHost *grant) {
     return !(external_pair_valid && iz_path_observe(grant).confirmed_paths);
 }
-static int flow_put_back(bool rollback) {
+static int br_lfs_put_back(bool rollback) {
     assert(rollback);
     ++rollbacks;
     return rollback_result;

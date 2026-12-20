@@ -5,17 +5,19 @@ static const uint64_t sd_part_sizes[] = {
 
 static bool sd_parts_name(Browser *b) {
     size_t base = 0;
-    if (!iz_archive_kind(b->parts_source, &base)) return false;
+    size_t stem = iz_sd_nup_stem(b->parts_source, b->parts_join);
+    if (!stem && !iz_archive_kind(b->parts_source, &base)) return false;
+    const char *suffix = stem ? ".nup" : b->parts_source + base - 4;
+    if (!stem) stem = base - 4;
     int length;
     if (b->parts_join) {
-        if (base < 4) return false;
         if (b->parts_name_index)
             length = snprintf(b->parts_target, sizeof b->parts_target, "%.*s.joined-%u%.*s",
-                              (int)(base - 4), b->parts_source, b->parts_name_index + 1,
-                              4, b->parts_source + base - 4);
+                              (int)stem, b->parts_source, b->parts_name_index + 1,
+                              4, suffix);
         else
             length = snprintf(b->parts_target, sizeof b->parts_target, "%.*s.joined%.*s",
-                              (int)(base - 4), b->parts_source, 4, b->parts_source + base - 4);
+                              (int)stem, b->parts_source, 4, suffix);
     } else if (b->parts_name_index)
         length = snprintf(b->parts_target, sizeof b->parts_target, "%s.parts-%u",
                           b->parts_source, b->parts_name_index + 1);
@@ -35,23 +37,14 @@ static void open_sd_parts(Browser *b) {
     b->parts_shown = b->parts_total = 0;
     b->parts_result = (IzSdPartsResult){0};
     if (!b->parts_source[0] || !sd_parts_name(b)) b->parts_target[0] = 0;
-    if (b->parts_join) {
-        IzSwitchArchive archive;
-        if (iz_archive_open(&archive, b->parts_source)) {
-            b->parts_total = iz_archive_size(&archive);
-            iz_archive_close(&archive);
-        }
-    } else {
-        struct stat st;
-        if (!lstat(b->parts_source, &st) && S_ISREG(st.st_mode) && st.st_size > 0)
-            b->parts_total = (uint64_t)st.st_size;
-    }
+    // Opening every part here used to block input. Only the worker scans the real files.
+    b->parts_total = b->options_game.bytes;
     b->dialog = DIALOG_SD_PARTS;
 }
 
 static bool sd_parts_progress(void *user, uint64_t bytes, uint64_t total) {
     Browser *b = user;
-    (void)total;
+    atomic_store(&b->parts_verified_size, total / 3);
     atomic_store(&b->parts_progress, bytes);
     return !atomic_load(&b->parts_stop);
 }
@@ -70,13 +63,15 @@ static void sd_parts_worker(void *user) {
 static void sd_parts_begin(Browser *b) {
     b->parts_result = (IzSdPartsResult){0};
     b->parts_pending_exists = false;
-    if (!b->parts_target[0] || !b->parts_total) {
+    if (!b->parts_target[0]) {
         b->parts_result.status = IZ_SD_PARTS_INVALID;
         b->parts_finished = true;
         return;
     }
     atomic_init(&b->parts_stop, false);
     atomic_init(&b->parts_done, false);
+    b->parts_started = armGetSystemTick();
+    atomic_init(&b->parts_verified_size,0);
     atomic_init(&b->parts_progress, 0);
     b->parts_shown = 0;
     Result rc = threadCreate(&b->parts_thread, sd_parts_worker, b, NULL, 0x20000, 0x30, -2);
@@ -109,7 +104,13 @@ static bool update_sd_parts(Browser *b, Scan *scan, u64 keys) {
         if (keys & HidNpadButton_B) atomic_store(&b->parts_stop, true);
         if (atomic_load(&b->parts_done)) { sd_parts_join_worker(b, false); return true; }
         const uint64_t seen = atomic_load(&b->parts_progress);
-        if ((seen >> 20) != (b->parts_shown >> 20)) { b->parts_shown = seen; return true; }
+        const uint64_t size = atomic_load(&b->parts_verified_size);
+        if (size && (size != b->parts_total || (seen >> 20) != (b->parts_shown >> 20) ||
+                     seen/size != b->parts_shown/size)) {
+            b->parts_total = size;
+            b->parts_shown = seen;
+            return true;
+        }
         return (keys & HidNpadButton_B) != 0;
     }
     if (keys & HidNpadButton_B) { b->dialog = DIALOG_OPTIONS; return true; }

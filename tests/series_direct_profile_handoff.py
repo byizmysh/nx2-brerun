@@ -18,6 +18,7 @@ code = r'''
 #include <stdio.h>
 #include <string.h>
 #include "boot.h"
+#include "direct_room.h"
 #include "shortcut_catalog.h"
 
 typedef int Result;
@@ -29,6 +30,7 @@ static const uint64_t selected[2] = {UINT64_C(0x1234), UINT64_C(0xff001234abcd56
 static uint64_t host_id = UINT64_C(0x0400000000010000);
 uint64_t iz_requested_profile[2];
 static unsigned queued, verified, prepared, started, returned, logged;
+static bool too_large;
 static bool usb_launch, expected_profile, valid_account = true, can_queue = true, loader_present = true;
 static Result queue_result;
 static char next_path[512], next_args[2048];
@@ -46,7 +48,7 @@ static Result envSetNextLoad(const char *path, const char *args) {
 static bool fsdevGetDeviceFileSystem(const char *name) { return !strcmp(name, "sdmc"); }
 static Result fsdevMountSdmc(void) { assert(0); return 1; }
 static uint64_t lfs_host_title(void) { return host_id; }
-static unsigned iz_game_room(const char *self, uint64_t title) { assert(self && title == game_id); return 384; }
+unsigned iz_game_room(const char *self, uint64_t title) { assert(self && title == game_id); return 384; }
 bool iz_probe_nup(const char *path, NupPreview *preview) { (void)path; (void)preview; assert(0); return false; }
 void iz_restore_host_heap(void) {}
 bool iz_confirm_launch_profile(const uint64_t profile[2]) {
@@ -60,9 +62,16 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     if (expected_profile) assert(!memcmp(iz_requested_profile, selected, sizeof selected));
     else assert(!iz_requested_profile[0] && !iz_requested_profile[1]);
     ++prepared;
+    if (too_large) {
+        report->room = IZ_ROOM_DEFAULT_MIB;
+        report->reason = "Mapping does not fit";
+        report->title = game_id;
+        report->exefs = (IzExefsFailure){IZ_EXEFS_CHECK_TOTAL, (260u << 20) + 1, 216u << 20};
+        return false;
+    }
     return true;
 }
-static void close_usb_input(void) {}
+static void close_external_input(void) {}
 int nx2_game_main(int argc, char **argv) {
     if (expected_profile) assert(!argc && !argv);
     else assert(argc == 3 && !strcmp(argv[2], "room=384"));
@@ -88,7 +97,7 @@ int iz_browser(const char *self, const IzLaunchError *report, const char *shortc
 }
 '''
 for name in ("static int digit(", "bool iz_decode_path(", "static bool decode_launch_profile(",
-             "bool iz_queue_game(", "int main(int argc, char **argv) {"):
+             "static bool queue_game_room(", "bool iz_queue_game(", "int main(int argc, char **argv) {"):
     code += function(name)
 
 code += r'''
@@ -181,6 +190,24 @@ int main(void) {
     char *extra_arg[] = {layouts[0], shortcut[1], "--nup=deadbeef", NULL};
     assert(!reload_brerun(3, extra_arg) && returned == ++old_returned);
     assert(prepared == old_prepared);
+    IzLaunchError limited = {.room = 384, .exefs = {IZ_EXEFS_CHECK_TOTAL, 300u << 20, 216u << 20}};
+    assert(iz_auto_bss_room(&limited) == 468);
+    limited.saved_budget = 128; assert(!iz_auto_bss_room(&limited));
+    limited.saved_budget = 0; limited.room = 512; assert(!iz_auto_bss_room(&limited));
+    limited.room = 384; limited.exefs.required = UINT64_MAX; assert(!iz_auto_bss_room(&limited));
+    limited.exefs.required = 300u << 20; limited.exefs.check = IZ_EXEFS_CHECK_FILE; assert(!iz_auto_bss_room(&limited));
+    limited.exefs.check = IZ_EXEFS_CHECK_WORKSPACE;
+    assert(iz_auto_bss_room(&limited) == 468);
+    limited.saved_budget = 96; assert(!iz_auto_bss_room(&limited));
+    limited.saved_budget = 0; limited.room = 468; assert(!iz_auto_bss_room(&limited));
+    too_large = expected_profile = true;
+    char original[1100]; strcpy(original, usb_path);
+    char *retry[] = {layouts[0], original, "room=384", "--profile=0000000000001234ff001234abcd5678", NULL};
+    unsigned requests = queued;
+    assert(!reload_brerun(4, retry) && queued == requests + 1);
+    assert(strstr(next_args, " room=430 --profile=0000000000001234ff001234abcd5678"));
+    retry[2] = "room=430";
+    assert(!reload_brerun(4, retry) && queued == requests + 1 && returned == old_returned + 1);
     puts("Direct profile and public shortcut boot routing passed for valid, invalid and unsupported launches.");
 }
 '''
@@ -188,6 +215,6 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="brerun-profile-handoff-") as work:
     source, executable = Path(work) / "check.c", Path(work) / "check"
     source.write_text(code)
-    subprocess.run(["cc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-Isrc", source, "-o", executable],
+    subprocess.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-Isrc", source, "-o", executable],
                    cwd=repo, check=True)
     subprocess.run([executable], check=True)
