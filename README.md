@@ -2,20 +2,20 @@
 
 <img src="assets/icon.png" width="176" alt="NX2 BreRun app icon">
 
-Homebrew launcher for Nintendo Switch 2. Run Switch 2 NUP and Switch 1 NSZ, NSP and XCI backups. Browse games on microSD, use a USB drive, or stream supported prepared games over the local network.
+NX2 BreRun is a homebrew launcher for Nintendo Switch 2. Play Switch 2 NUP backups and supported Switch 1 games from one library. Direct reads compatible NSP and XCI files in place. For NSZ files, BreRun can reuse a prepared copy or create a standalone NSP on microSD.
 
-The interface uses English for all console locales. Game language is configured separately.
-
-[Downloads](https://github.com/byizmysh/nx2-brerun/releases/latest) · [Usage FAQ](docs/FAQ.en.md).
+[Download BreRun](https://github.com/byizmysh/nx2-brerun/releases/latest) · [Installation](#install-on-switch-2) · [Switch 1 Direct setup](docs/switch1-direct.md) · [Usage FAQ](docs/FAQ.en.md)
 
 ## Features
 
-- **Games:** launch Switch 2 NUPs with Direct loader and compatible 64-bit Switch 1 games with Direct. LayeredFS remains available for Switch 1 and Switch 2.
-- **Mods:** install original ZIP and 7z resource packs from USB or through a browser and manage each pack's On / Off state and priority.
-- **External sources:** browse a FAT32 or exFAT USB drive, install Switch 1 games to microSD, and use the experimental USB and PC game libraries with a compatible host.
-- **Transfers:** use a four-digit code, follow the queue on the console or in the browser, and see progress, speed and estimated time remaining.
-- **Patches and updates:** inspect IPS/IPS32 module matches and conflicts, and view a game update's display version, package revision and source.
-- **Saved data:** choose from nine Direct loader slots per game on Switch 1 and Switch 2, manage LayeredFS save history, and keep game data under `contents/<TitleID>/`.
+- **Launch modes.** Use Direct for supported games from both generations. Where available, press **ZL** to try the other mode once. Switch 1 Direct is experimental. 32-bit Switch 1 games use LayeredFS.
+- **Updates and DLC.** Choose a Switch 1 update and toggle individual add-ons. Manage bundled Switch 2 DLC from **Add-on content**.
+- **Mods and IPS patches.** Import ZIP and 7z packs, set RomFS priority and link a mod to a code patch. Both Direct loaders support IPS, IPS32 and compatible IPSwitch files.
+- **In-game overlay.** Press **+ and − together** in Direct to open performance controls, check FPS and see which patches applied.
+- **Saved data.** Direct and LayeredFS keep separate slots. Duplicate a Direct slot or copy compatible LayeredFS progress into a free Direct slot.
+- **Library and transfers.** Arrange cards in collections, manage covers and send files from a browser with a four-digit code. Browse USB drives or stream supported games from [BreRun PC Server](tools/brerun-server/README.md).
+
+The launcher interface is in English. Choose a language supported by the game in **Y → Game language**.
 
 ### Play from the library
 
@@ -39,15 +39,13 @@ Press **Y** for **Game options**. Start with **Launch settings**, **Saved data**
 
 ## Install on Switch 2
 
-Download the self-contained NRO or the kaiHEN ZIP. The NRO embeds the verified save module, fonts and icons. The ZIP puts the program at `switch/nx2-brerun/nx2-brerun.nro` and the licence texts in the adjacent `licenses/` directory. [Downloads](https://github.com/byizmysh/nx2-brerun/releases/latest)
+Use [IZ2S 0.6.0](https://github.com/byizmysh/IZ2S-Platform) or [kaiHEN 20261208](https://github.com/SeanHeuc/kaihen). Both use the same BreRun package.
 
-Use kaiHEN 20261201.1 or later. IZ2S 0.6 and its DualBoot menu use the same kaiHEN installation. Switch 1 launches through LayeredFS require an active LayeredFS session. Writing account saves directly to microSD requires compatible RO/HEN filesystem access. [kaiHEN releases](https://github.com/ouncebrew/kaihen/releases)
-
-### kaiHEN, Homebrew Menu and IZ2S 0.6
-
-1. Extract the kaiHEN ZIP to the SD root, preserving its folders.
-2. For an executable-only update, copy the NRO to `SD:/switch/nx2-brerun/nx2-brerun.nro`.
-3. Open **NX2 BreRun** from either menu. IZ2S keeps its own menu assets and preferences under `SD:/iz2s/`.
+1. Download the ZIP or NRO from [Releases](https://github.com/byizmysh/nx2-brerun/releases/latest) and verify it against `SHA256SUMS`.
+   - **ZIP** — extract the archive to the microSD root. It includes the NRO and its adjacent `licenses/` folder.
+   - **NRO** — copy the file to `SD:/switch/nx2-brerun/nx2-brerun.nro`. The save module, fonts and icons are embedded.
+2. For your first Switch 1 Direct launch, hold **R** while opening an installed original Switch 1 game to enter the launcher. Open **NX2 BreRun**. It prepares the required compatibility libraries on your console when you first start a supported game.
+3. Select a game and press **A**. If you normally play through LayeredFS, check the mode and slot before starting a new save.
 
 ### Existing IZ2S data
 
@@ -55,11 +53,13 @@ Existing cards with a legacy IZ2SCiv manifest keep their BreRun profile in `SD:/
 
 ### Updating an existing installation
 
-Close the game and reopen the current BreRun to finish any pending donor restoration before replacing its NRO. Keep a copy of the previous executable, verify the downloaded NRO against the release's `SHA256SUMS`, replace the executable used by your menu and read it back to verify the copy. Existing games, mods, slots and backups are not part of this executable replacement. Changing back to an old NRO does not reverse a separately performed data migration.
+If your version has a built-in updater, close the game, let donor recovery finish and open **R3 → Y (Updates)**. You can [update from GitHub or microSD](docs/app-updates.md).
+
+For a manual update, close the game and reopen BreRun to finish any pending donor recovery. Back up the NRO and your data folder, then follow the [installation steps](#install-on-switch-2). Keep your existing games, mods, slots and backups. Restoring an older NRO does not undo data migrations.
 
 BreRun keeps game data in `contents/<TitleID>/` and uses numbered Direct loader slots. It does not search old game-data aliases or copy saves from another installation automatically.
 
-> **Existing saves:** the old directory layout is not supported, and saves are not migrated automatically. Back them up and follow the [save migration instructions](docs/FAQ.en.md#12-how-do-i-update-brerun-and-migrate-existing-data) before launching a game. Migration changes the files' location, not their contents. Saves already in the current numbered-slot layout need no further conversion.
+> **Keep your numbered slots.** If a game appears to have lost progress after updating, check the launch mode, player and save slot before creating a save. Try **ZL → LayeredFS** to continue a previous LayeredFS playthrough. Only saves in the old directory layout need [manual migration](docs/FAQ.en.md#12-how-do-i-update-brerun-and-migrate-existing-data).
 
 ### Optional side-by-side console test
 
@@ -244,10 +244,15 @@ The public status reports HEN's process ID, protocol and initialization result, 
 
 ## Add-on content
 
-BreRun reads up to 64 add-ons bundled in the same NUP as the game. When an add-on has multiple layers, later versions override earlier files. The game and its add-ons are read directly from the archive, including split NUPs.
+**Switch 1.** Open **Y → Updates & DLC** on the original archive and enable a matching update. Direct reads matching NSP add-ons beside the base NSP or XCI. Turn on **Direct loader DLC** and choose the add-ons you want. Without an active update, the switches turn grey and remember your selections. [Update and DLC guide](docs/FAQ.en.md#8-how-do-i-manage-game-updates-and-check-their-version)
 
-The Direct loader uses bundled DLC by default. For supported NUPs, press **Y** and highlight **Add-on content** to see its current state. Press **A** to switch it on or off immediately. If reading the setting fails, **A** retries the read before you can make a change. LayeredFS needs prepared DLC and Service stand-in.
+**Switch 2.** Direct reads up to 64 bundled add-ons from a NUP, including split files. Later layers override earlier files. Bundled DLC starts enabled. Highlight **Y → Add-on content** and press **A** to switch the group on or off. If BreRun could not read the setting, **A** retries the read first. LayeredFS needs a prepared copy with the DLC and **Service stand-in** enabled.
 
+## In-game overlay
+
+Press **+ and − together** during a supported Direct session. Choose the sidebar or full-screen menu. The menu shortcut starts enabled and the **Performance HUD** starts hidden. Use **R3** for [global overlay settings](docs/performance.md#overlay-controls) or **Y → Performance & display** for a single game. Leave **Native NVN** off for the Switch 2 overlay. Pause first if needed, as the game may continue running.
+
+Open **IPS patches** in the overlay to check the result of the current launch. Changes to patch selection apply on the next launch. [Import and manage Direct patches](docs/direct-mods.md#ips-patches-for-switch-1-and-switch-2-direct)
 
 ## Switch 1 Direct rendering
 
@@ -268,7 +273,7 @@ BreRun reads the cover from a Switch 1 archive before import when your console k
 
 Copies of the same verified update revision share a switch. In **Updates & DLC**, select **Manage copies** directly below a duplicate and press **A**. With two update files, the review shows which copy will be removed and which will stay. **L / R** switches files. To remove a single update or DLC package, highlight it and press **−**. Check the path and size, then press **A** to delete or **B** to cancel. A split package includes all its numbered parts. Separate NSP and NSZ packages and supported prepared add-ons can be removed. Content bundled inside a game image stays intact.
 
-Highlight **Saved data** in the **Y** menu. For Switch 1 games that support Direct, press **A** for Direct slots and history or **R** for LayeredFS saves. Within `contents/<TitleID>/` under the selected data root, **Compatibility mode (experimental)** uses `saves/direct/slot-N/`, and **LayeredFS** uses `saves/slot-<slot>/`. **Y → Game language** sets the language. **Y → Performance & display** opens the overlay, graphics and memory settings. The experimental compatibility launcher is under **Y → Advanced**, marked with **!** and opened through a confirmation.
+Highlight **Saved data** in the **Y** menu. For Switch 1 games that support Direct, press **A** for Direct slots and history or **R** for LayeredFS saves. Within `contents/<TitleID>/` under the selected data root, **Direct** uses `saves/direct/slot-N/`, and **LayeredFS** uses `saves/slot-<slot>/`. **Y → Game language** sets the language. **Y → Performance & display** opens the overlay, graphics and memory settings. The experimental compatibility launcher is under **Y → Advanced**, marked with **!** and opened through a confirmation.
 
 ### Switch graphics and shader preparation
 
@@ -425,7 +430,7 @@ export IZ2S_ZSTD_LIB="$ZSTD_SRC/lib/libzstd.a"
 ./build.sh --release
 ```
 
-Use a clean output directory. `./build.sh --release` writes `nx2-brerun-v0.99.nro` and the kaiHEN-only `nx2-brerun-v0.99.zip` into `dist/`; the version is set in `build.sh`. Pass a directory as the next argument to change the destination. `./build.sh --test-nro /path/to/output` builds the isolated test NRO. The default build also produces only a versioned NRO.
+Use a clean output directory. `./build.sh --release` writes a versioned NRO and ZIP into `dist/`. The version comes from `build.sh`. Pass a directory as the next argument to change the destination. `./build.sh --test-nro /path/to/output` builds the isolated test NRO. The default build also produces only a versioned NRO.
 
 The build checks the unchanged upstream save module, embeds it and prepares the external `licenses/` directory, generates the font atlas and converts `assets/icon.png` into the NRO icons. It verifies all embedded resources in the finished read-only segment. No dumps, keys or firmware files are needed. Leave `IZ_SWITCH1_SOURCE` unset to build the NX2-only variant. The older two-layout ZIP/IZA tools are not used by this release build.
 
