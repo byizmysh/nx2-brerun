@@ -1,10 +1,29 @@
-# NX2 BreRun
+<h1 align="center">NX2 BreRun</h1>
 
-<img src="assets/icon.png" width="176" alt="NX2 BreRun app icon">
+<p align="center">
+  <img src="assets/icon.png" width="176" alt="NX2 BreRun app icon">
+</p>
+
+<p align="center">
+  ☕ <strong>If you like my work on NX2 BreRun, you can buy me a coffee.</strong> Thank you for your support!
+</p>
+
+<p align="center">
+  <img src="assets/brerun-support.png" width="740" alt="Donation QR codes for USDT (TRC-20), DOGE, ETH and BTC">
+</p>
+
+<p align="center">
+  <strong>USDT TRC-20:</strong> <code>TXsLnDZqmFHopHpwuuboubTQwfdQDmEyQt</code><br>
+  <strong>DOGE:</strong> <code>D7fGmiXNNKNYi9J3aV3tyAfzk78Dz9zGbd</code><br>
+  <strong>ETH:</strong> <code>0xaFE5B930ED9C233aBaEeFD7F08b5eD95041D6033</code><br>
+  <strong>BTC:</strong> <code>bc1qyrudksxgh7r6va5r26ee9gnpqlemmz06peeq84</code>
+</p>
+
+---
 
 NX2 BreRun is a homebrew launcher for Nintendo Switch 2. Play Switch 2 NUP backups and supported Switch 1 games from one library. Direct reads compatible NSP and XCI files in place. For NSZ files, BreRun can reuse a prepared copy or create a standalone NSP on microSD.
 
-[Download BreRun](https://github.com/byizmysh/nx2-brerun/releases/latest) · [Installation](#install-on-switch-2) · [Switch 1 Direct setup](docs/switch1-direct.md) · [Usage FAQ](docs/FAQ.en.md)
+[Download BreRun](https://github.com/byizmysh/nx2-brerun/releases/latest) · [Installation](#install-on-switch-2) · [Usage FAQ](docs/FAQ.en.md)
 
 ## Features
 
@@ -31,7 +50,7 @@ Open **R3 → Global settings** and set **Switch 1 launch** and **Switch 2 launc
 | Switch 2 | Direct | LayeredFS |
 | Switch 2 with LayeredFS saved as the default | LayeredFS | Direct |
 
-Each mode keeps its own saves. An amber flask marks experimental options. For Switch 1 Direct, a Switch 1 host is recommended, especially for opening movies. You can still use a Switch 2 host after [Direct setup](docs/switch1-direct.md).
+Each mode keeps its own saves. An amber flask marks experimental options. For Switch 1 Direct, a Switch 1 host is recommended, especially for opening movies. You can still use a Switch 2 host after setting up Direct.
 
 The header shows the current host’s graphics limit. For Switch 1 Direct, the library also shows the last recorded peak alongside the limit from that run. A gamepad badge recommends a Switch 1 host without interrupting launch. A lock marks a game that requires a Switch 2 host. LayeredFS uses the donor’s settings.
 
@@ -86,7 +105,7 @@ After you close a game and reopen BreRun, the library selects the same copy and 
 | Game or format | Where to put it | Launch method |
 | --- | --- | --- |
 | Switch 2 NUP, including split dumps | `SD:/Games/` or another library folder below | Press **A** to stream the archive with the direct loader. |
-| Switch 1 NSZ, NSP, or XCI base dump, including numbered parts | Any library folder listed below | Press **A** to use the saved mode. Supported 64-bit games default to [Direct](docs/switch1-direct.md). For 32-bit games, use LayeredFS with a matching donor. |
+| Switch 1 NSZ, NSP, or XCI base dump, including numbered parts | Any library folder listed below | Press **A** to use the saved mode. Supported 64-bit games default to Direct. For 32-bit games, use LayeredFS with a matching donor. |
 | Extracted ExeFS and RomFS | A game subfolder of a library folder | The available launch method depends on the game's files and platform. |
 
 For Switch 2 ExeFS + RomFS folders supported by the direct loader, **A** starts the game directly in **Automatic** mode. To use LayeredFS for that copy, open **Y → Launch settings** and select **LayeredFS** as its launch method.
@@ -256,7 +275,7 @@ Open **IPS patches** in the overlay to check the result of the current launch. C
 
 ## Switch 1 Direct rendering
 
-For a compatible game, choose **Y → Performance & display → Direct performance → 3D resolution**. The experimental options reach 2160p internally. The output resolution stays the same. Keep **Game default** for normal play. Higher settings can reduce frame rate or cause glitches. [Memory limits and fallback](docs/switch1-direct.md#display-and-performance)
+For a compatible game, choose **Y → Performance & display → Direct performance → 3D resolution**. The experimental options reach 2160p internally. The output resolution stays the same. Keep **Game default** for normal play. Higher settings can reduce frame rate or cause glitches.
 
 ## Native NVN
 
@@ -267,7 +286,7 @@ Open **Y → Performance & display**, then toggle **Native NVN** to try running 
 1. **Set up the key file.** BreRun first looks for your console's `prod.keys` in the selected data root. It then checks `SD:/iz2s/modules/nx2-brerun/prod.keys`, `SD:/switch/nx2-brerun/prod.keys`, and `SD:/switch/prod.keys`. One copy is enough for both IZ2S and Homebrew Menu.
 2. Put your base dump in any of the library folders listed above or one of their subfolders. `SD:/Games/Switch1/` also works. For a supported multi-game XCI, choose the card for the title you want to play. Native LayeredFS can also prepare 32-bit games with a compatible 32-bit donor and matching address space. The experimental compatibility loader requires a 64-bit game. For FAT32, use the same 7-Zip **File → Split file…** workflow described above. Keep parts together with consecutive suffixes such as `Game.nsz.001`, `Game.nsz.002`, or `Game.nsp.00`, `Game.nsp.01`. BreRun reads the parts as one archive and shows one card.
 3. To supply an update, name it `Game.nsz.update.nsz`, `Game.nsp.update.nsp`, or `Game.xci.update.nsp` and place it beside the matching base dump. NSP and NSZ updates can also be mixed: for example, `Game.nsz.update.nsp`. If both update formats exist, BreRun prefers the base archive’s format (NSP for XCI). If the update is split, use the same name followed by `.001`, `.002`, and so on. BreRun checks the title ID and version. An XCI can also supply a matching update from the cartridge image.
-4. Select a **Switch 1** game in the library and press **A** to start with its saved settings. Direct reads supported NSP and XCI archives in place. For NSZ, check the [conversion options](docs/switch1-direct.md). LayeredFS can prepare ExeFS and RomFS in a `.nxbrerun` folder beside the archive. Press **B** to cancel preparation. Later launches reuse the matching import. Use **Y → Launch settings** for the donor and **Y → Saved data** for slots.
+4. Select a **Switch 1** game in the library and press **A** to start with its saved settings. Direct reads supported NSP and XCI archives in place. For NSZ, BreRun can reuse a prepared copy or create a standalone NSP on microSD. LayeredFS can prepare ExeFS and RomFS in a `.nxbrerun` folder beside the archive. Press **B** to cancel preparation. Later launches reuse the matching import. Use **Y → Launch settings** for the donor and **Y → Saved data** for slots.
 
 BreRun reads the cover from a Switch 1 archive before import when your console keys are available. Open **Y → Updates & DLC** to see the patch’s display version (for example `1.3.0`), its separate package revision, source, size and whether it is already applied to the current import. The display version comes from the patch’s own NACP; a missing or unreadable version is shown as unavailable, without substituting the base game’s version or guessing from the filename. Update details remain visible when the update is off. Separate updates beside an NSP or NSZ base are **on by default**. Press **A** to toggle a revision or **Y** to use just that revision. Turn all revisions off for the base game. **X** refreshes this list. The choice is saved beside the base as `<base-name>.update.cfg` and applies to its numbered parts too. Switching can require preparation of another import. Existing prepared versions and saved progress stay on microSD, and switching back reuses a matching import. An XCI's update remains automatic; an update already bundled inside an XCI or NUP needs a separate base dump to run without it. The library shows the base game as a single card. The library favors a ready import when it finds duplicate entries for the same title. Use **Files** to select a specific archive.
 
