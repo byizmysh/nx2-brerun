@@ -4,7 +4,7 @@ Play supported games over a private local network. The computer serves the selec
 
 ## Start playing
 
-1. Extract the PC Link ZIP for your computer. On Windows run the included EXE. On macOS open **Start PC Link.command**. On Linux or FreeBSD run **Start PC Link.sh** in a terminal. Linux and FreeBSD can use Zenity or KDialog, with a terminal prompt as a fallback.
+1. Extract the PC Link ZIP for your computer. The 1.3 release includes Windows x64, Linux x64, Linux ARM64 and macOS on Apple silicon. For other targets, see the build instructions below. On Windows run the included EXE. On macOS open **Start PC Link.command**. On Linux run **Start PC Link.sh** in a terminal. Linux and FreeBSD can use Zenity or KDialog, with a terminal prompt as a fallback.
 2. Select a dedicated games folder. PC Link remembers this folder for future starts. To change it, finish playing, stop PC Link with **Ctrl+C** and run **Choose game folder**. A missing folder brings back the picker.
 3. In BreRun press **− → Sources → PC Link**. The console discovers the server automatically. Select a supported game and press **A** for Direct. Leave the computer awake and PC Link running until the game closes.
 
