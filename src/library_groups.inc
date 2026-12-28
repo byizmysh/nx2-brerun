@@ -13,7 +13,9 @@ static void card_show_groups(Browser *b,unsigned page,unsigned scope) {
     card_tools.page=page;
     card_tools.row=0;
     if (page==CARD_VIEWS) {
-        if (card_view.type<BR_GROUP) card_tools.row=card_view.type;
+        card_tools.status_filter=br_dynamic_view(card_view.type) ? card_view.type : 0;
+        if (card_tools.status_filter) card_tools.row=card_view.scope;
+        else if (card_view.type<BR_GROUP) card_tools.row=card_view.type;
         else if (card_view.scope==scope) for (unsigned i=0;i<card_tools.group_count;i++)
             if (!strcmp(card_tools.groups[i],card_view.query)) card_tools.row=BR_GROUP+i;
     }

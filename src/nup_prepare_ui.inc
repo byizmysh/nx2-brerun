@@ -310,7 +310,8 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
         return true;
     }
     if (keys & HidNpadButton_B) { b->dialog = b->nup_parent; return true; }
-    if ((keys & HidNpadButton_Y) && b->nup_intent == NUP_INTENT_PLAY && b->nup_source[0]) {
+    if ((keys & HidNpadButton_Y) && b->nup_intent == NUP_INTENT_PLAY && b->nup_source[0] &&
+        (b->nup_entry.title_id >> 56 != 1 || b->nup_entry.switch2_edition)) {
         nup_play_direct_once(b, self);
         return true;
     }
@@ -366,15 +367,21 @@ static bool update_nup_prepare(Browser *b, Scan *scan, const char *self, u64 key
 
 
 static void open_nup_play(Browser *b, const char *self) {
-    b->nup_play_error = !iz_read_nup_launch(self, b->options_game.title_id, &b->nup_layered_default,&b->nup_custom);
-    b->nup_play_cursor = NUP_PLAY_DEFAULT;
+    // Direct for Switch 1 archives uses a separate reader which cannot consume NUP.
+    const bool classic = b->options_game.title_id >> 56 == 1 && !b->options_game.switch2_edition;
+    b->nup_layered_default = classic;
+    b->nup_custom = false;
+    b->nup_play_error = !classic &&
+        !iz_read_nup_launch(self, b->options_game.title_id, &b->nup_layered_default,&b->nup_custom);
+    b->nup_play_cursor = classic ? NUP_PLAY_SETTINGS : NUP_PLAY_DEFAULT;
     b->dialog = DIALOG_NUP_PLAY;
 }
 
 static bool update_nup_play(Browser *b, const char *self, u64 keys) {
+    const bool classic = b->options_game.title_id >> 56 == 1 && !b->options_game.switch2_edition;
     if (keys & HidNpadButton_B) b->dialog = DIALOG_OPTIONS;
     else if (keys & grid_up) {
-        if (b->nup_play_cursor == NUP_PLAY_DEFAULT) return false;
+        if (b->nup_play_cursor <= (classic ? NUP_PLAY_SETTINGS : NUP_PLAY_DEFAULT)) return false;
         --b->nup_play_cursor;
     } else if (keys & grid_down) {
         if (b->nup_play_cursor + 1 == NUP_PLAY_COUNT) return false;
@@ -384,6 +391,7 @@ static bool update_nup_play(Browser *b, const char *self, u64 keys) {
         const Entry *game = &b->options_game;
         switch (b->nup_play_cursor) {
             case NUP_PLAY_DEFAULT: {
+                if (classic) return false;
                 bool current,custom;
                 if (!iz_read_nup_launch(self, game->title_id, &current,&custom)) {
                     b->nup_play_error = true;

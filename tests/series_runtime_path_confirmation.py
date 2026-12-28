@@ -79,6 +79,8 @@ uint64_t iz_layered_slot_size(const char *slot) {
 typedef struct {
     IzLayeredSession layered;
     IzPathHost draft_paths_host;
+    const char *folder_error;
+    bool folder_changed;
     bool session_paths, draft_paths, known_paths_file, paths_host_unavailable;
     int global_settings, original_global_settings, global_setting, global_top, dialog;
     char note[200];

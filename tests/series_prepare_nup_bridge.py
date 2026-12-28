@@ -81,8 +81,32 @@ static void edition_test() {
         assert(!unlink("edition.nup"));
     }
 }
+static void indexed_edition_test() {
+    const unsigned offset=128+48+128;
+    for (unsigned flip=0;flip<2;flip++) {
+        unsigned char d[offset+8+0x4000]{};
+        std::memcpy(d,"NUP\1",4); u64(d+8,128); u64(d+16,offset-128);
+        u64(d+56,offset); u64(d+64,sizeof d); u32(d+72,2);
+        std::memcpy(d+128,"TOC\1",4); u32(d+132,2);
+        unsigned char *p1=d+176+64*flip;
+        u64(d+176+64*(1-flip),chosen);
+        u64(p1,chosen+1); u64(p1+32,offset); u32(p1+40,8+0x4000);
+        u32(d+offset,1); u32(d+offset+4,0x4000);
+        u64(d+offset+8+0x3078,chosen);
+        for (unsigned pass=0;pass<2;pass++) {
+            d[offset+8+0x3212]=pass;
+            put("indexed.nup",reinterpret_cast<const char*>(d),sizeof d);
+            Nup::Info info{};
+            std::string error;
+            const bool ok=Nup::Read("indexed.nup",info,error);
+            assert(ok == (pass!=0) && (!ok || info.title_id==chosen+1));
+            assert(!unlink("indexed.nup"));
+        }
+    }
+}
 int main() {
     edition_test();
+    indexed_edition_test();
     assert(mkdir("Games", 0777) == 0);
     assert(mkdir("prepared", 0777) == 0);
     unsigned char data[0x80 + 0x70];

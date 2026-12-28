@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "graphics_record.h"
 #include "install_layout.h"
 #include <assert.h>
 #include <unistd.h>
@@ -31,6 +32,7 @@ static void check_stream(void) {
 extern const char *br_menu;
 extern FILE *br_open_direct_defaults(void);
 extern uint64_t br_expected;
+int br_filter_game_language(uint32_t mask);
 char nx2_game_language[8];
 static unsigned language_reports;
 static void nx2_log(const char *fmt,const char *lang) {
@@ -146,10 +148,34 @@ int main(void) {
     WRITE(ROOT "game.cfg","language=de\n");
     WRITE(KAIHEN_APP_ROOT "/library.cfg","language=ru\n");
     expect_language("ru"); // direct_slot alone in loader.cfg, like the console
+    // The title only declares US English, Japanese and a subset of EU and Asian languages.
+    assert(br_filter_game_language(0x13fd));
+    assert(!memcmp(nx2_game_language,"en-US\0\0",8));
+    assert(br_desired_language()==iz_game_language_code(IZ_LANGUAGE_ENGLISH_US));
+    expect_language("ru"); // no writeback, and no fallback carried over
+    assert(!br_filter_game_language(0x13fd | (1u << 11)));
+    assert(!br_filter_game_language(0) && !br_filter_game_language(1u<<31));
+    assert(br_filter_game_language(6) && !strcmp(nx2_game_language,"en-GB"));
+    assert(br_filter_game_language(4) && !strcmp(nx2_game_language,"ja"));
+    assert(!br_filter_game_language(1u<<11) && !strcmp(nx2_game_language,"ru"));
+    assert(iz_supported_language(IZ_LANGUAGE_SYSTEM,0,1)==IZ_LANGUAGE_SYSTEM);
+    assert(iz_supported_language(IZ_LANGUAGE_SYSTEM,0x1234,1)==IZ_LANGUAGE_SYSTEM);
+    for (IzGameLanguage lang=IZ_LANGUAGE_JAPANESE;lang<IZ_LANGUAGE_DEFAULT;++lang) {
+        uint64_t sys=iz_game_language_code(lang);
+        unsigned bit=1u<<iz_game_application_language(lang);
+        assert(iz_supported_language(lang,0,bit|1)==lang);
+        assert(iz_supported_language(IZ_LANGUAGE_SYSTEM,sys,bit|1)==IZ_LANGUAGE_SYSTEM);
+        for (IzGameLanguage only=IZ_LANGUAGE_JAPANESE;only<IZ_LANGUAGE_DEFAULT;++only) {
+            unsigned mask=1u<<iz_game_application_language(only);
+            assert(iz_supported_language(lang,0,mask)==only);
+            assert(iz_supported_language(IZ_LANGUAGE_SYSTEM,sys,mask)==(only==lang?IZ_LANGUAGE_SYSTEM:only));
+        }
+    }
     IzGameSettings locale=iz_load_game_settings(br_menu,br_expected,true);
     locale.language=IZ_LANGUAGE_CHINESE_TRADITIONAL;
     assert(iz_save_game_settings(br_menu,br_expected,true,&locale));
     expect_language("zh-Hant");
+    assert(br_filter_game_language(1) && !memcmp(nx2_game_language,"en-US\0\0",8));
     locale.language=IZ_LANGUAGE_SYSTEM;
     assert(iz_save_game_settings(br_menu,br_expected,true,&locale));
     expect_language(""); // explicit System overrides the library and clears all bytes
@@ -199,8 +225,17 @@ int main(void) {
     assert(!mkdir(ROOT "mods/Color 2",0700));
     WRITE(ROOT "mods/Texture/romfs/common","texture");WRITE(ROOT "mods/Color 2/common","color");
     WRITE(ROOT "mods/Color 2/about.txt","metadata");
+    assert(!mkdir(ROOT "mods/Texture/aoc",0700) && !mkdir(ROOT "mods/Texture/aoc/0007",0700));
+    assert(!mkdir(ROOT "mods/Color 2/aoc",0700) && !mkdir(ROOT "mods/Color 2/aoc/0007",0700));
+    WRITE(ROOT "mods/Texture/aoc/0007/common","extra1");
+    WRITE(ROOT "mods/Color 2/aoc/0007/common","extra2");
+    assert(br_addon_number("0010.romfs",".romfs")==10);
+    assert(br_addon_number("4095.romfs",".romfs")==4095);
+    assert(!br_addon_number("4096.romfs",".romfs") && !br_addon_number("0000",""));
+    assert(!br_addon_number("0001.romfs.tmp",".romfs") && !br_addon_number("12",""));
     WRITE(ROOT "profiles/selection.txt","/slot=1\r\nTexture\nColor 2");
     assert(read_mods(&mods)==4 && mods.added==5 && !strcmp(mods.winner,ROOT "mods/Color 2/common"+5));
+    read_dlc_mods();
     WRITE(ROOT "profiles/selection.txt","Color 2\nTexture");
     assert(read_mods(&mods)==4 && !strcmp(mods.winner,ROOT "mods/Texture/romfs/common"+5));
     assert(iz_atmosphere_set_enabled(data,false) && read_mods(&mods)==3 && !mods.nested);
@@ -251,11 +286,38 @@ int main(void) {
         assert(br_panel_required()==!!mask);
     }
     settings.menu_override=settings.hud_override=IZ_FORCE_OFF;
+    settings.performance.value[BR_PROFILE]=BR_CUSTOM;
     settings.performance.value[BR_PACING]=2;
+    settings.performance.value[BR_PORTABLE_CAP]=1;
+    settings.performance.value[BR_TV_CAP]=3;
+    settings.performance.value[BR_CHARGE_CAP]=2;
+    settings.performance.value[BR_CHARGE_RENDER]=7;
+    assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+    assert(!br_performance_changed(iz_game_performance(br_menu,br_expected),settings.performance));
+    settings.performance.value[BR_CHARGE_CAP]=settings.performance.value[BR_CHARGE_RENDER]=0;
     assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
     assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
     assert(!br_menu_enabled && !br_show_panel && br_panel_required());
+    extern void br_display_changed(unsigned);
+    extern int br_screen_limit(int);
+    assert(br_screen_limit(40)==40);
+    extern bool br_power_poll(uint64_t);
+    br_display_changed(0);
+    assert(!br_power_poll(0) && br_screen_limit(40)==40);
+    assert(br_power_poll(2000) && br_screen_limit(40)==30);
+    br_display_changed(1);
+    assert(!br_power_poll(4000) && br_screen_limit(40)==30);
+    assert(br_power_poll(6000) && br_screen_limit(40)==60);
+    br_display_changed(20);assert(br_screen_limit(40)==60);
+    br_display_changed(0);
+    assert(!br_power_poll(8000) && br_screen_limit(40)==60);
+    assert(br_power_poll(10000) && br_screen_limit(40)==30);
+    settings.performance.value[BR_PORTABLE_CAP]=settings.performance.value[BR_TV_CAP]=0;
     settings.performance.value[BR_PACING]=0;
+    settings.performance.value[BR_CHARGE_CAP]=2;
+    assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot) && br_panel_required());
+    settings.performance.value[BR_CHARGE_CAP]=0;
     settings.menu_override=settings.hud_override=IZ_INHERIT;
     settings.hud=3;
     settings.performance.value[BR_CORES]=1;
@@ -264,6 +326,17 @@ int main(void) {
     assert(iz_game_hud(br_menu,br_expected)==3 && iz_game_direct_slot(br_menu,br_expected)==3);
     extern int br_overlay_tuning(const char *const *,const char (*)[32],const char (*)[32],unsigned);
     assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    extern int br_safe_once;
+    char handoff[64]="test";
+    assert(br_safe_arg(handoff,sizeof handoff,br_expected+0x1000,br_expected) && !strcmp(handoff,"test"));
+    assert(!br_safe_arg(handoff,8,br_expected,br_expected) && !strcmp(handoff,"test"));
+    assert(br_safe_arg(handoff,sizeof handoff,br_expected,br_expected) && !strcmp(handoff,"test safe=once"));
+    br_safe_once=1;
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    assert(!br_panel_required() && !*br_direct_setting("cores") && !strcmp(slot,"saves/direct/slot-3"));
+    assert(iz_game_performance(br_menu,br_expected).value[BR_CORES]==1);
+    br_safe_once=0;
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot) && !strcmp(br_direct_setting("cores"),"wide"));
     const char *names[]={"framerate","vrr","fsr","opacity"};
     char initial[4][32]={{0}}, chosen[4][32]={"unlocked","on","sharper","60"};
     assert(!br_overlay_tuning(names,initial,chosen,4));
@@ -291,6 +364,110 @@ int main(void) {
     assert(!br_overlay_tuning(display,second,first,2) && iz_game_hud(br_menu,br_expected)==3);
     second[0][0]=0;
     assert(!br_overlay_tuning(display,first,second,2) && iz_game_hud(br_menu,br_expected)==5);
+    // A preset masks an existing Custom configuration. A live overlay edit
+    // must neither erase that configuration nor reactivate its forced clocks.
+    const char *live_keys[]={"panel","fsr"};
+    char live_before[2][32]={"graphs",""}, live_after[2][32]={"full","on"};
+    settings.hud=3;
+    settings.performance=(BrPerformance){.value={[BR_RENDER]=2,[BR_FORCE_FPS]=3,
+        [BR_TV_CAP]=3,[BR_PORTABLE_CAP]=1,[BR_BOOST]=1}};
+    for (unsigned preset=BR_AUTO;preset<=BR_FAST;preset++) {
+        settings.performance.value[BR_PROFILE]=preset;
+        assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+        assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+        assert(!br_overlay_tuning(live_keys,live_before,live_after,2));
+        assert(!strcmp(br_direct_setting("fsr"),"on") && !*br_direct_setting("forcefps"));
+        updated=iz_load_game_settings(br_menu,br_expected,false);
+        assert(!br_performance_changed(updated.performance,settings.performance));
+        assert(updated.hud==4 && updated.direct_slot==3);
+        struct stat old,new;
+        assert(!stat(ROOT "loader.cfg",&old));
+        assert(!br_overlay_tuning(live_keys+1,live_after+1,live_before+1,1));
+        assert(!stat(ROOT "loader.cfg",&new) && old.st_size==new.st_size);
+        assert(!br_overlay_tuning(live_keys+1,live_before+1,live_after+1,1));
+        assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+        assert(!strcmp(br_direct_setting("fsr"),"none") && !*br_direct_setting("forcefps"));
+    }
+    settings.performance.value[BR_PROFILE]=BR_CUSTOM;
+    assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    assert(!strcmp(br_direct_setting("forcefps"),"120"));
+    assert(!br_overlay_tuning(live_keys+1,live_before+1,live_after+1,1));
+    settings.performance.value[BR_FSR]=1;
+    assert(!br_performance_changed(iz_game_performance(br_menu,br_expected),settings.performance));
+    settings.performance=(BrPerformance){0};
+    assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    assert(!br_overlay_tuning(live_keys+1,live_before+1,live_after+1,1));
+    updated=iz_load_game_settings(br_menu,br_expected,false);
+    assert(updated.performance.value[BR_PROFILE]==BR_CUSTOM && updated.performance.value[BR_FSR]==1);
+    puts("Preset overlay edits preserve dormant Custom fields and persist only the HUD. Clean Auto and Custom retain edits.");
+    // A full pool without a confirmed refusal must not change Auto.
+    extern unsigned br_auto_graphics(const char *,uint64_t);
+    BrGraphicsRecord record={.version=1,.title=br_expected,.build="0123456789abcdef",
+        .limit_kib=128*1024,.peak_kib=128*1024};
+    const uint64_t unit=1024*1024;
+    settings.performance=(BrPerformance){0};
+    settings.menu_override=settings.hud_override=IZ_FORCE_OFF;
+    assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    assert(!br_auto_graphics(record.build,128*unit));
+    assert(br_graphics_publish(data,&record));
+    assert(!br_auto_graphics(record.build,128*unit));
+    record.video_stalled=1;
+    record.peak_kib=100*1024;
+    assert(!br_graphics_publish(data,&record));
+    record.peak_kib=125*1024;
+    assert(br_graphics_publish(data,&record));
+    assert(!br_auto_graphics(record.build,64*unit) && !br_auto_graphics(record.build,256*unit));
+    assert(br_auto_graphics(record.build,128*unit)==128*1024);
+    assert(!strcmp(br_direct_setting("mode"),"handheld"));
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    record.video_stalled=0;
+    record.peak_kib=record.limit_kib;
+    record.failed=1;
+    assert(br_graphics_publish(data,&record));
+    assert(!br_auto_graphics(record.build,0));
+    assert(!br_auto_graphics(record.build,128*unit-1));
+    assert(!br_auto_graphics(record.build,256*unit));
+    assert(!br_auto_graphics(NULL,128*unit));
+    assert(!br_auto_graphics("0123456789ABCDEE",128*unit));
+    assert(!*br_direct_setting("mode"));
+    assert(br_auto_graphics("0123456789ABCDEF",128*unit)==128*1024);
+    assert(!br_panel_required() && !strcmp(br_direct_setting("mode"),"handheld"));
+    assert(!*br_direct_setting("resolution") && !*br_direct_setting("boost"));
+    assert(!br_overlay_tuning(live_keys+1,live_before+1,live_after+1,1));
+    assert(!br_performance_changed(iz_game_performance(br_menu,br_expected),settings.performance));
+    settings.performance.value[BR_MODE]=2;
+    settings.performance.value[BR_BOOST]=1;
+    for (unsigned preset=BR_AUTO;preset<=BR_CUSTOM;++preset) {
+        settings.performance.value[BR_PROFILE]=preset;
+        assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+        assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+        assert(!!br_auto_graphics(record.build,64*unit)==(preset==BR_AUTO));
+        assert(!strcmp(br_direct_setting("mode"),preset==BR_AUTO ? "handheld" : preset==BR_CUSTOM ? "docked" : ""));
+        assert(!br_performance_changed(iz_game_performance(br_menu,br_expected),settings.performance));
+    }
+    settings.performance=(BrPerformance){0};
+    assert(iz_save_game_settings(br_menu,br_expected,false,&settings));
+    br_safe_once=1;
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    assert(!br_auto_graphics(record.build,128*unit));
+    br_safe_once=0;
+    assert(br_storage(br_expected,home,sizeof home,slot,sizeof slot));
+    record.title+=0x1000;
+    assert(br_graphics_publish(data,&record));
+    assert(br_graphics_publish(data,&record));
+    assert(!br_auto_graphics(record.build,128*unit));
+    record.title=br_expected;
+    assert(br_graphics_publish(data,&record));
+    record.failed=0;
+    assert(br_graphics_publish(data,&record));
+    assert(!br_auto_graphics(record.build,128*unit));
+    WRITE(ROOT "direct-graphics.0","short");
+    WRITE(ROOT "direct-graphics.1","short");
+    assert(!br_auto_graphics(record.build,128*unit));
+    puts("Auto graphics: title, build, budget, safe retry, transient changes and Custom override passed.");
     WRITE(ROOT "loader.cfg","direct_hud=9\n");
     assert(!iz_game_hud(br_menu,br_expected));
     assert(!access(ROOT "loader.cfg",F_OK) && access(IZ_SHARED_DATA,F_OK));

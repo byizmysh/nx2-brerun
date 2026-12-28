@@ -49,13 +49,45 @@ int main(void){
  assert(!mkdir(DATA "/loader.cfg",0700));
  assert(!iz_read_game_dlc(APP,ID,&enabled));
  assert(!rmdir(DATA "/loader.cfg"));
+ put(DATA "/loader.cfg","dlc=off\ndlc=unknown\n");
+ assert(!iz_read_game_dlc(APP,ID,&enabled) && !enabled);
+ put(DATA "/loader.cfg","dlc=unknown\ndlc=on\n");
+ assert(iz_read_game_dlc(APP,ID,&enabled) && enabled);
+ // A damaged file must not rotate out the last good backup when a different setting changes.
+ char damaged[560];
+ memset(damaged,'a',512);
+ strcpy(damaged+512,"\ndirect_slot=8\ndlc=off\n");
+ put(DATA "/loader.cfg.previous","direct_slot=2\n");
+ put(DATA "/loader.cfg",damaged);
+ assert(!iz_game_direct_slot(APP,ID) && !iz_read_game_dlc(APP,ID,&enabled));
+ assert(!iz_set_game_dlc(APP,ID,true));
+ same(DATA "/loader.cfg.previous","direct_slot=2\n");
+ assert(access(DATA "/loader.cfg.tmp",F_OK)!=0);
+ assert(!unlink(DATA "/loader.cfg.previous"));
+ // Exactly 511 characters plus a newline fit the slot reader.
+ damaged[1]='#'; put(DATA "/loader.cfg",damaged+1);
+ assert(iz_game_direct_slot(APP,ID)==8 && iz_read_game_dlc(APP,ID,&enabled) && !enabled);
+
  put(DATA "/loader.cfg","language=ru\nroom=512\ncustom_setting=keep\n");
  bool layered;
  assert(iz_read_game_layered_launch(APP,ID,&layered) && !layered);
  IzLibrarySettings defaults=iz_load_library_settings();
- assert(!defaults.layered1 && !defaults.layered2 && !defaults.route_error);
+ assert(defaults.gallery && !defaults.focus && !defaults.layered1 && !defaults.layered2 && !defaults.route_error && !defaults.iz2s_all);
+ // Explicit Classic survives upgrades. Resetting the layout returns to Gallery.
+ put(KAIHEN_APP_ROOT "/library.cfg","gallery=off\nfocus=off\n");
+ assert(!iz_load_library_settings().gallery && !iz_load_library_settings().focus);
+ put(KAIHEN_APP_ROOT "/library.cfg","gallery=off\ngallery=default\n");
+ assert(iz_load_library_settings().gallery && !iz_load_library_settings().focus);
+ // Pinning is opt-in on older installations and must survive unrelated changes.
+ put(KAIHEN_APP_ROOT "/library.cfg","save_slot=4\n");
+ defaults=iz_load_library_settings();
+ assert(!defaults.usb_hint && defaults.save_slot==4 && !defaults.iz2s_all && defaults.gallery && !defaults.focus);
+ defaults.usb_hint=true;
+ defaults.iz2s_all=true;
  defaults.layered2=true;
  assert(iz_save_library_settings(&defaults));
+ defaults=iz_load_library_settings();
+ assert(defaults.usb_hint && defaults.gallery && defaults.iz2s_all && defaults.layered2 && defaults.save_slot==4);
  bool custom;
  assert(iz_read_nup_launch(APP,ID,&layered,&custom) && layered && !custom);
  assert(iz_set_game_layered_launch(APP,ID,false));
@@ -66,6 +98,21 @@ int main(void){
  defaults.layered1=true;defaults.layered2=false;
  assert(iz_save_library_settings(&defaults));
  assert(iz_load_library_settings().layered1 && iz_read_game_layered_launch(APP,ID,&layered) && !layered);
+ assert(iz_load_library_settings().iz2s_all);
+ assert(iz_load_library_settings().usb_hint);
+ defaults.usb_hint=false;
+ defaults.iz2s_all=false;
+ assert(iz_load_library_settings().gallery && !iz_load_library_settings().focus);
+ defaults.focus=true;
+ assert(iz_save_library_settings(&defaults) && iz_load_library_settings().focus);
+ assert(!iz_load_library_settings().usb_hint);
+ defaults.gallery=false;
+ assert(iz_save_library_settings(&defaults) && !iz_load_library_settings().iz2s_all);
+ assert(!iz_load_library_settings().gallery && !iz_load_library_settings().focus);
+ put(KAIHEN_APP_ROOT "/library.cfg","iz2s_pin_all=on\niz2s_pin_all=default\n");
+ assert(!iz_load_library_settings().iz2s_all);
+ put(KAIHEN_APP_ROOT "/library.cfg","iz2s_pin_all=broken\n");
+ assert(!iz_load_library_settings().iz2s_all);
  put(KAIHEN_APP_ROOT "/library.cfg","switch2_layered=broken\n");
  assert(!iz_read_game_layered_launch(APP,ID,&layered) && !iz_reset_nup_launch(APP,ID));
  assert(iz_load_library_settings().route_error);

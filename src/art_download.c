@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "art_download.h"
+#include "art_inbox.h"
+#include "folder_art.h"
+#include "settings.h"
 #include "library_cards.h"
 #include <curl/curl.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,20 +58,149 @@ static bool configure(CURL *curl, Buffer *b) {
 
 #include "cover_fetch.inc"
 
+// Keep all local reads and image decoding on the art worker. The UI owns
+// the picker between joins, including the exact bytes it has previewed.
+void br_art_clear(BrArtPicker *p) {
+    free(p->files);
+    free(p->data);
+    cover_clear(&p->preview);
+    *p=(BrArtPicker){0};
+}
+
+static bool safe_name(const char *name) {
+    return *name && *name!='.' && !strpbrk(name,"/:\\") && strlen(name)<256 &&
+        br_card_label(name,strlen(name)+1);
+}
+
+static bool image_name(const char *name) {
+    const char *ext=strrchr(name,'.');
+    return ext && (!strcasecmp(ext,".jpg") || !strcasecmp(ext,".jpeg") || !strcasecmp(ext,".png"));
+}
+
+static bool art_directory(char path[1024],const char *root,const char *subdir) {
+    if (!*root) return false;
+    int n=snprintf(path,1024,"%s%s%s",root,*subdir?"/":"",subdir);
+    if (n<=0 || n>=1024 || *subdir=='/' || strchr(subdir,':') || strchr(subdir,'\\')) return false;
+    char *part=path+(path[0]=='/' ? 1 : !strncmp(path,"sdmc:/",6) ? 6 : 0);
+    for (;;) {
+        char *end=strchr(part,'/');
+        if (end) *end=0;
+        struct stat st;
+        bool ok=*part && strcmp(part,".") && strcmp(part,"..") && !lstat(path,&st) && S_ISDIR(st.st_mode);
+        if (!ok) return false;
+        if (!end) return true;
+        *end='/';
+        part=end+1;
+    }
+}
+
+static int file_order(const void *a,const void *b) {
+    const BrArtFile *x=a,*y=b;
+    if (x->match!=y->match) return x->match ? -1 : 1;
+    if (x->folder!=y->folder) return x->folder ? -1 : 1;
+    int order=strcasecmp(x->name,y->name);
+    return order ? order : strcmp(x->name,y->name);
+}
+
+static void list_images(BrArtRequest *r,const char *base) {
+    BrArtPicker *p=r->picker;
+    char id[17];
+    snprintf(id,sizeof id,"%016llX",(unsigned long long)r->id);
+    BrArtFile *files=calloc(BR_LOCAL_LIMIT,sizeof *files);
+    if (!files) { r->status="Not enough memory for the image list."; return; }
+    DIR *directory=opendir(base);
+    unsigned count=0,visited=0;
+    bool ok=directory!=NULL;
+    while (ok && !atomic_load(&r->cancel)) {
+        errno=0;
+        struct dirent *e=readdir(directory);
+        if (!e) { ok=!errno; break; }
+        if (++visited>16384) { ok=false; break; }
+        if (!safe_name(e->d_name)) continue;
+        char path[1024];
+        int n=snprintf(path,sizeof path,"%s/%s",base,e->d_name);
+        if (n<0 || n>=(int)sizeof path) continue;
+        struct stat st;
+        if (lstat(path,&st)) { ok=false; break; }
+        bool folder=S_ISDIR(st.st_mode);
+        if (folder && strlen(r->subdir)+strlen(e->d_name)+1>=sizeof p->subdir) continue;
+        if (!folder && (!S_ISREG(st.st_mode) || !image_name(e->d_name) ||
+            st.st_size<=0 || st.st_size>COVER_BYTES_LIMIT)) continue;
+        if (count==BR_LOCAL_LIMIT) { ok=false; break; }
+        BrArtFile *file=&files[count++];
+        strcpy(file->name,e->d_name);
+        file->folder=folder;
+        file->match=!folder && !strncasecmp(file->name,id,16) && file->name[16]=='.' &&
+            strrchr(file->name,'.')==file->name+16;
+    }
+    if (directory && closedir(directory)) ok=false;
+    if (!ok || atomic_load(&r->cancel)) {
+        if (count==BR_LOCAL_LIMIT || visited>16384) r->status="Too many files. Use smaller folders (up to 512 items).";
+        free(files);
+        return;
+    }
+    qsort(files,count,sizeof *files,file_order);
+    br_art_clear(p);
+    strcpy(p->subdir,r->subdir);
+    p->title=r->id;
+    p->files=files;
+    p->count=count;
+    r->status=NULL;
+}
+
+static bool read_image(const char *path,Buffer *b,size_t *size) {
+    struct stat st,actual;
+    if (lstat(path,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>COVER_BYTES_LIMIT) return false;
+    int flags=O_RDONLY;
+#ifdef O_NOFOLLOW
+    flags|=O_NOFOLLOW;
+#endif
+    int fd=open(path,flags);
+    if (fd<0) return false;
+    FILE *f=fdopen(fd,"rb");
+    if (!f) { close(fd); return false; }
+    *size=(size_t)st.st_size;
+    bool ok=!fstat(fd,&actual) && S_ISREG(actual.st_mode) && st.st_ino==actual.st_ino &&
+        st.st_dev==actual.st_dev && fread(b->bytes,1,*size,f)==*size && fgetc(f)==EOF && !ferror(f);
+    return !fclose(f) && ok;
+}
+
+#include "art_inbox.inc"
+
 static void local(BrArtRequest *r,Buffer *b) {
-    const char *ext[]={"jpg","png"};
-    r->status="No local JPEG or PNG found in cards.";
-    for (unsigned i=0;i<2;i++) {
-        char path[544];
-        snprintf(path,sizeof path,"%s/%016llX.%s",r->dir,(unsigned long long)r->id,ext[i]);
-        FILE *f=fopen(path,"rb");
-        if (!f) continue;
-        size_t n=fread(b->bytes,1,COVER_BYTES_LIMIT+1,f);
-        bool ok=n && n<=COVER_BYTES_LIMIT && feof(f) && !ferror(f);
-        if (fclose(f)) ok=false;
-        if (ok && !atomic_load(&r->cancel)) r->result=br_card_import(r->dir,b->bytes,n);
-        r->status=r->result ? "Cover saved." : "Check the image (1 MiB max) and free space.";
-        if (r->result) return;
+    BrArtPicker *p=r->picker;
+    r->status="Cannot read this folder. Check the SD card.";
+    char base[1024],path[1024];
+    if (!p || !r->id || !art_directory(base,r->dir,r->local==BR_LOCAL_SCAN ? r->subdir : p->subdir)) return;
+    if (r->local==BR_LOCAL_SCAN) { list_images(r,base); return; }
+    r->status="Check the image and try again.";
+    if (p->title!=r->id || r->selected>=p->count) return;
+    const BrArtFile *file=p->files+r->selected;
+    if (file->folder || !safe_name(file->name) || !image_name(file->name)) return;
+    int n=snprintf(path,sizeof path,"%s/%s",base,file->name);
+    size_t bytes;
+    if (n<=0 || n>=(int)sizeof path || !read_image(path,b,&bytes) || atomic_load(&r->cancel)) return;
+    if (r->local==BR_LOCAL_PREVIEW && !p->data) {
+        if (!cover_decode(&p->preview,b->bytes,bytes)) return;
+        p->wide=br_image_wide(b->bytes,bytes);
+        p->data=(unsigned char *)b->bytes;
+        b->bytes=NULL;
+        p->size=bytes;
+        p->selected=r->selected;
+        r->status=NULL;
+    } else if ((r->local==BR_LOCAL_APPLY || r->local==BR_LOCAL_BACKGROUND) &&
+               p->data && p->preview.pixels && p->selected==r->selected) {
+        if (bytes!=p->size || memcmp(b->bytes,p->data,bytes)) {
+            r->status="File changed. Preview it again.";
+            return;
+        }
+        if (r->local==BR_LOCAL_BACKGROUND) {
+            r->result=apply_background(r,b);
+            r->status=r->result ? "Focus background saved." : "Cannot save the background. Check free space.";
+            return;
+        }
+        r->result=br_card_import(r->dir,p->data,p->size);
+        r->status=r->result ? "Cover saved." : "Cannot save this cover. Check free space.";
     }
 }
 

@@ -77,6 +77,7 @@ static BrStats br_stats(const BrMeter *m,unsigned width,unsigned height) {
     BrStats s={.fps=m->valid?m->fps:0,.ms=m->valid?m->frame_ms:0,.memory=m->memory_mib,
         .used=m->graphics_mib,.limit=m->graphics_limit,.width=width,.height=height,
         .system_w=iz_hud_display_w,.system_h=iz_hud_display_h};
+    s.timing=br_trace_metrics();
     for(int i=0;i<60;i++) s.history[i]=m->history[(m->cursor+i)%60];
     return s;
 }
@@ -88,12 +89,12 @@ static void br_render_panel(BrPanel p,const BrMeter *m,unsigned width,unsigned h
 
 static void br_screen(BrPanel p,const BrMenu *m,const BrMeter *meter,int width,int height) {
     static const char *const labels[BR_END]={
-        "Performance HUD","Graphics","Overlay settings","IPS patches","Resume game",
+        "Performance HUD","Graphics","Overlay settings","Measure 30 s","IPS patches","Resume game",
         [BR_MODE_ROW]="Display mode","Opacity","Position","Menu layout","Compact data","Back",
         [BR_CAP]="Frame limit","Console mode","Back"};
     static const char *const hint[BR_END]={
         "Show or hide metrics for this session.","Adjust FPS and console mode.",
-        "Change the view, position and layout.","Changes apply at the next launch.","Return to the game.",
+        "Change the view, position and layout.","Compare two gameplay samples.","Changes apply at the next launch.","Return to the game.",
         [BR_MODE_ROW]="Change the panel during play.","Adjust the panel background only.",
         "Move the panel to another corner.","Change the settings layout.",
         "Choose the Compact view readout.","Return to the main menu.",
@@ -103,7 +104,8 @@ static void br_screen(BrPanel p,const BrMenu *m,const BrMeter *meter,int width,i
     static const char *const console[]={"System","Handheld","Docked"};
     const char *opacity=m->opacity==100?"Solid":m->opacity==75?"75%":m->opacity==50?"50%":"25%";
     static const char *const limits[]={"Off","30 FPS","40 FPS","60 FPS","90 FPS","120 FPS"};
-    const char *values[BR_END]={"",">",">",">","",
+    char measure_status[24];
+    const char *values[BR_END]={"",">",">",bv_measure_status(measure_status,0),">","",
         [BR_MODE_ROW]=modes[m->mode-1],m->can_blend?opacity:"Solid only",corners[m->corner],
         m->sidebar?"Sidebar":"Full screen",m->graphics?"Graphics":"Process","",
         [BR_CAP]=limits[m->cap],m->can_mode?console[m->console]:"Unavailable",""};
@@ -115,6 +117,15 @@ static void br_screen(BrPanel p,const BrMenu *m,const BrMeter *meter,int width,i
                    br_span,br_caption,br_text_width};
     BrStats s=br_stats(meter,width,height);
     br_fill(p,0,0,p.width,p.height,BR_BG);
+    if (m->page==BR_TEST_PAGE) {
+        bv_header(&paint,&s,"Measure 30 s",m->sidebar,0);
+        bv_row(&paint,m->sidebar,0,br_measure_running()?"Finish now":"Start","",-1,m->row==BR_START_TEST,false,false);
+        bv_row(&paint,m->sidebar,1,"Back","",-1,m->row==BR_TEST_BACK,false,false);
+        bv_measure_panel(&paint,m->sidebar,0);
+        bv_footer(&paint,m->sidebar,m->row==BR_TEST_BACK?"Return to the main menu.":
+            br_measure_running()?"Stop early and keep the readings.":"Resume play for 30 seconds.",0);
+        return;
+    }
     if(m->page==BR_PATCH_PAGE) {
         bv_header(&paint,&s,"IPS patches",m->sidebar,0);
         const unsigned count=br_count(m),visible=br_patch_visible(m);

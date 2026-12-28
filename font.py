@@ -83,3 +83,35 @@ header.write_text(
     "extern const unsigned char iz_font[];\n",
     encoding="ascii",
 )
+
+# Keep the original tables byte-identical for Classic and the in-game HUD.
+# Gallery uses a heavier, tighter face. Rasterize at 3x and filter once at
+# build time, retaining the same packed mask format and draw cost.
+with atlas.open("ab") as output, header.open("a", encoding="ascii") as defines:
+    offsets, counts = [], []
+    for size, weight in [(27, "Bold"), (46, "ExtraBold"), (26, "SemiBold"), (22, "Bold"), (68, "ExtraBold"), (31, "SemiBold")]:
+        face = main_path.with_name("NotoSans-SemiCondensed" + weight + ".ttf")
+        if not face.exists() or main_path.name != "NotoSans-Bold.ttf":
+            face = main_path
+        supported = sorted(latin_cyrillic & charset(face))
+        font = ImageFont.truetype(str(face), size * 3, layout_engine=ImageFont.Layout.BASIC)
+        offsets.append(output.tell())
+        counts.append(len(supported))
+        data_at = output.tell() + len(supported) * record.size
+        image = bytearray()
+        for point in supported:
+            ch = chr(point)
+            l, t, r, b = font.getbbox(ch, anchor="ls")
+            x, y = l // 3, t // 3
+            w, h = (r + 2) // 3 - x, (b + 2) // 3 - y
+            output.write(record.pack(point, data_at + len(image), x, y, w, h, round(font.getlength(ch) / 3)))
+            if not w or not h:
+                continue
+            mask = Image.new("L", (w * 3, h * 3))
+            ImageDraw.Draw(mask).text((-x * 3, -y * 3), ch, font=font, fill=255, anchor="ls")
+            alpha = mask.resize((w, h), Image.Resampling.LANCZOS).tobytes()
+            image.extend((a+8)//17 | ((b+8)//17 << 4) for a, b in zip(alpha[::2], alpha[1::2]+b'\0'))
+        output.write(image)
+    defines.write("#define BR_READING_FONT 6\n#define BR_FOCUS_FONT 5\n#define BR_GALLERY_FONTS 1\n")
+    defines.write("#define BR_GALLERY_OFFSETS {" + ",".join(map(str, offsets)) + "}\n")
+    defines.write("#define BR_GALLERY_COUNTS {" + ",".join(map(str, counts)) + "}\n")

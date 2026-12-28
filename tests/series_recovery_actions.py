@@ -17,7 +17,7 @@ code = r'''
 #include <string.h>
 #include "layered/session.h"
 typedef uint64_t u64;
-typedef struct { uint64_t title_id; bool switch1; char name[256],title[128]; } Entry;
+typedef struct { uint64_t title_id; bool switch1,nup,switch2_edition; char name[256],title[128]; } Entry;
 typedef struct { IzLayeredSession layered; Entry layered_entry,options_game;
     Entry nup_entry;
     char nup_source[512], nup_target[512];
@@ -60,6 +60,7 @@ static void start_image_check(Browser *b,const char *source,uint64_t id,bool ful
 code += function(actions, 'static Entry layered_game(')
 code += function(actions, 'static void layered_end_clean(IzLayeredSession *l) {')
 code += function(actions, 'static void layered_launch_error(IzLayeredSession *l) {')
+code += function(browser, 'static inline bool switch1_nup(')
 code += function(browser, 'static bool layered_error_can_play_direct(')
 code += function(actions, 'static bool layered_recovery_action(')
 code += function(browser, 'static bool return_from_recovery_tool(')
@@ -148,3 +149,9 @@ with tempfile.TemporaryDirectory() as test_dir:
                    cwd=repo, check=True)
     subprocess.run([test], check=True)
     print('PASS NUP check worker startup, failure, cancellation, join and report')
+
+with tempfile.TemporaryDirectory() as temp:
+    exe = Path(temp)/"details"
+    subprocess.run(["cc","-std=c17","-Wall","-Wextra","-Werror","-Isrc","-no-pie","-fsanitize=address,undefined",
+                    "tests/recovery_details.c","-o",exe],cwd=repo,check=True)
+    subprocess.run([exe],check=True)

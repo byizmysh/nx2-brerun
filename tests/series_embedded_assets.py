@@ -38,6 +38,12 @@ with tempfile.TemporaryDirectory(prefix='brerun-embedded-') as tmp:
    if name.startswith('licenses/'):name=name[len('licenses/'):]
    elif name.startswith('assets/menu-icons/'):name='menu-icons/'+p.name
    assert (assets/'licenses'/name).read_bytes()==p.read_bytes(),p
+  # Use the actual arm64 assets when testing a build. Host-only tests have no SDK.
+  for leaf in ('br-hb.nro','nx2-brerun-icon.jpg'):
+   if os.environ.get('BR_HB_ASSETS'):
+    (assets/leaf).write_bytes((Path(os.environ['BR_HB_ASSETS'])/leaf).read_bytes())
+   else:
+    (assets/leaf).touch()
   exe=assets/'read'
   subprocess.run(['cc','-std=c11','-O1','-Wall','-Wextra','-Werror','-Isrc',out/'test.c',repo/'src/embedded_assets.c',repo/'src/embedded_assets.s','-Wa,-I'+str(assets),'-Wl,--wrap=fopen,--wrap=lstat','-o',exe],cwd=repo,check=True)
   assert subprocess.check_output([exe],cwd=out)==module

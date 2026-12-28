@@ -379,7 +379,11 @@ bool nup_rom_set_open(NupRomSet *set, const Nup *nup, const NupPackage *const *l
         if (nup_addon_index(p) && br_nup_addon(owner, p->id)) addons[used++] = p;
     }
     qsort(addons, used, sizeof(addons[0]), addon_order);
-    for (size_t first = 0; first < used && set->addons < NUP_ADDON_LIMIT;) {
+    for (size_t first = 0; first < used;) {
+        if (set->addons == NUP_ADDON_LIMIT) {
+            if (error) *error = "More than 128 distinct add-ons. Turn off add-ons to start this game.";
+            goto fail;
+        }
         const unsigned index = nup_addon_index(addons[first]);
         size_t end = first + 1;
         while (end < used && nup_addon_index(addons[end]) == index) {

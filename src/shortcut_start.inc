@@ -1,15 +1,29 @@
-// IZ2S hands off an opaque ID. Only BreRun resolves it to a live SD entry.
+// IZ2S and hbmenu hand off an opaque ID. Only BreRun resolves it to a live SD entry.
 typedef struct {
     IzShortcut entry;
+    bool hbmenu;
     Cover icon;
     enum { SHORTCUT_PENDING, SHORTCUT_TARGET, SHORTCUT_SEARCH, SHORTCUT_SENT } phase;
 } ShortcutStart;
+
+static bool compatible_shortcut_provider(const char *provider) {
+    const char *current=IZ_NUP_VERSION;
+    if (!strcmp(provider,current)) return true;
+    // Only an earlier numbered build from this same release series.
+    size_t base=strcspn(current,"-");
+    if (!current[base] || strncmp(provider,current,base+1)) return false;
+    const char *from=provider+base+1, *to=current+base+1;
+    if (!*from || !*to || from[strspn(from,"0123456789")] || to[strspn(to,"0123456789")]) return false;
+    return strtoull(from,NULL,10)<strtoull(to,NULL,10);
+}
 
 static bool read_shortcut_request(const char *id, IzShortcut *out) {
     int status;
     IzShortcuts *list = load_shortcuts(&status);
     const IzShortcut *entry = status == IZ_SHORTCUT_READY ? iz_shortcut_find(list, id) : NULL;
-    const bool ready = entry && entry->available && !strcmp(list->provider, IZ_NUP_VERSION);
+    // Catalog format v1 survives an application update. Identity, platform and
+    // game revision are checked again against live metadata before launch.
+    const bool ready = entry && entry->available && compatible_shortcut_provider(list->provider);
     if (ready) *out = *entry;
     free(list);
     return ready;
@@ -17,8 +31,10 @@ static bool read_shortcut_request(const char *id, IzShortcut *out) {
 
 static bool begin_shortcut(Browser *b, ShortcutStart *start, const char *id) {
     if (!id) return false;
-    if (!read_shortcut_request(id, &start->entry)) {
-        notice(b, "This shortcut is unavailable. Refresh the library and try again from IZ2S.");
+    start->hbmenu=!strncmp(id,BR_HB_REQUEST,sizeof BR_HB_REQUEST-1);
+    if (start->hbmenu ? !b->original_global_settings.hb_all || !br_hb_read(id+sizeof BR_HB_REQUEST-1,&start->entry) :
+                        !read_shortcut_request(id, &start->entry)) {
+        notice(b, "This shortcut is unavailable. Open the library to refresh it.");
         return false;
     }
     if (start->entry.icon[0]) {
@@ -33,7 +49,7 @@ static bool begin_shortcut(Browser *b, ShortcutStart *start, const char *id) {
 static const Entry *shortcut_match(const Browser *b, const IzShortcut *entry) {
     IzShortcut live;
     const Entry *game = shortcut_game(b, entry, &live);
-    return game && live.platform == entry->platform && !strcmp(entry->revision, live.revision) ? game : NULL;
+    return game && (live.platform == entry->platform || (game->nup && entry->platform==2)) && !strcmp(entry->revision, live.revision) ? game : NULL;
 }
 
 static bool check_shortcut(Browser *b, Scan *scan, ShortcutStart *start) {
@@ -64,7 +80,8 @@ static bool check_shortcut(Browser *b, Scan *scan, ShortcutStart *start) {
         return true;
     }
     IzShortcut published;
-    if (!game || !read_shortcut_request(start->entry.id, &published) ||
+    if (!game || !(start->hbmenu ? br_hb_read(start->entry.id,&published) :
+                                 read_shortcut_request(start->entry.id, &published)) ||
         strcmp(start->entry.revision, published.revision) ||
         strcmp(start->entry.title_id, published.title_id) || start->entry.platform != published.platform) {
         if (!b->notice[0]) notice(b, "Could not verify this shortcut. Check the game in the library.");

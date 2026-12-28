@@ -26,6 +26,10 @@ typedef struct {
     unsigned count;
     char files[IZ_DLC_LIMIT][512];
 } IzDlcSources;
+// A worker-local, display-only inventory. Launch and deletion always rescan.
+typedef struct IzDlcIndex IzDlcIndex;
+void iz_dlc_index_drop(IzDlcIndex **index);
+bool iz_dlc_card_scan(IzDlcList *,const char *,const char *,IzDlcIndex **index);
 bool iz_dlc_sources(IzDlcList *list, const char *source, const char *data, IzDlcSources *copies);
 bool iz_dlc_review_prepared(const char *data,uint64_t game,const IzDlcRow *row,uint64_t *stamp,uint64_t *bytes);
 bool iz_dlc_remove_prepared(const char *data,uint64_t game,const IzDlcRow *row,uint64_t stamp);

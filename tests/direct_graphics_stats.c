@@ -87,6 +87,14 @@ int main(void) {
     assert(br_session_alert()==BR_VIDEO_STALLED && !br_session_banner());
     video=1; poll(0,0); poll(0,0);
     assert(!br_session_alert() && !br_graphics_read(notice,&old));
+    // A live, low-headroom video stall is distinct from a pool crash.
+    start(64); video=7; used=limit-2560*1024;
+    for (int i=0;i<34;++i) { nx2_shown+=60; poll(0,0); }
+    assert(br_graphics_latest(root,br_expected,&rec) && rec.video_stalled && !rec.failed);
+    h=br_direct_graphics_history(root,br_expected);
+    assert(h.stalled_limit==64 && h.observed==62 && !h.exhausted && !br_graphics_read(notice,&old));
+    video=0; poll(0,0); poll(0,0); poll(1,0);
+    assert(br_graphics_latest(root,br_expected,&rec) && !rec.video_stalled && !rec.failed);
     start(64); used=limit; br_graphics_pool_result(0);
     for (int i=0;i<10;++i) {
         assert(!br_session_alert());

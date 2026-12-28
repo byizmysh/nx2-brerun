@@ -42,6 +42,9 @@ int main(int argc, char **argv) {
                              "10.0.0.2:65536", "10.0.0.2:-1", "10.0.0.2:", "10.0.0.2:123x"};
     for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i)
         assert(iz_pc_connect(&pc, invalid[i]) == EINVAL && pc.fd == -1);
+    char address[IZ_PC_HOST_CAP]="192.168.1.2";
+    assert(!iz_pc_endpoint(address,address) && !strcmp(address,"192.168.1.2:28380"));
+    assert(!iz_pc_endpoint("10.42.0.1:54321",address) && !strcmp(address,"10.42.0.1:54321"));
     pc.fd = atoi(argv[1]);
     const char *mode = argv[2];
     if (!strcmp(mode, "cancel") || !strcmp(mode, "cancel-body")) {
@@ -62,6 +65,11 @@ int main(int argc, char **argv) {
         unsigned char *data = malloc(size);
         assert(data);
         assert(!iz_pc_read(&pc, 0, data, size));
+        if (!strcmp(mode,"progress")) {
+            assert(pc.window==128*1024);
+            for (int i=0;i<4;i++) assert(!iz_pc_read(&pc,0,data,128*1024));
+            assert(pc.window==256*1024);
+        }
         for (size_t i = 0; i < size; ++i)
             assert(data[i] == (i % 251));
         assert(!iz_pc_read(&pc, 41, data, 13) && data[0] == 41);

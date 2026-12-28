@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "external_library_jobs.inc"
+#include "launch_readiness.h"
 
 static void external_error(ExternalLibrary *ext, const char *action, int error) {
     const char *why;
     switch (error) {
         case ENODEV: why = ext->kind == IZ_EXTERNAL_USB ? "Check that a USB drive is connected." : strerror(error); break;
         case EHOSTUNREACH: case ENETUNREACH: case ETIMEDOUT: case ECONNREFUSED:
-            why = ext->kind == IZ_EXTERNAL_PC ? "Check the network and PC server address." : strerror(error); break;
+            why = ext->kind == IZ_EXTERNAL_PC ? "Check PC Link on your computer. Press B, then Y to set the PC address." : strerror(error); break;
         case ENOTRECOVERABLE: why = ext->kind == IZ_EXTERNAL_USB ? IZ_EXTERNAL_USB_RESTART : strerror(error); break;
         case ENOSPC: why = "The SD card needs more free space."; break;
         case ENOTSUP: why = ext->kind == IZ_EXTERNAL_USB ?
@@ -95,13 +96,20 @@ static void external_begin_scan(Browser *b) {
         if (!ext->file_path[0]) external_scan_failed(ext);
         external_error(ext, "Start scan", rc);
     } else strcpy(ext->message, ext->file_path[0] ? "Reading folder…" :
-                ext->kind == IZ_EXTERNAL_USB ? "Looking for USB games and archives…" : "Looking for PC games and archives…");
+                ext->kind == IZ_EXTERNAL_USB ? "Looking for USB games and archives…" : "Connecting to PC Link and checking games…");
 }
 
-static bool external_protocol14(ExternalLibrary *ext, const IzExternalGame *game) {
+static bool external_protocol14(Browser *b, const IzExternalGame *game) {
+    ExternalLibrary *ext=&b->external;
     LfsSupport host;
     lfs_support(&host);
-    if (host.answered && host.protocol == 14) return true;
+    br_accept_host(&b->layered.support,&b->layered.paths_grant,host);
+    b->session_paths=b->layered.support.confirmed_paths;
+    if (host.answered && host.protocol == 14) {
+        if (host.usable && host.ready_host_pid) return true;
+        strcpy(ext->message,"External LayeredFS unavailable. Check kaiHEN or use microSD.");
+        return false;
+    }
     snprintf(ext->message, sizeof ext->message, "External LayeredFS needs protocol 14. %s",
              br_external_prepared(game) ? "Press A for Direct with 64-bit games." :
              "Open the NUP directly or install on microSD.");
@@ -112,7 +120,7 @@ static const char *external_folder_action(const IzExternalGame *game, bool pc) {
     if (br_external_prepared(game))
         return pc ? "A  Direct  ·  ZL  LayeredFS" : "A  Direct  ·  ZL  Install on SD";
     if (!pc && game->title >> 56 == 1 && (game->kind == 1 || game->kind == 4)) return "A  Install on SD";
-    return "A  LayeredFS  ·  Protocol 14";
+    return "A  LayeredFS";
 }
 
 static void external_clear_list(ExternalLibrary *ext) {
@@ -137,6 +145,7 @@ static void external_usb_removed(ExternalLibrary *ext) {
     ext->file_focus[0] = 0;
     ext->last_scan[IZ_EXTERNAL_USB][0] = 0;
     ext->usb_disconnected = true;
+    ext->usb_volume[0] = 0;
     strcpy(ext->message, "USB drive disconnected.");
 }
 
@@ -185,6 +194,11 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (!ext->job) return false;
     if (!atomic_load_explicit(&ext->job->finished, memory_order_acquire)) return ext->job->copy_name[0];
     ExternalLibraryJob *job = external_join(ext);
+    if (job->kind == IZ_EXTERNAL_USB && ext->kind == IZ_EXTERNAL_USB && !external_cancelled(job)) {
+        if (job->usb_volume[0]) strcpy(ext->usb_volume, job->usb_volume);
+        else if (job->result && !job->preparing && !job->options_only && !job->copy_name[0])
+            ext->usb_volume[0] = 0;
+    }
     if (job->file_action == USB_FILE_REMOVE_UNFINISHED) {
         if (job->result == ECANCELED) strcpy(ext->message, "Removal cancelled. You can retry.");
         else if (job->result) external_error(ext, "Remove unfinished folder", job->result);
@@ -252,8 +266,10 @@ static bool poll_external_library(Browser *b, const char *self) {
     if (!external_cancelled(job) && b->dialog == DIALOG_EXTERNAL_GAMES && job->kind == ext->kind) {
         const bool host_changed = job->preparing && !job->checked_host && job->result == ESTALE;
         if (job->preparing && !job->grant_confirmed && b->layered.paths_grant.pid &&
-            (host_changed || (job->observed.pid && !iz_path_same_host(job->observed, b->layered.paths_grant))))
+            (host_changed || (job->observed.pid && !iz_path_same_host(job->observed, b->layered.paths_grant)))) {
             b->layered.paths_grant = (IzPathHost){0};
+            b->layered.support.confirmed_paths = b->session_paths = false;
+        }
         if (job->kind == IZ_EXTERNAL_USB && !job->preparing && !job->options_only && job->result == ENODEV) {
             external_usb_removed(ext);
         } else if (job->result) {
@@ -310,7 +326,8 @@ static bool poll_external_library(Browser *b, const char *self) {
     return true;
 }
 
-static void external_pc_address(ExternalLibrary *ext) {
+static void external_pc_address(Browser *b) {
+    ExternalLibrary *ext=&b->external;
     SwkbdConfig keyboard;
     if (R_FAILED(swkbdCreate(&keyboard, 0))) {
         strcpy(ext->message, "Could not open the address keyboard.");
@@ -318,16 +335,26 @@ static void external_pc_address(ExternalLibrary *ext) {
     }
     char input[22] = {0};
     swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, "PC server address");
+    swkbdConfigSetHeaderText(&keyboard, "PC Link address");
     swkbdConfigSetGuideText(&keyboard, "IPv4 address and port, or empty for automatic discovery");
     swkbdConfigSetInitialText(&keyboard, ext->pc_address);
     swkbdConfigSetStringLenMax(&keyboard, sizeof input - 1);
     Result rc = swkbdShow(&keyboard, input, sizeof input);
     swkbdClose(&keyboard);
     if (R_SUCCEEDED(rc)) {
-        if (strcmp(ext->pc_address,input)) ext->last_scan[IZ_EXTERNAL_PC][0]=0;
-        strcpy(ext->pc_address, input);
-        ext->message[0] = 0;
+        char address[IZ_PC_HOST_CAP]={0};
+        if (*input && iz_pc_endpoint(input,address)) {
+            strcpy(ext->message,"Enter a local IPv4 address, optionally with a port. Clear it for auto discovery.");
+            return;
+        }
+        if (strcmp(ext->pc_address,address)) {
+            ext->last_scan[IZ_EXTERNAL_PC][0]=0;
+            ext->resolved[0]=0;
+        }
+        strcpy(ext->pc_address,address);
+        if (!remember_pc_link(b,address))
+            strcpy(ext->message,"Could not save PC Link settings. This change lasts until exit.");
+        else strcpy(ext->message,*address ? "PC address saved." : "Automatic discovery enabled.");
     }
 }
 
@@ -337,6 +364,8 @@ static void draw_usb_files(const ExternalLibrary *ext) {
     snprintf(path, sizeof path, "USB:%s", ext->file_path);
     snprintf(count, sizeof count, ext->job ? "Reading folder…" : "%zu entries", ext->files.count);
     text(89, 64, ext->mod_picker ? "IMPORT MOD FROM USB" : "USB FILES", TEAL, BG, BODY_TEXT, 610);
+    const char *status = ext->job ? "Reading…" : ext->usb_disconnected ? "Disconnected" : ext->usb_volume;
+    if (*status) text(720, 64, status, MUTED, BG, BODY_TEXT, 1100);
     text(88, 166, path, TEXT, PANEL, BODY_TEXT, 875);
     text(1010, 166, count, MUTED, PANEL, FOOTER_TEXT, 190);
     draw_file_columns();
@@ -474,13 +503,13 @@ static void draw_external_library(const Browser *b) {
     }
     if (b->dialog == DIALOG_EXTERNAL_SOURCES) {
         game_menu_page("Library sources", "Choose where to browse games", MENU_ICON_FOLDER_OPEN);
-        const char *labels[] = {"SD card library", "USB drive", "PC server",
+        const char *labels[] = {"SD card library", "USB drive", "PC Link",
                                 "Browse SD card files", "Browse USB files"};
         const char *details[] = {"Games on this console",
             ext->last_scan[IZ_EXTERNAL_USB][0] ? ext->last_scan[IZ_EXTERNAL_USB] :
                 ext->usb_disconnected ? "Disconnected  ·  Select to reconnect" : "NUP, NSP, XCI, NSZ and prepared games",
             ext->last_scan[IZ_EXTERNAL_PC][0] ? ext->last_scan[IZ_EXTERNAL_PC] :
-                ext->pc_address[0] ? ext->pc_address : "Find BreRun PC Server on the local network",
+                ext->pc_address[0] ? ext->pc_address : "Find a computer on the local network",
             "Open the SD card file browser",
             "Open folders and view files on the USB drive"};
         const IzMenuIcon icons[] = {MENU_ICON_GAMEPAD_2, MENU_ICON_HARD_DRIVE, MENU_ICON_MONITOR, MENU_ICON_FOLDER_OPEN, MENU_ICON_FOLDER_OPEN};
@@ -495,7 +524,7 @@ static void draw_external_library(const Browser *b) {
             text(GAME_MENU_X, y, "Only external LayeredFS needs protocol 14.", TEAL, PANEL, BODY_TEXT, GAME_MENU_WIDTH);
             wrapped_title(GAME_MENU_X, y + 42, ext->source_row == LIBRARY_SOURCE_USB
                 ? "Keep the USB drive connected until the game closes."
-                : "Keep the PC game server running during play.", BODY_TEXT, GAME_MENU_WIDTH);
+                : "Keep PC Link open on the computer during play.", BODY_TEXT, GAME_MENU_WIDTH);
             wrapped_title(GAME_MENU_X, y + 84,
                 "A disconnect may freeze the game. Unsaved progress can be lost.",
                 BODY_TEXT, GAME_MENU_WIDTH);
@@ -508,9 +537,13 @@ static void draw_external_library(const Browser *b) {
         return;
     } else {
         const bool pc = ext->kind == IZ_EXTERNAL_PC;
-        char subtitle[80];
-        if (pc && ext->resolved[0]) snprintf(subtitle, sizeof subtitle, "PC server  ·  %s", ext->resolved);
-        else snprintf(subtitle, sizeof subtitle, "%s", pc ? "PC server" : "USB drive");
+        char subtitle[128];
+        if (pc && ext->resolved[0]) snprintf(subtitle, sizeof subtitle, "PC Link  ·  %s", ext->resolved);
+        else if (pc) strcpy(subtitle, "PC Link");
+        else if (ext->job) strcpy(subtitle, "USB drive  ·  Reading…");
+        else if (ext->usb_disconnected) strcpy(subtitle, "USB drive  ·  Disconnected");
+        else if (ext->usb_volume[0]) snprintf(subtitle, sizeof subtitle, "USB · %s", ext->usb_volume);
+        else strcpy(subtitle, "USB drive");
         game_menu_page("External games", subtitle, pc ? MENU_ICON_MONITOR : MENU_ICON_HARD_DRIVE);
         const size_t count = external_total(ext);
         if (!count) {
@@ -534,7 +567,10 @@ static void draw_external_library(const Browser *b) {
             const int y = GAME_MENU_BODY_Y + (int)(i - first) * GAME_MENU_ROW_STEP;
             if (i < ext->count) {
                 const IzExternalGame *game = &ext->items[i];
-                snprintf(detail, sizeof detail, "%s  ·  %llu MiB", external_folder_action(game, pc),
+                const bool lfs=!br_external_prepared(game) &&
+                    (pc || game->title >> 56 != 1 || (game->kind != 1 && game->kind != 4));
+                const char *issue=br_route_issue(&b->layered.support,b->recovery_retry,lfs,true);
+                snprintf(detail, sizeof detail, "%s  ·  %llu MiB", issue ? issue : external_folder_action(game, pc),
                          (unsigned long long)(game->image_bytes / 1048576));
                 game_menu_icon_row(y, external_name(game), detail, ext->selected == i, false, MENU_ICON_GAMEPAD_2);
             } else {
@@ -633,7 +669,7 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
         else if ((keys & grid_up) && ext->source_row) ext->source_row--;
         else if ((keys & grid_down) && ext->source_row + 1 < LIBRARY_SOURCE_COUNT) ext->source_row++;
         else if ((keys & HidNpadButton_Y) && ext->source_row == LIBRARY_SOURCE_PC) {
-            external_pc_address(ext);
+            external_pc_address(b);
         }
         else if (keys & HidNpadButton_A) {
             if (ext->source_row == LIBRARY_SOURCE_SD) {
@@ -761,7 +797,7 @@ static bool update_external_library(Browser *b, Scan *scan, const char *self, u6
             } else if (b->host_platform == IZ_HOST_SWITCH1 && iz_program_platform(game->title) == IZ_HOST_SWITCH2) {
                 show_switch2_host_required(b, external_name(game));
             } else {
-                if (!external_protocol14(ext, game)) return true;
+                if (!external_protocol14(b, game)) return true;
                 int rc = external_start_job(ext, game, b->layered.paths_grant, false, false);
                 if (rc) external_error(ext, "Prepare game", rc);
                 else strcpy(ext->message, "Preparing game files on the SD card…");

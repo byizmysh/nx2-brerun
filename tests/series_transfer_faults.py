@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory(prefix="brerun-transfer-faults-") as tmp:
     exe = Path(tmp) / "faults"
     subprocess.run(["cc", "-std=gnu11", "-O1", "-g", "-ffunction-sections", "-fdata-sections", "-Isrc",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie", "-Wl,--gc-sections",
-                    "-Wl,--wrap=recv,--wrap=read,--wrap=close,--wrap=readdir,--wrap=fsync,--wrap=write",
+                    "-Wl,--wrap=malloc,--wrap=recv,--wrap=read,--wrap=close,--wrap=readdir,--wrap=fsync,--wrap=write",
                     "tests/transfer_faults.c", "src/switch_archive.c", "src/nup_parts.c",
                     "src/nup.c", "src/nup_lz4b.c", "-lzstd", "-lz", "-o", exe], cwd=root, check=True)
     subprocess.run([exe], cwd=tmp, check=True, timeout=15,

@@ -17,6 +17,7 @@ typedef uint64_t u64;
 enum { HidNpadButton_B=1, HidNpadButton_X=2, HidNpadButton_Y=4, HidNpadButton_R=8, HidNpadButton_ZL=16, HidNpadButton_A=32, DIALOG_OPTIONS=1, DIALOG_STORAGE=2 };
 typedef struct {
     IzStorageReport storage;
+    BrFileReview *storage_review;
     bool options_from_layered, storage_scan;
     const char *storage_app;
     char storage_source[512], storage_import[512], storage_target[256];
@@ -136,7 +137,7 @@ int main(void) {
     assert(b.dialog==DIALOG_OPTIONS);
     IzStorageReport r;
     iz_storage_inspect(KAI "/loader.nro",TID,true,"sdmc:/games/src.nsz.00","sdmc:/import",&r);
-    const uint64_t sizes[]={5,3,3,9,4,6,4,7};
+    const uint64_t sizes[]={5,0,0,3,3,9,4,6,4,7};
     _Static_assert(sizeof sizes / sizeof *sizes == IZ_STORAGE_GROUPS, "Each group needs a fixture");
     assert(r.free_known && r.available);
     for (size_t i=0;i<IZ_STORAGE_GROUPS;++i) assert(!r.groups[i].incomplete && r.groups[i].bytes==sizes[i]);

@@ -1,3 +1,4 @@
+#include "switch1/adaptive_fsr.h"
 #include "direct_performance.h"
 #include "direct_render.h"
 #include <assert.h>
@@ -29,8 +30,50 @@ static Result appletCancelCpuBoostMode(void) {
 static void nx2_crash(const char *msg) {assert(msg); ++errors;}
 #include "direct_boost.inc"
 int main(void) {
+    BrFsrBudget budget={0};
+    for (unsigned i=0;i<59;++i) assert(!br_fsr_frame(&budget,60,9000000));
+    assert(br_fsr_frame(&budget,60,9000000));
+    assert(br_fsr_frame(&budget,60,30000000));
+    assert(br_fsr_frame(&budget,60,9000000));
+    for (unsigned i=0;i<11;++i) assert(br_fsr_frame(&budget,60,18000000));
+    assert(!br_fsr_frame(&budget,60,18000000));
+    for (unsigned i=0;i<239;++i) assert(!br_fsr_frame(&budget,60,9000000));
+    assert(br_fsr_frame(&budget,60,9000000));
+    assert(br_filter_status(&budget,3,1,1,1)==BR_FILTER_ACTIVE);
+    assert(br_filter_status(&budget,3,1,1,0)==BR_FILTER_SHARP);
+    for (unsigned i=0;i<12;i++) br_fsr_frame(&budget,60,19000000);
+    assert(budget.hold==360 && br_filter_status(&budget,3,1,0,0)==BR_FILTER_HOLD);
+    assert(!br_fsr_frame(&budget,30,9000000));
+    assert(!budget.hold && !budget.retries && budget.load==27);
+    for (unsigned i=0;i<29;++i) br_fsr_frame(&budget,30,18500000);
+    assert(budget.on);
+    for (unsigned i=0;i<8;++i) br_fsr_frame(&budget,30,0);
+    assert(!budget.on && !br_fsr_frame(&budget,0,9000000));
+    puts("PASS adaptive GPU timestamps, pacing transitions, hysteresis, cooldown and timer loss");
+    BrPerformance pair={.value={[BR_PROFILE]=BR_CUSTOM,[BR_RENDER]=6,[BR_TV_PRESET]=3,
+        [BR_PORTABLE_PRESET]=2,[BR_PORTABLE_CAP]=2,[BR_FORCE_FPS]=1}};
+    assert(br_launch_profile(pair,true,0).value[BR_RENDER]==6);
+    BrPerformance mobile=br_launch_effective(br_launch_profile(pair,true,1),true);
+    assert(mobile.value[BR_PACING]==2 && !mobile.value[BR_FORCE_FPS] && br_display_fps(mobile,0)==40);
+    assert(br_launch_effective(br_launch_profile(pair,true,2),true).value[BR_RENDER]==4);
+    assert(br_launch_effective(br_launch_profile(pair,false,2),false).value[BR_BOOST]==1);
+    pair.value[BR_PROFILE]=BR_AUTO;
+    assert(!br_needs_overlay(br_launch_effective(br_launch_profile(pair,true,1),true)));
+    assert(!br_decode_performance("000000000003003",&mobile));
+    assert(br_decode_performance("0000000000030032",&mobile));
     BrPerformance p={0};
     assert(!br_decode_performance("012", &p));
+    assert(br_decode_performance("00000000000",&p) && p.value[BR_PROFILE]==BR_AUTO);
+    assert(br_decode_performance("00000000002",&p) && p.value[BR_PROFILE]==BR_CUSTOM);
+    assert(br_decode_performance("000000000021",&p));
+    assert(br_effective_performance(p,true).value[BR_PACING]==2);
+    assert(!br_effective_performance(p,true).value[BR_FORCE_FPS]);
+    p.value[BR_PROFILE]=BR_FAST;
+    assert(br_effective_performance(p,true).value[BR_RENDER]==4);
+    assert(br_effective_performance(p,false).value[BR_BOOST]==1);
+    p.value[BR_PROFILE]=BR_CUSTOM;
+    assert(br_effective_performance(p,true).value[BR_FORCE_FPS]==2);
+    assert(!br_decode_performance("000000000004",&p));
     assert(!br_decode_performance("91000000",&p));
     assert(br_decode_performance("21221214",&p));
     assert(!strcmp(br_engine_preference(p,"framerate"),"unlocked"));

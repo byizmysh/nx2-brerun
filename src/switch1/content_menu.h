@@ -2,6 +2,7 @@
 #include "../layered/switch_dlc.h"
 #include "../switch_archive.h"
 #include "../archive_tag.h"
+#include "addon_report.h"
 
 // Used by one screen. Its worker finishes before the renderer reads the lists.
 typedef struct {
@@ -24,6 +25,7 @@ static struct {
     unsigned copies[IZ_UPDATE_LIMIT];
     ContentVersion versions[IZ_UPDATE_LIMIT];
     IzDlcList list;
+    BrAddonReport last_direct;
     unsigned cursor;
     bool manage, direct, direct_on, direct_error, unlocked, only;
     char error[192];

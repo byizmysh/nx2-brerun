@@ -11,7 +11,7 @@
 #include "../../storage_cleanup.h"
 #include "../../switch1/romfs_inventory.h"
 #include "../../nup_toc_layout.h"
-#include "../../nup_identity.h"
+#include "../../nup_edition.h"
 #include "lfs_run.h"
 #include "nup_lz4b.h"
 #include "../nup_work.h"
@@ -1177,11 +1177,19 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const
     // the game first, then its updates by version (tools/game2.py's Dump)
     std::vector<const NupPackage*> layers;
     BrNupIdentity identity{};
-    for (const NupPackage& p : t.packages) {
-        if (!p.kind && !br_nup_base(&identity, p.title)) {
+    BrNupEdition pair{};
+    for (size_t i = 0; i < t.packages.size(); ++i) {
+        const NupPackage& p = t.packages[i];
+        const u8* q = t.toc.data() + 0x30 + 0x40 * i;
+        if (!p.kind && !br_nup_record(&identity, &pair, p.title, Rd64(q + 32), Rd32(q + 40))) {
             error = BR_NUP_AMBIGUOUS;
             return false;
         }
+    }
+    if (!br_nup_confirm(&pair, t.data_at, t.declared,
+            [](void* c, uint64_t at, void* dst, size_t n) { return static_cast<Nup::Reader*>(c)->ReadAt(at, dst, n); }, &r)) {
+        error = BR_NUP_AMBIGUOUS;
+        return false;
     }
     for (const NupPackage& p : t.packages) {
         if (p.kind == 1 && !br_nup_update_owner(&identity, p.title)) {
@@ -1214,7 +1222,7 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error, const
                 if (stop()) return false;
                 mods[name] = k;
             }
-            if (mods.count("main") && (!identity.mixed || p->title >> 56 == 4)) {
+            if (mods.count("main") && br_nup_executable(&identity, p->title)) {
                 plan.modules = std::move(mods);
             }
         }
@@ -2386,10 +2394,13 @@ u64 RomfsSize(Nca& nca, const Section& s) {
     return nca.Read(s, s.packed_off, head, sizeof head) ? Rd64(head + 8) : s.data_size;
 }
 
+static constexpr const char* kSparseRomfs =
+    "This image has a sparse RomFS. LayeredFS needs a complete, non-sparse image. The original was kept.";
+
 /// The program NCA's RomFS section written out as a game reads it: as it is, or a compressed one unpacked.
 bool WriteNspRomfs(Nca& nca, const Section& s, Out& out, bool usb, bool to_sd, std::string& error) {
     if (s.sparse || (nca.under_section && nca.under_section->sparse)) {
-        error = "its RomFS is a sparse one, which this doesn't read";
+        error = kSparseRomfs;
         return false;
     }
     if (!s.packed) {
@@ -2672,8 +2683,13 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
     const Section* romfs = nullptr;
     std::map<std::string, Pfs0Entry> modules;
     if (ok) {
+        bool sparse_code = false;
         for (const Section& s : program->sections) {
             if (s.fs == 1 && s.has_data && !exefs) {
+                if (s.sparse) {
+                    sparse_code = true;
+                    continue;
+                }
                 std::map<std::string, Pfs0Entry> inner;
                 if (Pfs0([&](u64 at, void* to, std::size_t n) { return program->Read(s, at, static_cast<u8*>(to), n); }, inner) &&
                     inner.count("main")) {
@@ -2685,7 +2701,13 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             }
         }
         if (!exefs) {
-            error = "its program has no code this can read";
+            error = sparse_code ?
+                "This image has a sparse ExeFS. LayeredFS needs a complete, non-sparse image. The original was kept." :
+                "its program has no code this can read";
+            ok = false;
+        } else if (romfs && (romfs->sparse || (program->under_section && program->under_section->sparse))) {
+            // Do not reserve space or create work files for a layout the writer cannot read.
+            error = kSparseRomfs;
             ok = false;
         } else if (romfs && romfs->patch && !program->under) {
             error = "this NSP is an update: put the game's own NSP on the card, and this one beside it";

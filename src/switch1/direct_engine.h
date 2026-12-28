@@ -65,6 +65,16 @@ static bool br_argument_ok(const char *arg) {
     return true;
 }
 
+// Ephemeral, title-bound handoff. No on-disk flag can survive a crash.
+static inline bool br_safe_arg(char *args,size_t size,uint64_t requested,uint64_t title) {
+    if (!requested || requested!=title) return true;
+    static const char flag[]=" safe=once";
+    size_t n=strlen(args);
+    if (n>=size || size-n<sizeof flag) return false;
+    memcpy(args+n,flag,sizeof flag);
+    return true;
+}
+
 static bool br_direct_patch(char *args, size_t room, const char *path) {
     if (!*path) return true;
     if (!br_argument_ok(path) || strncmp(path,"sdmc:/",6) || strchr(path,'#')) return false;

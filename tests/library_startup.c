@@ -8,12 +8,13 @@
 #define BR_CARD_UI 1
 typedef IzLibraryEntry Entry;
 enum { VIEW_LIBRARY,VIEW_FILES };
+enum { IZ_HOST_SWITCH1=1 };
 enum { DIALOG_NONE,DIALOG_ARCHIVES };
 #include "grid_sizes.inc"
 typedef struct {
     Entry *items;
     size_t count,capacity,selected,library_column,first,cover_warm;
-    int view,dialog;
+    int view,dialog,host_platform;
     bool library_cache_filtered,library_scan_complete,restore_card_view,shortcuts_refresh_pending,restore_game;
     bool archive_return,content_catalog;
     char cache_dir[512],return_game[512],switch_keys[512],notice[200];
@@ -42,8 +43,8 @@ static void publish(Browser *b,const Entry *items,size_t count,bool complete) {
     free(result.items);
 }
 static void reconnect(void) {
-    Entry items[]={{.title_id=3,.name="Games/Other.nup",.bytes=800,.nup=true},
-                   {.title_id=2,.name="Games/Local.nup",.bytes=512,.nup=true}};
+    Entry items[]={{.title_id=3,.name="Games/Other.nup",.bytes=800,.nup=true,.switch2_edition=true},
+                   {.title_id=2,.name="Games/Local.nup",.bytes=512,.nup=true,.switch2_edition=true}};
     uint64_t generation=0;
     assert(!mkdir("cache",0700));
     assert(br_card_put(&br_cards,&(BrCard){.id=2,.collection="Local",.favorite=1}));

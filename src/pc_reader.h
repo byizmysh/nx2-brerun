@@ -12,7 +12,7 @@ extern "C" {
 // On Switch, acquire the shared network owner on the main thread before
 // dispatching the worker, then release it on the main thread after it joins.
 // Every socket operation has a deadline. Use from a background worker.
-#define IZ_PC_READER_INIT {-1, false, 0, NULL, NULL}
+#define IZ_PC_READER_INIT {-1, false, 0, NULL, NULL, 0, 0}
 enum { IZ_PC_HOST_CAP = 22, IZ_PC_PATH_MAX = 0x300 };
 typedef struct {
     int fd;
@@ -20,6 +20,7 @@ typedef struct {
     uint64_t size;
     bool (*cancel)(void *);
     void *user;
+    unsigned window, fast_reads; // Per connection, never written to disk.
 } IzPcReader;
 typedef bool (*IzPcEntry)(const char *name, bool directory, uint64_t size, void *context);
 // Return zero or a positive errno value. On a failed OPEN, READ cannot read

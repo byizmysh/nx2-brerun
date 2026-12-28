@@ -20,6 +20,7 @@ static void storage_measure(Browser *b) {
 }
 
 static void open_storage(Browser *b) {
+    b->storage_review=NULL;
     if (b->options_from_layered) snprintf(b->storage_source, sizeof b->storage_source, "%s", b->layered.path);
     else if (!join_path(b->storage_source, view_path(b), b->options_game.name)) b->storage_source[0] = 0;
     b->storage_import[0] = b->storage_target[0] = 0;

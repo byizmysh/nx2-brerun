@@ -100,6 +100,8 @@ static u64 attempt(u64 obj,Builder b,u64 first) {
     return r;
 }
 int main(void) {
+    char info[256];
+    assert(!br_pool_sample(info,sizeof info,0,0));
     const u64 title=0x0100000000300000ull;
     Builder parent={fps_device,(void *)0x627ac01000ull,32u<<20,0x22};
     Builder screen={fps_device,(void *)0x627ac02000ull,19660800,0xa1};
@@ -144,6 +146,11 @@ int main(void) {
     assert(!attempt(7,screen,0));
     u8 *first=pages[10];
     unsigned both=br_pools.active;
+    assert(both==401 && br_pools.peak==both && br_pools.biggest==300);
+    assert(!br_pool_sample(info,12,1,0));
+    assert(br_pool_sample(info,sizeof info,1,0) && strstr(info,"peak=401 largest request=300"));
+    assert(strstr(info,"largest free=4718") && strstr(info,"rejected=1"));
+    assert(!br_pool_sample(info,sizeof info,10000,0));
     rejected=1; assert(!attempt(12,screen,0) && br_pools.active==both);
     rejected=0;
     release(10);
@@ -161,6 +168,13 @@ int main(void) {
     assert(count==319);
     for (unsigned i=0;i<count;i+=2) release(20+i);
     assert(!attempt(600,second,0));
+    nx2_spin_lock(&br_pools.lock);
+    assert(!br_pool_sample(info,sizeof info,2,1));
+    nx2_spin_unlock(&br_pools.lock);
+    assert(!br_pool_sample(info,sizeof info,2,0));
+    assert(br_pool_sample(info,sizeof info,5001,0));
+    assert(strstr(info,"active=2544/5119 peak=5104") && strstr(info,"largest free=31"));
+    assert(strstr(info,"no space=2 rejected=2"));
     for (unsigned i=1;i<20;i+=2) release(20+i);
     assert(attempt(601,screen,0));
     release(601);
@@ -170,6 +184,9 @@ int main(void) {
     br_render_presented(); br_render_presented();
     assert(frame_reports==1);
     release(10); release(11); br_end_pool(7);
+    assert(br_pool_sample(info,sizeof info,5002,1));
+    assert(strstr(info,"active=0/5119 peak=5104") && strstr(info,"largest free=5119"));
+    assert(!br_pool_sample(info,sizeof info,5003,1));
     memset(&br_pools,0,sizeof br_pools);
     nx2_big_size=36u<<20;
     assert(br_prepare_graphics_storage(0x01007300020FA000ull,1)==(32u<<20));

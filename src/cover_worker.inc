@@ -31,6 +31,11 @@ static void read_cover_worker(void *context) {
         // storage here, away from the controller and animation loop.
         cover_clear(&work->image);
 #ifdef BR_FOLDER_ART_H
+        if (work->banner_request) {
+            br_focus_read(work->source,work->banner_request,&work->image);
+            atomic_store_explicit(&work->ready,true,memory_order_release);
+            continue;
+        }
         if (work->folder[0]) {
             br_folder_read(work->source,work->folder_scope,work->folder,&work->image);
             atomic_store_explicit(&work->ready,true,memory_order_release);
@@ -80,6 +85,11 @@ static void stop_cover_worker(CoverWorker *work) {
     threadWaitForExit(&work->thread);
     threadClose(&work->thread);
     cover_clear(&work->image);
+#ifdef BR_FOLDER_ART_H
+    work->banner_request=0;
+    work->folder[0]=0;
+#endif
+    work->busy = false;
     work->started = false;
 }
 
@@ -87,6 +97,52 @@ static void stop_cover_worker(CoverWorker *work) {
 static void forget_disk_miss(CachedCovers *cache, uint64_t key) {
     for (size_t i = 0; i < sizeof cache->missed / sizeof *cache->missed; ++i)
         if (cache->missed[i] == key) cache->missed[i] = 0;
+}
+
+typedef struct { size_t first, end; } CoverRange;
+
+static CoverRange visible_cover_range(const Browser *b) {
+    size_t first = 0, end = 0;
+    if (b->view == VIEW_LIBRARY && b->count) {
+        const size_t pos = (size_t)(b->scroll + 0.5);
+        first = pos / TILE_STRIDE * GAME_COLUMNS;
+        end = ((pos + GRID_BOTTOM - GRID_Y - 1) / TILE_STRIDE + 1) * GAME_COLUMNS;
+#ifdef BR_CARD_UI
+        const size_t visible=br_card_visible(b->items,b->count);
+        if (b->original_global_settings.gallery) {
+            const size_t page=b->original_global_settings.focus?BR_FOCUS_PAGE:BR_GALLERY_PAGE;
+            first=b->selected-b->selected%page;
+            end=first+page;
+        } else if (br_list_for_view(&card_prefs,card_view.type)) {
+            first=br_list_first(b->selected,GAME_PAGE);
+            end=first+GAME_PAGE;
+        }
+        if (end>visible) end=visible;
+        if (first>end) first=end;
+#else
+        if (end > b->count) end = b->count;
+#endif
+    }
+    return (CoverRange){first, end};
+}
+
+// A FIFO eviction can force a chain of rereads on a partially cached page.
+// Keep the selected game and visible neighbors, even during grid scrolling.
+static CoverSlot *replace_cover_slot(Browser *b) {
+    const size_t count = sizeof b->covers / sizeof *b->covers;
+    CoverSlot *slot = &b->covers[b->next_cover++ % count];
+    if (!slot->used || b->view != VIEW_LIBRARY || b->selected >= b->count) return slot;
+    const CoverRange range = visible_cover_range(b);
+    const Entry *selected = &b->items[b->selected];
+    for (size_t n = 1; n < count; ++n) {
+        bool visible = slot->key == selected->art_key && !strcmp(slot->name, selected->name);
+        for (size_t i = range.first; !visible && i < range.end; ++i)
+            visible = slot->key == b->items[i].art_key && !strcmp(slot->name, b->items[i].name);
+        if (!visible) break;
+        slot = &b->covers[b->next_cover++ % count];
+        if (!slot->used) break;
+    }
+    return slot;
 }
 
 // Both readers publish on the UI thread. An empty result can never replace a
@@ -107,7 +163,7 @@ static bool publish_cover(Browser *b, const Entry *entry, Cover *image, bool ret
         slot = candidate;
     }
     if (!slot) {
-        slot = &b->covers[b->next_cover++ % (sizeof b->covers / sizeof *b->covers)];
+        slot = replace_cover_slot(b);
         slot->revision = b->next_cover;
     } else if (slot->image.pixels) {
         // The tile renderer must repaint when the custom image returns.
@@ -128,6 +184,23 @@ static bool take_cover(Browser *b) {
     if (!work->busy || !atomic_load_explicit(&work->ready, memory_order_acquire)) return false;
     bool changed = false;
 #ifdef BR_FOLDER_ART_H
+    if (work->banner_request) {
+        if (work->requested_epoch==work->epoch && b->original_global_settings.focus &&
+            b->view==VIEW_LIBRARY && b->selected<b->count && b->items[b->selected].title_id==work->banner_request) {
+#ifdef BR_FOCUS_CACHE
+            focus_art[BR_FOCUS_PAGE].palette=NULL;
+#endif
+            Cover old=b->banner;
+            b->banner=work->image;
+            work->image=old;
+            b->banner_epoch=work->epoch;
+            b->banner_id=work->banner_request;
+            changed=b->banner.pixels || old.pixels;
+        }
+        work->banner_request=0;
+        work->busy=false;
+        return changed;
+    }
     if (work->folder[0]) {
         changed=work->epoch==work->requested_epoch &&
             br_folder_accept(&folder_page,work->folder_generation,work->folder_slot,&work->image);
@@ -219,23 +292,13 @@ static bool request_visible_cover(Browser *b, const Entry *entry) {
 
 static bool load_next_cover(Browser *b, bool allow_warm) {
     bool changed = take_cover(b);
-    size_t first = 0, end = 0;
-    if (b->view == VIEW_LIBRARY && b->count) {
-        const size_t pos = (size_t)(b->scroll + 0.5);
-        first = pos / TILE_STRIDE * GAME_COLUMNS;
-        end = ((pos + GRID_BOTTOM - GRID_Y - 1) / TILE_STRIDE + 1) * GAME_COLUMNS;
-#ifdef BR_CARD_UI
-        const size_t visible=br_card_visible(b->items,b->count);
-        if (br_list_for_view(&card_prefs,card_view.type)) {
-            first=br_list_first(b->selected,GAME_PAGE);
-            end=first+GAME_PAGE;
-        }
-        if (end>visible) end=visible;
-        if (first>end) first=end;
-#else
-        if (end > b->count) end = b->count;
-#endif
-    }
+    // After filtering, the old cursor may no longer point at a visible game.
+    // Drain the previous batch without scheduling reads for that cursor.
+    if (b->count && (b->selected >= b->count ||
+        (b->view == VIEW_LIBRARY && b->items[b->selected].hidden)))
+        return take_cached_covers(b, 0, 0) || changed;
+    const CoverRange range = visible_cover_range(b);
+    const size_t first = range.first, end = range.end;
     if (update_cached_covers(b, first, end)) changed = true;
     if (b->cover_worker.busy || b->cover_worker.unavailable || !b->count || b->view == VIEW_SAVES) return changed;
     const Entry *selected = &b->items[b->selected];
@@ -243,9 +306,26 @@ static bool load_next_cover(Browser *b, bool allow_warm) {
     if (b->view != VIEW_LIBRARY) return changed;
     for (size_t i = first; i < end; ++i)
         if (request_visible_cover(b, &b->items[i])) return changed;
+#ifdef BR_FOLDER_ART_H
+    // On a settled selection, after all visible covers. Cache a miss too.
+    if (allow_warm && b->original_global_settings.focus && !b->scanning && *br_cards.dir &&
+        selected->title_id && (b->banner_id!=selected->title_id || b->banner_epoch!=b->cover_worker.epoch)) {
+        CoverWorker *work=&b->cover_worker;
+        if (start_cover_worker(work)) {
+            work->requested_epoch=work->epoch;
+            work->banner_request=selected->title_id;
+            strcpy(work->source,br_cards.dir);
+            work->busy=true;
+            work->warm=false;
+            atomic_store_explicit(&work->ready,false,memory_order_relaxed);
+            ueventSignal(&work->wake);
+            return changed;
+        }
+    }
+#endif
     if (allow_warm && *b->cache_dir && !b->scanning && b->cover_warm < b->count) {
         const Entry *entry = &b->items[b->cover_warm++];
-        if (entry->art_key && !find_cover(b, entry)) queue_cover(b, entry, true);
+        if (!entry->hidden && entry->art_key && !find_cover(b, entry)) queue_cover(b, entry, true);
     }
     return changed;
 }

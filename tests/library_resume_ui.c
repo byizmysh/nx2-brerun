@@ -204,7 +204,16 @@ static void expect_saved_focus(const char *dir, const char *path, uint32_t offse
     assert(!strcmp(saved.path, path) && saved.offset == offset);
 }
 static Browser reopen(void) {
-    Browser b = {.view=VIEW_LIBRARY, .host_platform=IZ_HOST_SWITCH2, .self=self};
+    Browser b = {.view=VIEW_LIBRARY, .host_platform=IZ_HOST_SWITCH1, .self=self};
+    Entry one={.title_id=UINT64_C(0x0100000000300000),.nup=true};
+    assert(!game_is_switch2(&one) && !host_blocks_game(&b,&one));
+    one.switch2_edition=true;
+    assert(game_is_switch2(&one) && host_blocks_game(&b,&one));
+    one.switch2_edition=false;
+    one.title_id=UINT64_C(0x0400000000300000);
+    assert(host_blocks_game(&b,&one));
+    b.host_platform=IZ_HOST_SWITCH2;
+    assert(!host_blocks_game(&b,&one));
     startup_library(&b);
     return b;
 }

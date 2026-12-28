@@ -19,6 +19,12 @@ typedef struct {
     u16 in_mps, out_mps;
 } HsDrive;
 
+/* Partition size and format already determined at mount time. */
+const char *usbms_volume_info(u64 *bytes);
+
+/* Read-only volume access while the source holds the volume lock. */
+int usbms_read_volume(u64 offset, u8 *out, u32 size);
+
 void hs_set_log(UsbmsLog log);
 void hs_logf(const char* format, ...) __attribute__((format(printf, 1, 2)));
 

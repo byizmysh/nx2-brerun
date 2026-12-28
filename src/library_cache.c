@@ -16,8 +16,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-const char *const iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/" IZ_INSTALL_FOLDER,
-    IZ_INSTALL_FOLDER "/games", "nx2", "switch/" IZ_INSTALL_FOLDER, "switch/nx2-relink", NULL};
+const char *iz_library_roots[] = {"Games", "nx2-relink", "iz2s/modules/" IZ_INSTALL_FOLDER,
+    IZ_INSTALL_FOLDER "/games", "nx2", "switch/" IZ_INSTALL_FOLDER, "switch/nx2-relink", NULL, NULL};
+
+#include "library_extra.inc"
 
 enum { NUP = 1, LOOSE = 2, NEEDS_EXEFS = 4, SPLIT = 8, INCOMPLETE = 16, ARCHIVE = 32, LAYERED_ONLY = 64,
        SWITCH1 = 128, SWITCH2_EDITION = 256, LAYERED_PREPARED = 512, NO_ADDONS = 1024, HAS_ADDONS = 2048, COLLECTION = 4096, ARM32 = 8192, FULL_VERSION = 16384, ALL_FLAGS = 32767 };
@@ -140,7 +142,8 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
     const bool old_addons = old_archive_routes || old_record || !memcmp(head.magic, "BRERIDX4", 8);
     const bool old_index = old_addons || !memcmp(head.magic, "BRERIDX5", 8);
     const bool old_identity = old_index || !memcmp(head.magic, "BRERIDX6", 8) || !memcmp(head.magic, "BRERIDX7", 8);
-    if (!old_identity && memcmp(head.magic, "BRERIDX8", 8)) goto done;
+    const bool old_platform = old_identity || !memcmp(head.magic,"BRERIDX8",8);
+    if (!old_platform && memcmp(head.magic,"BRERIDX9",8)) goto done;
     /* v4 stores the part count in the four bytes that padded v3 records. */
     const size_t record_size = legacy ? offsetof(Record, display_version) :
         old_index ? offsetof(Record, nup_index) : sizeof(Record);
@@ -182,7 +185,7 @@ static bool read_index(const char *path, IzLibraryEntry **entries, size_t *count
         if (record.parts > 10000) goto done;
         list[kept] = (IzLibraryEntry){.bytes = record.bytes, .title_id = record.title_id, .cover_offset = record.cover_offset,
             /* Show legacy cards immediately and refresh their metadata during the next scan. */
-            .source_key = old_identity && (record.flags & NUP) ? 0 : record.source_key,
+            .source_key = old_platform && (record.flags & NUP) ? 0 : record.source_key,
             .art_key = record.art_key, .cover_size = record.cover_size,
             .package_version = record.package_version, .parts = record.parts,
             .nup = record.flags & NUP, .loose = record.flags & LOOSE, .needs_exefs = record.flags & NEEDS_EXEFS,
@@ -272,6 +275,7 @@ typedef struct {
     char magic[8];
     uint64_t revision;
     IzLibraryFocus focus;
+    BrRecent recent;
     uint32_t checksum;
 } FocusRecord;
 
@@ -283,6 +287,15 @@ static uint32_t focus_checksum(const FocusRecord *record, size_t length) {
     return sum;
 }
 
+static void record_attempt(BrRecent *recent, const IzLibraryFocus *focus) {
+    if (!focus->path[0]) return;
+    uint64_t key = br_recent_key(focus->path, focus->member);
+    size_t index = 0;
+    while (index + 1 < BR_RECENT_CAPACITY && recent->keys[index] && recent->keys[index] != key) ++index;
+    memmove(recent->keys + 1, recent->keys, index * sizeof key);
+    recent->keys[0] = key;
+}
+
 static bool read_focus_slot(const char *dir, unsigned slot, FocusRecord *out) {
     char path[544];
     snprintf(path, sizeof path, "%s/focus.%u", dir, slot);
@@ -290,18 +303,24 @@ static bool read_focus_slot(const char *dir, unsigned slot, FocusRecord *out) {
     if (!file) return false;
     *out = (FocusRecord){0};
     const size_t size = fread(out, 1, sizeof *out, file);
-    const size_t old_end = offsetof(FocusRecord, focus.offset) + sizeof out->focus.offset;
-    bool valid = size == sizeof *out && !memcmp(out->magic, "BREFC002", 8) &&
+    const size_t v1 = offsetof(FocusRecord, focus.offset) + sizeof out->focus.offset;
+    const size_t v2 = offsetof(FocusRecord, recent);
+    bool valid = size == sizeof *out && !memcmp(out->magic, "BREFC003", 8) &&
         out->checksum == focus_checksum(out, offsetof(FocusRecord, checksum));
-    if (size == old_end + sizeof(uint32_t) && !memcmp(out->magic, "BREFC001", 8)) {
+    const bool first = size == v1 + sizeof(uint32_t) && !memcmp(out->magic, "BREFC001", 8);
+    const bool legacy = first || (size == v2 + sizeof(uint64_t) && !memcmp(out->magic, "BREFC002", 8));
+    if (legacy) {
         uint32_t old_checksum;
-        memcpy(&old_checksum, (unsigned char *)out + old_end, sizeof old_checksum);
-        valid = old_checksum == focus_checksum(out, old_end);
+        size_t end = first ? v1 : v2;
+        memcpy(&old_checksum, (unsigned char *)out + end, sizeof old_checksum);
+        valid = old_checksum == focus_checksum(out, end);
+        out->recent = (BrRecent){0};
     }
     const bool ok = valid && fgetc(file) == EOF && !ferror(file) && out->revision && (out->revision & 1) == slot &&
         memchr(out->focus.path, 0, sizeof out->focus.path) &&
         (out->focus.path[0] ? iz_library_game_path(out->focus.path) : out->focus.offset == 0);
     fclose(file);
+    if (ok && legacy) record_attempt(&out->recent, &out->focus);
     return ok;
 }
 
@@ -315,16 +334,21 @@ static bool latest_focus(const char *dir, FocusRecord *latest) {
     return latest->revision != 0;
 }
 
-bool iz_library_focus_read(const char *dir, IzLibraryFocus *out) {
+bool iz_library_focus_history(const char *dir, IzLibraryFocus *out, BrRecent *recent) {
     FocusRecord record = {0};
     if (!latest_focus(dir, &record) || !record.focus.path[0]) return false;
+    if (recent) *recent = record.recent;
     *out = record.focus;
     return true;
 }
 
-static bool publish_focus(const char *dir, uint64_t revision, const IzLibraryFocus *focus) {
-    FocusRecord record = {.revision = revision};
-    memcpy(record.magic, "BREFC002", sizeof record.magic);
+bool iz_library_focus_read(const char *dir, IzLibraryFocus *out) {
+    return iz_library_focus_history(dir, out, NULL);
+}
+
+static bool publish_focus(const char *dir, uint64_t revision, const IzLibraryFocus *focus, const BrRecent *recent) {
+    FocusRecord record = {.revision = revision, .recent = *recent};
+    memcpy(record.magic, "BREFC003", sizeof record.magic);
     strcpy(record.focus.path, focus->path);
     record.focus.offset = focus->offset;
     record.focus.member = focus->member;
@@ -345,7 +369,8 @@ uint64_t iz_library_focus_write(const char *dir, const IzLibraryFocus *focus) {
     if (latest_focus(dir, &old) && (old.revision == UINT64_MAX ||
         (old.focus.offset == focus->offset && old.focus.member == focus->member && !strcmp(old.focus.path, focus->path)))) return 0;
     const uint64_t revision = old.revision + 1;
-    return publish_focus(dir, revision, focus) ? revision : 0;
+    record_attempt(&old.recent, focus);
+    return publish_focus(dir, revision, focus, &old.recent) ? revision : 0;
 }
 
 void iz_library_focus_cancel(const char *dir, uint64_t revision, const IzLibraryFocus *expected) {
@@ -358,7 +383,8 @@ void iz_library_focus_cancel(const char *dir, uint64_t revision, const IzLibrary
     const bool found = read_focus_slot(dir, slot ^ 1, &previous);
     /* Retire this attempt in its own slot. A late cancellation must not match
        the next request, even when it opens exactly the same card. */
-    if (revision <= UINT64_MAX - 2 && publish_focus(dir, revision + 2, found ? &previous.focus : &empty)) return;
+    if (revision <= UINT64_MAX - 2 && publish_focus(dir, revision + 2, found ? &previous.focus : &empty,
+            found ? &previous.recent : &(BrRecent){0})) return;
     if (read_focus_slot(dir, slot, &record) && record.revision == revision) {
         char path[544];
         snprintf(path, sizeof path, "%s/focus.%u", dir, slot);
@@ -370,7 +396,7 @@ bool iz_library_cache_write_checked(const char *dir, const IzLibraryEntry *entri
                                     bool (*current)(void *), void *context) {
     if (!*dir || *generation == UINT64_MAX) return false;
     char path[544], temporary[544];
-    const IndexHeader head = {{'B','R','E','R','I','D','X','8'}, *generation + 1, count};
+    const IndexHeader head = {{'B','R','E','R','I','D','X','9'}, *generation + 1, count};
     snprintf(path, sizeof(path), "%s/index.%u", dir, (unsigned)(head.generation % 2));
     snprintf(temporary, sizeof(temporary), "%s/index.tmp", dir);
     FILE *file = fopen(temporary, "wb");

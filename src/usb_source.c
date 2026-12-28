@@ -4,7 +4,11 @@
 #include "usb/ffconf.h"
 #include "usb/fatfs/ff.h"
 
+#include "usb/fatfs/diskio.h"
+
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // The USB service and this FatFs configuration have one volume per process.
@@ -12,6 +16,25 @@ static Mutex volume_lock;
 static uintptr_t active, generation;
 static FIL cached_file;
 static char cached_path[IZ_EXT_PATH];
+static const char *volume_format;
+static u64 volume_bytes;
+static DWORD last_runs;
+
+void iz_usb_volume_label(char *out, size_t capacity) {
+    if (!out || !capacity) return;
+    mutexLock(&volume_lock);
+    const char *format = volume_format;
+    const u64 bytes = volume_bytes;
+    const DWORD runs = last_runs;
+    mutexUnlock(&volume_lock);
+    out[0] = 0;
+    if (!format || !bytes) return;
+    const bool gib = bytes >= (1ull << 30);
+    int used = snprintf(out, capacity, "%s · %.1f %s · Ready", format, bytes / (gib ? 1073741824.0 : 1048576.0),
+                        gib ? "GiB" : "MiB");
+    if (runs > 1 && used > 0 && (size_t)used < capacity)
+        snprintf(out + used, capacity - used, " · %u fragments (last index)", (unsigned)runs);
+}
 
 static int fat_error(FRESULT result) {
     if (result != FR_OK && usbms_cancel_observed()) return ECANCELED;
@@ -100,8 +123,77 @@ int iz_usb_list_directory(const char *path, IzExternalVisit visit, bool (*cancel
     return close_rc ? close_rc : rc;
 }
 
+// Keep one bounded index alongside the current file. Opening the browser or
+// probing a header must not scan a whole drive's allocation table.
+static DWORD *run_map;
+static bool tried_map;
+
+static FRESULT index_exfat(FIL *file) {
+    tried_map = true;
+    const FATFS *fs = file->obj.fs;
+    if (fs->fs_type != FS_EXFAT || file->obj.stat == 2 || disk_status(fs->pdrv) != STA_PROTECT)
+        return FR_OK;
+    DWORD words = 512;
+    while (words <= 65536) {
+        DWORD *map = malloc(words * sizeof(*map));
+        if (!map) break; // Use normal FatFs reads if the index does not fit.
+        map[0] = words;
+        file->cltbl = map;
+        FRESULT fr = f_lseek(file, CREATE_LINKMAP);
+        file->cltbl = NULL;
+        if (fr == FR_OK) {
+            // Replace run lengths with exclusive logical ends for binary search.
+            DWORD end = 0;
+            for (DWORD i = 1; i + 1 < map[0]; i += 2) {
+                end += map[i];
+                map[i] = end;
+            }
+            run_map = map;
+            last_runs = (map[0] - 2) / 2;
+            return FR_OK;
+        }
+        const DWORD needed = map[0];
+        free(map);
+        if (fr != FR_NOT_ENOUGH_CORE) return fr;
+        if (needed <= words) break;
+        words = needed;
+    }
+    return FR_OK;
+}
+
+static FRESULT read_indexed(const FATFS *fs, uint64_t pos, uint8_t *out, size_t bytes) {
+    const uint64_t unit = (uint64_t)fs->csize * fs->ssize;
+    const DWORD count = (run_map[0] - 2) / 2;
+    DWORD lo = 0, hi = count;
+    while (lo < hi) {
+        DWORD mid = lo + (hi - lo) / 2;
+        if (pos / unit < run_map[2 * mid + 1]) hi = mid;
+        else lo = mid + 1;
+    }
+    for (; bytes && lo < count; ++lo) {
+        const uint64_t start = lo ? run_map[2 * lo - 1] * unit : 0;
+        const uint64_t end = run_map[2 * lo + 1] * unit;
+        const DWORD cluster = run_map[2 * lo + 2];
+        if (pos < start || pos >= end || cluster < 2 || cluster >= fs->n_fatent)
+            return FR_INT_ERR;
+        const uint64_t base = (uint64_t)fs->database * fs->ssize + (cluster - 2) * unit;
+        while (pos < end && bytes) {
+            u32 take = bytes < 1024 * 1024 ? (u32)bytes : 1024 * 1024;
+            if (take > end - pos) take = (u32)(end - pos);
+            if (usbms_read_volume(base + (pos - start), out, take)) return FR_DISK_ERR;
+            bytes -= take;
+            out += take;
+            pos += take;
+        }
+    }
+    return bytes ? FR_INT_ERR : FR_OK;
+}
+
 static int close_cached(void) {
     if (!*cached_path) return 0;
+    free(run_map);
+    run_map = NULL;
+    tried_map = false;
     cached_path[0] = 0;
     return fat_error(f_close(&cached_file));
 }
@@ -122,7 +214,14 @@ static int read_exact(void *ctx, const char *path, uint64_t expected, uint64_t o
         if (!rc) strcpy(cached_path, path);
     }
     if (!rc && f_size(&cached_file) != expected) rc = EIO;
-    if (!rc && f_tell(&cached_file) != offset) {
+    if (!rc && size && !tried_map && expected >= 1024 * 1024 &&
+        (size >= 65536 || offset >= 1024 * 1024))
+        rc = fat_error(index_exfat(&cached_file));
+    if (!rc && run_map) {
+        rc = fat_error(read_indexed(cached_file.obj.fs, offset, out, size));
+        size = 0;
+    }
+    if (!rc && size && f_tell(&cached_file) != offset) {
         rc = fat_error(f_lseek(&cached_file, offset));
         if (!rc && f_tell(&cached_file) != offset) rc = EIO;
     }
@@ -175,6 +274,8 @@ static int open_volume(IzExternalSource *out, bool (*cancel)(void *), void *ctx,
     if (active) rc = EBUSY;
     else {
         stop_watching();
+        volume_format = NULL;
+        last_runs = 0;
         if (hs_needs_restart()) rc = ENOTRECOVERABLE;
         else if (usbms_open(open_service, NULL, 2000)) rc = ENOTSUP;
         else {
@@ -188,6 +289,7 @@ static int open_volume(IzExternalSource *out, bool (*cancel)(void *), void *ctx,
             if (hs_needs_restart()) rc = ENOTRECOVERABLE;
         } else {
             if (!++generation) ++generation;
+            volume_format = usbms_volume_info(&volume_bytes);
             active = generation;
             *out = (IzExternalSource){(void *)active, list, read_exact};
         }

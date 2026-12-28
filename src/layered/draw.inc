@@ -1,22 +1,5 @@
 static void layered_text(int y, const char *message, unsigned ink) {
-    const int x = 524, width = 872;
-    for (unsigned row = 0; row < 7 && *message && y < 922; ++row, y += 36) {
-        char line[256];
-        size_t n = 0, space = 0;
-        while (message[n] && message[n] != '\n' && n + 1 < sizeof(line)) {
-            line[n] = message[n];
-            line[n + 1] = 0;
-            if (text_width(line, FOOTER_TEXT) > width) break;
-            if (message[n] == ' ') space = n;
-            ++n;
-        }
-        if (!n) break;
-        if (message[n] && message[n] != '\n' && space) n = space;
-        line[n] = 0;
-        text(x, y, line, ink, PANEL, FOOTER_TEXT, width);
-        message += n;
-        while (*message == ' ' || *message == '\n') ++message;
-    }
+    menu_message(GAME_MENU_X,y,GAME_MENU_WIDTH,7,message,ink);
 }
 
 // These views use only the completed editor snapshot, never SD reads while drawing.
@@ -52,14 +35,15 @@ static void draw_layered_saved_data(const IzLayeredSession *l) {
     if (l->settings.self_slot) snprintf(installed, sizeof installed, "Use SD slot %u", l->settings.self_slot);
     else snprintf(installed, sizeof installed, "Use its system save");
     text(GAME_MENU_X, GAME_MENU_CONTEXT_Y, "LayeredFS / Saved data", TEAL, PANEL, FOOTER_TEXT, 872);
-    rounded_panel(524, 268, 872, 112, 14, CARD, CARD);
-    text(548, 283, summary, TEXT, CARD, BODY_TEXT, 824);
+    const int summary_height = 2 * GAME_MENU_ROW_STEP - GAME_MENU_SECTION_GAP;
+    rounded_panel(GAME_MENU_X, GAME_MENU_BODY_Y, GAME_MENU_WIDTH, summary_height, 14, CARD, CARD);
+    text(GAME_MENU_X + GAME_MENU_PAD, GAME_MENU_BODY_Y + 13, summary, TEXT, CARD, BODY_TEXT, GAME_MENU_WIDTH - 2 * GAME_MENU_PAD);
     const char *scope = !l->external.title && !l->nsz && iz_layered_method(l) == IZ_LAYERED_DIRECT ?
         "The options below apply to LayeredFS launches." : layered_own_save_selected(l) ?
         "Using this game's installed copy as the donor." : l->metadata.kind == 4 ?
         "32-bit · Reopen BreRun after play to copy saves back to this slot." :
         "Used when launching through another game as the donor.";
-    text(548, 330, scope, MUTED, CARD, FOOTER_TEXT, 824);
+    text(GAME_MENU_X + GAME_MENU_PAD, GAME_MENU_BODY_Y + 51, scope, MUTED, CARD, FOOTER_TEXT, GAME_MENU_WIDTH - 2 * GAME_MENU_PAD);
     const struct { int row; const char *label, *value; IzMenuIcon icon; } options[] = {
         {IZ_LAYERED_SLOT_ROW, "Slot", slot, MENU_ICON_SAVE},
         {IZ_LAYERED_SD_ROW, "Save handling", iz_layered_card_saves(l) ? "Direct to SD card" :
@@ -67,7 +51,7 @@ static void draw_layered_saved_data(const IzLayeredSession *l) {
         {IZ_LAYERED_SELF_SLOT_ROW, "When using the installed copy", installed, MENU_ICON_GAMEPAD_2},
         {IZ_LAYERED_IMPORT_ROW, "Import direct-loader save", "Review a copy into an unused slot", MENU_ICON_DOWNLOAD},
     };
-    int y = 380 + GAME_MENU_SECTION_GAP;
+    int y = GAME_MENU_BODY_Y + summary_height + GAME_MENU_SECTION_GAP;
     for (unsigned i = 0; i < sizeof options / sizeof *options; ++i) {
         if (!iz_layered_row_visible(l, options[i].row)) continue;
         game_menu_icon_row(y, options[i].label, options[i].value, l->cursor == options[i].row, false, options[i].icon);
@@ -242,7 +226,7 @@ static void draw_layered_wait(const LayeredWork *work) {
         snprintf(elapsed, sizeof elapsed, "%u s", work->seconds);
         const int time_width = text_width(elapsed, FOOTER_TEXT);
         rounded_panel(464, 417, 992, 88, 20, PANEL, br_palette->panel_end);
-        text(524, 443, ui_label(layered_actions[work->action]), TEXT, PANEL, BODY_TEXT, 844 - time_width);
+        text(524, 443, work->visible_stage[0] ? work->visible_stage : ui_label(layered_actions[work->action]), TEXT, PANEL, BODY_TEXT, 844 - time_width);
         text(1396 - time_width, 443, elapsed, TEAL, PANEL, FOOTER_TEXT, time_width);
         return;
     }
@@ -255,7 +239,8 @@ static void draw_layered_wait(const LayeredWork *work) {
         snprintf(elapsed + length, sizeof elapsed - length, "  /  File operations %u", work->visible_operations);
     }
     text(524, 370, elapsed, TEAL, PANEL, BODY_TEXT, 872);
-    if (work->visible_line[0]) text(524, 429, work->action == LAYERED_BUILD_IMAGE ? ui_label(work->visible_line) : work->visible_line, MUTED, PANEL, FOOTER_TEXT, 872);
+    if (work->visible_stage[0]) text(524,429,work->visible_stage,MUTED,PANEL,FOOTER_TEXT,872);
+    else if (work->visible_line[0]) text(524, 429, work->action == LAYERED_BUILD_IMAGE ? ui_label(work->visible_line) : work->visible_line, MUTED, PANEL, FOOTER_TEXT, 872);
 }
 
 static const char *layered_donor_name(const IzLayeredSession *l, char identifier[24]) {
@@ -441,6 +426,7 @@ static void draw_layered(const Browser *b) {
                            l->cursor == 0, false, MENU_ICON_HARD_DRIVE);
         game_menu_icon_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP, "Network transfer", "Upload from a browser using a PIN",
                            l->cursor == 1, false, MENU_ICON_DOWNLOAD);
+        experimental_row(GAME_MENU_BODY_Y+2*GAME_MENU_ROW_STEP,"USB-C (MTP)","Receive archives from a computer",l->cursor==2,MENU_ICON_HARD_DRIVE);
         return;
     }
     if (l->screen == IZ_LFS_MODZIP || l->screen == IZ_LFS_MODZIP_CONFIRM) {
@@ -607,13 +593,11 @@ static void draw_layered(const Browser *b) {
         char summary[120];
         snprintf(summary, sizeof summary, "%d enabled   ·   %s", enabled,
                  iz_modsets_dirty() ? "Back saves changes" : "Applies on next launch");
-        text(x, GAME_MENU_CONTEXT_Y, summary, TEAL, PANEL, FOOTER_TEXT, width - 190);
-        if (total > IZ_CONTENT_PAGE) {
-            char page[48];
-            snprintf(page, sizeof page, "Page %d / %d", first / IZ_CONTENT_PAGE + 1,
-                     (total + IZ_CONTENT_PAGE - 1) / IZ_CONTENT_PAGE);
-            text(x + width - text_width(page, FOOTER_TEXT), GAME_MENU_CONTEXT_Y, page, MUTED, PANEL, FOOTER_TEXT, 190);
-        }
+        char page[48]="";
+        if (total>IZ_CONTENT_PAGE)
+            snprintf(page,sizeof page,"Page %d / %d",first/IZ_CONTENT_PAGE+1,(total+IZ_CONTENT_PAGE-1)/IZ_CONTENT_PAGE);
+        game_menu_context(summary,TEAL,page);
+        menu_page_track(first,IZ_CONTENT_PAGE,total);
         for (int i = first; i < total && i < first + IZ_CONTENT_PAGE; ++i) {
             const int y = GAME_MENU_BODY_Y + (i - first) * GAME_MENU_ROW_STEP;
             const bool focus = l->cursor == i;
@@ -628,7 +612,7 @@ static void draw_layered(const Browser *b) {
                                 available ? "RomFS   ·   Direct and LayeredFS" : mod_atmosphere_status(a),
                                 a->enabled && a->program, !a->program);
             } else {
-                game_menu_icon_row(y, "Add mods", "ZIP or 7z   ·   USB drive or browser", focus, false, MENU_ICON_DOWNLOAD);
+                game_menu_icon_row(y, "Add mods", "ZIP or 7z   ·   USB drive, Wi-Fi or USB-C", focus, false, MENU_ICON_DOWNLOAD);
             }
         }
         const char *hint = l->cursor >= 0 && l->cursor < count ?
@@ -691,16 +675,15 @@ static void draw_layered(const Browser *b) {
         const int first = l->cursor / 9 * 9;
         const bool catalog = iz_layered_full_donors(l);
         const int running = catalog ? iz_layered_current_row(l) : -1;
-        text(x, GAME_MENU_CONTEXT_Y, iz_layered_donor_candidates(l) ? "Choose a Switch 1 donor" :
+        char page[48] = "";
+        if (l->donor_count + offset > 9)
+            snprintf(page, sizeof page, "Page %d / %d", first / 9 + 1, (offset + l->donor_count + 8) / 9);
+        game_menu_context(iz_layered_donor_candidates(l) ? "Choose a Switch 1 donor" :
              l->metadata.kind == 3 ? ui_label("Choose a donor for this Switch 2 Edition") :
              l->metadata.kind == 1 ? ui_label("Choose a 64-bit Switch 1 donor") :
              l->metadata.kind == 4 ? ui_label("Choose a 32-bit Switch 1 donor") : ui_label("Select a donor"),
-             TEAL, PANEL, FOOTER_TEXT, width);
-        if (catalog) {
-            char page[48];
-            snprintf(page, sizeof page, "Page %d / %d", first / 9 + 1, (offset + l->donor_count + 8) / 9);
-            text(x + width - text_width(page, FOOTER_TEXT) - 2, GAME_MENU_CONTEXT_Y, page, MUTED, PANEL, FOOTER_TEXT, width);
-        }
+             TEAL, page);
+        menu_page_track(first,9,l->donor_count+offset);
         for (int i = first; i < l->donor_count + offset && i < first + 9; ++i) {
             char id[24], detail[160];
             const bool automatic = i < offset;
@@ -718,9 +701,7 @@ static void draw_layered(const Browser *b) {
                     previous ? "Selected donor" : id;
                 snprintf(detail, sizeof detail, "%s%s  ·  %s", row.current ? "Current  ·  " : "",
                          lfs_family_name(row.family), status);
-                if (row.blocked) unavailable_donor_row(y, name, detail, l->cursor == i);
-                else if (row.recommended) recommended_donor_row(y, name, detail, l->cursor == i);
-                else game_menu_row(y, name, detail, l->cursor == i, false);
+                donor_row(y, name, detail, l->cursor == i, row.blocked, row.recommended);
                 continue;
             }
             if (catalog && automatic) {
@@ -737,14 +718,13 @@ static void draw_layered(const Browser *b) {
                         "Clear the saved donor and prefer the current game" : "Prefer the current game when compatible") :
                         "Pick from compatible titles");
                 const int y = GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first);
-                if (blocked) unavailable_donor_row(y, choices[i], detail, l->cursor == i);
-                else game_menu_row(y, choices[i], detail, l->cursor == i, false);
+                donor_row(y, choices[i], detail, l->cursor == i, blocked != NULL, false);
                 continue;
             }
             if (!automatic && iz_layered_switch2_session(l) && l->donor_users[i-offset].recommended &&
                 !(l->preview.donor == l->donors[i-offset] && (l->preview.native_memory_small || l->preview.services[0]))) {
-                recommended_donor_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), l->donor_names[i-offset],
-                                      previous ? "Current game  ·  Selected donor" : "Current game", l->cursor == i);
+                donor_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), l->donor_names[i-offset],
+                                      previous ? "Current game  ·  Selected donor" : "Current game", l->cursor == i, false, true);
                 continue;
             }
             const char *subtitle = previous ? ui_label("Previously selected donor") : id;
@@ -761,11 +741,18 @@ static void draw_layered(const Browser *b) {
                 mode_detail = "Prefer the current game and check for startup logo conflicts";
             if (!l->nsz && l->metadata.kind == 2 && i == IZ_DONOR_CURRENT)
                 mode_detail = "Use the Switch 2 title you opened BreRun from";
-            game_menu_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), automatic ? (l->nsz ? ui_label("Choose on next launch") : ui_label(choices[i])) : l->donor_names[i - offset],
-                          automatic ? mode_detail : subtitle,
-                          l->cursor == i, false);
+            donor_row(GAME_MENU_BODY_Y + GAME_MENU_ROW_STEP * (i - first), automatic ? (l->nsz ? ui_label("Choose on next launch") : ui_label(choices[i])) : l->donor_names[i - offset],
+                          automatic ? mode_detail : subtitle, l->cursor == i, false, false);
         }
-        if (l->donor_issue[0]) text(x, 875, l->donor_issue, GOLD, PANEL, FOOTER_TEXT, width);
+        const int focus = catalog ? br_donor_focus(l) : -1;
+        if (focus >= 0) {
+            char result[120];
+            const int fit = br_donor_summary(result, sizeof result, l->donor_readings[focus],
+                l->preview.requested_srs, l->preview.requested_stack);
+            layered_text(875, result, fit == IZ_DONOR_MEMORY_FITS ? TEAL :
+                fit == IZ_DONOR_MEMORY_SMALL ? GOLD : MUTED);
+        }
+        else if (l->donor_issue[0]) text(x, 875, l->donor_issue, GOLD, PANEL, FOOTER_TEXT, width);
         else if (iz_layered_donor_candidates(l)) layered_text(875, "BreRun checks compatibility when you start the game.", MUTED);
         else if (catalog) {
             const char *blocked = iz_layered_donor_block(l, l->cursor);
@@ -996,12 +983,7 @@ static void draw_layered(const Browser *b) {
         ++total_rows;
         if (i < first) ++skipped_rows;
     }
-    if (total_rows > visible_rows) {
-        const int track = visible_rows * GAME_MENU_ROW_STEP, thumb = track * visible_rows / total_rows;
-        rounded_panel(1418, GAME_MENU_BODY_Y, 4, track, 2, OUTLINE, OUTLINE);
-        rounded_panel(1418, GAME_MENU_BODY_Y + (track - thumb) * skipped_rows / (total_rows - visible_rows),
-                      4, thumb, 2, TEAL, TEAL);
-    }
+    menu_track(skipped_rows,visible_rows,total_rows,visible_rows*GAME_MENU_ROW_STEP-GAME_MENU_ROW_GAP);
 
     const char *warning = !l->support.usable ? l->support.why :
         !active ? NULL : l->preview.why[0] ? ui_label(l->preview.why) :

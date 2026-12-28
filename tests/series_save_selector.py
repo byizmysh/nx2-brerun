@@ -60,7 +60,8 @@ static FsFileSystem *fsdevGetDeviceFileSystem(const char *name){
     static int sd;
     assert(!pthread_equal(pthread_self(),controller) && !strcmp(name,"sdmc"));return &sd;
 }
-static Result fsFsCommit(FsFileSystem *sd){assert(sd);return 0;}
+static bool fail_commit;
+static Result fsFsCommit(FsFileSystem *sd){assert(sd);if(fail_commit){fail_commit=false;return 1;}return 0;}
 static Result fsFsRenameDirectory(FsFileSystem *sd,const char *src,const char *dst){
     char old[600],newpath[600];assert(sd);
     snprintf(old,sizeof old,"sdmc:%s",src);snprintf(newpath,sizeof newpath,"sdmc:%s",dst);
@@ -135,8 +136,8 @@ static void switch_view(Browser *b,void *s,int v){(void)s;b->view=v;}
 selector = section("static bool add_switch_save_folder(", '#include "save_history_switch.inc"')
 browser += r'''
 #include "save_slot_actions.inc"
-static bool can_try_direct1(const Browser *b) { return b->options_game.switch1; }
-static void open_game_saves(Browser *b, const char *self) {
+static bool has_save_shortcut(const Browser *b) { return b->options_game.switch1; }
+static void open_layered_section(Browser *b, const char *self) {
     assert(self==b->self && b->options_game.switch1 && !b->options_game.nup);
     assert(b->dialog==DIALOG_OPTIONS && !b->switch_saves_loading && !b->switch_saves_active);
     b->dialog = DIALOG_LAYERED_WAIT;
@@ -267,6 +268,14 @@ static void deletion(Browser *b){
     FILE *marker=fopen(DIRECT "/.brerun-snapshot-pending","wb");assert(marker && !fclose(marker));
     assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);assert(key(b,HidNpadButton_B));
     assert(!access(DIRECT PROGRESS,F_OK) && !unlink(DIRECT "/.brerun-snapshot-pending"));
+    // Same path, same file size and unchanged slot directory timestamps.
+    review(b);
+    FILE *changed=fopen(DIRECT PROGRESS,"r+b");
+    assert(changed && fputs("newest",changed)>0 && !fclose(changed));
+    assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);
+    assert(!access(DIRECT PROGRESS,F_OK) && key(b,HidNpadButton_B));
+    review(b);fail_commit=true;assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);
+    assert(!access(DIRECT PROGRESS,F_OK) && key(b,HidNpadButton_B));
     review(b);fail_rename=true;assert(key(b,HidNpadButton_A));finish_job(b,SLOT_FAILED);fail_rename=false;
     assert(!access(DIRECT PROGRESS,F_OK) && key(b,HidNpadButton_B));
     review(b);strcpy(b->slot_removal.path,LAYER);

@@ -73,6 +73,8 @@ static Result fake_dispatch(Service *s, unsigned command, const void *input, siz
     return 0;
 }
 
+static uint64_t activity_uid[2];
+void br_activity_select(uint64_t a,uint64_t b) { activity_uid[0]=a; activity_uid[1]=b; }
 #include "preselected_host.inc"
 
 int main(void) {
@@ -102,14 +104,17 @@ int main(void) {
     empty_profile = 0;
     capture_preselected_user();
     assert(nx2_preselected_has() && profile_calls == 3 && !open_sessions);
+    assert(!memcmp(activity_uid,verified.uid,sizeof activity_uid));
     iz_requested_profile[0] = 9;
     iz_requested_profile[1] = 3;
     context = NULL;
     capture_preselected_user();
     assert(nx2_preselected_has() && profile_calls == 3 && !open_sessions);
+    assert(activity_uid[0]==9 && activity_uid[1]==3);
     assert(!iz_requested_profile[0] && !iz_requested_profile[1]);
     capture_preselected_user();
     assert(!nx2_preselected_has() && profile_calls == 3);
+    assert(!activity_uid[0] && !activity_uid[1]);
     uint64_t forwarded[2] = {9, 3};
     assert(!iz_cached_launch_profile(forwarded) && !forwarded[0] && !forwarded[1]);
     context = &verified;

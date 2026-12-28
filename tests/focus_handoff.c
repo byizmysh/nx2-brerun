@@ -2,8 +2,10 @@
 #include "layered/launch_observation.h"
 #include "layered/split_romfs.h"
 #include <assert.h>
+static void br_stage(const char *label) { assert(label && *label); }
 #include <errno.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -271,7 +273,43 @@ static void interrupted(const char *dir, enum Fault how, enum Request mode, int 
         expect(dir,&next);
     }
 }
+static void recent_history(void) {
+    assert(!mkdir("recent",0700));
+    struct Legacy { char magic[8]; uint64_t rev; IzLibraryFocus focus; uint32_t sum; };
+    struct Legacy old={{0},1,previous,UINT32_C(2166136261)};
+    memcpy(old.magic,"BREFC002",8);
+    for (size_t i=0;i<offsetof(struct Legacy,sum);i++)
+        old.sum=(old.sum^((unsigned char *)&old)[i])*UINT32_C(16777619);
+    FILE *file=fopen("recent/focus.1","wb");
+    assert(file && fwrite(&old,sizeof old,1,file)==1 && !fclose(file));
+    IzLibraryFocus current={0};
+    BrRecent recent={0};
+    assert(iz_library_focus_history("recent",&current,&recent));
+    assert(recent.keys[0]==br_recent_key(previous.path,0) && !recent.keys[1]);
+    assert(iz_library_focus_write("recent",&next));
+    uint64_t revision=iz_library_focus_write("recent",&alternate);
+    assert(revision);
+    iz_library_focus_cancel("recent",revision,&alternate);
+    assert(iz_library_focus_history("recent",&current,&recent));
+    assert(recent.keys[0]==br_recent_key(next.path,0) && recent.keys[1]==br_recent_key(previous.path,0) && !recent.keys[2]);
+    IzLibraryFocus single={"Games/Multi.xci",10,0};
+    for (unsigned i=1;i<=BR_RECENT_CAPACITY+2;i++) {
+        single.member=i;
+        assert(iz_library_focus_write("recent",&single));
+    }
+    single.member=7;
+    assert(iz_library_focus_write("recent",&single));
+    assert(!iz_library_focus_write("recent",&single));
+    assert(iz_library_focus_history("recent",&current,&recent));
+    assert(recent.keys[0]==br_recent_key(single.path,7));
+    assert(recent.keys[1]==br_recent_key(single.path,BR_RECENT_CAPACITY+2));
+    assert(recent.keys[BR_RECENT_CAPACITY-1]==br_recent_key(single.path,3));
+    for (unsigned i=1;i<BR_RECENT_CAPACITY;i++) assert(recent.keys[0]!=recent.keys[i]);
+    puts("PASS recent attempts, v2 focus migration, canceled request, multi-game XCI and bounded deduplication");
+}
+
 int main(void) {
+    recent_history();
     setup("split");
     for (split = DONOR_PENDING; split <= STAGE_OK; ++split) {
         preparations = stages = sends = restarts = 0;

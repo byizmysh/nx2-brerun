@@ -33,7 +33,7 @@ def build(tmp):
     objects = []
     includes = [*flags, '-I' + str(tmp)]
     sources = ['tests/storage_replacement_host.c', 'src/storage_verify.c', 'src/storage.c',
-               'src/settings.c', 'src/nup_parts.c']
+               'src/settings.c', 'src/nup_parts.c', 'src/library_cache.c', 'src/switch_archive.c']
     for filename in sources:
         obj = tmp / (Path(filename).stem + '.o')
         subprocess.run(['cc', '-std=gnu11', *includes, '-c', filename, '-o', obj], cwd=ROOT, check=True)

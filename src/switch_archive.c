@@ -26,7 +26,7 @@ static bool check_hfs0(NupRead read, void *ctx, uint64_t size, uint64_t base, ui
     if (!iz_span(sizeof head, table_size, span)) return false;
     const uint64_t data = base + sizeof head + table_size;
     unsigned char *table = malloc(table_size);
-    if (!table) return false;
+    if (!table) { errno = ENOMEM; return false; }
     bool ok = read(ctx, base + sizeof head, table, table_size);
     for (uint32_t i = 0; ok && i < count; ++i) {
         const unsigned char *entry = table + (size_t)i * 0x40;
@@ -237,7 +237,7 @@ bool iz_archive_check_pfs0(bool (*read)(void *, uint64_t, void *, size_t), void 
     const uint64_t data = sizeof head + table_size;
     if (data > size) return false;
     unsigned char *table = malloc(table_size);
-    if (!table) return false;
+    if (!table) { errno = ENOMEM; return false; }
     bool ok = read(context, sizeof head, table, table_size);
     for (uint32_t i = 0; ok && i < count; ++i) {
         const unsigned char *entry = table + (size_t)i * 24;

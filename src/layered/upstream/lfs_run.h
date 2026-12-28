@@ -225,6 +225,7 @@ int lfs_put_back(char* msg, size_t size);
 int lfs_in_place(void);
 /// Fresh read-only check for the launcher that must finish recovery first.
 const char *lfs_external_recovery_notice(void);
+bool lfs_recovery_details(char *out, size_t capacity);
 int lfs_return_files(uint64_t donor, const char *home, int create, char *message, size_t size);
 int lfs_language_pending(void);
 
@@ -233,6 +234,8 @@ enum { LFS_SWITCH1_CANDIDATES = -1 };
 /// With a Switch 2 preview, return the ranked HOME list including disabled
 /// rows. Otherwise return filtered donors. At most max titles, -1 on failure.
 int lfs_titles(int kind, int aspace, uint64_t game, int self, int available_only, int require_known_bits, uint64_t excluded,
+               uint64_t* ids, char (*names)[80], LfsStartupUser *users, int max, const LfsPreview *preview);
+int lfs_menu_titles(int kind, int aspace, uint64_t game, int self, int available_only, int require_known_bits, uint64_t excluded,
                uint64_t* ids, char (*names)[80], LfsStartupUser *users, int max, const LfsPreview *preview);
 int lfs_donor_available(uint64_t id);
 /// Live Program ID. An Edition can have a separate 01 HOME record.

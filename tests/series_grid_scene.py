@@ -1,4 +1,4 @@
-"""Compare complete frames against v0.9.5 and measure time spent in draw().
+"""Compare complete frames against v1.2-38 and measure time spent in draw().
 
 Pass --font-dir containing font.h and nx2-brerun-atlas.bin to reuse the release
 font. Otherwise font.py generates the production atlas using build.sh's fonts.
@@ -16,8 +16,8 @@ repo=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--font-dir',type=Path)
 reference=parser.add_mutually_exclusive_group()
-reference.add_argument('--reference',type=Path,help='directory containing the reference browser.c and ui_labels.h')
-reference.add_argument('--reference-tag',default='v0.9.5',help='local Git tag to compare (default: v0.9.5)')
+reference.add_argument('--reference',type=Path,help='directory containing the reference browser.c and its matching menu includes')
+reference.add_argument('--reference-tag',default='v1.2-38',help='local Git tag to compare (default: v1.2-38)')
 args=parser.parse_args()
 frames=240
 width,height=1920,1080
@@ -35,6 +35,12 @@ def library(work,assets,original):
             return subprocess.check_output(['git','show',args.reference_tag+':src/'+name],cwd=repo)
         original_file=reference_file('browser.c')
         (include/'ui_labels.h').write_bytes(reference_file('ui_labels.h'))
+        # The performance dialog calls layout helpers from its own browser.c.
+        # Never compile today's dialog against the old renderer.
+        for name in ('direct_performance_ui.inc','switch1/content_draw.inc','storage_review_draw.inc'):
+            if ('#include "' + name + '"').encode() in original_file:
+                (include/name).parent.mkdir(exist_ok=True)
+                (include/name).write_bytes(reference_file(name))
         # Both host labels now use teal. Match just this color in the legacy
         # renderer so the text, position and every glyph are still compared.
         original_file=original_file.replace(

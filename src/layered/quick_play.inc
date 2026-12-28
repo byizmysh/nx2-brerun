@@ -36,6 +36,7 @@ static void retry_layered(Browser *b, const char *self) {
         unsigned parts = 0;
         if (!iz_probe_nup_parts(path, &preview, &parts) || preview.incomplete) goto changed;
         game.nup = true;
+        game.switch2_edition = preview.switch2_edition;
         game.title_id = preview.title_id;
         game.bytes = preview.size;
         game.parts = parts;

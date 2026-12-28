@@ -42,17 +42,20 @@ static bool inventory_directory(ExportInventory *inventory, const char *path, co
     while (ok) {
         const struct dirent *e = iz_next_save_entry(dir, &remaining, &ok);
         if (!e) break;
-        if (!*relative && !snapshot_root(source_root, e->d_name)) continue;
+        if (source_root && !*relative && !snapshot_root(source_root, e->d_name)) continue;
         struct stat st;
         char child[PATH_SIZE], name[PATH_SIZE];
         if (!join(child, path, e->d_name) || lstat(child, &st) ||
-            (!S_ISDIR(st.st_mode) && (!*relative || !S_ISREG(st.st_mode) || st.st_size < 0))) {
+            (!S_ISDIR(st.st_mode) && ((source_root && !*relative) || !S_ISREG(st.st_mode) || st.st_size < 0))) {
             ok = false;
             break;
         }
         if (*relative) {
             if (!join(name, relative, e->d_name)) { ok = false; break; }
-        } else strcpy(name, e->d_name); /* Validated root name, at most 32 bytes. */
+        } else {
+            if (strlen(e->d_name)>=sizeof name) { ok=false; break; }
+            strcpy(name,e->d_name);
+        }
         ok = add_export_entry(inventory, name, &st) &&
              (!S_ISDIR(st.st_mode) || inventory_directory(inventory, child, name, depth - 1, source_root));
     }

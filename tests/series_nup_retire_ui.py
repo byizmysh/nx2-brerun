@@ -215,6 +215,13 @@ int main(void) {
     atomic_init(&b.nup_done,true);
     strcpy(b.nup_message,"Ready");
     assert(update_nup_prepare(&b,&scan,"self",0) && mods_opened==1 && layered==2 && !saved_layered);
+    b.options_game.title_id=UINT64_C(0x0100000000001000);
+    open_nup_play(&b,"self");
+    assert(b.nup_play_cursor==NUP_PLAY_SETTINGS && b.nup_layered_default && !b.nup_play_error);
+    assert(!update_nup_play(&b,"self",grid_up) && b.nup_play_cursor==NUP_PLAY_SETTINGS);
+    assert(update_nup_play(&b,"self",grid_down) && b.nup_play_cursor==NUP_PLAY_PREPARED);
+    assert(update_nup_play(&b,"self",HidNpadButton_B) && !saved_layered);
+    b.options_game.title_id=0;
     open_nup_play(&b,"self");
     assert(b.nup_play_cursor==NUP_PLAY_DEFAULT && !b.nup_play_error && !saved_layered);
     assert(update_nup_play(&b,"self",HidNpadButton_B) && b.dialog==DIALOG_OPTIONS && !saved_layered);

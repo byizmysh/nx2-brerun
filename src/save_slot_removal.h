@@ -15,7 +15,7 @@ typedef struct {
     time_t modified;
     unsigned number;
     bool direct;
-    char path[512], problem[192];
+    char path[512], problem[192], digest[65];
 } SaveSlotRemoval;
 
 static inline bool slot_job_pending(const SaveSlotRemoval *r) {

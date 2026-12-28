@@ -71,6 +71,7 @@ code += section(flow, "static bool sd_slot_valid(", "static int sd_free_slot(")
 code += section(session, "static bool ready_folder(", "static void log_step(")
 code += section(session, "bool iz_layered_game_data(", "static void read_folder(")
 code += section(session, "static void find_launch_slots(", "bool iz_layered_import_stage(")
+code += section(session, "static uint64_t guest_language(", "static bool read_native_control(")
 code += section(session, "int iz_layered_start(", "const char *iz_layered_kind(")
 code += r'''
 int lfs_launch(const LfsGame *game, LfsPreview *preview, char *message, size_t room) {
@@ -152,7 +153,14 @@ static void check_guest(const char *app) {
                           .prepared_switch2=true,.metadata.kind=2};
     IzLibrarySettings global = iz_load_library_settings();
     global.language = IZ_LANGUAGE_RUSSIAN;
+    strcpy(global.pc_address,"192.168.123.123:65535");
     assert(iz_save_library_settings(&global));
+    assert(!strcmp(iz_load_library_settings().pc_address,global.pc_address));
+    strcpy(global.pc_address,"bad address");
+    assert(!iz_save_library_settings(&global));
+    global.pc_address[0]=0;
+    assert(iz_save_library_settings(&global));
+    assert(!iz_load_library_settings().pc_address[0]);
     IzGameSettings settings = iz_default_game_settings(donor, false);
     settings.language = IZ_LANGUAGE_JAPANESE;
     assert(iz_save_game_settings(app, donor, false, &settings));
@@ -175,6 +183,18 @@ static void check_guest(const char *app) {
         expected_language = iz_game_language_code(global.language);
         assert(expected_language && !iz_layered_start(&l, app, NULL, NULL));
     }
+    assert(!mkdir("prepared",0777) || errno==EEXIST);
+    FILE *control=fopen("prepared/control.nacp","wb");
+    unsigned char raw[0x4000]={0};
+    raw[0x302c]=1;
+    assert(control && fwrite(raw,1,sizeof raw,control)==sizeof raw && !fclose(control));
+    settings.language=IZ_LANGUAGE_RUSSIAN;
+    assert(iz_save_game_settings(app,guest,false,&settings));
+    expected_language=iz_game_language_code(IZ_LANGUAGE_ENGLISH_US);
+    assert(!iz_layered_start(&l,app,NULL,NULL));
+    assert(iz_game_language(app,guest)==IZ_LANGUAGE_RUSSIAN);
+    assert(!guest_language("prepared", IZ_LANGUAGE_SYSTEM));
+    assert(!unlink("prepared/control.nacp"));
     for (int lang = IZ_LANGUAGE_SYSTEM; lang < IZ_LANGUAGE_DEFAULT; ++lang) {
         settings.language = lang;
         assert(iz_save_game_settings(app, guest, false, &settings));
@@ -309,11 +329,11 @@ with tempfile.TemporaryDirectory(prefix="brerun-slot1-") as directory:
     audit_host = temp / "audit_host.o"
     subprocess.run(["cc", "-std=gnu17", *flags, "-Wno-deprecated-declarations", "-Dmain=main_audit_fixture",
                     "-c", "tests/save_audit_host.c", "-o", audit_host], cwd=repo, check=True)
-    subprocess.run(["cc", "-std=gnu17", "-DIZ_HAS_SWITCH1", *flags, src, "src/settings.c",
+    subprocess.run(["cc", "-std=gnu17", "-DIZ_HAS_SWITCH1", *flags, src, "src/settings.c", "src/nup.c",
                     "src/game_card.c", "src/save_history.c", "src/save_backup.c",
                     "src/layered/save_slot.c", "src/layered/preparation_space.c",
                     "-Itests/save_audit_host", "-Wno-deprecated-declarations", "src/layered/save_audit.c", audit_host,
-                    *objects, "-lstdc++", "-lcrypto", "-Wl,--gc-sections,--wrap=lstat,--wrap=fsync,--wrap=rename", "-o", exe], cwd=repo, check=True)
+                    *objects, "-lstdc++", "-lcrypto", "-lzstd", "-Wl,--gc-sections,--wrap=lstat,--wrap=fsync,--wrap=rename", "-o", exe], cwd=repo, check=True)
     roots = ("switch/nx2-brerun", "iz2s/modules/nx2-brerun")
     for layout, root in enumerate(roots):
         name = "launcher.nro" if layout else "nx2-brerun.nro"

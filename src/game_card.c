@@ -117,12 +117,8 @@ static bool slot_has_profile(const char *slot) {
 
 // Card worker only. A hint never authorizes a copy. The save worker will
 // re-open the title, enumerate profiles and re-check the empty destination.
-static bool direct_first_play(const char *current) {
-    const char *suffix=strstr(current,"/saves/direct/slot-");
-    if (!suffix || suffix==current || suffix-current>=IZ_HISTORY_PATH) return false;
-    char data[IZ_HISTORY_PATH],path[IZ_HISTORY_PATH];
-    memcpy(data,current,suffix-current);
-    data[suffix-current]=0;
+static bool direct_first_play(const char *data) {
+    char path[IZ_HISTORY_PATH];
     struct stat st;
     if (snprintf(path,sizeof path,"%s/saves/direct",data)>=(int)sizeof path) return false;
     if (!lstat(path,&st)) {
@@ -145,14 +141,35 @@ static bool direct_first_play(const char *current) {
     return false;
 }
 
+// Describe the requested roots, never claim they loaded successfully.
+// A profile's save binding only applies to LayeredFS.
+static void card_mod_labels(IzGameCardDetails *out, const IzModSummary *mods) {
+    out->mod_warning = mods->missing;
+    if (!mods->count) {
+        strcpy(out->mods, mods->fallback ? "Mods: mods/ folder" : "Mods: none selected");
+    } else {
+        char names[154];
+        br_display_copy(names, sizeof names, mods->names);
+        if (mods->missing) snprintf(out->mods, sizeof out->mods, "Missing mod folder  /  %s", names);
+        else if (mods->count > 2) snprintf(out->mods, sizeof out->mods, "Mods (%u): %s  +%u",
+                                        mods->count, names, mods->count - 2);
+        else snprintf(out->mods, sizeof out->mods, "Mods: %s", names);
+    }
+    if (*mods->profile) snprintf(out->profile, sizeof out->profile, "Matches profile: %s", mods->profile);
+}
+
 void iz_game_card_direct(const char *self, uint64_t title, IzGameCardDetails *out) {
     *out = (IzGameCardDetails){.direct=true,.route_known=true};
     // Resolve once. Slot discovery may check both installations on SD.
     // Always use the same path for the label, import hint and timestamps.
+    char data[IZ_HISTORY_PATH]={0};
     if (iz_game_save_path(self,title,out->slot_path,sizeof out->slot_path)) {
         const char *leaf=strrchr(out->slot_path,'/');
-        if (leaf && (size_t)(leaf-out->slot_path)>=13 && !memcmp(leaf-13,"/saves/direct",13))
+        const size_t suffix=sizeof "/saves/direct"-1;
+        if (leaf && (size_t)(leaf-out->slot_path)>suffix && !memcmp(leaf-suffix,"/saves/direct",suffix)) {
             out->slot=iz_game_slot_number(leaf+1);
+            memcpy(data,out->slot_path,(size_t)(leaf-out->slot_path)-suffix);
+        }
     }
     if (!out->slot) {
         out->slot_path[0]=0;
@@ -160,16 +177,21 @@ void iz_game_card_direct(const char *self, uint64_t title, IzGameCardDetails *ou
         return;
     }
     snprintf(out->route, sizeof out->route, "Direct loader  /  Slot %u", out->slot);
-    out->offer_import=direct_first_play(out->slot_path);
+    out->offer_import=direct_first_play(data);
     strcpy(out->accounts, out->offer_import ? "Copy a LayeredFS save on first play" : "Choose a slot in Saved data");
-    strcpy(out->mods, "RomFS mods supported");
+    IzModSummary mods;
+    if (iz_modsets_summary(data, &mods)) card_mod_labels(out, &mods);
+    else {
+        out->mod_warning=true;
+        strcpy(out->mods, "Mod settings unavailable");
+    }
 }
 
 void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_usable,
                        uint64_t host_title, void (*names)(IzSaveProfiles *), IzGameCardDetails *out) {
     *out = (IzGameCardDetails){0};
     if (!game->title_id) { strcpy(out->route, "Save details need a game ID"); return; }
-    if (game->nup) {
+    if (game->nup && ((game->title_id >> 56) != 1 || game->switch2_edition)) {
         bool layered;
         if (!iz_read_game_layered_launch(self, game->title_id, &layered)) {
             strcpy(out->route, "Launch method unavailable");
@@ -201,30 +223,29 @@ void iz_game_card_read(const char *self, const IzLibraryEntry *game, bool host_u
     out->route_known = true;
     IzModSummary mods;
     if (!iz_modsets_summary(data, &mods)) { strcpy(out->route, "LayeredFS save and mod settings unavailable"); return; }
-    if (mods.count) {
-        if (mods.count > 2) snprintf(out->mods, sizeof out->mods, "Mods (%u): %.153s  +%u", mods.count, mods.names, mods.count - 2);
-        else snprintf(out->mods, sizeof out->mods, "Mods: %.184s", mods.names);
-        if (mods.missing) snprintf(out->mods, sizeof out->mods, "Missing mod folder  /  %.153s", mods.names);
-    } else strcpy(out->mods, mods.fallback ? "Mods: mods/ folder" : "Mods: none selected");
-    if (mods.profile[0]) snprintf(out->profile, sizeof out->profile, "Matches profile: %s", mods.profile);
+    card_mod_labels(out, &mods);
     unsigned slot = mods.slot > 0 ? (unsigned)mods.slot : cfg.slot;
     if (!game->switch1 && !game->archive && !mods.slot && !cfg.slot_selected)
         slot = iz_layered_initial_slot(self, game->title_id, data, slot, cfg.self_slot);
     uint64_t donor = iz_layered_configured_donor(&cfg, game->switch1, host_title);
     bool own = iz_layered_donor_is_self(donor, game->title_id);
     const bool may_run_direct = direct_possible && cfg.method == IZ_LAYERED_AUTO && !game->layered_prepared;
-    const unsigned direct_slot = may_run_direct ? iz_game_direct_slot(self, game->title_id) : 0;
+    char direct[40] = "Direct slot unavailable";
+    if (may_run_direct) {
+        const unsigned direct_slot = iz_game_direct_slot(self, game->title_id);
+        if (direct_slot) snprintf(direct, sizeof direct, "Direct slot %u", direct_slot);
+    }
     if (own) {
         slot = cfg.self_slot;
         if (slot) snprintf(out->route, sizeof out->route, may_run_direct ?
-            "Auto  /  self slot %u or Direct slot %u" : "Own installed game  /  self slot %u", slot, direct_slot);
+            "Auto  /  self slot %u or %s" : "Own installed game  /  self slot %u", slot, direct);
         else {
-            if (may_run_direct) snprintf(out->route, sizeof out->route, "Auto  /  system save or Direct slot %u", direct_slot);
+            if (may_run_direct) snprintf(out->route, sizeof out->route, "Auto  /  system save or %s", direct);
             else strcpy(out->route, "Own installed game  /  system save");
             return;
         }
     } else if (may_run_direct) {
-        snprintf(out->route, sizeof out->route, "Auto  /  LayeredFS slot %u or Direct slot %u", slot, direct_slot);
+        snprintf(out->route, sizeof out->route, "Auto  /  LayeredFS slot %u or %s", slot, direct);
     } else if (!donor && cfg.self) {
         if (cfg.self_slot) snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: slot %u", slot, cfg.self_slot);
         else snprintf(out->route, sizeof out->route, "Donor slot %u  /  own game: system save", slot);

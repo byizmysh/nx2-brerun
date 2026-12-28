@@ -81,7 +81,21 @@ int main(void) {
     put(ROOT ".packages/Other [0100698009C70001].nsp");
     put(ROOT ".packages/Update [0100698009C6E800].nsz");
     assert(load() && !catalog.count && !imports && !previews);
+    IzDlcIndex *idx=NULL;
+    list.game=GAME;
+    assert(iz_dlc_card_scan(&list,SOURCE,DATA,&idx) && idx && !list.count);
     put(PACK);
+    // A live content operation always sees a new file, even during a card scan.
+    assert(iz_dlc_scan(&list,SOURCE,DATA) && list.count==1);
+    iz_dlc_index_drop(&idx);
+    assert(iz_dlc_card_scan(&list,SOURCE,DATA,&idx) && list.count==1);
+    assert(!list.rows[0].duplicate && list.rows[0].enabled);
+    list.game=GAME+0x2000;
+    assert(iz_dlc_card_scan(&list,SOURCE,DATA,&idx) && !list.count);
+    list.game=GAME;
+    assert(iz_dlc_card_scan(&list,SOURCE,DATA,&idx) && list.count==1);
+    iz_dlc_index_drop(&idx);
+    assert(!idx);
     scan(true,false);
     assert(iz_dlc_toggle(&list,0,DATA));
     assert(load() && !catalog.count && !imports);

@@ -98,6 +98,7 @@ static inline BrGraphicsHistory br_direct_graphics_history(const char *data,uint
         h.exhausted=r.failed!=0;
         h.recorded_limit=(r.limit_kib+1023)/1024;
         h.observed=(r.peak_kib+1023)/1024;
+        if (r.video_stalled && !r.failed) h.stalled_limit=h.recorded_limit;
         return h;
     }
     // Older versions logged one sample per 256 presents. Keep the two
@@ -110,6 +111,7 @@ static inline const char *br_direct_graphics_label(BrGraphicsHistory h,char labe
     if (!h.recorded_limit || h.observed>h.recorded_limit) return NULL;
     snprintf(label,96,"%s  %u / %u MiB",
              h.exhausted?"Last Direct run hit its graphics limit":
+             h.stalled_limit?"Last Direct video stalled":
              h.recorded?"Last Direct graphics peak":"Last Direct graphics sample",
              h.observed,h.recorded_limit);
     return label;

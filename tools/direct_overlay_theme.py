@@ -68,7 +68,7 @@ static BrPaint br_paint(Canvas *c) {
          'nx2_hud_set_mode(br_next_panel(nx2_hud_mode,0));')
     edit('static void hud_draw(void) {', '''static BrStats br_stats(const char *mode) {
     const u32 n=fps.last_figure;
-    BrStats s={.fps=n,.ms=n?(1000+n/2)/n:0,.classic=1,.mode=mode,
+    BrStats s={.timing=br_trace_metrics(),.fps=n,.ms=n?(1000+n/2)/n:0,.classic=1,.mode=mode,.needs_power=nx2_hhboost && nx2_hhboost_state==3,
         .cpu=meters.valid?(int)meters.cpu:-1,.gpu=meters.valid?meters.gpu:-1,
         .memory=meters.ram_used,.used=meters.gmem_used,.limit=meters.gmem_most,
         .width=vis_w,.height=vis_h};
@@ -88,7 +88,7 @@ static void hud_draw(void) {
     edit('        menu_rows_border(armGetSystemTick());', '        // Selection is baked into the cached menu image.')
     edit('    // the heading\n    text(c, 64, 28, 32,', '''    const char *page = menu.page == PAGE_PATCHES ? "IPS patches" : menu.page == PAGE_TRIES ? "Experimental" :
         menu.page == PAGE_RES ? "3D resolution" : menu.page == PAGE_FPS ? "Frame rate" :
-        menu.page ? "Panel metrics" : br_section==BR_GRAPHICS ? "Graphics" :
+        menu.page==PAGE_MEASURE ? "Measure 30 s" : menu.page ? "Panel metrics" : br_section==BR_GRAPHICS ? "Graphics" :
         br_section==BR_VIEW ? "Overlay settings" : "In-game menu";
     BrPaint paint=br_paint(c);
     char current_mode[64]={0};
@@ -114,7 +114,7 @@ static void hud_draw(void) {
         }''')
     edit('"Experimental (unstable)"', '"Experimental"')
     edit('"Performance panel", "Panel settings", "Patches", "Back to the game"',
-         '"Performance HUD", "Panel metrics", "IPS patches", "Display mode", "Menu layout", "Opacity", "Graphics", "Position", "Overlay settings", "Resume game"')
+         '"Performance HUD", "Panel metrics", "IPS patches", "Display mode", "Menu layout", "Opacity", "Graphics", "Position", "Overlay settings", "Measure 30 s", "Resume game"')
     edit('"The console\'s", "Handheld", "Docked"', '"System", "Handheld", "Docked"')
     edit('"Panel mode", "Show: frame rate", "Show: CPU", "Show: GPU", "Show: RAM", "Show: resolution",',
          '"Display mode", "Frame rate", "CPU", "GPU", "Memory", "Resolution",')
@@ -126,8 +126,8 @@ static void hud_draw(void) {
         const char *caption=!menu.page && br_section && k==ROWS_MAIN-1?"Back":labels[k];
         bv_row(&paint,br_sidebar,i,caption,values[k],sw[k],chosen,warning,label_colour[k]==C_DIM);
 ''','    }\n    // (where the list is:')
-    edit('    const float ay = menu.row_y0', '''    if (!menu.page && br_section==BR_MAIN && rows<=5) {
-        br_session_panel(&paint,&stats,br_session_alert(),1,br_sidebar);
+    edit('    const float ay = menu.row_y0', '''    if (!menu.page && br_section==BR_MAIN && rows<=6) {
+        br_session_panel(&paint,&stats,br_session_alert(),rows,br_sidebar);
         br_session_dismiss();
     }
     const int risk=!menu.page && br_section==BR_GRAPHICS && sel!=ROWS_MAIN-1;
@@ -176,11 +176,12 @@ static void hud_draw(void) {
 ''','}\n\n// A finger on the menu:')
     # Keep logical row IDs for the settings handler and for return from subpages.
     edit('enum { PAGE_MAIN', 'extern int br_sidebar;\nenum { PAGE_MAIN')
-    edit('ROWS_MAIN = 14', 'ROWS_MAIN = 20')
-    edit('ROW_PANEL_PAGE, ROW_PATCHES };','ROW_PANEL_PAGE, ROW_PATCHES, ROW_DISPLAY, ROW_LAYOUT, ROW_OPACITY, ROW_GRAPHICS, ROW_POSITION, ROW_VIEW };')
+    edit('PAGE_RES, PAGE_FPS };', 'PAGE_RES, PAGE_FPS, PAGE_MEASURE };')
+    edit('ROWS_MAIN = 14', 'ROWS_MAIN = 21')
+    edit('ROW_PANEL_PAGE, ROW_PATCHES };','ROW_PANEL_PAGE, ROW_PATCHES, ROW_DISPLAY, ROW_LAYOUT, ROW_OPACITY, ROW_GRAPHICS, ROW_POSITION, ROW_VIEW, ROW_MEASURE };')
     edit('static int main_there(int row) { return nx2_compat', 'static int main_there(int row) { if (row==ROW_PATCHES && !nx2_patch_count) return 0; return nx2_compat')
     edit('static int main_row(int pos) {', '''static enum { BR_MAIN, BR_GRAPHICS, BR_VIEW } br_section;
-static const int br_primary[]={ROW_PANEL_ON,ROW_GRAPHICS,ROW_VIEW,ROW_PATCHES,ROWS_MAIN-1,-1};
+static const int br_primary[]={ROW_PANEL_ON,ROW_GRAPHICS,ROW_VIEW,ROW_MEASURE,ROW_PATCHES,ROWS_MAIN-1,-1};
 static const int br_view[]={ROW_DISPLAY,ROW_OPACITY,ROW_POSITION,ROW_LAYOUT,ROW_PANEL_PAGE,ROWS_MAIN-1,-1};
 static const int br_advanced[]={ROW_LIMIT,ROW_MODE,ROW_VRR,ROW_REFRESH,ROW_FSR,ROW_BOOST,ROW_HHBOOST,ROW_CORES,ROW_COMPAT,ROW_TRIES,ROWS_MAIN-1,-1};
 static int main_row(int pos) {
@@ -203,7 +204,16 @@ static void br_section_back(void) {
     edit('    menu.rows_x = 420, menu.rows_w = W - 420 - 64, menu.row_y0 = 108, menu.row_h = 54;',
          '''    menu.rows_x=bv_left(br_sidebar);
     menu.rows_w=bv_span(br_sidebar);
-    menu.row_y0=BR_MENU_TOP; menu.row_h=BR_MENU_STEP;''')
+    menu.row_y0=BR_MENU_TOP; menu.row_h=BR_MENU_STEP;
+    if (menu.page==PAGE_MEASURE) {
+        const int running=br_measure_running();
+        bv_row(&paint,br_sidebar,0,running?"Finish now":"Start","",-1,menu.sel==0,0,0);
+        bv_row(&paint,br_sidebar,1,"Back","",-1,menu.sel==1,0,0);
+        bv_measure_panel(&paint,br_sidebar,1);
+        bv_footer(&paint,br_sidebar,menu.sel?"Return to the main menu.":
+            running?"Stop early and keep the readings.":"Resume play and measure for 30 seconds.",0);
+        return;
+    }''')
     edit('    menu.c.pf = ov_format(w, fps_wins[w].tex[last]);',
          '''    if (br_sidebar && menu.c.w>444*menu.c.s) menu.c.w=(s32)(444*menu.c.s);
     menu.c.pf = ov_format(w, fps_wins[w].tex[last]);''')
@@ -232,6 +242,7 @@ static void br_section_back(void) {
     edit('        values[ROW_PANEL_PAGE] = ">";', '''        values[ROW_PANEL_PAGE] = ">";
         values[ROW_DISPLAY]=panel_modes[nx2_hud_mode>=0 && nx2_hud_mode<5 ? nx2_hud_mode : 4];
         values[ROW_GRAPHICS]=values[ROW_VIEW]=">";
+        values[ROW_MEASURE]=br_measure_running()?"Paused":br_measure_ready()?"Results":">";
         static const char *const corners[]={"Top left","Top right","Bottom right","Bottom left"};
         values[ROW_POSITION]=corners[br_corner];
         values[ROW_LAYOUT]=br_sidebar?"Sidebar":"Full screen";
@@ -242,6 +253,7 @@ static void br_section_back(void) {
         {"Adjust frame pacing, filters and performance.", "An amber triangle marks experimental settings."},
         {"Choose a screen corner.", "The position applies during this run."},
         {"Change the view, position and layout.", "Choose which readings appear during play."},
+        {"Measure 30 seconds of gameplay.", "View the results here."},
         {"Closes this menu. Use the menu shortcut"''')
     edit('static void mode_chosen(void);', '''static void br_opacity(int back) {
     if (!fps.rb_ok) return;
@@ -251,13 +263,32 @@ static void br_section_back(void) {
 static void mode_chosen(void);''')
     # Display mode and opacity already live in Overlay settings. Keep the
     # engine's indices for the remaining rows in the metrics submenu.
-    edit(': menu.page ? ROWS_PANEL :', ': menu.page ? ROWS_PANEL-2 :')
+    edit(': menu.page ? ROWS_PANEL :', ': menu.page==PAGE_MEASURE ? 2 : menu.page ? ROWS_PANEL-2 :')
     edit('const int k = menu.page ? menu.top + i :', 'const int k = menu.page ? menu.top+i+(menu.page==PAGE_PANEL?2:0) :')
     edit('about_panel[menu.sel]', 'about_panel[menu.sel+2]')
     edit('                const int back = (pressed & LEFT) != 0;\n                if (menu.sel == 0) {',
          '                if (menu.sel == 0) ', 'nx2_fps_view = !nx2_fps_view, nx2_hud_mode = 4')
     edit('menu.sel >= 3 && menu.sel <= 8) nx2_show ^= 2 << (menu.sel - 3)', 'menu.sel >= 1 && menu.sel <= 6) nx2_show ^= 2 << (menu.sel - 1)')
     edit('menu.sel == 9) nx2_hud_back = !nx2_hud_back;', 'menu.sel == 7) nx2_hud_back = !nx2_hud_back, nx2_hud_mode = 4;')
+    # The game waits here. All exits after menu_open, including failed
+    # texture acquisition and sync timeouts, use the same cleanup path.
+    edit('    menu_open = 1;', '    br_measure_pause(true);\n    menu_open = 1;')
+    edit('    menu_open = 0;', '    menu_open = 0;\n    br_measure_pause(false);')
+    edit('page_row = menu.page == PAGE_PATCHES', 'page_row = menu.page==PAGE_MEASURE ? ROW_MEASURE : menu.page == PAGE_PATCHES')
+    edit('                } else if (row == ROW_PANEL_PAGE) {', '''                } else if (row==ROW_MEASURE) {
+                    if (back) changed=0;
+                    else menu.page=PAGE_MEASURE, menu.sel=menu.top=0;
+                } else if (row == ROW_PANEL_PAGE) {''')
+    edit('            } else if ((pressed & (A | LEFT | RIGHT)) && menu.page == PAGE_PATCHES) {',
+         '''            } else if (menu.page==PAGE_MEASURE) {
+                if (!(pressed&A)) changed=0;
+                else if (menu.sel) menu.page=PAGE_MAIN, menu.sel=main_pos(ROW_MEASURE), menu.top=0;
+                else if (br_measure_running()) br_measure_request(false);
+                else {
+                    br_measure_request(true);
+                    closing=1; changed=redraw=0;
+                }
+            } else if ((pressed & (A | LEFT | RIGHT)) && menu.page == PAGE_PATCHES) {''')
     # A full menu is copied over each presentation texture. Give the game
     # a chance to repaint them before opening with the new dimensions.
     edit('static void menu_run(u64 queue, u64 window, u64 last, Fn4 present) {', '''static int br_initial_layout=-1,br_reopen_row;

@@ -49,6 +49,7 @@ typedef struct {
     IzExternalSpeed speed;
     IzExternalOptions options;
     char endpoint[22], resolved[22], local_folder[512];
+    char usb_volume[96];
     char file_path[IZ_EXT_PATH], copy_name[256];
     uint64_t copy_bytes;
     _Atomic uint64_t copied, copy_total, prepare_bytes_per_second, prepare_activity_tick;
@@ -80,6 +81,7 @@ typedef struct {
     char mod_data[512], mod_game[256], mod_focus[96];
     uint64_t next_watch;
     char pc_address[22], resolved[22], message[256];
+    char usb_volume[96];
     char installed_game[512];
     // A nonempty absolute path selects the USB file browser.
     char file_path[IZ_EXT_PATH], file_focus[IZ_EXT_PATH], prep_confirmation[512];

@@ -1,5 +1,6 @@
 #include "install_layout.h"
 #include "storage.h"
+#include "duplicate_compare.h"
 #include "layered/bridge.h"
 #include "nup_parts.h"
 #include "save_history.h"
@@ -160,4 +161,155 @@ void iz_storage_measure(const char *self, uint64_t title, bool switch1, const ch
 void iz_storage_inspect(const char *self, uint64_t title, bool switch1, const char *source,
                         const char *imported, IzStorageReport *report) {
     iz_storage_measure(self, title, switch1, source, imported, report, NULL, NULL);
+}
+
+// One explicit, read-only review. Never walk arbitrary subfolders in Games,
+// claim an interrupted import, or add staging bytes to reclaimable space.
+static bool storage_resume_name(const char *name) {
+    const char prefix[]=".brerun-resume-";
+    const char *hex="0123456789ABCDEFabcdef";
+    if (strncmp(name,prefix,sizeof prefix-1)) return false;
+    const char *p=name+sizeof prefix-1;
+    if (strspn(p,hex)!=8 || p[8]!='-') return false;
+    p+=9;
+    size_t digits=strspn(p,"0123456789");
+    return digits && digits<=20 && p[digits]=='-' &&
+        strlen(p+digits+1)==24 && strspn(p+digits+1,hex)==24;
+}
+
+static void storage_append_jobs(BrFileReview *list,bool (*stop)(void *),void *context) {
+    const StorageWatch watch={stop,context};
+    const char root[]="sdmc:/Games";
+    const char pending[]=".brerun-pending";
+    if (stopping(&watch)) { list->incomplete=true; return; }
+    struct stat st;
+    if (lstat(root,&st)) { if (errno!=ENOENT) list->incomplete=true; return; }
+    if (!S_ISDIR(st.st_mode)) { list->incomplete=true; return; }
+    DIR *dir=opendir(root);
+    if (!dir) { list->incomplete=true; return; }
+    for (;;) {
+        if (stopping(&watch)) { list->incomplete=true; break; }
+        errno=0;
+        struct dirent *e=readdir(dir);
+        if (!e) { if (errno) list->incomplete=true; break; }
+        const char *leaf=e->d_name;
+        const size_t n=strlen(leaf);
+        bool transfer=storage_resume_name(leaf);
+        if (!transfer && (n<sizeof pending || strcasecmp(leaf+n-(sizeof pending-1),pending))) continue;
+        if (list->count>=BR_FILE_LIMIT) { list->incomplete=true; break; }
+        BrStorageItem *r=&list->rows[list->count];
+        if (!storage_path(r->path,root,leaf) || lstat(r->path,&st) ||
+            !(S_ISDIR(st.st_mode) || (!transfer && S_ISREG(st.st_mode)))) {
+            list->incomplete=true;
+            continue;
+        }
+        IzStorageUsage usage={0};
+        r->modified=st.st_mtime;
+        r->kind=transfer ? BR_SOURCE_TRANSFER : BR_SOURCE_PENDING;
+        r->incomplete=!storage_tree(&watch,r->path,3,&usage,false);
+        r->bytes=usage.bytes;
+        ++list->count;
+    }
+    if (closedir(dir)) list->incomplete=true;
+}
+
+void iz_storage_inspect_inbox(BrFileReview *list,bool (*stop)(void *),void *context) {
+    if (!list) return;
+    if (list->archive_count>list->count || list->count>BR_FILE_LIMIT || (stop && stop(context))) {
+        list->incomplete=true;
+        return;
+    }
+    // Rescan only the pending jobs. Keep the indexed rows and restore selection
+    // by path, including when the filesystem returns entries in another order.
+    char selected[512]={0};
+    if (list->cursor<list->count)
+        memcpy(selected,list->rows[br_review_index(list,list->cursor)].path,sizeof selected);
+    list->first_pick=list->second_pick=0;
+    list->pair=BR_PAIR_NONE;
+    for (unsigned i=0;i<list->archive_count;i++) {
+        if (stop && stop(context)) { list->incomplete=true; return; }
+        BrStorageItem *r=&list->rows[i];
+        struct stat st;
+        char file[512];
+        int n=snprintf(file,sizeof file,"sdmc:/%s",r->path);
+        r->modified=n>0 && (size_t)n<sizeof file && !lstat(file,&st) && S_ISREG(st.st_mode) ? st.st_mtime : 0;
+    }
+    list->count=list->archive_count;
+    list->incomplete=list->index_incomplete;
+    memset(list->rows+list->count,0,(BR_FILE_LIMIT-list->count)*sizeof list->rows[0]);
+    storage_append_jobs(list,stop,context);
+    list->cursor=0;
+    br_files_sort(list,list->sort);
+    for (unsigned i=0; i<list->count; ++i) {
+        if (!strncmp(selected,list->rows[br_review_index(list,i)].path,sizeof selected)) {
+            list->cursor=i;
+            break;
+        }
+    }
+}
+
+// Sort only the display projection, preserving ownership of catalog vs pending
+// rows and the highlighted path across a rescan.
+static int br_file_order(const BrStorageItem *a,const BrStorageItem *b,unsigned mode) {
+    if (mode==BR_FILES_SIZE && a->bytes!=b->bytes) return a->bytes>b->bytes ? -1:1;
+    if (mode==BR_FILES_DATE && a->modified!=b->modified) return a->modified>b->modified ? -1:1;
+    const char *x=strrchr(a->path,'/'),*y=strrchr(b->path,'/');
+    int order=strcasecmp(x?x+1:a->path,y?y+1:b->path);
+    return order ? order : strcasecmp(a->path,b->path);
+}
+void br_files_sort(BrFileReview *list,unsigned sort) {
+    if (!list || list->count>BR_FILE_LIMIT || sort>=BR_FILES_SORTS) return;
+    unsigned keep=list->cursor<list->count ? br_review_index(list,list->cursor) : 0;
+    list->sort=sort;
+    for (unsigned i=0;i<list->count;i++) {
+        unsigned j=i;
+        while (sort && j && br_file_order(list->rows+i,list->rows+list->order[j-1],sort)<0) {
+            list->order[j]=list->order[j-1];
+            --j;
+        }
+        list->order[j]=i;
+    }
+    list->cursor=0;
+    while (list->cursor<list->count && list->order[list->cursor]!=keep) list->cursor++;
+    if (list->cursor==list->count) list->cursor=0;
+}
+
+void br_files_compare(BrFileReview *list,bool (*stop)(void *),void *context) {
+    list->pair=BR_PAIR_OTHER;
+    if (!stop || !list->first_pick || !list->second_pick || list->first_pick==list->second_pick ||
+        list->first_pick>list->archive_count || list->second_pick>list->archive_count ||
+        list->archive_count>list->count || list->count>BR_FILE_LIMIT) return;
+    const BrStorageItem *a=list->rows+list->first_pick-1,*b=list->rows+list->second_pick-1;
+    if (a->kind!=b->kind || a->shared || b->shared || a->split || b->split ||
+        a->incomplete || b->incomplete || !a->bytes || a->bytes!=b->bytes) return;
+    char left[512],right[512];
+    int n=snprintf(left,sizeof left,"sdmc:/%s",a->path);
+    int m=snprintf(right,sizeof right,"sdmc:/%s",b->path);
+    if (n>0 && m>0 && (size_t)n<sizeof left && (size_t)m<sizeof right &&
+        br_review_match(left,right,a->bytes,stop,NULL,context)) list->pair=BR_PAIR_MATCH;
+}
+
+void br_files_usage(const BrFileReview *list,IzStorageReport *storage,const char *source,
+                    bool (*stop)(void *),void *context) {
+    StorageWatch watch={stop,context};
+    if (!list || list->incomplete || list->archive_count>list->count || list->count>BR_FILE_LIMIT)
+        storage->groups[IZ_STORAGE_UPDATES].incomplete=storage->groups[IZ_STORAGE_DLC].incomplete=true;
+    if (!list || list->archive_count>list->count || list->count>BR_FILE_LIMIT) return;
+    for (unsigned i=0;i<list->archive_count;i++) {
+        const BrStorageItem *r=&list->rows[i];
+        if (r->kind!=BR_SOURCE_UPDATE && r->kind!=BR_SOURCE_DLC) continue;
+        IzStorageUsage *group=&storage->groups[r->kind==BR_SOURCE_DLC?IZ_STORAGE_DLC:IZ_STORAGE_UPDATES];
+        char path[512];
+        int n=snprintf(path,sizeof path,"sdmc:/%s",r->path);
+        if (n<=0 || (size_t)n>=sizeof path || stopping(&watch)) { group->incomplete=true; continue; }
+        if (storage_same_path(path,source)) continue;
+        if (r->shared) { group->incomplete=true; continue; }
+        IzStorageUsage extra={0};
+        source_usage(&watch,path,&extra);
+        if (extra.bytes<=UINT64_MAX-group->bytes && extra.files<=UINT64_MAX-group->files) {
+            group->bytes+=extra.bytes;
+            group->files+=extra.files;
+        } else group->incomplete=true;
+        if (extra.incomplete || r->incomplete || extra.bytes!=r->bytes) group->incomplete=true;
+    }
 }

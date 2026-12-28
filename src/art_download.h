@@ -5,6 +5,24 @@
 #include "library_cards.h"
 #include "library_preferences.h"
 
+enum { BR_LOCAL_SCAN=1, BR_LOCAL_PREVIEW, BR_LOCAL_APPLY, BR_LOCAL_BACKGROUND, BR_LOCAL_LIMIT=512 };
+typedef struct {
+    char name[256];
+    bool folder, match;
+} BrArtFile;
+typedef struct {
+    char subdir[512];
+    BrArtFile *files;
+    unsigned count;
+    Cover preview;
+    unsigned char *data;
+    size_t size;
+    uint64_t title;
+    unsigned selected;
+    bool wide;
+} BrArtPicker;
+void br_art_clear(BrArtPicker *picker);
+
 typedef struct BrArtBatch {
     IzLibraryEntry *items;
     unsigned count;
@@ -22,6 +40,9 @@ typedef struct {
     const char *status;
     BrLibraryPrefs preferences;
     int local;
+    BrArtPicker *picker;
+    char subdir[512];
+    unsigned selected;
     bool not_found;
     BrArtBatch *batch;
 } BrArtRequest;

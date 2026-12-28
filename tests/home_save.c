@@ -17,9 +17,16 @@
 static BrHomeSave job;
 static IzSaveHistoryGame game={.title=UINT64_C(0x0400001234567000)};
 static bool recovery, short_dir, out_of_space, change_owner, tamper, cancel_copy, late_lock;
-static bool race, interrupted, final_flush;
+static bool race, interrupted, final_flush, folder_race, stop_batch;
 int lfs_in_place(void) {
+    if (interrupted && atomic_load(&job.phase)==BR_HOME_COMMIT) _Exit(71);
+    if (folder_race && atomic_load(&job.phase)==BR_HOME_COMMIT) {
+        folder_race=false;
+        assert(!mkdir(SLOT,0700));
+        put(SLOT "/keep","other writer");
+    }
     if (final_flush && atomic_load(&job.phase)==BR_HOME_COMMIT) fail_flush=1;
+    if (stop_batch && atomic_load(&job.done)==1) return 1;
     return recovery || (late_lock && atomic_load(&job.phase)==BR_HOME_COMMIT);
 }
 int lfs_language_pending(void) { return 0; }
@@ -67,7 +74,16 @@ static void check_sources(void) {
     same("donor-1/state","shared");
     same("donor-2/state","different edition");
 }
+#include "folder_save.inc"
+#include "batch_save.inc"
+#include "external_save.inc"
 int main(int argc,char **argv) {
+    if (argc>1 && !strcmp(argv[1],"external")) { external_tests(); return 0; }
+    if (argc>1 && !strcmp(argv[1],"batch")) { batch_tests(); return 0; }
+    if (argc>1 && !strncmp(argv[1],"folder",6)) {
+        folder_tests(!strcmp(argv[1],"folder-cut"),!strcmp(argv[1],"folder-resume"));
+        return 0;
+    }
     if (argc>1 && !strcmp(argv[1],"resume")) {
         source();
         assert(access(SLOT,F_OK) && run()==IZ_SAVE_BACKUP_DONE && job.slot==3);

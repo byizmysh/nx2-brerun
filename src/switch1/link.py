@@ -129,6 +129,9 @@ replace("src/library_cache.c", "/.library-cache", "/.switch1-library-cache")
 replace("src/settings.h", "bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);",
         "bool iz_sibling_path(const char *self, const char *leaf, char *, size_t);\n"
         "bool iz_find_import_keys(const char *self, char *, size_t);")
+replace("src/browser.c", "    const unsigned char *alpha = iz_font + font_u32(entry + 4);",
+        "    extern const unsigned char *br_font_pixels(const unsigned char *entry);\n"
+        "    const unsigned char *alpha = br_font_pixels(entry);\n    if (!alpha) return;")
 replace("src/browser.c", "    IzNszImport job;\n    Thread thread;",
         "    IzNszImport job;\n    char keys_path[IZ_IMPORT_PATH_CAP];\n    Thread thread;")
 replace("src/browser.c", '        task->job.keys_path = "sdmc:/switch/prod.keys";',
@@ -180,10 +183,18 @@ replace("src/nvn_native_shader.inc", "rc = nxbr_maxwell_to_gles(snapshot, size, 
         "rc = compile_draw_on_host(snapshot, size, end, stage, source, error, error_size);")
 shutil.copyfile(common.parent / "tools/runtime_safety.py", snapshot / "runtime_safety.py")
 replace("src/boot.c", '"farthunks", "faulttest", "font.ttf"', '"farthunks", "font.ttf"')
+shutil.copyfile(common / "switch1/legacy_tables.inc", snapshot / "legacy_tables.inc")
 with (snapshot / "adapt_runtime.py").open("a") as adapter:
     adapter.write(r'''
 from runtime_safety import remove_fault_test
 remove_fault_test(output / "loader.c")
+replace("glvk.c", "static Tex texs[TEXS];", "")
+replace("glvk.c", "static Prog progs[PROGS];",
+        Path(__file__).with_name("legacy_tables.inc").read_text())
+replace("main.c", "    size = reserve_guest_mappings(addr, size);",
+        """    extern int br_claim_legacy_tables(uint8_t **, uint64_t *);
+    if (br_claim_legacy_tables(&addr, &size))
+        size = reserve_guest_mappings(addr, size);""")
 replace("nvn2.c", "static u32 driver_astc_formats(void) {",
         '#include "iz_astc_profile.inc"\nstatic u32 driver_astc_formats(void) {')
 replace("nvn2.c", "    const u32 astc_supported = ok ? driver_astc_formats() : 0;",
@@ -241,10 +252,14 @@ replace("nvn2.c", "    if (!host_sync || !host_texture_write || !host_texture_en
 ''')
 
 # Both frontends call the shared NUP reader. Compile r129 against the same
-# NupPreview definition whenever the shared metadata grows.
+# NupPreview and NupRomSet layouts whenever the shared metadata grows.
 nup_header = snapshot / "src/nup.h"
 if hashlib.sha256(nup_header.read_bytes()).hexdigest() != "7d85f43f07adbc8ccc9e43a2a42ec6d0d79e5f8999fab5c2b5c9f39710beac92":
     raise SystemExit("Unexpected NX BreRun r129 source in src/nup.h")
+rom_header = snapshot / "src/virtual_romfs.h"
+if hashlib.sha256(rom_header.read_bytes()).hexdigest() != "997a579d44a499c4ec09b7a51be49ab80e6a891569b1a206edd2492df5f5cecf":
+    raise SystemExit("Unexpected NX BreRun r129 source in src/virtual_romfs.h")
+shutil.copyfile(common / "virtual_romfs.h", rom_header)
 shutil.copyfile(common / "nup.h", nup_header)
 shutil.copyfile(common / "nup_limits.h", snapshot / "src/nup_limits.h")
 for unit in ("nup", "nup_parts", "virtual_romfs", "zbic", "cover"):

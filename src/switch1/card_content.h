@@ -8,6 +8,7 @@
 static inline void br_card_content(IzGameCardDetails *out, const IzSwitchArchivePreview *meta,
                                    const IzDlcList *list) {
     bool patch = meta->update_version || meta->embedded_update;
+    out->active_revision=(uint64_t)(patch ? meta->update_version : meta->base_version)+1;
     const char *kind = patch ? "Update" : "Base";
     char name[17] = {0};
     if (patch) memcpy(name, meta->update_display_version, 16);

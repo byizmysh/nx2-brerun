@@ -22,13 +22,36 @@ typedef struct {
     char nup_index[NUP_INDEX_HEX_SIZE];
 } IzLibraryEntry;
 
+// Container format is independent of program generation. The switch1 flag
+// selects the NSP/XCI reader and must never be set on a NUP.
+static inline bool br_second_generation(const IzLibraryEntry *e) {
+    return e->switch2_edition || (e->title_id >> 56) == 4;
+}
+
 typedef struct {
     char path[512];
     uint32_t offset;   /* Vertical position of the selected card within the grid. */
     uint64_t member;   /* Base Title ID when an XCI path is shared. */
 } IzLibraryFocus;
 
-extern const char *const iz_library_roots[];
+// Bounded history of launch requests, never evidence that a game ran.
+// A key is only a display rank. Launch and cursor recovery use the full path.
+enum { BR_RECENT_CAPACITY=32 };
+typedef struct { uint64_t keys[BR_RECENT_CAPACITY]; } BrRecent;
+static inline uint64_t br_recent_key(const char *path,uint64_t member) {
+    uint64_t key=UINT64_C(14695981039346656037);
+    for (;*path;path++) key=(key ^ (unsigned char)*path)*UINT64_C(1099511628211);
+    key^=member;
+    return key ? key : 1;
+}
+bool iz_library_focus_history(const char *dir, IzLibraryFocus *out, BrRecent *recent);
+extern const char *iz_library_roots[];
+// Load once before workers start. The chosen path becomes active on the next start.
+bool br_library_extra_load(const char *self);
+const char *br_library_extra_root(void);
+bool br_library_extra_missing(void);
+const char *br_library_extra_check(const char *path);
+const char *br_library_extra_save(const char *self, const char *path);
 
 bool iz_library_game_path(const char *relative_path);
 bool iz_library_prepared_revision(const char *relative_path, uint64_t title, const char *index);

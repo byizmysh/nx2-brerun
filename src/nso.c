@@ -1,4 +1,5 @@
 #include "nso.h"
+#include "loader_memory.h"
 #include "layered/patch_catalog.h"
 #include "nup_lz4b.h"
 #include "settings.h"
@@ -84,11 +85,26 @@ static bool uses_dynamic_modules(const Nx2Module *m, const unsigned char *data) 
 // and temporary copy needed when expanding the mapping's first page.
 static bool fits_workspace(const IzModuleRoom *room, uint64_t source, uint64_t end,
                            uint64_t bss, IzExefsFailure *failure) {
-    if (!room || (source <= ((uint64_t)IZ_EXEFS_MIN_MIB << 20) && end <= ((uint64_t)IZ_EXEFS_MIN_MIB << 20))) return true;
+    if (!room) return true;
+    // The staging overhead covers one small temporary copy. If many small
+    // modules have filled the mapped budget, stop before allocating another.
+    const uint64_t small = (uint64_t)IZ_EXEFS_MIN_MIB << 20;
+    if (source <= small && end <= small) {
+        const uint64_t need = room->previous + iz_nso_round_pages(end ? end : source);
+        // A new build can contain a larger module than the measured run.
+        // Charge the borrowed step back before allocating either copy.
+        const uint64_t step = (uint64_t)IZ_ROOM_STEP << 20;
+        const bool large_copy = source > small - step || end > small - step;
+        const uint64_t extra = room->fitted && large_copy ? step : 0;
+        if (need + extra <= room->available) return true;
+        if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_TOTAL, need + extra, room->available};
+        return false;
+    }
     const uint64_t copy = iz_nso_round_pages(end ? end : source);
     const uint64_t second = source > copy ? source : copy;
     const uint64_t live = second > bss ? second : bss;
     const uint64_t need = room->previous + copy + live + (1u << 20) + IZ_NSO_PAGE;
+    if (room->peak && need > *room->peak) *room->peak = need;
     if (need <= room->available) return true;
     if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_WORKSPACE, need, room->available};
     return false;
@@ -114,7 +130,7 @@ bool iz_nso_prepare_sized(const Nup *nup, const NupFile *file, const char *name,
         if (failure) *failure = (IzExefsFailure){IZ_EXEFS_CHECK_FILE, file_bytes, initialized_limit};
         goto fail;
     }
-    if (room && (file->size > room->available || room->previous > room->available - file->size) &&
+    if (room && (room->fitted || file->size > room->available || room->previous > room->available - file->size) &&
         !fits_workspace(room, file->size, 0, 0, failure)) goto fail;
     reason = "Not enough memory to read an ExeFS module.";
     source = malloc((size_t)file->size);
@@ -152,6 +168,7 @@ bool iz_nso_prepare_sized(const Nup *nup, const NupFile *file, const char *name,
     /* Decode into the pages the loader will map. The first page holds the NRO header and thunks. */
     mapping = aligned_alloc(IZ_NSO_PAGE, (size_t)iz_nso_round_pages(end) + IZ_NSO_PAGE);
     if (!mapping) goto fail;
+    br_loader_sample(); // Both the input and decoded module are live.
     unsigned char *bytes = mapping + IZ_NSO_PAGE;
     memset(bytes, 0, (size_t)end);
 
@@ -209,6 +226,7 @@ bool iz_nso_prepare_sized(const Nup *nup, const NupFile *file, const char *name,
         reason = "Not enough memory to extend the module's system-call table.";
         unsigned char *larger = aligned_alloc(IZ_NSO_PAGE, (size_t)(prefix + iz_nso_round_pages(end)));
         if (!larger) goto fail;
+        br_loader_sample(); // Include both buffers before releasing the old one.
         memcpy(larger + prefix, bytes, (size_t)end);
         free(mapping);
         mapping = larger;

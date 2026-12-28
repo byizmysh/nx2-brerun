@@ -8,7 +8,7 @@ typedef struct {
     UEvent wake, buffer_ready;
     atomic_int state;
     atomic_bool stop;
-    bool started;
+    bool started, gallery;
     Framebuffer *fb;
     int width, height;
     u32 stride;
@@ -27,7 +27,9 @@ static bool frame_direct(const FramePresenter *frame) {
 }
 
 static void finish_frame(FramePresenter *frame) {
-    if (!frame_direct(frame))
+    if (frame->gallery && WIDTH==1920 && HEIGHT==1080 && frame->width==1280 && frame->height==720)
+        copy_gallery_compact(frame->output,frame->stride,frame->scratch,frame->brand);
+    else if (!frame_direct(frame))
         copy_frame(frame->output, frame->stride, frame->width, frame->height, frame->scratch, frame->screen_x, frame->brand);
     framebufferEnd(frame->fb);
 #ifdef IZ_BRERUN_TEST_INSTALL

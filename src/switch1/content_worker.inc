@@ -13,6 +13,7 @@ static void refresh_content(Browser *b, const char *self) {
     read_switch_content(b);
     content_menu.error[0]=0;
     content_menu.direct=content_menu.direct_error=false;
+    memset(&content_menu.last_direct,0,sizeof content_menu.last_direct);
     list->count=0;
     list->game=b->switch_update_title ? b->switch_update_title : b->options_game.title_id;
     if (!iz_archive_updates_for(b->switch_update_source,b->switch_update_member,files))
@@ -61,12 +62,14 @@ static void refresh_content(Browser *b, const char *self) {
     }
     if ((list->game>>56)!=1 || (list->game&0xfff)) return;
     char data[704];
+    content_menu.direct=switch1_can_direct(&b->options_game);
     if (!iz_game_data_path(self,list->game,data,sizeof data) ||
         !iz_dlc_scan(list,b->switch_update_source,data)) {
         list->count=0;
         strcpy(content_menu.error,"Could not read the DLC list. Check the SD card and press X.");
+    } else if (list->count && content_menu.direct) {
+        br_addon_read(data,list->game,&content_menu.last_direct);
     }
-    content_menu.direct=switch1_can_direct(&b->options_game);
     if (content_menu.direct)
         content_menu.direct_error=!iz_read_game_dlc(self,list->game,&content_menu.direct_on);
     if (direct_selected && content_menu.direct) content_menu.cursor=patches->count+list->count;

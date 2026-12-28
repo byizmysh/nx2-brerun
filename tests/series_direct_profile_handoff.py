@@ -28,13 +28,21 @@ typedef int Result;
 static const uint64_t game_id = UINT64_C(0x0400486024dec000);
 static const uint64_t selected[2] = {UINT64_C(0x1234), UINT64_C(0xff001234abcd5678)};
 static uint64_t host_id = UINT64_C(0x0400000000010000);
-uint64_t iz_requested_profile[2];
+uint64_t iz_requested_profile[2], iz_game_title_id;
+char iz_save_dir[512];
+static unsigned markers;
+bool br_dav_mark_direct(const char *self, uint64_t title, unsigned slot) {
+    assert(self && title==game_id && slot==3);
+    ++markers;
+    return false; // Disabled or unavailable WebDAV must not block Direct.
+}
 static unsigned queued, verified, prepared, started, returned, logged;
 static bool too_large;
 static bool usb_launch, expected_profile, valid_account = true, can_queue = true, loader_present = true;
 static Result queue_result;
 static char next_path[512], next_args[2048];
 
+static bool br_library_extra_load(const char *self) { assert(self); return true; }
 static bool envHasNextLoad(void) { return can_queue; }
 static unsigned smEncodeName(const char *name) { assert(!strcmp(name, "ldr:ro")); return 1; }
 static unsigned smGetServiceOverride(unsigned name) { assert(name); return loader_present; }
@@ -49,6 +57,18 @@ static bool fsdevGetDeviceFileSystem(const char *name) { return !strcmp(name, "s
 static Result fsdevMountSdmc(void) { assert(0); return 1; }
 static uint64_t lfs_host_title(void) { return host_id; }
 unsigned iz_game_room(const char *self, uint64_t title) { assert(self && title == game_id); return 384; }
+static unsigned auto_budget = 128;
+bool iz_game_data_path(const char *self, uint64_t title, char *dir, size_t cap) {
+    (void)self; (void)title;
+    if (cap<2) return false;
+    strcpy(dir,"."); return true;
+}
+unsigned iz_game_exefs_budget(const char *self, uint64_t title) { assert(self && title==game_id); return auto_budget; }
+bool iz_direct_memory_settings(const char *self, uint64_t title, unsigned *manual, IzLearnedMemory *learned) {
+    assert(self && title==game_id);
+    *manual=0; *learned=(IzLearnedMemory){0};
+    return true;
+}
 bool iz_probe_nup(const char *path, NupPreview *preview) { (void)path; (void)preview; assert(0); return false; }
 void iz_restore_host_heap(void) {}
 bool iz_confirm_launch_profile(const uint64_t profile[2]) {
@@ -62,8 +82,11 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     if (expected_profile) assert(!memcmp(iz_requested_profile, selected, sizeof selected));
     else assert(!iz_requested_profile[0] && !iz_requested_profile[1]);
     ++prepared;
+    iz_game_title_id=game_id;
+    strcpy(iz_save_dir,"/switch/nx2-brerun/contents/0400486024dec000/saves/direct/slot-3");
+    if(report->room_fitted) assert(report->room_auto && !auto_budget);
     if (too_large) {
-        report->room = IZ_ROOM_DEFAULT_MIB;
+        report->room = auto_budget ? IZ_ROOM_DEFAULT_MIB : report->room_fitted ? 264 : 272;
         report->reason = "Mapping does not fit";
         report->title = game_id;
         report->exefs = (IzExefsFailure){IZ_EXEFS_CHECK_TOTAL, (260u << 20) + 1, 216u << 20};
@@ -77,6 +100,7 @@ int nx2_game_main(int argc, char **argv) {
     else assert(argc == 3 && !strcmp(argv[2], "room=384"));
     memset(iz_requested_profile, 0, sizeof iz_requested_profile);
     ++started;
+    assert(markers==started);
     return 0;
 }
 void iz_log_launch_error(const char *self, IzLaunchError *report) {
@@ -88,7 +112,8 @@ bool iz_shortcut_id(const char *id) {
 }
 int iz_browser(const char *self, const IzLaunchError *report, const char *shortcut_id) {
     if (shortcut_id) {
-        assert(self && !report && !strcmp(shortcut_id, "0123456789abcdef0123456789abcdef"));
+        assert(self && !report && (!strcmp(shortcut_id, "0123456789abcdef0123456789abcdef") ||
+            !strcmp(shortcut_id, BR_HB_REQUEST "0123456789abcdef0123456789abcdef")));
         return 0;
     }
     assert(self && report && report->reason && !iz_requested_profile[0] && !iz_requested_profile[1]);
@@ -107,6 +132,8 @@ int main(void) {
     char *shortcut[] = {"sdmc:/switch/nx2-brerun/nx2-brerun.nro",
                         IZ_SHORTCUT_ARGUMENT "0123456789abcdef0123456789abcdef", NULL};
     assert(!reload_brerun(2, shortcut) && !prepared && !started && !logged);
+    char *hb[]={shortcut[0],IZ_SHORTCUT_ARGUMENT BR_HB_REQUEST "0123456789abcdef0123456789abcdef",NULL};
+    assert(!reload_brerun(2,hb) && !prepared && !started && !logged);
     const char *game = "sdmc:/Games/Zelda Collection";
     char *layouts[] = {"sdmc:/iz2s/modules/nx2-brerun/launcher.nro", "sdmc:/switch/nx2-brerun/nx2-brerun.nro"};
     for (unsigned i = 0; i < 2; ++i) {
@@ -141,7 +168,7 @@ int main(void) {
     assert(verified == 2 && prepared == 3 && started == 3 && queued == 3);
     valid_account = false;
     assert(!reload_brerun(4, args));
-    assert(verified == 3 && started == 3 && returned == 1 && logged == 1);
+    assert(verified == 3 && markers == 3 && started == 3 && returned == 1 && logged == 1);
     valid_account = true;
     host_id = UINT64_C(0x0100000000010000);
     assert(!reload_brerun(4, args));
@@ -208,6 +235,35 @@ int main(void) {
     assert(strstr(next_args, " room=430 --profile=0000000000001234ff001234abcd5678"));
     retry[2] = "room=430";
     assert(!reload_brerun(4, retry) && queued == requests + 1 && returned == old_returned + 1);
+    auto_budget = 0; usb_launch = false;
+    assert(iz_queue_game(layouts[0],game,game_id,selected,&error));
+    assert(strstr(next_args," room=auto272 --profile=0000000000001234ff001234abcd5678"));
+    assert(iz_queue_game(layouts[0],"usb:/a.nup",game_id,selected,&error) && strstr(next_args," room=auto272 "));
+    assert(iz_queue_game(layouts[0],"pc:/a.nup",game_id,selected,&error) && strstr(next_args," room=auto272 "));
+    assert(iz_queue_game(layouts[0],game,game_id,selected,&error));
+    strcpy(original,strstr(next_args,"--nup=")); *strchr(original,' ')=0;
+    retry[2]="room=auto272"; requests=queued;
+    assert(!reload_brerun(4,retry) && queued==requests+1);
+    assert(strstr(next_args," room=430 --profile=0000000000001234ff001234abcd5678"));
+    BrRun prior = {.host=host_id, .title=game_id, .state=BR_RUN_CHECKPOINT, .seconds=14,
+                   .samples=600, .timing=18, .read_bytes=1000, .room_hint=IZ_ROOM_FIT|272};
+    // One intact checkpoint can also mean the newest write was interrupted.
+    assert(br_run_save(".",&prior));
+    assert(iz_queue_game(layouts[0],game,game_id,selected,&error));
+    assert(strstr(next_args," room=auto272 --profile="));
+    assert(br_run_save(".",&prior));
+    assert(iz_queue_game(layouts[0],game,game_id,selected,&error));
+    assert(strstr(next_args," room=fit264 --profile=0000000000001234ff001234abcd5678"));
+    strcpy(original,strstr(next_args,"--nup=")); *strchr(original,' ')=0;
+    retry[2]="room=fit264"; requests=queued;
+    assert(!reload_brerun(4,retry) && queued==requests+1);
+    assert(strstr(next_args," room=430 --profile=0000000000001234ff001234abcd5678"));
+    retry[2]="room=430";
+    assert(!reload_brerun(4,retry) && queued==requests+1);
+    host_id++;
+    assert(iz_queue_game(layouts[0],game,game_id,selected,&error));
+    assert(strstr(next_args," room=auto272 --profile="));
+    printf("PASS measured launch through boot, one recovery, same profile, changed host\n");
     puts("Direct profile and public shortcut boot routing passed for valid, invalid and unsupported launches.");
 }
 '''
@@ -217,4 +273,4 @@ with tempfile.TemporaryDirectory(prefix="brerun-profile-handoff-") as work:
     source.write_text(code)
     subprocess.run(["cc", "-std=gnu17", "-Wall", "-Wextra", "-Werror", "-Isrc", source, "-o", executable],
                    cwd=repo, check=True)
-    subprocess.run([executable], check=True)
+    subprocess.run([executable], cwd=work, check=True)

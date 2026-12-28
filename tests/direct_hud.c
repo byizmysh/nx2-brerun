@@ -43,7 +43,7 @@ static void armDCacheFlush(void *ptr,size_t bytes) {
 }
 static unsigned iz_game_hud_mode=4;
 static bool iz_hud_menu=true,iz_hud_sidebar,iz_hud_visible=true;
-static unsigned iz_hud_keys;
+static unsigned iz_hud_keys, iz_hud_initial_cap, iz_hud_dynamic, iz_hud_target, iz_hud_display_mode;
 static unsigned iz_hud_display_w, iz_hud_display_h;
 static uint64_t test_buttons;
 static void test_one(void *dst,const uint32_t *id) {
@@ -80,6 +80,10 @@ bool iz_ips_failed(int i) {return i==4;}
 const char *iz_ips_name(int i) {assert(i>=0 && i<patch_count);return "Detail";}
 static unsigned remembered;
 void iz_overlay_request(unsigned mode,int sidebar) { remembered=mode*2+sidebar; }
+#include "direct_trace.h"
+#define BR_HUD_SENSOR_TEST
+static uint64_t sample_sensors=(UINT64_C(63)<<32)|(2<<16)|(36<<8)|84;
+uint64_t br_sensor_get(void) { return sample_sensors; }
 #include "direct_hud.inc"
 static unsigned busy, submitted, released, fenced, copies, retired_views;
 static void *blocked_fence;
@@ -122,12 +126,14 @@ static void save_view(const char *file,BrPanel p) {
     for (unsigned i=0;i<p.width*p.height;++i) fwrite(p.pixels+i,1,3,f);
     assert(!fclose(f));
 }
+#include "measure.inc"
 static void preview(void) {
     BrMeter m={.fps=60,.frame_ms=17,.memory_mib=5972,.graphics_mib=35,.graphics_limit=128,.valid=true};
     for (unsigned i=0;i<60;i++) m.history[i]=58+i%5-((i>=23 && i<27)?40:i>48?17:0);
     BrPanel full={(uint32_t*)memory,1280,720,false,false,false,0};
     BrMenu menu={.open=true,.can_blend=true,.can_mode=true,.opacity=75,.mode=4,.row=0};
     iz_hud_display_w=1920; iz_hud_display_h=1080;
+    br_timeline.metrics=(3u<<16)|21;
     br_screen(full,&menu,&m,2560,1440);
     save_view("overlay-switch2.ppm",full);
     menu.sidebar=true;full.width=444;
@@ -141,14 +147,63 @@ static void preview(void) {
     menu.page=BR_VIEW_PAGE;menu.row=BR_MODE_ROW;
     br_screen(full,&menu,&m,1920,1080);
     save_view("settings-switch2.ppm",full);
+    menu.page=BR_TEST_PAGE;menu.row=BR_START_TEST;
+    br_bench.view.before=(BrMeasure){.frames=1210,.fps10=403,.p95=31,.ram=184,.gpu=14,.drain10=226,.reads=160,.us=680000,.hits=23,.misses=5};
+    br_bench.view.latest=(BrMeasure){.frames=840,.fps10=280,.p95=49,.ram=167,.gpu=4,.drain10=249,.reads=172,.us=890000,.hits=25,.misses=2};
+    br_screen(full,&menu,&m,1920,1080);
+    save_view("measure-switch2.ppm",full);
     BrPanel small={full.pixels,BR_HUD_W,BR_HUD_FULL_H,false,false,false,0};
     br_render_panel(small,&m,2560,1440,false);save_view("hud-switch2.ppm",small);
+    const int sizes[][2]={{BR_FPS_W,BR_FPS_H},{BR_STRIP_W,BR_STRIP_H},{BR_HUD_W,BR_HUD_GRAPH_H},{BR_HUD_W,BR_HUD_FULL_H}};
+    const char *names[]={"fps","compact","graphs","full"};
+    for(int classic=0;classic<2;classic++) {
+        BrStats s=br_stats(&m,2560,1440);
+        s.classic=classic;
+        s.cpu=44;s.gpu=89;s.mode="Handheld";
+        for(int i=0;i<60;i++){s.cpu_line[i]=40+i%11;s.gpu_line[i]=81+i%16;}
+        sample_sensors=(UINT64_C(63)<<32)|(2<<16)|(36<<8)|84;
+        for(int i=0;i<6;i++) {
+            const int mode=i>3?3:i;
+            BrPanel panel={full.pixels,sizes[mode][0],sizes[mode][1],false,false,false,0};
+            if(i==4){
+                s.timing=0;s.fps=s.ms=s.limit=s.memory=s.system_w=s.system_h=0;s.cpu=s.gpu=-1;
+                sample_sensors=0;
+            }
+            if(i==5){
+                s.timing=(65535u<<16)|256;s.fps=120;s.ms=1000;s.limit=1024;s.used=1023;s.memory=11264;
+                s.cpu=s.gpu=100;s.system_w=3840;s.system_h=2160;s.mode="Docked (charging)";
+                sample_sensors=(UINT64_C(10000)<<32)|(1<<16)|(101<<8)|16;
+            }
+            BrPaint paint={&panel,1024,0,0,br_span,br_caption,br_text_width};
+            bv_panel(&paint,&s,panel.width,panel.height,0);
+            char name[64];
+            snprintf(name,sizeof name,"%s-%d.ppm",i==4?"missing":i==5?"peak":names[i],classic?1:2);
+            save_view(name,panel);
+        }
+    }
 }
 static void test_controls(void) {
+    const unsigned initial_submissions=submitted;
     const char *one="_ZN2nn3hid12GetNpadStateEPNS0_16NpadFullKeyStateERKj";
     const char *many="_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj";
     assert(!br_hud_controller("unrelated"));
-    iz_hud_menu=false;assert(!br_hud_controller(one));iz_hud_menu=true;
+    iz_hud_menu=false;assert(!br_hud_controller(one));
+    iz_hud_dynamic=1;iz_hud_target=2;iz_hud_display_mode=1;
+    assert(!br_hud_controller(one));
+    int (*read_mode)(void)=br_hud_controller("_ZN2nn2oe16GetOperationModeEv");
+    assert(br_menu_frame(ticks,true,1280,720,true).cap==1);
+    assert(read_mode && read_mode()==1 && iz_hud_display_mode==2);
+    assert(br_menu_frame(ticks,true,1920,1080,true).cap==1);
+    iz_hud_target=4;
+    assert(br_menu_frame(ticks,true,1920,1080,true).cap==3);
+    br_keys.state.cap=2;
+    assert(read_mode()==1 && br_menu_frame(ticks,true,1920,1080,true).cap==2);
+    iz_hud_display_mode=1;
+    assert(br_menu_frame(ticks,true,1280,720,true).cap==2);
+    iz_hud_target=2;
+    assert(br_menu_frame(ticks,true,1280,720,true).cap==1);
+    br_keys.state.cap=iz_hud_dynamic=iz_hud_target=0;
+    iz_hud_menu=true;
     BrManyPads batch=br_hud_controller(many);
     BrOnePad sample=br_hud_controller(one);
     assert(sample && batch);
@@ -180,7 +235,7 @@ static void test_controls(void) {
     test_buttons=BR_PLUS_MINUS;sample(buf,&id);assert(br_keys.state.open && !buf[1]);
     testing_menu=true;hud.crop=NULL;
     br_observe("nvnQueuePresentTexture",4,3,0);
-    assert(hud.expanded && submitted==10 && copies>submitted);
+    assert(hud.expanded && submitted==initial_submissions+1 && copies>submitted);
     // Fallback without texture views. The 720p source is centered at 1080p.
     assert(br_keys.state.h==720 && br_keys.y==180 && br_keys.x==320);
     assert(br_hit(&br_keys.state,1120-br_keys.x,325-br_keys.y)==BR_VISIBILITY);
@@ -387,7 +442,85 @@ static void test_live(void) {
     hud.readback=NULL;hud.back_gpu=0;
     puts("PASS touch fallback, Y, tap defaults, real messages first, console mode, cached 8/10-bit HUD blends.");
 }
+static void test_trace(void) {
+    char msg[1536];
+    br_trace_begin(1,0);
+    assert(!br_trace_sample(msg,sizeof msg,16000,0,0));
+    for (unsigned i=0;i<20;i++) br_trace_note(2+i,"queue",i,false);
+    br_trace_note(23,"window",0,true);
+    assert(br_trace_sample(msg,sizeof msg,25,0,0));
+    assert(strstr(msg,"initialization refused") && strstr(msg,"queue 5\n") &&
+           !strstr(msg,"queue 4\n") && strstr(msg,"window 0"));
+    assert(!br_trace_sample(msg,sizeof msg,100,0,0));
+    assert(!br_trace_sample(msg,sizeof msg,120,1,0));
+    br_trace_begin(1000,1);
+    assert(!br_trace_sample(msg,sizeof msg,5999,0,0));
+    assert(br_trace_sample(msg,sizeof msg,6000,0,0) && strstr(msg,"no observed presents"));
+    assert(!br_trace_sample(msg,sizeof msg,8100,0,0));
+    br_trace_present(9000); br_trace_size(1920,1080);
+    assert(br_trace_sample(msg,sizeof msg,13000,0,0) && strstr(msg,"surface 1920x1080"));
+    assert(br_trace_sample(msg,sizeof msg,13001,0,1) && strstr(msg,"present calls 1, returned 0"));
+    assert(!br_trace_sample(msg,sizeof msg,13002,1,1));
+    br_trace_begin(1,0);
+    uint64_t ms=100;
+    for(unsigned i=0;i<401;i++) {
+        br_trace_present(ms); br_trace_return();
+        ms+=33;
+    }
+    assert(br_trace_metrics()==33 && br_timeline.count==304);
+    br_trace_present(ms+3001);
+    assert(!br_trace_metrics() && !br_timeline.count);
+    ms+=3001;
+    for(unsigned i=0;i<100;i++) br_trace_present(ms+=i%10?16:50);
+    assert((br_trace_metrics()&65535)==50 && br_trace_metrics()>>16>=7);
+    for(unsigned i=0;i<800;i++) br_trace_present(ms+=16);
+    assert(br_trace_metrics()==16);
+    assert(br_trace_take());
+    br_trace_present(ms+5000);
+    assert(!br_trace_sample(msg,sizeof msg,ms+6000,1,1));
+    br_trace_drop();
+    assert(br_trace_metrics()==16);
+    br_trace_begin(ms+8000,1);
+    assert(!br_trace_metrics());
+    puts("PASS graphics trace retention, terminal and opt-in output, contention, 10s p95 and slow frames");
+}
+typedef struct { int l,t,r,b; } LabelRect;
+typedef struct { int width,height,count; LabelRect rect[40]; } GridTest;
+static void grid_fill(void *ctx,int x,int y,int w,int h,uint32_t ink) {
+    GridTest *g=ctx;
+    (void)ink;
+    assert(x>=0 && y>=0 && x+w<=g->width && y+h<=g->height);
+}
+static void grid_label(void *ctx,int x,int y,int size,const char *s,uint32_t ink,uint32_t bg) {
+    GridTest *g=ctx;
+    (void)bg;
+    int w=br_text_width(size,s);
+    grid_fill(ctx,x,y,w,size,ink);
+    for(int i=0;i<g->count;i++) {
+        LabelRect r=g->rect[i];
+        assert(r.r<=x || r.l>=x+w || r.t>=y+size || r.b<=y);
+    }
+    assert(g->count<40);
+    g->rect[g->count++]=(LabelRect){x,y,x+w,y+size};
+}
+static void test_grid(void) {
+    const int sizes[][2]={{BR_FPS_W,BR_FPS_H},{BR_STRIP_W,BR_STRIP_H},{BR_HUD_W,BR_HUD_GRAPH_H},{BR_HUD_W,BR_HUD_FULL_H},{1280,720}};
+    for(int classic=0;classic<2;classic++) for(int i=0;i<5;i++) for(int scale=1024;scale<=3072;scale+=512) {
+        BrStats s={.classic=classic,.cpu=100,.gpu=100,.fps=120,.ms=1000,.memory=12288,.used=1023,
+                   .limit=1024,.mode="Docked (charging)",.timing=0xffff0100u,.width=3840,.height=2160};
+        s.history[0]=61;
+        GridTest g={0};
+        BrPaint p={&g,scale,0,0,grid_fill,grid_label,br_text_width};
+        g.width=bv_px(&p,sizes[i][0]);g.height=bv_px(&p,sizes[i][1]);
+        if(i==4) bv_header(&p,&s,"In-game menu",0,classic);
+        else bv_panel(&p,&s,sizes[i][0],sizes[i][1],0);
+        assert(g.count>=(i>=3?20:2));
+    }
+    puts("PASS 50 HUD layouts: panel bounds and non-overlapping labels");
+}
 int main(int argc,char **argv) {
+    test_grid();
+    test_trace();
     (void)argv;
     for(int h=32;h<=352;h++) {
         int y=0;
@@ -477,13 +610,27 @@ int main(int argc,char **argv) {
         format=types[i];br_observe("nvnQueuePresentTexture",4,3,0);
         assert(submitted==5+i);
     }
+    // Alternate 8- and 10-bit formats with a live panel on the same window
+    // address. No copy is allowed until the next successful initialization.
+    for (unsigned i=0;i<16;i++) {
+        unsigned before=submitted, generation=hud.generation;
+        br_observe("nvnWindowFinalize",3,0,0);
+        br_observe("nvnQueuePresentTexture",4,3,0);
+        assert(!hud.window && before==submitted);
+        br_observe("nvnWindowBuilderSetDevice",9,2,0);
+        br_observe("nvnWindowInitialize",3,9,0);
+        format=i%2 ? 0x25 : 0x99;
+        ticks+=16666667;
+        br_observe("nvnQueuePresentTexture",4,3,0);
+        assert(hud.generation==generation+1 && submitted==before+1 && hud.sent==1);
+    }
     assert(!strcmp(br_panel_report("[overlay] HUD initialized.\n[overlay] First panel submitted"),"Last run: panel submitted"));
     test_controls();
     enable_linear();
     test_sidebar();
     for(patch_count=1;patch_count<=IZ_IPS_LIMIT;++patch_count) {
         BrMenu m={.page=BR_HOME_PAGE,.row=BR_PATCHES,.mode=3,.open=true,.sidebar=true,.w=444,.h=720};
-        assert(br_count(&m)==5);
+        assert(br_count(&m)==6);
         br_action(&m,false);
         assert(m.page==BR_PATCH_PAGE && br_first(&m)==BR_END);
         int seen=0;
@@ -527,6 +674,7 @@ int main(int argc,char **argv) {
     br_observe("nvnQueuePresentTexture",4,3,0);
     assert(submitted==prior+2);
     assert(flushes==submitted);
+    test_measure();
     if (argc>1) preview();
     puts("30 s graph, pause, pixel bounds, pool rotation, busy GPU, unknown format and closed window passed.");
 }

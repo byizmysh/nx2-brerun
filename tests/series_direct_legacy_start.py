@@ -48,7 +48,9 @@ static void accept(u32 thread, void *args) {
     assert(thread == 123 && index_ == 2 && !init_calls++);
     if (!nx2_compat) { assert(args == NULL); return; }
     assert(args == &compat_start && compat_start.settings == &compat_settings);
-    assert(compat_start.allocated == 4096 && !compat_start.arguments);
+    assert(compat_start.allocated == 4096 && compat_start.arguments == 4);
+    assert(!memcmp(compat_start.arguments_and_argv, "main", 5));
+    assert(compat_settings.movie == (1ull << 13));
     assert(compat_settings.count == 5);
     int expected[] = {0, 4, 5, 7, 8};
     for (int i = 0; i < 5; i++) {

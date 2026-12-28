@@ -8,16 +8,21 @@ static void card_group_detail(char detail[88],unsigned index) {
 }
 
 static void draw_card_shelf(void) {
-    static const char *const labels[]={"All games","Favorites","Switch 1","Switch 2","Search"};
+    static const char *const labels[]={"All games","Favorites","Switch 1","Switch 2","Recent","Search"};
     static const char *const hints[]={"Clear the current filter","Bookmarked games",
-        "Original Switch games","Includes Switch 2 Edition","Name, file or title ID"};
+        "Original Switch games","Includes Switch 2 Edition","Latest launch attempts","Name, file or title ID"};
     static const IzMenuIcon icons[]={MENU_ICON_FILES,MENU_ICON_CHECK,MENU_ICON_GAMEPAD_2,
-        MENU_ICON_GAMEPAD_2,MENU_ICON_FILE_SEARCH};
+        MENU_ICON_GAMEPAD_2,MENU_ICON_ROTATE_CCW,MENU_ICON_FILE_SEARCH};
     _Static_assert(sizeof labels/sizeof *labels==BR_GROUP,"filter titles");
     const unsigned at=card_tools.row, count=card_row_count();
     const unsigned first=at/BR_SHELF_SIZE*BR_SHELF_SIZE;
     enum { W=412,H=184,GAP=16,WIDTH_USED=BR_SHELF_COLS*W+(BR_SHELF_COLS-1)*GAP,LEFT=(WIDTH-WIDTH_USED)/2 };
-    const char *subtitle=at>=BR_GROUP ? card_tools.groups[at-BR_GROUP] :
+    const char *subtitle=at<=BR_SWITCH2 ?
+        (card_tools.status_filter==BR_READY ? "No missing files or known host mismatch. Launch is not guaranteed." :
+         card_tools.status_filter==BR_ATTENTION ? "Incomplete files, missing ExeFS or a Switch 2 host requirement." :
+         "Any status  ·  Press Y to filter by readiness, then A to open.") :
+        at>=BR_GROUP ? card_tools.groups[at-BR_GROUP] :
+        at==BR_RECENT ? "Recent includes launch attempts, even if a game did not start." :
         card_view.type==BR_SEARCH && at==BR_SEARCH ? card_view.query : "Choose a view or open a collection";
     char heading[72];
     snprintf(heading,sizeof heading,"Show games  /  %s",br_section_label(card_tools.scope));
@@ -29,8 +34,11 @@ static void draw_card_shelf(void) {
         char members[88];
         if (group) card_group_detail(members,i-BR_GROUP);
         const char *title=group ? card_tools.groups[i-BR_GROUP] : labels[i];
-        const char *detail=group ? members : hints[i];
-        const bool current=group ? card_view.type==BR_GROUP && card_view.scope==card_tools.scope && !strcmp(card_view.query,title) : card_view.type==i;
+        const char *detail=group ? members :
+            i<=BR_SWITCH2 && card_tools.status_filter ? br_status_label(card_tools.status_filter) : hints[i];
+        const bool current=group ? card_view.type==BR_GROUP && card_view.scope==card_tools.scope && !strcmp(card_view.query,title) :
+            (i<=BR_SWITCH2 && card_tools.status_filter ? card_view.type==card_tools.status_filter && card_view.scope==i :
+             card_view.type==i);
         const IzMenuIcon icon=group ? MENU_ICON_FOLDER_OPEN : icons[i];
         const unsigned color=i==BR_FAVORITES ? GOLD : i==BR_SWITCH1 ? SWITCH1_INK :
             i==BR_SWITCH2 ? SWITCH2_INK : menu_icon_color(icon);

@@ -9,14 +9,21 @@ typedef struct {
     uint32_t position; // Last four reserved bytes in BRCARD01. Zero keeps automatic sorting.
 } BrCard;
 
-enum { BR_ALL, BR_FAVORITES, BR_SWITCH1, BR_SWITCH2, BR_SEARCH, BR_GROUP };
+enum { BR_ALL, BR_FAVORITES, BR_SWITCH1, BR_SWITCH2, BR_RECENT, BR_SEARCH, BR_GROUP, BR_READY, BR_ATTENTION };
+static inline bool br_dynamic_view(unsigned type) {
+    return type==BR_READY || type==BR_ATTENTION;
+}
+static inline const char *br_status_label(unsigned type) {
+    return type==BR_READY ? "Ready to play" : type==BR_ATTENTION ? "Needs attention" : "Any status";
+}
 typedef struct BrCards {
     char dir[512];
     uint64_t generation;
     size_t count;
     BrCard *rows;
     unsigned scope;
-    bool ordered;
+    bool ordered,switch1_host;
+    BrRecent recent;
     struct BrCards *sections[BR_SWITCH2]; // Lazily opened by the main UI, never by the cover worker.
 } BrCards;
 
@@ -44,7 +51,7 @@ bool br_card_image(const char *dir, uint64_t key, Cover *out);
 uint64_t br_card_import(const char *dir, const void *data, size_t bytes);
 typedef struct { unsigned type; char query[96]; unsigned scope; } BrCardView;
 static inline unsigned br_folder_scope(BrCardView view) {
-    return view.type==BR_GROUP ? view.scope : view.type<=BR_SWITCH2 ? view.type : BR_ALL;
+    return view.type==BR_GROUP || br_dynamic_view(view.type) ? view.scope : view.type<=BR_SWITCH2 ? view.type : BR_ALL;
 }
 static inline const char *br_section_label(unsigned scope) {
     static const char *const labels[]={"All games","Favorites","Switch 1","Switch 2"};

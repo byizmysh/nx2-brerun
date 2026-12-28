@@ -204,6 +204,23 @@ static bool switch_copy_ready(const char *target, const char *image, uint64_t ti
         metadata->title == title && (metadata->kind == 1 || metadata->kind == 3 || metadata->kind == 4) && metadata->bytes == bytes;
 }
 
+// Only validate a requested override. A System launch must not create a
+// temporary console language change. Read the guest, never the donor.
+static uint64_t guest_language(const char *folder, IzGameLanguage selected) {
+    const uint64_t original = iz_game_language_code(selected);
+    char path[544];
+    struct stat st;
+    if (!original || !folder || !*folder ||
+        snprintf(path, sizeof path, "%s/control.nacp", folder) >= (int)sizeof path ||
+        lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size != 0x4000) return original;
+    FILE *f = fopen(path, "rb");
+    if (!f) return original;
+    unsigned char bytes[4];
+    bool ok = !fseek(f, 0x302c, SEEK_SET) && fread(bytes, 1, sizeof bytes, f) == sizeof bytes && !ferror(f);
+    if (fclose(f) || !ok) return original;
+    return iz_game_language_code(iz_supported_language(selected, 0, iz_le32(bytes)));
+}
+
 static bool read_native_control(const char *folder, unsigned char control[0x4000]) {
     char path[544];
     if (snprintf(path, sizeof path, "%s/control.nacp", folder) >= (int)sizeof path) return false;
@@ -964,13 +981,13 @@ int iz_layered_start(IzLayeredSession *l, const char *app, LfsHandoffObserver ha
     game.handoff_context = context;
     game.recovery_nonce = randomGet64();
     if (iz_layered_switch1_data(l))
-        game.language = iz_game_language_code(iz_switch1_game_language(app, l->id));
+        game.language = guest_language(game.home, iz_switch1_game_language(app, l->id));
     else if (iz_layered_switch2_session(l)) {
         game.require_user = true;
         game.select_user = l->select_user;
         // Read the guest's preference at launch, including a one-time LayeredFS
         // request from a Direct card. The donor has its own independent settings.
-        game.language = iz_game_language_code(iz_game_language(app, l->id));
+        game.language = guest_language(game.home, iz_game_language(app, l->id));
         game.require_language = game.language != 0;
     }
     if (l->preview.donor) {

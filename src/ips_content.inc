@@ -61,6 +61,8 @@ static void draw_ips(const Entry *game,bool receiving) {
             game_menu_icon_row(y,"Import from SD card","IPS, IPS32 or IPSwitch (.pchtxt)",cursor==0,false,MENU_ICON_DOWNLOAD);
         } else if(j==1) {
             game_menu_icon_row(y,"Import via FTP","Receive patches for this game from an FTP client",cursor==1,false,MENU_ICON_DOWNLOAD);
+        } else if(j==2) {
+            experimental_row(y,"USB-C (MTP)","Receive patches for this game from a computer",cursor==2,MENU_ICON_HARD_DRIVE);
         } else {
             const int i=(int)j-IPS_IMPORT_ROWS;
             char info[112];

@@ -323,7 +323,24 @@ bool iz_save_child_path(const char *root, const char *parent, const char *name, 
     return length > 0 && (size_t)length < capacity;
 }
 
-enum { CONFIG_LINE = 128 };
+// Keep the same maximum physical line length as the Direct slot reader.
+// Never treat the second chunk of a comment as another assignment.
+enum { CONFIG_LINE = sizeof(((IzDirectSlotConfig *)0)->line) + 1 };
+static bool config_line(FILE *file, char line[CONFIG_LINE], bool *invalid) {
+    for (;;) {
+        memset(line,1,CONFIG_LINE);
+        if (!fgets(line,CONFIG_LINE,file)) return false;
+        size_t n=strlen(line);
+        bool binary=memchr(line+n+1,0,CONFIG_LINE-n-1)!=NULL;
+        bool complete=memchr(line,'\n',CONFIG_LINE)!=NULL;
+        if (!binary && (complete || n<CONFIG_LINE-1)) return true;
+        if (invalid) *invalid=true;
+        if (!complete) {
+            int c;
+            do { c=fgetc(file); } while (c!=EOF && c!='\n');
+        }
+    }
+}
 
 static const IzGameSettings default_game_settings = {
     .room = IZ_ROOM_DEFAULT_MIB, .language = IZ_LANGUAGE_DEFAULT, .dlc_enabled = true,
@@ -346,7 +363,7 @@ static char *value_for_key(char *line,const char *key) {
 }
 
 static char *next_value(FILE *file, const char *key, char line[CONFIG_LINE]) {
-    while (fgets(line, CONFIG_LINE, file)) {
+    while (config_line(file,line,NULL)) {
         char *value=value_for_key(line,key);
         if (value) return value;
     }
@@ -434,16 +451,11 @@ unsigned iz_game_exefs_budget(const char *self, uint64_t title) {
     return read_exefs_budget(open_game_config(self, title, false), iz_default_game_settings(title, false).exefs_budget);
 }
 
-static unsigned read_reported(FILE *file) {
-    unsigned result = 0;
-    if (!file) return result;
-    char line[CONFIG_LINE];
-    for (const char *value; (value = next_value(file, "reported_mib", line));) {
-        unsigned mib;
-        if (!strcmp(value, "auto")) result = 0;
-        else if (decimal(value, value + strlen(value), IZ_REPORTED_MAX_MIB, &mib) && mib >= IZ_REPORTED_MIN_MIB)
-            result = mib;
-    }
+static unsigned memory_value(const char *value, unsigned result) {
+    unsigned mib;
+    if (!strcmp(value, "auto")) result = 0;
+    else if (decimal(value, value + strlen(value), IZ_REPORTED_MAX_MIB, &mib) && mib >= IZ_REPORTED_MIN_MIB)
+        result = mib;
     return result;
 }
 
@@ -463,34 +475,32 @@ static bool valid_learning(const IzLearnedMemory *memory) {
         memory->good_mask <= 3 && (!memory->blocked || memory->next < memory->blocked);
 }
 
-static IzLearnedMemory read_learning(FILE *file) {
-    IzLearnedMemory state = {0};
-    if (!file) return state;
-    char line[CONFIG_LINE];
-    for (const char *v; (v = next_value(file, "direct_learning", line));) {
-        if (!strcmp(v, "off")) { state = (IzLearnedMemory){0}; continue; }
-        IzLearnedMemory candidate = {.enabled = true};
-        unsigned *fields[] = {&candidate.next, &candidate.good_mask, &candidate.blocked};
-        if (strncmp(v, "on ", 3)) continue;
-        v += 3;
-        for (unsigned i = 0; i < 3; ++i) {
-            const char *end = i == 2 ? v + strlen(v) : strchr(v, ' ');
-            if (!end || !decimal(v, end, IZ_REPORTED_MAX_MIB, fields[i])) break;
-            if (i == 2) {
-                if (valid_learning(&candidate)) state = candidate;
-                break;
-            }
-            v = end + 1;
-        }
+static void apply_learning(const char *v, IzLearnedMemory *state) {
+    if (!strcmp(v,"off")) { *state=(IzLearnedMemory){0}; return; }
+    if (strncmp(v,"on ",3)) return;
+    IzLearnedMemory candidate={.enabled=true};
+    unsigned *fields[]={&candidate.next,&candidate.good_mask,&candidate.blocked};
+    v+=3;
+    for (unsigned i=0;i<3;++i) {
+        const char *end=i==2 ? v+strlen(v) : strchr(v,' ');
+        if (!end || !decimal(v,end,IZ_REPORTED_MAX_MIB,fields[i])) return;
+        if (i<2) v=end+1;
     }
-    return state;
+    if (valid_learning(&candidate)) *state=candidate;
 }
 
 static bool read_direct_policy(FILE *file, unsigned *manual, IzLearnedMemory *learned) {
     if (!file) return false;
-    const unsigned selected = read_reported(file);
-    if (ferror(file) || fseek(file, 0, SEEK_SET)) return false;
-    const IzLearnedMemory state = read_learning(file);
+    unsigned selected=0;
+    IzLearnedMemory state={0};
+    char line[CONFIG_LINE];
+    bool invalid=false;
+    while (config_line(file,line,&invalid)) {
+        const char *v;
+        if ((v=value_for_key(line,"reported_mib"))) selected=memory_value(v,selected);
+        else if ((v=value_for_key(line,"direct_learning"))) apply_learning(v,&state);
+    }
+    if (invalid) return false;
     if (ferror(file)) return false;
     *manual = selected;
     *learned = state;
@@ -525,15 +535,17 @@ IzLearnedMemory iz_game_learned_memory(const char *self, uint64_t title) {
 
 static bool read_game_toggle_checked(FILE *file, const char *key, bool *setting, bool strict) {
     if (!file) return errno == ENOENT;
-    bool enabled = *setting, valid = true;
+    bool enabled = *setting, valid = true, damaged = false;
     char line[CONFIG_LINE];
-    for (const char *value; (value = next_value(file, key, line));) {
+    while (config_line(file, line, &damaged)) {
+        const char *value = value_for_key(line, key);
+        if (!value) continue;
         valid = true;
         if (!strcmp(value, "off")) enabled = false;
         else if (!strcmp(value, "on")) enabled = true;
         else valid = !strict;
     }
-    const bool complete = valid && !ferror(file);
+    const bool complete = valid && !damaged && !ferror(file);
     if (fclose(file) || !complete) return false;
     *setting = enabled;
     return true;
@@ -546,9 +558,12 @@ static bool read_game_toggle(FILE *file, const char *key, bool fallback) {
 
 bool iz_read_game_dlc(const char *self, uint64_t title, bool *enabled) {
     char folder[704];
-    *enabled = default_game_settings.dlc_enabled;
-    if (!iz_game_data_path(self, title, folder, sizeof folder)) return false;
-    return read_game_toggle_checked(open_config_folder(folder), "dlc", enabled, false);
+    bool result = default_game_settings.dlc_enabled;
+    *enabled = false;
+    if (!iz_game_data_path(self, title, folder, sizeof folder) ||
+        !read_game_toggle_checked(open_config_folder(folder), "dlc", &result, true)) return false;
+    *enabled = result;
+    return true;
 }
 
 // A damaged preference must not redirect a game to a different save tree.
@@ -567,13 +582,15 @@ bool iz_read_nup_launch(const char *self, uint64_t title, bool *enabled, bool *c
     FILE *f=open_config_folder(folder);
     if (!f && errno!=ENOENT) return false;
     if (f) {
-        bool valid=true;
-        for (const char *v; (v=next_value(f,"layered_launch",line));) {
+        bool valid=true, invalid=false;
+        while (config_line(f,line,&invalid)) {
+            const char *v=value_for_key(line,"layered_launch");
+            if (!v) continue;
             *custom=strcmp(v,"default")!=0;
             *enabled=!strcmp(v,"on");
             valid=!*custom || *enabled || !strcmp(v,"off");
         }
-        const bool ok=valid && !ferror(f);
+        const bool ok=valid && !invalid && !ferror(f);
         if (fclose(f) || !ok) return false;
     }
     return *custom || library_launch(false,enabled);
@@ -586,8 +603,7 @@ bool iz_read_game_layered_launch(const char *self, uint64_t title, bool *enabled
 
 bool iz_game_dlc(const char *self, uint64_t title) {
     bool enabled;
-    iz_read_game_dlc(self, title, &enabled);
-    return enabled;
+    return iz_read_game_dlc(self, title, &enabled) && enabled;
 }
 
 BrPerformance iz_game_performance(const char *self, uint64_t title) {
@@ -602,26 +618,33 @@ BrPerformance iz_game_performance(const char *self, uint64_t title) {
     return result;
 }
 
-typedef struct { unsigned menu,panel,mode; } OverlayChoice;
+typedef struct { unsigned menu,panel,mode,layout; } OverlayChoice;
 
 // Read overlay preferences together. Resolving a title directory may walk save
 // slots, so do not repeat it for each option at the start of a game.
+static void apply_overlay(char *line, unsigned max_mode, OverlayChoice *result) {
+    const char *v=value_for_key(line,"direct_menu");
+    unsigned *choice=&result->menu;
+    if (!v) { v=value_for_key(line,"direct_panel"); choice=&result->panel; }
+    if (v) {
+        if (!strcmp(v,"on")) *choice=IZ_FORCE_ON;
+        else if (!strcmp(v,"off")) *choice=IZ_FORCE_OFF;
+        else if (!strcmp(v,"default")) *choice=IZ_INHERIT;
+    } else if (max_mode && (v=value_for_key(line,"direct_hud"))) {
+        unsigned mode;
+        if (decimal(v,v+strlen(v),max_mode,&mode)) result->mode=mode;
+    } else if ((v=value_for_key(line,"direct_layout"))) {
+        unsigned layout;
+        if (decimal(v,v+strlen(v),2,&layout) && layout) result->layout=layout;
+    }
+}
+
 static OverlayChoice overlay_choice(FILE *file,unsigned max_mode) {
     OverlayChoice result={0};
     if (!file) return result;
     char line[CONFIG_LINE];
-    while (fgets(line,sizeof line,file)) {
-        const char *v=value_for_key(line,"direct_menu");
-        unsigned *choice=&result.menu;
-        if (!v) { v=value_for_key(line,"direct_panel"); choice=&result.panel; }
-        if (v) {
-            if (!strcmp(v,"on")) *choice=IZ_FORCE_ON;
-            else if (!strcmp(v,"off")) *choice=IZ_FORCE_OFF;
-            else if (!strcmp(v,"default")) *choice=IZ_INHERIT;
-        } else if (max_mode && (v=value_for_key(line,"direct_hud"))) {
-            unsigned mode;
-            if (decimal(v,v+strlen(v),max_mode,&mode)) result.mode=mode;
-        }
+    while (config_line(file,line,NULL)) {
+        apply_overlay(line,max_mode,&result);
     }
     const bool failed=ferror(file);
     return fclose(file) || failed ? (OverlayChoice){0} : result;
@@ -702,22 +725,66 @@ IzGameSettings iz_default_game_settings(uint64_t title, bool switch1) {
     return settings;
 }
 
-IzGameSettings iz_load_game_settings(const char *self, uint64_t title, bool switch1) {
-    IzGameSettings settings = iz_default_game_settings(title, switch1);
-    settings.room = read_number(open_game_config(self, title, switch1), "room",
-                                IZ_ROOM_DEFAULT_MIB, IZ_ROOM_MAX_MIB, settings.room);
-    settings.exefs_budget = read_exefs_budget(open_game_config(self, title, switch1), settings.exefs_budget);
-    settings.language = read_language(open_game_config(self, title, switch1), settings.language, IZ_LANGUAGE_COUNT);
-    const OverlayChoice overlay=game_overlay(self,title);
+// Resolve the title root once per menu visit. A second lookup can walk every
+// numbered slot again or select a different root if the card changes mid-read.
+bool iz_game_settings_snapshot(const char *self, uint64_t title, bool switch1,
+                               char *folder, size_t cap, IzGameSettings *out) {
+    IzGameSettings settings=iz_default_game_settings(title,switch1);
+    if (!config_data_path(self,title,switch1,folder,cap)) return false;
+    FILE *file=open_config_folder(folder);
+    if (!file && errno!=ENOENT) return false;
+    OverlayChoice overlay={0};
+    IzDirectSlotConfig slot={.slot=10};
+    if (file) {
+        char line[CONFIG_LINE];
+        bool invalid=false, dlc_valid=true;
+        while (config_line(file,line,&invalid)) {
+            iz_direct_slot_config_feed(&slot,line,strlen(line));
+            const char *v;
+            unsigned n;
+            if ((v=value_for_key(line,"room"))) {
+                if (decimal(v,v+strlen(v),IZ_ROOM_MAX_MIB,&n) && n>=IZ_ROOM_DEFAULT_MIB) settings.room=n;
+            } else if ((v=value_for_key(line,"exefs"))) {
+                if (!strcmp(v,"auto")) settings.exefs_budget=0;
+                else if (decimal(v,v+strlen(v),IZ_EXEFS_MAX_MIB,&n) && n>=IZ_EXEFS_MIN_MIB) settings.exefs_budget=n;
+            } else if ((v=value_for_key(line,"language"))) {
+                for (unsigned i=0;i<IZ_LANGUAGE_COUNT;++i)
+                    if (!strcmp(v,game_languages[i].tag)) { settings.language=(IzGameLanguage)i; break; }
+            } else if ((v=value_for_key(line,"direct_performance"))) {
+                if (!br_decode_performance(v,&settings.performance)) settings.performance=(BrPerformance){0};
+            } else if ((v=value_for_key(line,"dlc"))) {
+                settings.dlc_enabled=!strcmp(v,"on");
+                dlc_valid=settings.dlc_enabled || !strcmp(v,"off");
+            } else if ((v=value_for_key(line,"nvnnative"))) {
+                if (!strcmp(v,"on")) settings.native_nvn=true;
+                else if (!strcmp(v,"off")) settings.native_nvn=false;
+            } else if (!switch1 && (v=value_for_key(line,"reported_mib"))) {
+                settings.reported_mib=memory_value(v,settings.reported_mib);
+            } else if (!switch1 && (v=value_for_key(line,"direct_learning"))) {
+                apply_learning(v,&settings.learned);
+            } else apply_overlay(line,(title>>56)==1?5:4,&overlay);
+        }
+        bool failed=invalid || !dlc_valid || ferror(file);
+        if (fclose(file) || failed) return false;
+    }
+    unsigned selected=iz_direct_slot_config_finish(&slot);
+    if (!selected) return false;
+    settings.direct_slot=switch1_direct_slot(self,title,folder,selected==10?1:selected,selected!=10);
     settings.hud=overlay.mode;
     settings.menu_override=overlay.menu;
     settings.hud_override=overlay.panel;
-    settings.performance=iz_game_performance(self,title);
-    settings.native_nvn = read_game_toggle(open_game_config(self, title, switch1), "nvnnative", settings.native_nvn);
-    settings.direct_slot = iz_game_direct_slot(self, title);
-    settings.dlc_enabled = iz_game_dlc(self, title);
-    if (!switch1) iz_direct_memory_settings(self, title, &settings.reported_mib, &settings.learned);
-    return settings;
+    *out=settings;
+    return true;
+}
+
+IzGameSettings iz_load_game_settings(const char *self,uint64_t title,bool switch1) {
+    char folder[704];
+    IzGameSettings result;
+    if (!iz_game_settings_snapshot(self,title,switch1,folder,sizeof folder,&result)) {
+        result=iz_default_game_settings(title,switch1);
+        result.direct_slot=0;
+    }
+    return result;
 }
 
 unsigned iz_room_for_exefs(unsigned room, unsigned budget) {
@@ -805,8 +872,12 @@ static bool write_game_config(const char *self, uint64_t title, bool switch1, co
     if (existing) {
         unsigned char chunk[512];
         size_t length;
+        // Validate during the existing copy, including lines split across reads.
+        // Never rotate a damaged file over its last usable backup.
+        IzDirectSlotConfig scan = {0};
         while (ok && (length = fread(chunk, 1, sizeof(chunk), existing))) {
-            ok = fwrite(chunk, 1, length, file) == length;
+            iz_direct_slot_config_feed(&scan, (const char *)chunk, length);
+            ok = !scan.damaged && fwrite(chunk, 1, length, file) == length;
             copied += length;
         }
         if (ferror(existing)) ok = false;
@@ -828,7 +899,7 @@ static bool write_game_config(const char *self, uint64_t title, bool switch1, co
         if (ok && tuning && tuning->performance) {
             const BrPerformance *perf=tuning->performance;
             ok = fprintf(file,"\ndirect_hud=%u\ndirect_performance=",tuning->hud)>0;
-            for (unsigned k=0;ok && k<BR_TUNING_COUNT;++k) ok=fputc('0'+perf->value[k],file)!=EOF;
+            for (unsigned k=0;ok && k<br_tuning_digits(*perf);++k) ok=fputc('0'+perf->value[k],file)!=EOF;
             if (ok) ok=fputc('\n',file)!=EOF;
         }
         if (ok && settings) {
@@ -836,7 +907,7 @@ static bool write_game_config(const char *self, uint64_t title, bool switch1, co
             static const char *const choices[]={"default","on","off"};
             if (ok) ok = fprintf(file,"\ndirect_menu=%s\ndirect_panel=%s\ndirect_hud=%u\ndirect_performance=",
                                  choices[settings->menu_override],choices[settings->hud_override],settings->hud)>0;
-            for (unsigned k=0;ok && k<BR_TUNING_COUNT;++k)
+            for (unsigned k=0;ok && k<br_tuning_digits(settings->performance);++k)
                 ok = fputc('0'+settings->performance.value[k],file)!=EOF;
             if (ok) ok=fputc('\n',file)!=EOF;
             if (ok && !switch1) {
@@ -951,6 +1022,8 @@ IzOverlayStartup iz_overlay_startup(const char *self,uint64_t title) {
         .menu=iz_overlay_enabled(game.menu,global.in_game_menu),
         .panel=iz_overlay_enabled(game.panel,global.show_hud),
         .mode=game.mode?game.mode:3, .keys=global.menu_keys,
+        .sidebar=global.remember_overlay && game.layout ? game.layout==1 : global.overlay_sidebar,
+        .remember=global.remember_overlay,
     };
 }
 
@@ -971,15 +1044,15 @@ static struct {
 bool iz_overlay_remember(void) {
     return read_game_toggle(open_library_settings(), "remember_overlay", true);
 }
-bool iz_overlay_start(const char *self, uint64_t title, unsigned mode) {
-    bool sidebar=iz_overlay_sidebar();
+// Keep the layout, visibility and write policy from the same launch snapshot.
+// Reopening both settings files here could combine different generations.
+bool iz_overlay_start(const char *self, uint64_t title, unsigned mode, IzOverlayStartup start) {
+    const bool sidebar=start.sidebar;
     atomic_store(&overlay_view.pending,0);
-    overlay_view.enabled=title && self && strlen(self)<sizeof overlay_view.self && iz_overlay_remember();
+    overlay_view.enabled=title && self && strlen(self)<sizeof overlay_view.self && start.remember;
     if (overlay_view.enabled) {
         strcpy(overlay_view.self,self);
         overlay_view.title=title;
-        unsigned layout=read_number(open_game_config(self,title,false),"direct_layout",1,2,0);
-        if (layout) sidebar=layout==1;
         overlay_view.saved=(mode<<2)|(sidebar?1u:2u);
     }
     return sidebar;
@@ -1012,7 +1085,7 @@ IzLibrarySettings iz_load_library_settings(void) {
     // and can mix generations when the settings file is being replaced.
     const IzLibrarySettings defaults={.language=IZ_LANGUAGE_SYSTEM,.save_slot=1,
         .auto_clean=true,.progress_screens=true,.overlay_sidebar=true,
-        .remember_overlay=true,.in_game_menu=true};
+        .remember_overlay=true,.in_game_menu=true,.gallery=true};
     IzLibrarySettings result=defaults;
     FILE *f=open_library_settings();
     if (!f) {
@@ -1023,9 +1096,11 @@ IzLibrarySettings iz_load_library_settings(void) {
         {"auto_clean",&result.auto_clean,true},{"progress_screens",&result.progress_screens,true},
         {"overlay_sidebar",&result.overlay_sidebar,true},{"remember_overlay",&result.remember_overlay,true},
         {"direct_menu",&result.in_game_menu,true},{"direct_panel",&result.show_hud,false},
+        {"iz2s_pin_all",&result.iz2s_all,false},{"gallery",&result.gallery,defaults.gallery},{"focus",&result.focus,false},
+        {"usb_hint",&result.usb_hint,false},
     };
     char line[CONFIG_LINE];
-    while (fgets(line,sizeof line,f)) {
+    while (config_line(f,line,&result.route_error)) {
         const char *v;
         unsigned n;
         if ((v=value_for_key(line,"save_slot"))) {
@@ -1035,6 +1110,14 @@ IzLibrarySettings iz_load_library_settings(void) {
         } else if ((v=value_for_key(line,"language"))) {
             for (unsigned i=0;i<IZ_LANGUAGE_DEFAULT;i++)
                 if (!strcmp(v,game_languages[i].tag)) { result.language=(IzGameLanguage)i; break; }
+        } else if ((v=value_for_key(line,"pc_link"))) {
+            if (strlen(v)<sizeof result.pc_address && !v[strspn(v,"0123456789.:")])
+                strcpy(result.pc_address,v);
+        } else if ((v=value_for_key(line,"hbmenu_pin_all"))) {
+            if (!strcmp(v,"on") || !strcmp(v,"off")) {
+                result.hb_all=!strcmp(v,"on");
+                result.hb_configured=true;
+            }
         } else if ((v=value_for_key(line,"switch1_layered")) || (v=value_for_key(line,"switch2_layered"))) {
             if (strcmp(v,"on") && strcmp(v,"off")) result.route_error=true;
             else if (value_for_key(line,"switch1_layered")) result.layered1=!strcmp(v,"on");
@@ -1049,10 +1132,13 @@ IzLibrarySettings iz_load_library_settings(void) {
     }
     const bool failed=ferror(f);
     if (fclose(f) || failed) { result=defaults; result.route_error=true; }
+    result.focus=result.gallery && result.focus;
     return result;
 }
 
 bool iz_save_library_settings(const IzLibrarySettings *settings) {
+    if (!memchr(settings->pc_address,0,sizeof settings->pc_address) ||
+        settings->pc_address[strspn(settings->pc_address,"0123456789.:")]) return false;
     if (settings->route_error || settings->menu_keys >= BR_KEYS_COUNT || (unsigned)settings->language >= IZ_LANGUAGE_DEFAULT || settings->save_slot < 1 || settings->save_slot > 9)
         return false;
     char path[768], previous[800], temporary[800];
@@ -1064,12 +1150,15 @@ bool iz_save_library_settings(const IzLibrarySettings *settings) {
     if (active ? !S_ISREG(st.st_mode) : errno != ENOENT) return false;
     FILE *file = fopen(temporary, "w");
     if (!file) return false;
-    bool ok = fprintf(file, "language=%s\nsave_slot=%u\nauto_clean=%s\nprogress_screens=%s\noverlay_sidebar=%s\nremember_overlay=%s\ndirect_menu=%s\ndirect_panel=%s\nmenu_keys=%u\nswitch1_layered=%s\nswitch2_layered=%s\n",
+    bool ok = fprintf(file, "language=%s\nsave_slot=%u\nauto_clean=%s\nprogress_screens=%s\noverlay_sidebar=%s\nremember_overlay=%s\ndirect_menu=%s\ndirect_panel=%s\nmenu_keys=%u\nswitch1_layered=%s\nswitch2_layered=%s\niz2s_pin_all=%s\nhbmenu_pin_all=%s\ngallery=%s\nfocus=%s\nusb_hint=%s\npc_link=%s\n",
                       game_languages[settings->language].tag, settings->save_slot,
                       settings->auto_clean ? "on" : "off", settings->progress_screens ? "on" : "off",
                       settings->overlay_sidebar ? "on" : "off", settings->remember_overlay ? "on" : "off",
                       settings->in_game_menu ? "on" : "off",settings->show_hud ? "on" : "off",settings->menu_keys,
-                      settings->layered1 ? "on" : "off",settings->layered2 ? "on" : "off") > 0 && !fflush(file) && !fsync(fileno(file));
+                      settings->layered1 ? "on" : "off",settings->layered2 ? "on" : "off",
+                      settings->iz2s_all ? "on" : "off", settings->hb_all ? "on" : "off", settings->gallery ? "on" : "off",
+                      settings->gallery && settings->focus ? "on" : "off",settings->usb_hint ? "on" : "off",
+                      settings->pc_address) > 0 && !fflush(file) && !fsync(fileno(file));
     if (fclose(file)) ok = false;
     return iz_finish_config(path, previous, temporary, active, ok);
 }
@@ -1085,6 +1174,27 @@ uint64_t iz_game_language_code(IzGameLanguage language) {
     uint64_t code = 0;
     for (unsigned i = 0; tag[i]; ++i) code |= (uint64_t)tag[i] << (i * 8);
     return code;
+}
+
+// The first two NACP indices are US and UK English. The settings enum uses a
+// different order. Never guess when the preference or the mask is unknown.
+IzGameLanguage iz_supported_language(IzGameLanguage selected, uint64_t system, uint32_t mask) {
+    if (!mask || (unsigned)selected >= IZ_LANGUAGE_DEFAULT) return selected;
+    IzGameLanguage requested = selected, fallback = IZ_LANGUAGE_SYSTEM;
+    int best = 32;
+    for (IzGameLanguage lang = IZ_LANGUAGE_JAPANESE; lang < IZ_LANGUAGE_DEFAULT; ++lang) {
+        if (selected == IZ_LANGUAGE_SYSTEM && system && iz_game_language_code(lang) == system)
+            requested = lang;
+        int index = iz_game_application_language(lang);
+        if (index >= 0 && index < best && (mask & (UINT32_C(1) << index))) {
+            best = index;
+            fallback = lang;
+        }
+    }
+    int index = iz_game_application_language(requested);
+    if (index < 0 || index >= 32 || (mask & (UINT32_C(1) << index)) || best == 32)
+        return selected;
+    return fallback;
 }
 
 int iz_game_application_language(IzGameLanguage language) {
@@ -1113,7 +1223,10 @@ unsigned iz_room_from_args(const char *args) {
         if (length > 6 && !memcmp(args, "--nup=", 6)) game = true;
         if (length > 5 && !memcmp(args, "room=", 5)) {
             unsigned value;
-            if (decimal(args + 5, end, IZ_ROOM_MAX_MIB, &value) && value >= IZ_ROOM_DEFAULT_MIB)
+            const bool automatic = length > 9 && !memcmp(args + 5, "auto", 4);
+            const bool fitted = length > 8 && !memcmp(args + 5, "fit", 3);
+            if (decimal(args + (automatic ? 9 : fitted ? 8 : 5), end, IZ_ROOM_MAX_MIB, &value) &&
+                (automatic || fitted ? value >= IZ_ROOM_AUTO_MIN && !(value % IZ_ROOM_STEP) : value >= IZ_ROOM_DEFAULT_MIB))
                 result = value;
         }
         args = end + (quoted && *end == '"');

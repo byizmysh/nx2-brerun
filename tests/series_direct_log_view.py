@@ -53,6 +53,10 @@ int main(int argc, char **argv) {
     assert(!iz_direct_media_note(&media));
     media.text="[movie] VP9 SDK output FA66F\n[media] state=no-start\n";
     assert(strstr(iz_direct_media_note(&media),"Retry Direct"));
+    media.text="[movie] VP9 SDK RAM selected\n[movie] VP9 SDK output FA66F\n[media] state=no-start\n";
+    assert(strstr(iz_direct_media_note(&media),"software decoding"));
+    media.text="[movie] VP9 software retry after hardware FA66F\n[media] state=no-start\n";
+    assert(strstr(iz_direct_media_note(&media),"LayeredFS"));
     char both[384]="[movie] VP9 transfer failed at setup rc=200f3, restoring SDK\n"
                    "[movie] VP9 SDK output FA66F\n[media] state=no-start\n";
     media.text=both;

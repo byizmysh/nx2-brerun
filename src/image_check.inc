@@ -1,3 +1,5 @@
+#include "nup_addon_report.h"
+#include "nup_program_report.h"
 // SPDX-License-Identifier: GPL-2.0-only
 // Only the worker touches the report until the release/acquire handoff.
 // The UI owns all dialog changes, even when B races the last file read.
@@ -101,6 +103,22 @@ static void finish_image_check(Browser *b, bool stop) {
         if (!b->image_error) b->diagnostic_status = "NUP checked. Not enough memory to display the report.";
         b->diagnostic_ok = false;
         return;
+    }
+    if (b->image_report.program_count) {
+        char *programs = br_program_report(&b->image_report);
+        if (!programs || !iz_append_diagnostic_note(&next, programs)) {
+            b->diagnostic_status = "The program list did not fit in memory.";
+            b->diagnostic_ok = false;
+        }
+        free(programs);
+    }
+    if (b->image_report.addon_count) {
+        char *addons = br_addon_report(&b->image_report);
+        if (!addons || !iz_append_diagnostic_note(&next, addons)) {
+            b->diagnostic_status = "The DLC list did not fit in memory.";
+            b->diagnostic_ok = false;
+        }
+        free(addons);
     }
     free(b->log.text);
     b->log = next;

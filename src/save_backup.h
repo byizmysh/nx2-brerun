@@ -3,9 +3,15 @@
 
 #include <dirent.h>
 #include <stdbool.h>
+#ifndef __cplusplus
+#include <stdatomic.h>
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <time.h>
+#ifndef __cplusplus
+bool iz_save_deletion_digest(const char *tree, char digest[65], const atomic_bool *cancel);
+#endif
 bool iz_save_snapshot_publication(const char *path, const char *name, time_t *when);
 /* An interrupted new snapshot keeps its internal flag until a committed
  * generation is recorded. Old snapshots without the flag remain readable. */
@@ -94,9 +100,36 @@ IzSaveBackupResult iz_prepare_prelaunch_snapshot(const char *slot, const char *a
 /* Verify a visible, pending snapshot and commit its publication in place. */
 IzSaveBackupResult iz_confirm_layered_snapshot(const char *slot, const char *name);
 
+/* A BreRun SD export is bound to one title, LayeredFS slot and inventory digest. */
+typedef struct {
+    uint64_t title, bytes, blocks;
+    unsigned count, index, profiles, slot;
+    bool device, external, direct;
+    char leaf[32], digest[65], users[8][33], root[512];
+} IzSaveFolder;
+IzSaveBackupResult iz_direct_probe(IzSaveFolder *folder,uint64_t block,bool *same);
+IzSaveBackupResult iz_backup_direct_reviewed(const char *self,const IzSaveFolder *folder);
+/* Check a live LayeredFS slot and the most recent verified export of that slot. */
+IzSaveBackupResult iz_folder_probe(IzSaveFolder *folder,uint64_t block,bool *same);
+bool iz_folder_select(IzSaveFolder *folder, uint64_t title, unsigned index);
+bool iz_folder_inspect(IzSaveFolder *folder, uint64_t block);
+bool iz_folder_copy(const IzSaveFolder *folder, const char *stage, bool verify);
+
 /* Private tree for a read-only console save import. Both passes must finish
  * before the exclusive rename. The callback never receives the live slot. */
 typedef bool (*IzStageHomeSave)(void *context,const char *stage,bool verify);
-IzSaveBackupResult iz_save_stage_home(const char *data,unsigned number,IzStageHomeSave pass,void *context);
+IzSaveBackupResult iz_save_stage_home(const char *data,unsigned number,bool direct,IzStageHomeSave pass,void *context);
 
+#if !defined(__cplusplus) && (defined(__SWITCH__) || defined(BR_SAVE_ZIP))
+bool iz_accept_save_zip(uint64_t title,const char *path,const atomic_bool *stop);
+typedef struct {
+    uint32_t address;
+    uint16_t port;
+    uint64_t token;
+    char url[96];
+    atomic_uint state;
+} IzSaveDownload;
+bool iz_share_export_usb(IzSaveDownload *http,const IzSaveFolder *folder,const atomic_bool *stop);
+bool iz_download_export(IzSaveDownload *http,const IzSaveFolder *folder,const atomic_bool *stop);
+#endif
 #endif

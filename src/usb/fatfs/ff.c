@@ -4585,6 +4585,11 @@ FRESULT f_lseek (
 		LBA_t dsc;
 
 		if (ofs == CREATE_LINKMAP) {	/* Create CLMT */
+			/* BreRun: a corrupt, cyclic USB chain must not stall the caller.
+			 * Count clusters from the file length and detect short cycles early. */
+			FSIZE_t left = fp->obj.objsize ? (fp->obj.objsize - 1) / SS(fs) / fs->csize + 1 : 0;
+			DWORD seen = 0, checkpoint = 0;
+			if (left > fs->n_fatent - 2) ABORT(fs, FR_INT_ERR);
 			tbl = fp->cltbl;
 			tlen = *tbl++; ulen = 2;	/* Given table size and required table size */
 			cl = fp->obj.sclust;		/* Origin of the chain */
@@ -4593,6 +4598,10 @@ FRESULT f_lseek (
 					/* Get a fragment */
 					tcl = cl; ncl = 0; ulen += 2;	/* Top, length and used items */
 					do {
+						if (!left || cl == checkpoint) ABORT(fs, FR_INT_ERR);
+						left--;
+						seen++;
+						if ((seen & (seen - 1)) == 0) checkpoint = cl;
 						pcl = cl; ncl++;
 						cl = get_fat(&fp->obj, cl);
 						if (cl <= 1) ABORT(fs, FR_INT_ERR);
@@ -4603,6 +4612,8 @@ FRESULT f_lseek (
 					}
 				} while (cl < fs->n_fatent);	/* Repeat until end of chain */
 			}
+			if (left || (cl && fs->fs_type == FS_EXFAT && cl < 0x7FFFFFF8) ||
+				(cl && fs->fs_type == FS_FAT32 && cl < 0x0FFFFFF8)) ABORT(fs, FR_INT_ERR);
 			*fp->cltbl = ulen;	/* Number of items used */
 			if (ulen <= tlen) {
 				*tbl = 0;		/* Terminate table */

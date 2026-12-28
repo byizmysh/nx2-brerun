@@ -8,6 +8,7 @@ import re
 parser=argparse.ArgumentParser(description="Render Mods with the real C drawing functions and sample data.")
 parser.add_argument('output', type=Path)
 parser.add_argument('--font-dir', type=Path, help='Reuse font.h and nx2-brerun-atlas.bin')
+parser.add_argument('--save-transfers', action='store_true', help='Render the export, transfer and recovery dialogs only')
 args=parser.parse_args()
 repo=Path(__file__).resolve().parents[1]
 out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
@@ -86,6 +87,16 @@ static void collect_mods_footer(const ModFixture *b) {
     int next=b->layered.edits.pending ? 64 : shortcut(64,"B",b->layered.screen==IZ_LFS_MODSETS && dirty?"Save & back":"Back");
 '''+foot+'''}
 static void mods_footer(const ModFixture *b) { collect_mods_footer(b); paint_footer(); }
+static void assert_toggle_actions(void) {
+ unsigned n=0;
+ for (unsigned i=0;i<footer_count && n<2;i++) {
+    if (footer_shortcuts[i].right) continue;
+    assert(!strcmp(footer_shortcuts[i].key,n?"B":"A"));
+    assert(!strcmp(footer_shortcuts[i].label,n?"Back":"Toggle"));
+    ++n;
+ }
+ assert(n==2);
+}
 static void save_image(const char *root,const char *name) {
  int footer_width=0;for(unsigned i=0;i<footer_count;++i)footer_width+=shortcut_width(footer_shortcuts[i].key,footer_shortcuts[i].label);
  assert(footer_width+12*(int)(footer_count?footer_count-1:0)<=1792);
@@ -105,7 +116,13 @@ int main(int argc,char **argv){
  // Verify both scene rendering and the final compact scanout while changing dialogs.
  b.dialog = DIALOG_TRANSFER;
  assert(draw(&b) == NULL);
- for (int y=42;y<113;++y) for (int x=64;x<1856;++x) assert(pixels[y*WIDTH+x] == pixels[y*WIDTH]);
+ // The shared panel starts at y=73. No library branding may bleed around it.
+ for (int y=42;y<113;++y) for (int x=64;x<1856;++x)
+    if (y<73 || x<288 || x>=1632) assert(pixels[y*WIDTH+x] == pixels[y*WIDTH]);
+ assert(pixels[80*WIDTH+960]!=pixels[80*WIDTH]);
+ assert(transfer_scale(0,0,100)==0 && transfer_scale(42,40,1224)==1224);
+ assert(transfer_scale(UINT64_MAX/2,UINT64_MAX-1,1224)==612);
+ assert(transfer_scale(UINT64_MAX,UINT64_MAX,100)==100);
  uint32_t logo = 0xff55aa33;
  b.brand = (Cover){.pixels=(unsigned char*)&logo,.width=1,.height=1};
  const int compact_w=1280, compact_h=720;
@@ -120,6 +137,12 @@ int main(int argc,char **argv){
     assert((compact[y*compact_w+x]==logo) == (k!=1));
  }
  free(compact);b.brand=(Cover){0};
+ char logo_path[640];snprintf(logo_path,sizeof logo_path,"%s/nx2-brerun-icon-70.png",argv[1]);
+ FILE *brand_file=fopen(logo_path,"rb");assert(brand_file);
+ unsigned char embedded[65536];size_t brand_bytes=fread(embedded,1,sizeof embedded,brand_file);
+ assert(feof(brand_file) && !fclose(brand_file));cover_decode(&b.brand,embedded,brand_bytes);
+ assert(b.brand.pixels);draw_shortcut_title(&b.brand,IZ_NUP_TITLE,"Opening library");
+ save_image(argv[1],"startup");cover_clear(&b.brand);
  draw_shortcut_title(&b.brand,"The Legend of Zelda Ocarina of Time","Starting game");
  save_image(argv[1],"iz2s-start");
  b.dialog=DIALOG_NONE;b.transfer_status=IZ_TRANSFER_READY;draw(&b);save_image(argv[1],"library-actions");
@@ -144,23 +167,32 @@ int main(int argc,char **argv){
  b.global_setting=GLOBAL_SHORTCUT;draw(&b);save_image(argv[1],"menu-keys");
  b.global_setting=GLOBAL_PATHS;draw(&b);save_image(argv[1],"menu-lower");
  b.global_setting=GLOBAL_GAME_MENU;draw(&b);save_image(argv[1],"global-direct");
+ assert_toggle_actions();
  b.global_setting=GLOBAL_HUD;draw(&b);save_image(argv[1],"global-hud");
+ assert_toggle_actions();
  b.global_setting=GLOBAL_LANGUAGE;draw(&b);save_image(argv[1],"global-settings");
  b.global_setting=GLOBAL_HOME_MODS;draw(&b);save_image(argv[1],"global-settings-mods");
  b.dialog=DIALOG_GLOBAL_LANGUAGE;draw(&b);save_image(argv[1],"global-language");
  b.dialog=DIALOG_CONFIRM_GLOBAL;draw(&b);save_image(argv[1],"global-confirm");
  b.dialog=DIALOG_SETTINGS;b.game_setting=GAME_SETTING_HUD;b.settings.language=IZ_LANGUAGE_DEFAULT;b.settings.room=1024;
  b.game_setting=GAME_SETTING_MENU;draw(&b);save_image(argv[1],"game-menu");
+ assert_toggle_actions();
  b.game_setting=GAME_SETTING_HUD;draw(&b);save_image(argv[1],"game-settings");
+ assert_toggle_actions();
  b.options_game=rows[1];b.selected=1;b.game_setting=GAME_SETTING_PERFORMANCE;
  draw(&b);save_image(argv[1],"direct-settings");
- b.dialog=DIALOG_PERFORMANCE;b.perf_cursor=BR_FSR+1;
+ b.dialog=DIALOG_PERFORMANCE;b.settings.performance.value[BR_PROFILE]=BR_CUSTOM;b.perf_cursor=BR_FSR+2;
  draw(&b);save_image(argv[1],"performance-switch1");
- b.perf_cursor=BR_RENDER;
+ b.perf_cursor=BR_RENDER+1;
  draw(&b);save_image(argv[1],"performance-render");
  b.settings.performance.value[BR_RENDER]=8;draw(&b);save_image(argv[1],"performance-render-high");
  b.settings.performance.value[BR_RENDER]=0;
- b.options_game=rows[2];b.selected=2;b.perf_cursor=BR_BOOST;
+ b.perf_cursor=br_tuning_rows(true);
+ b.settings.performance.value[BR_CHARGE_CAP]=2;
+ b.settings.performance.value[BR_CHARGE_RENDER]=5;
+ draw(&b);save_image(argv[1],"performance-charging");
+ b.settings.performance.value[BR_CHARGE_CAP]=b.settings.performance.value[BR_CHARGE_RENDER]=0;
+ b.options_game=rows[2];b.selected=2;b.perf_cursor=BR_BOOST+1;
  draw(&b);save_image(argv[1],"performance-switch2");
  b.dialog=DIALOG_SETTINGS;b.game_setting=GAME_SETTING_HUD;b.settings.hud=3;
  draw(&b);save_image(argv[1],"performance-hud");
@@ -168,6 +200,24 @@ int main(int argc,char **argv){
  b.dialog=DIALOG_OPTIONS;b.options_game=rows[0];b.game_option=GAME_OPTION_LAUNCH;draw(&b);save_image(argv[1],"game-options");
  b.game_options_tools=true;b.game_option=GAME_OPTION_DIAGNOSTICS;draw(&b);save_image(argv[1],"game-maintenance");b.game_options_tools=false;
  b.dialog=DIALOG_DIAGNOSTICS;draw(&b);save_image(argv[1],"diagnostics");
+ b.dialog=DIALOG_KAIHEN;
+ hen_page.loaded=true;
+ hen_page.report=(BrHenReport){.live={.answered=1,.protocol=14,.phase=10,.usable=1,.ready_host_pid=210},
+    .version="20261219.1",.components="libounce 20261127-1    ·    ouncevk 20261123.1-1",
+    .libraries=8,.plugins=2,.checked=true,.matches=7,
+    .plugin={{"Example plugin","Auto-start off   ·   Priority 4"},{"Overlay","No toolbox.json"}}};
+ const char *libs[]={"libounce.so.1","libstdc++.so.6","libouncevk.so.1","libouncevk-gl.so.1",
+                     "libvulkan.so.1","libEGL.so.1","libGLESv2.so.2","libGL.so.1"};
+ const unsigned sizes[]={2355200,2756608,9277440,12644352,12288,12288,12288,12288};
+ for (int i=0;i<8;++i) {
+    strcpy(hen_page.report.lib[i].name,libs[i]);
+    hen_page.report.lib[i].bytes=sizes[i];
+    hen_page.report.lib[i].check=i==3?BR_HEN_DIGEST:BR_HEN_OK;
+ }
+ draw(&b);save_image(argv[1],"kaihen-status");
+ b.dialog=DIALOG_GAME_LOG;b.log_first=3;b.log.lines=15;b.log.text="Short report";
+ draw(&b);b.log.text=NULL;draw(&b);b.log_first=0;b.log.lines=0;
+ b.dialog=DIALOG_DIAGNOSTICS;
  b.dialog=DIALOG_CONFIRM_SETTINGS;draw(&b);save_image(argv[1],"game-confirm");
  strcpy(b.save_title,rows[0].title);b.switch_save_count=2;
  strcpy(b.switch_saves[0].label,"LayeredFS slot 1");strcpy(b.switch_saves[0].path,"sdmc:/iz2s/modules/nx2-brerun-test/contents/0100000000010000/saves/slot-1");
@@ -187,22 +237,38 @@ int main(int argc,char **argv){
  b.switch_saves_loading=true;draw(&b);save_image(argv[1],"direct-slot-saving");b.switch_saves_loading=false;
 
  b.dialog=DIALOG_SAVE_HISTORY;b.history_slot=b.history_active=1;b.history.retired_folder=true;
- draw_save_history(&b);draw_footer(&b);save_image(argv[1],"history-review-empty");
+ draw_background(false);draw_save_history(&b);draw_footer(&b);save_image(argv[1],"history-review-empty");
  IzSaveGeneration sample_history[8]={0};
  for(int i=0;i<8;i++){snprintf(sample_history[i].name,sizeof sample_history[i].name,"%016x-000",8-i);sample_history[i].created=1735600000-i*3600;}
  b.history.count=8;b.history.items=sample_history;
- draw_save_history(&b);draw_footer(&b);save_image(argv[1],"history-review");
+ draw_background(false);draw_save_history(&b);draw_footer(&b);save_image(argv[1],"history-review");
  b.history=(IzSaveHistory){0};
  b.dialog=DIALOG_SAVE_HISTORY;b.history_policy=true;b.history_slot=b.history_active=1;
- draw_save_history(&b);draw_footer(&b);save_image(argv[1],"save-history-policy");b.history_policy=false;
+ draw_background(false);draw_save_history(&b);draw_footer(&b);save_image(argv[1],"save-history-policy");b.history_policy=false;
  b.dialog=DIALOG_STORAGE;b.storage.free_known=true;b.storage.available=UINT64_C(180)*1024*1024*1024;
  for(unsigned i=0;i<IZ_STORAGE_GROUPS;++i){b.storage.groups[i].bytes=(i+1)*UINT64_C(12345678);b.storage.groups[i].files=(i+1)*12;}
  b.storage.groups[IZ_STORAGE_CACHE].incomplete=true;
  strcpy(b.storage_check.message,"Some files could not be read. Check the SD card.");
- draw_storage(&b);draw_footer(&b);save_image(argv[1],"storage");
+ draw_background(false);draw_storage(&b);draw_footer(&b);save_image(argv[1],"storage");
  b.storage_check.message[0]=0;
- b.options_game=rows[2];b.options_game.nup_addons=NUP_ADDONS_PRESENT;
- b.game_option=GAME_OPTION_MODS;b.dialog=DIALOG_OPTIONS;draw(&b);save_image(argv[1],"game-content");
+ b.game_option=GAME_OPTION_ACTIVITY;
+ b.activity.book.serial=1;b.activity.book.count=2;b.activity.row=2;
+ strcpy(b.activity.names[1],"Sam");
+ b.activity.book.rows[1]=(BrActivityRow){.sessions=12,.presented_ms=21700000,.observed_ms=23000000};
+ draw(&b);save_image(argv[1],"activity");
+ b.game_option=GAME_OPTION_STORAGE;
+ BrFileReview files={.count=2,.archive_count=2,.first_pick=1,.second_pick=2,.pair=BR_PAIR_MATCH};
+ strcpy(files.rows[0].path,"Games/Archive.nsp");strcpy(files.rows[1].path,"Games/Backup/Archive.nsp");
+ for (int i=0;i<2;i++){files.rows[i].bytes=UINT64_C(3200000000);files.rows[i].modified=1735600000;}
+ b.storage_review=&files;draw(&b);save_image(argv[1],"review-match");b.storage_review=NULL;
+ b.options_game=rows[1];b.game_option=GAME_OPTION_UPDATES;b.dialog=DIALOG_OPTIONS;
+ strcpy(b.content_tags.version,"1.3.0");strcpy(b.content_tags.dlc,"DLC  ·  1 of 2 selected");
+ draw(&b);save_image(argv[1],"game-content");memset(&b.content_tags,0,sizeof b.content_tags);
+ b.dialog=DIALOG_TRANSPORT;b.receive_kind=BR_RX_GAMES;b.receive_row=1;b.total=b.received=0;draw(&b);save_image(argv[1],"transport");
+ b.dialog=DIALOG_USB_TRANSFER;b.transfer_status=IZ_TRANSFER_READY;strcpy(b.transfer_game,"Game files");
+ strcpy(b.transfer_directory,"SD:/Games/   ·   NUP, NSP, NSZ or XCI");
+ strcpy(b.usb_note,"Connect a USB data cable to the computer.");draw(&b);save_image(argv[1],"usb-inbox");
+ b.receive_kind=BR_RX_HTTP;
  b.options_game=rows[0];b.dialog=DIALOG_IPS;ips_menu.count=3;ips_menu.cursor=4;draw(&b);save_image(argv[1],"ips-content");
  b.ips_ftp=true;strcpy(ips_menu.address,"ftp://10.42.0.20:1425");ips_menu.completed=2;
  ips_menu.status=(IzModFtpStatus){.clients=1,.received=524288};draw(&b);save_image(argv[1],"ips-ftp");b.ips_ftp=false;
@@ -210,7 +276,7 @@ int main(int argc,char **argv){
  strcpy(b.direct_note,"The last Direct launch ran out of graphics memory on a 64 MiB host. Try a game with a higher graphics limit.");
  draw(&b);save_image(argv[1],"graphics-report");
  b.options_game=rows[2];b.options_game.nup_addons=NUP_ADDONS_PRESENT;b.dialog=DIALOG_OPTIONS;
- b.game_option=GAME_OPTION_ADDONS;b.dlc_loaded=true;b.dlc_enabled=true;draw(&b);save_image(argv[1],"game-dlc");
+ b.game_option=GAME_OPTION_UPDATES;b.dlc_loaded=true;b.dlc_enabled=true;draw(&b);save_image(argv[1],"game-dlc");
  b.options_game.nup=false;b.options_game.loose=true;b.dlc_enabled=false;draw(&b);save_image(argv[1],"game-dlc-prepared");
  b.options_game=rows[2];b.options_game.nup_addons=NUP_ADDONS_PRESENT;
  b.dialog=DIALOG_NUP_PLAY;b.quick_layered=true;b.nup_play_cursor=NUP_PLAY_DEFAULT;
@@ -308,7 +374,7 @@ int main(int argc,char **argv){
  b.dialog=DIALOG_TRANSFER;strcpy(b.address,"http://10.42.0.20:38617");strcpy(b.code,"4821");
  b.transfer_status=IZ_TRANSFER_RECEIVING;b.received=12345678;b.total=256000000;strcpy(b.transfer_name,"Super Mario Odyssey.nsp");
  draw(&b);save_image(argv[1],"rom-upload");
- b.dialog=DIALOG_OPTIONS;b.game_option=GAME_OPTION_UPDATES;b.options_game=rows[1];draw(&b);save_image(argv[1],"game-options-direct1");
+ b.dialog=DIALOG_OPTIONS;b.game_option=GAME_OPTION_CONTENT;b.options_game=rows[1];draw(&b);save_image(argv[1],"game-options-direct1");
  b.game_option=GAME_OPTION_DIRECT1;draw(&b);save_image(argv[1],"direct-nsp");
  b.host_platform=IZ_HOST_SWITCH1;draw(&b);save_image(argv[1],"direct-host");
  b.host_platform=IZ_HOST_SWITCH2;b.options_game=rows[0];draw(&b);save_image(argv[1],"direct-nsz");
@@ -370,7 +436,55 @@ int main(int argc,char **argv){
  draw(&b);save_image(argv[1],"game-update-unreadable");
  memset(&content_menu,0,sizeof content_menu);
  b.switch_update_error[0]=0;draw(&b);save_image(argv[1],"game-update-none");
- free(pixels);return 0;}
+ free(b.tiles);free(pixels);return 0;}
+'''
+if args.save_transfers:
+ code='''#define BR_SAVE_DAV 1
+#define BR_SAVE_ZIP 1
+#define BR_HOME_UI 1
+typedef int Thread;
+'''+code[:code.index(' // Verify both scene rendering')]+'''
+ b.options_game=rows[0];b.dialog=DIALOG_HOME_COPY;
+ home_ui.game.title=b.options_game.title_id;
+ home_ui.screen=home_ui.dav_parent=HOME_REVIEW;
+ home_ui.from_sd=home_ui.reviewing=true;
+ home_ui.folder=(IzSaveFolder){.title=home_ui.game.title,.slot=2,.count=142,.index=111,.profiles=3,.bytes=15563344,.device=true,
+     .users={"Sample player"},.digest="test",.leaf="slot-1-20261226-112300Z-001"};
+ draw(&b);save_image(argv[1],"save-export");assert(footer_count==7);
+ home_ui.folder.slot=0;
+ draw(&b);save_image(argv[1],"save-full");assert(footer_count==6);
+ home_ui.screen=HOME_DAV;
+ draw(&b);save_image(argv[1],"webdav-setup");assert(footer_count==1);
+ // Setup instructions end with a separate, fully visible line below the sign-in section.
+ int last=GAME_MENU_BODY_Y+2*GAME_MENU_GROUP_HEIGHT+2*GAME_MENU_ROW_STEP+GAME_MENU_GROUP_GAP+108+GAME_MENU_SECTION_GAP;
+ unsigned colored=0;
+ for (int y=last; y<last+36; ++y)
+    for (int x=GAME_MENU_X; x<GAME_MENU_END; ++x) colored+=pixels[y*WIDTH+x]!=pixels[y*WIDTH+GAME_MENU_X-1];
+ assert(colored>250);
+ strcpy(home_ui.dav.endpoint,"https://nas.example.org/dav/brerun/");
+ draw(&b);save_image(argv[1],"webdav-ready");assert(footer_count==3);
+ static char names[DAV_MAX_FILES][DAV_NAME_SIZE];
+ strcpy(names[DAV_MAX_FILES-1],"0100000000010000-slot-1-20261226-112300Z-001-demo.zip");
+ home_ui.dav.names=names;home_ui.dav.index=DAV_MAX_FILES-1;home_ui.dav.count=DAV_MAX_FILES;
+ draw(&b);save_image(argv[1],"webdav-remote");assert(footer_count==5);
+ home_ui.dav.automatic=true;
+ memcpy(names[DAV_MAX_FILES-1]+17,"dsav",4);
+ draw(&b);save_image(argv[1],"webdav-direct");assert(footer_count==6);
+ home_ui.dav.automatic=false;
+ home_ui.screen=HOME_RUNNING;home_ui.dav_action=DAV_UPLOAD;atomic_store(&home_ui.dav.phase,2);
+ draw(&b);save_image(argv[1],"webdav-verify");
+ home_ui.dav_action=DAV_IDLE;home_ui.downloading=true;home_ui.http_state=1;
+ strcpy(home_ui.http.url,"http://192.0.2.1:38618/sample.zip");
+ draw(&b);save_image(argv[1],"save-wifi");assert(footer_count==1 && !strcmp(footer_shortcuts[0].label,"Close link"));
+ home_ui.usb_share=true;strcpy(home_ui.http.url,"slot-1-20261226-112300Z-001.zip");
+ draw(&b);save_image(argv[1],"save-mtp");assert(footer_count==1 && !strcmp(footer_shortcuts[0].label,"Close USB"));
+ home_ui.downloading=home_ui.usb_share=false;
+ home_ui.screen=HOME_RESULT;home_ui.result=IZ_SAVE_BACKUP_ERROR;home_ui.job.error=NULL;
+ draw(&b);save_image(argv[1],"save-error");
+ home_ui.screen=HOME_REVIEW;home_ui.bulk=true;
+ home_ui.batch=(BrBackupBatch){.count=6,.direct=2,.skipped=4,.bytes=104857600};
+ draw(&b);save_image(argv[1],"save-bulk");
+ free(b.tiles);free(pixels);return 0;}
 '''
 (out/'preview.c').write_text(code)
 stb=Path(os.environ.get('IZ2S_STB_INCLUDE',repo.parents[1]/'modules/kaihen-sd-loader/vendor/seedswap/seedswap/source/vendor'))

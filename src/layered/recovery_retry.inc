@@ -3,6 +3,7 @@
  * game about to start, even if a pending journal is already visible. */
 static void recovery_interrupted(Browser *b, const char *self, const char *reason) {
     b->recovery_retry = true;
+    b->recovery_hint = br_recovery_hint(reason);
     b->layered.support.usable = 0;
     snprintf(b->layered.support.why, sizeof b->layered.support.why, "%.*s",
              (int)sizeof b->layered.support.why - 1, reason);
@@ -16,7 +17,7 @@ static void recovery_interrupted(Browser *b, const char *self, const char *reaso
     b->diagnostic_ok = false;
     b->diagnostic_status = lfs_external_recovery_notice();
     if (!b->diagnostic_status)
-        b->diagnostic_status = ui_label("Recovery failed. Keep the donor closed and check the restore log above.");
+        b->diagnostic_status = ui_label(br_recovery_action(&b->recovery_hint));
 }
 
 static bool open_pending_recovery(Browser *b) {
@@ -26,7 +27,7 @@ static bool open_pending_recovery(Browser *b) {
     b->diagnostic_ok = false;
     b->diagnostic_status = lfs_external_recovery_notice();
     if (!b->diagnostic_status)
-        b->diagnostic_status = ui_label("Keep the donor closed. Press A to retry or B to return to the library.");
+        b->diagnostic_status = ui_label(br_recovery_action(&b->recovery_hint));
     return true;
 }
 

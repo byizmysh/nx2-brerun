@@ -5,7 +5,6 @@
 
 typedef struct VirtualRomFs VirtualRomFs;
 typedef struct VirtualRomReader VirtualRomReader;
-enum { NUP_ADDON_LIMIT = 64 };
 
 typedef struct {
     VirtualRomReader *reader;

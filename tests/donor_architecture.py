@@ -70,6 +70,7 @@ static Result sd_host_probe(void) {return probe_result;}
 static Result nsInitialize(void) {return 0;}
 static void nsExit(void) {exits++;}
 static void titles_read(void) {}
+static void br_stage(const char *label) { assert(label && *label); }
 static void need_of(const LfsGame *game) {(void)game;}
 static u64 read_host(void) {return try_logo ? choice : candidate;}
 static void game_npdm(void) {}

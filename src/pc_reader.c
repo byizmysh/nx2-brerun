@@ -97,6 +97,7 @@ static int nonblocking(int fd) {
 void iz_pc_close(IzPcReader *reader) {
     if (reader->fd >= 0) close(reader->fd);
     reader->fd = -1;
+    reader->window = reader->fast_reads = 0;
     reader->file_open = false;
     reader->size = 0;
 }
@@ -194,12 +195,16 @@ static int exact(const IzPcReader *reader, const void *input, void *output, size
 static int request(IzPcReader *reader, unsigned op, uint64_t offset, uint32_t size, const char *path,
                    uint64_t *reply_size, int64_t deadline) {
     if (reader->fd < 0) return ENOTCONN;
-    unsigned char head[24] = {'N', 'X', 'N', '1'}, reply[16];
+    // Submit the frame in one write. A second short write can wait for a delayed ACK.
+    unsigned char head[24+IZ_PC_PATH_MAX], reply[16];
+    memcpy(head,"NXN1",4);
+    memset(head+20,0,4);
     pack(head + 4, op, 4);
     pack(head + 8, offset, 8);
     pack(head + 16, size, 4);
-    int rc = exact(reader, head, NULL, sizeof head, deadline);
-    if (!rc && path) rc = exact(reader, path, NULL, size, deadline);
+    if (path && size>IZ_PC_PATH_MAX) return EINVAL;
+    if (path) memcpy(head+24,path,size);
+    int rc = exact(reader, head, NULL, 24+(path ? size : 0), deadline);
     if (!rc) rc = exact(reader, NULL, reply, sizeof reply, deadline);
     if (rc) return drop(reader, rc);
     if (memcmp(reply, "NXN1", 4)) return drop(reader, EPROTO);
@@ -250,8 +255,9 @@ int iz_pc_read(IzPcReader *reader, uint64_t offset, void *out, size_t size) {
     if (!reader->file_open) return EBADF;
     if ((!out && size) || offset > reader->size || size > reader->size - offset) return EINVAL;
     unsigned char *at = out;
+    if (!reader->window) reader->window=PIECE;
     while (size) {
-        uint32_t n = size > PIECE ? PIECE : (uint32_t)size;
+        uint32_t n = size > reader->window ? reader->window : (uint32_t)size;
         const int64_t start = now_ms();
         uint64_t received;
         int rc = request(reader, PC_READ, offset, n, NULL, &received, start + IZ_PC_TIMEOUT_MS);
@@ -259,6 +265,20 @@ int iz_pc_read(IzPcReader *reader, uint64_t offset, void *out, size_t size) {
         if (received != n) return drop(reader, EPROTO);
         rc = exact(reader, NULL, at, n, start + PC_RESPONSE_TIMEOUT_MS);
         if (rc) return drop(reader, rc);
+        // Never probe with extra reads. Reduce the next slice after a long
+        // transfer, then grow cautiously once the link recovers.
+        if (n==reader->window) {
+            int64_t ms=now_ms()-start;
+            if (ms>=250 && reader->window>64*1024) {
+                reader->window/=2;
+                reader->fast_reads=0;
+            } else if (ms>=0 && ms<=60 && reader->window<PIECE) {
+                if (++reader->fast_reads==4) {
+                    reader->window*=2;
+                    reader->fast_reads=0;
+                }
+            } else reader->fast_reads=0;
+        }
         size -= n;
         at += n;
         offset += n;

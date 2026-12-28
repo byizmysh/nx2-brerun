@@ -257,6 +257,8 @@ static void nx2_preselected_set(uint64_t a,uint64_t b){
     assert(a==chosen.uid[0] && b==chosen.uid[1]); ++captured;
 }
 static void nx2_log(const char *text){ assert(!strstr(text,"abcdef")); }
+static uint64_t activity_uid[2];
+void br_activity_select(uint64_t a,uint64_t b) { activity_uid[0]=a; activity_uid[1]=b; }
 #include "switch1/direct_profile_runtime.inc"
 ''' + picker + r'''
 int main(void) {
@@ -269,6 +271,7 @@ int main(void) {
     assert(!strcmp(args,"start --profile=abcdef12345678900000000000000042"));
     char *av[]={"loader","game",args+6,"--profile=game"};
     assert(br_capture_profile(3,av) && captured==1);
+    assert(!memcmp(activity_uid,chosen.uid,sizeof activity_uid));
     removed=1; assert(!br_capture_profile(3,av)); removed=0;
     assert(!br_capture_profile(4,av) && !br_capture_profile(2,av));
     assert(!br_capture_profile(3,(char *[]){"l","g","--profile=00000000000000000000000000000000"}));
@@ -276,6 +279,7 @@ int main(void) {
     assert(!br_capture_profile(3,(char *[]){"l","g","--profile=1234"}));
     nx2_game_startup_user_account=0;
     assert(br_capture_profile(3,av) && captured==1); // loaded metadata takes priority
+    assert(!activity_uid[0] && !activity_uid[1]);
     strcpy(args,"start");
     assert(br_pick_profile(&b,11,args,sizeof args) && pick==1);
     assert(!strcmp(args,"start --profile=game") && br_capture_profile(3,av));

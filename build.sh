@@ -11,7 +11,7 @@ if [[ ${1:-} == --test-nro ]]; then
     title='NX2 BreRun Test'
     shift
 fi
-version=1.2
+version=1.3
 app_flags=("-DIZ_NUP_TITLE=\"$title\"" "-DIZ_NUP_VERSION=\"$version\"")
 if "$test_install"; then app_flags+=(-DIZ_BRERUN_TEST_INSTALL); fi
 upstream=${NX2_RELINK_SOURCE:-"$HOME/.local/opt/nx2-relink-0.1.12"}
@@ -57,12 +57,16 @@ nro="$build/$name.nro"
 "$python" "$project/icon.py" "$project/assets/icon.png" "$brand" "$header_brand" "$compact_brand"
 "$python" "$project/tools/build_mod_archive.py" "$sdk" "$build/libarchive"
 common=(-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE)
-compile=(-O2 -g -Wall -ffunction-sections -fdata-sections -D__SWITCH__ -D__SWITCH2__ -DNX2_GAME_MB=8192
+compile=(-O2 -g -Wall -ffunction-sections -fdata-sections -D__SWITCH__ -D__SWITCH2__ -DNX2_GAME_MB=8192 -DBR_RECORD_HEAP
   '-DNX2_VERSION="0.1.12-iz2s"' "${app_flags[@]}"
   "-ffile-prefix-map=$project=." "-ffile-prefix-map=$build=." "-ffile-prefix-map=$stb=stb"
   "-ffile-prefix-map=$zstd_include=zstd" "-ffile-prefix-map=$sdk=devkitpro"
   -I"$sdk/libounce/include" -I"$sdk/portlibs/switch2/include"
   -I"$project/src" -I"$build/runtime" -I"$build" -I"$zstd_include" -isystem "$stb")
+
+# A stock hbmenu entry hands off a single game ID to the installed BreRun.
+"$compiler" "${common[@]}" "${compile[@]}" -Os "$project/tools/hbmenu/shortcut.c"     -specs="$sdk/libounce/switch.specs" -L"$sdk/libounce/lib" -lnx -o "$build/hb.elf"
+"$tools/elf2nro" "$build/hb.elf" "$build/br-hb.nro"
 
 switch1_libs=()
 if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
@@ -79,12 +83,14 @@ if [[ -n ${IZ_SWITCH1_SOURCE:-} ]]; then
         "-L$sdk/portlibs/switch/lib" -lz -pthread)
 fi
 
+# Both frontends have verified the same raw tables. Only the UI needs non-ASCII masks.
+"$python" "$project/tools/pack_font.py" "$build/font.h" "$atlas"
 objects=()
 for source in "$project"/src/*.{c,s} "$build"/runtime/*.{c,s} "$project"/src/layered/*.c "$project/src/layered/upstream/lfs_run.c" "$project"/src/usb/*.c "$project"/src/usb/fatfs/*.c; do
     object="$build/$(basename "$source").o"
     extra_headers=()
     if [[ $source == */src/usb/* ]]; then extra_headers=(-I"$project/src/usb"); fi
-    if [[ $source == */lfs_run.c || $source == */transfer.c || $source == */home_catalog.c || $source == */art_download.c || $source == */release_download.c ]]; then extra_headers=(-idirafter "$sdk/portlibs/switch/include"); fi
+    if [[ $source == */font_pages.c || $source == */lfs_run.c || $source == */transfer.c || $source == */save_backup.c || $source == */home_catalog.c || $source == */art_download.c || $source == */release_download.c || $source == */hb_shortcuts.c || $source == */kaihen_status.c ]]; then extra_headers=(-idirafter "$sdk/portlibs/switch/include"); fi
     "$compiler" "${common[@]}" "${compile[@]}" "${extra_headers[@]}" -Wa,-I"$build" -c "$source" -o "$object"
     objects+=("$object")
 done
@@ -115,7 +121,7 @@ fi
 "$cxx" "${common[@]}" -g -o "$build/library.elf" "${objects[@]}" \
     -specs="$sdk/libounce/switch.specs" -L"$sdk/libounce/lib" -L"$sdk/portlibs/switch2/lib" \
     "${switch1_libs[@]}" "$sdk/portlibs/switch/lib/libminizip.a" "$build/libarchive/build/libarchive/libarchive.a" \
-    "$sdk/portlibs/switch/lib/libcurl.a" "$sdk/portlibs/switch/lib/libjson-c.a" "$sdk/portlibs/switch/lib/liblzma.a" "$sdk/portlibs/switch/lib/libbz2.a" "$sdk/portlibs/switch/lib/libz.a" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
+    "$sdk/portlibs/switch/lib/libcurl.a" "$sdk/portlibs/switch/lib/libexpat.a" "$sdk/portlibs/switch/lib/libjson-c.a" "$sdk/portlibs/switch/lib/liblzma.a" "$sdk/portlibs/switch/lib/libbz2.a" "$sdk/portlibs/switch/lib/libz.a" "$zstd_lib" -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm \
     -Wl,--gc-sections,--wrap=__libnx_exception_entry,--wrap=svcBreak,--wrap=svcExitProcess,--wrap=svcReturnFromException,--wrap=abort,--wrap=svcExitThread
 
 "$tools/nacptool" --create "$title" IZMYSH "$version" "$build/library.nacp"

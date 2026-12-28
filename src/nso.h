@@ -27,6 +27,8 @@ static inline uint64_t iz_nso_mapping_bytes(const Nx2Module *module, const Nx2Im
 
 typedef struct {
     uint64_t previous, available;
+    uint64_t *peak;
+    bool fitted;
 } IzModuleRoom;
 bool iz_nso_prepare_sized(const Nup *, const NupFile *, const char *name, uint64_t budget, uint64_t initialized_limit,
                           Nx2Module *, Nx2Image *, const char **error, IzExefsFailure *, const IzModuleRoom *);

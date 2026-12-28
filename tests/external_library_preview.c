@@ -10,7 +10,7 @@ typedef unsigned Thread;
 #include "usb_import.h"
 #include "usb_prepare.h"
 #include "layered/session.h"
-typedef struct { ExternalLibrary external; IzLayeredSession layered; Dialog dialog; } Preview;
+typedef struct { ExternalLibrary external; IzLayeredSession layered; Dialog dialog; bool recovery_retry; } Preview;
 static uint64_t ticks;
 static uint64_t armGetSystemTick(void) { return ticks; }
 static uint64_t armNsToTicks(uint64_t ns) { return ns; }
@@ -25,6 +25,7 @@ bool iz_usb_unfinished_name(const char *folder, const char *name) {
 }
 
 static void render(Preview *b, const char *name) {
+    draw_background(false); // Match the full browser redraw before painting each dialog.
     draw_external_library(b);
     footer_count = 0;
     collect_external_footer(b);
@@ -55,10 +56,12 @@ int main(void) {
     assert(!strcmp(entry_type(&installed), "RomFS"));
     Preview b = {.dialog=DIALOG_EXTERNAL_SOURCES};
     b.external.source_row=LIBRARY_SOURCE_PC;
+    render(&b,"pc-auto");
     strcpy(b.external.pc_address,"192.168.123.123:65535");
     render(&b,"sources");
     IzExternalGame games[9] = {0};
     for (unsigned i=0; i<9; ++i) {
+        games[i].kind=1;
         games[i].title=UINT64_C(0x0100000000010000)+i*4096;
         games[i].image_bytes=UINT64_C(7310255112)+i*1048576u;
         snprintf(games[i].folder,sizeof games[i].folder,"/Library/Test game %u",i+1);
@@ -68,12 +71,20 @@ int main(void) {
     b.external.kind=IZ_EXTERNAL_PC;
     strcpy(b.external.resolved,b.external.pc_address);
     b.external.items=games; b.external.count=9;
+    UsbFileRow streams[]={{"/Party.nsp",1234567890ULL,false},{"/Example.nup.001",3221225472ULL,false}};
+    b.external.archives=(UsbDirectory){streams,2,2};
+    b.external.count=1;
+    b.external.selected=1;
+    render(&b,"pc-direct");
+    b.external.archives=(UsbDirectory){0};
+    b.external.count=9;
+    b.external.selected=0;
     strcpy(b.external.message,"9 games  ·  2 incomplete or unsupported");
     render(&b,"games");
     b.external.count=0;
     strcpy(b.external.message,"0 games  ·  2 incomplete or unsupported");
     render(&b,"incomplete");
-    strcpy(b.external.message,"Scan: Check the network and PC server address. (110)");
+    strcpy(b.external.message,"Scan: Check PC Link on your computer. Press B, then Y to set the PC address. (110)");
     render(&b,"disconnected");
     ExternalLibraryJob job={.kind=IZ_EXTERNAL_PC,.chosen=games[0],.needs_grant=true,.observed={88433,14}};
     b.external.review=&job;
@@ -85,6 +96,7 @@ int main(void) {
     render(&b,"read-performance");
     b.external.review=NULL;
     b.external.kind=IZ_EXTERNAL_USB;
+    strcpy(b.external.usb_volume, "exFAT · 465.8 GiB · Ready · 24 fragments (last index)");
     UsbFileRow archives[] = {{"/Dumps/Mario.nsp",4294967295ULL,false},
                             {"/Wonder.nup.001",4294967295ULL,false}};
     b.external.count=1;

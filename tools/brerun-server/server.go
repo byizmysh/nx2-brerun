@@ -91,6 +91,11 @@ func writeResponse(c net.Conn, header, body []byte, now func() time.Time) error 
 
 func (l *library) session(c net.Conn) {
 	var current *imageFile
+	var currentName string
+	if l.meter != nil {
+		l.meter.clients.Add(1)
+		defer l.meter.clients.Add(-1)
+	}
 	defer func() {
 		if current != nil {
 			current.close()
@@ -153,6 +158,10 @@ func (l *library) session(c net.Conn) {
 				current, result = l.openImage(name)
 				if result == nil {
 					length = uint64(current.size)
+					currentName = string(raw)
+					if l.meter != nil {
+						l.meter.open.Store(currentName)
+					}
 				}
 			}
 		case readRequest:
@@ -178,6 +187,10 @@ func (l *library) session(c net.Conn) {
 		if result != nil {
 			data = nil
 			length = 0
+			if l.meter != nil && (op == readRequest || status(result) == 3) {
+				l.meter.failed.Add(1)
+				l.meter.problem.Store(result.Error())
+			}
 			if status(result) == 3 {
 				log.Printf("File read failed: %v", result)
 			}
@@ -185,17 +198,21 @@ func (l *library) session(c net.Conn) {
 		if err := respond(c, status(result), length, data); err != nil {
 			return
 		}
+		if op == readRequest && result == nil && l.meter != nil {
+			l.meter.sent.Add(length)
+			l.meter.reads.Add(1)
+		}
 	}
 }
 
 // Open discovery and game reads before announcing readiness.
-func serveLibrary(ctx context.Context, folder, bind string, port int, ready func(*net.TCPAddr)) error {
+func serveLibrary(ctx context.Context, folder, bind string, port int, m *monitor, ready func(*net.TCPAddr)) error {
 	root, err := os.OpenRoot(folder)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	l := &library{root: root, pinned: make(map[string][]os.FileInfo)}
+	l := &library{root: root, meter: m, pinned: make(map[string][]os.FileInfo)}
 	listener, err := net.Listen("tcp4", net.JoinHostPort(bind, strconv.Itoa(port)))
 	if err != nil {
 		return fmt.Errorf("open TCP listener: %w", err)
@@ -204,34 +221,44 @@ func serveLibrary(ctx context.Context, folder, bind string, port int, ready func
 	addr := listener.Addr().(*net.TCPAddr)
 	finder, err := net.ListenUDP("udp4", &net.UDPAddr{IP: addr.IP, Port: addr.Port})
 	if err != nil {
-		return fmt.Errorf("open UDP discovery: %w", err)
+		log.Printf("Automatic discovery unavailable (%v). Use the manual address.", err)
+	} else {
+		m.discovery.Store(true)
 	}
-	defer finder.Close()
-	sessionCtx, cancel := context.WithCancel(ctx)
-	stopListeners := context.AfterFunc(sessionCtx, func() { listener.Close(); finder.Close() })
 	var workers sync.WaitGroup
-	defer func() { cancel(); listener.Close(); finder.Close(); workers.Wait(); stopListeners() }()
-	workers.Add(1)
-	discoveryError := make(chan error, 1)
-	go func() {
-		defer workers.Done()
-		var request [32]byte
-		reply := []byte{'N', 'X', 'N', '1', '!', 0, 0}
-		binary.LittleEndian.PutUint16(reply[5:], uint16(addr.Port))
-		for {
-			n, peer, err := finder.ReadFromUDP(request[:])
-			if err != nil {
-				discoveryError <- err
-				cancel()
-				return
-			}
-			if string(request[:n]) == "NXN1?" && localPeer(peer.IP) {
-				if _, err = finder.WriteToUDP(reply, peer); err != nil && sessionCtx.Err() == nil {
-					log.Printf("Discovery reply: %v", err)
+	sessionCtx, cancel := context.WithCancel(ctx)
+	closeAll := func() {
+		listener.Close()
+		if finder != nil {
+			finder.Close()
+		}
+	}
+	stop := context.AfterFunc(sessionCtx, closeAll)
+	defer func() { cancel(); closeAll(); workers.Wait(); stop() }()
+	if finder != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer m.discovery.Store(false)
+			var request [32]byte
+			reply := []byte{'N', 'X', 'N', '1', '!', 0, 0}
+			binary.LittleEndian.PutUint16(reply[5:], uint16(addr.Port))
+			for {
+				n, peer, err := finder.ReadFromUDP(request[:])
+				if err != nil {
+					if sessionCtx.Err() == nil {
+						log.Printf("Discovery stopped (%v). Game reads remain available by IP.", err)
+					}
+					return
+				}
+				if string(request[:n]) == "NXN1?" && localPeer(peer.IP) {
+					if _, err = finder.WriteToUDP(reply, peer); err != nil && sessionCtx.Err() == nil {
+						log.Printf("Discovery reply: %v", err)
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 	ready(addr)
 	slots := make(chan struct{}, 16)
 	for {
@@ -240,12 +267,7 @@ func serveLibrary(ctx context.Context, folder, bind string, port int, ready func
 			if ctx.Err() != nil {
 				return nil
 			}
-			select {
-			case e := <-discoveryError:
-				return e
-			default:
-				return err
-			}
+			return err
 		}
 		if !localPeer(c.RemoteAddr().(*net.TCPAddr).IP) {
 			c.Close()

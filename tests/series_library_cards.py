@@ -127,6 +127,15 @@ int main(void) {
     IzLibraryEntry list2[3]={{.name="bundle.xci",.title_id=a.id,.switch1=true},
         {.name="bundle.xci",.title_id=b.id,.switch1=true,.switch2_edition=true},
         {.name="other.nup",.title_id=0x0400000000000003ULL,.nup=true}};
+    IzLibraryEntry nups[]={
+        {.nup=true,.name="one.nup",.title_id=0x0100001000100000ULL},
+        {.nup=true,.name="two.nup",.title_id=0x0400001000100000ULL},
+        {.nup=true,.name="edition.nup",.title_id=0x0400001000300000ULL,.switch2_edition=true},
+        {.nup=true,.name="missing.nup",.incomplete=true}};
+    assert(br_card_view(&c,nups,4,&(BrCardView){.type=BR_SWITCH1})==1 && !strcmp(nups[0].name,"one.nup"));
+    assert(br_card_view(&c,nups,4,&(BrCardView){.type=BR_SWITCH2})==2);
+    for(unsigned j=0;j<4;j++) assert(nups[j].hidden != br_second_generation(nups+j));
+    assert(br_card_view(&c,nups,4,&(BrCardView){.type=BR_ALL})==4);
     assert(br_card_view(&c,list2,3,&(BrCardView){.type=BR_FAVORITES})==1);
     assert(br_card_visible(list2,3)==1 && !list2[0].hidden && list2[1].hidden);
     assert(br_card_view(&c,list2,3,&(BrCardView){.type=BR_SWITCH1})==1 && !list2[0].hidden);

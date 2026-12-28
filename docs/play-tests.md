@@ -12,3 +12,7 @@ The latest 128 reports across all games are stored in `play-tests.txt` in the Br
 Results stay on the microSD card. BreRun does not infer a result from a launch request, publish your history, change settings or mark shortcuts as confirmed. Review the exported file before sharing it.
 
 If BreRun cannot validate the history, it leaves the file in place. Back up the data folder before trying to recover an older copy. A previous copy is read when a replacement was interrupted and the main file is missing.
+
+The library shows **Played**, **Saved** or **Reloaded** alongside the mode and host of your most recent successful test for this title, platform, source format and version. **This host** means the program ID matches. Other hosts appear by their full program ID. A later negative report for the same combination supersedes the earlier success. A different update, missing version information or an unknown host will not produce a new confirmation. When active Switch 1 update metadata is available, it takes precedence over the base archive version.
+
+Cards use the bounded local history loaded by the existing library worker. Navigation performs no journal reads. These notes cannot change hosts, slots, donors or settings.

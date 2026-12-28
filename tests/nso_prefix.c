@@ -127,7 +127,23 @@ static void auto_room(void) {
     IzExefsFailure detail = {0};
     const char *why = NULL;
     const uint64_t limit = (uint64_t)IZ_EXEFS_AUTO_MAX_MIB << 20;
-    IzModuleRoom room = {.available = 216u << 20};
+    uint64_t peak = 0;
+    IzModuleRoom room = {.available = 216u << 20, .peak=&peak};
+    room.previous=room.available;
+    assert(!iz_nso_prepare_sized(&nup,&file,"sdk",room.available,limit,&module,&image,&why,&detail,&room));
+    assert(!live && detail.check==IZ_EXEFS_CHECK_TOTAL && detail.required>room.available);
+    // If a module grows after a measured run, put the 8 MiB credit back
+    // before allocating the input buffer, even on a previously valid hint.
+    IzModuleRoom lean = {.previous=12u<<20,.available=104u<<20,.fitted=true};
+    NupFile changed=file;
+    changed.size=changed.stored=89u<<20;
+    allocation=0;
+    assert(!iz_nso_prepare_sized(&nup,&changed,"sdk",limit,limit,&module,&image,&why,&detail,&lean));
+    assert(!allocation && !live && detail.required==(109ull<<20));
+    assert(iz_nso_prepare_sized(&nup,&file,"sdk",limit,limit,&module,&image,&why,&detail,&lean));
+    iz_nso_close(&image);
+    assert(!live);
+    room.previous=0;
     // A small synthetic file with a large, page-aligned final segment.
     // The test checks decoded size without a large archive on disk.
     allocation = fail_at = 0;
@@ -135,7 +151,7 @@ static void auto_room(void) {
     iz_put32(in + 48 + 4, data);
     iz_put32(in + 260, data);
     assert(iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
-    assert(image.image_size > (96u << 20));
+    assert(image.image_size > (96u << 20) && peak>image.image_size && peak<=room.available);
     iz_nso_close(&image);
     assert(!live);
     assert(!iz_nso_prepare_sized(&nup, &file, "main", room.available, 96u << 20, &module, &image, &why, &detail, NULL));
@@ -143,6 +159,7 @@ static void auto_room(void) {
     room.previous = 100u << 20;
     assert(!iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
     assert(!live && detail.check == IZ_EXEFS_CHECK_WORKSPACE && detail.required > room.available);
+    assert(peak==detail.required);
     room.available = detail.required;
     assert(iz_nso_prepare_sized(&nup, &file, "main", room.available, limit, &module, &image, &why, &detail, &room));
     iz_nso_close(&image);

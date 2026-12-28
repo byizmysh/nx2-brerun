@@ -390,7 +390,7 @@ static bool contains(const char *text, const char *query) {
 }
 
 static bool in_section(const IzLibraryEntry *e,unsigned scope,bool favorite) {
-    const bool second=e->switch2_edition || e->nup || (e->title_id>>56)==4;
+    const bool second=br_second_generation(e);
     switch (scope) {
         case BR_FAVORITES: return favorite;
         case BR_SWITCH1: return !second && (e->switch1 || (e->title_id>>56)==1);
@@ -422,6 +422,21 @@ size_t br_card_view(BrCards *cards,IzLibraryEntry *items,size_t n,const BrCardVi
                 if (!groups || !in_section(e,view->scope,e->favorite)) { e->hidden=true; break; }
                 BrCard row=br_card_get(groups,e->title_id);
                 e->hidden=!*row.collection || strcmp(row.collection,view->query)!=0;
+                break;
+            }
+            case BR_READY: case BR_ATTENTION: {
+                bool blocked=e->incomplete || (e->needs_exefs && !e->switch1) ||
+                    (cards->switch1_host && !e->directory && br_second_generation(e));
+                e->hidden=!in_section(e,view->scope,e->favorite) || blocked!=(view->type==BR_ATTENTION);
+                break;
+            }
+            case BR_RECENT: {
+                // Override only the transient rank. All saved layouts stay intact.
+                uint64_t key=br_recent_key(e->name,e->collection ? e->title_id : 0);
+                e->manual_rank=0;
+                for (unsigned j=0;j<BR_RECENT_CAPACITY && cards->recent.keys[j];j++)
+                    if (cards->recent.keys[j]==key) { e->manual_rank=j+1; break; }
+                e->hidden=!e->manual_rank;
                 break;
             }
             case BR_SEARCH: {

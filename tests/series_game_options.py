@@ -55,16 +55,18 @@ code += portion(browser, 'enum { WIDTH =', 'enum { DIAG_IMAGE')
 code += portion(browser, 'enum { DIAG_IMAGE', 'static const char *const diagnostic_labels')
 code += portion(browser, 'static const char *const diagnostic_labels', '#define IZ_SCAN_LOG')
 code += portion((repo / 'src/menu_icons_data.h').read_text(), 'typedef enum {', 'static const unsigned char')
+code += portion((repo/'src/library_advice.inc').read_text(), 'static const char *br_report_format(', 'static const char *br_card_report(')
 code += r'''
 typedef struct {
-    Dialog dialog, layered_parent, profile_launch_return, host_dialog_return;
+    Dialog dialog, layered_parent, profile_launch_return, host_dialog_return, content_return;
     View view;
     enum { IZ_HOST_UNKNOWN, IZ_HOST_SWITCH1, IZ_HOST_SWITCH2 } host_platform;
     unsigned game_option, game_setting, history_job, history_target, diagnostic;
     size_t count, selected, log_first, log_column;
     Entry *items;
     IzDirectBackups direct_backups;
-    bool recovery_retry, options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return, content_catalog;
+    bool storage_scan,storage_verifying,storage_confirm,storage_review;
+    bool content_from_library, recovery_retry, recovery_log_shortcut, options_from_layered, game_options_tools, backup_queued, exit_requested, archive_return, content_catalog;
     bool history_policy, history_menu, history_details;
     bool profile_picker_returned, host_blocked, log_profile_retry, layered_recovery_tools;
     bool direct_launch_retry, direct_retry_has_profile, direct_error_log;
@@ -80,13 +82,14 @@ typedef struct {
     IzDiagnosticLog log;
     struct { uint64_t game; } return_snapshot;
     Entry options_game, layered_entry;
+    struct { char version[64], dlc[64], mods[64], ips[64]; } content_tags;
     struct { bool dlc_enabled; } settings;
     bool settings_error, nup_dlc_unreadable, dlc_loaded, dlc_enabled, dlc_write_failed;
     unsigned global_setting;
-    struct { bool layered1; } original_global_settings;
+    struct { bool layered1,iz2s_all,route_error; } original_global_settings;
     bool library_scan_complete;
     char shortcut_status[112], cache_dir[512], switch_keys[512];
-    bool iz2s_menu, shortcut_published;
+    bool iz2s_menu, shortcut_published, shortcut_notify; unsigned shortcut_rule; char shortcut_feedback[128];
     IzShortcuts *detail_list;
     uint64_t details_due;
     IzLayeredSession layered;
@@ -168,7 +171,7 @@ static bool return_from_recovery_tool(Browser *b) {
 static unsigned store_calls, view_calls;
 static bool store_fails;
 static char recorded_test[BR_TEST_ROW];
-static uint64_t expected_test_title=2;
+static uint64_t expected_test_title=0x0400000000000002ULL;
 static bool br_test_store(const char *self, const char *row) {
     ++store_calls;
     assert(!strcmp(self,app) && strlen(row)<sizeof recorded_test);
@@ -307,13 +310,13 @@ static bool start_switch1(Browser *b, const char *self, const char *path) {
 static bool stored_dlc = true, dlc_save_error, dlc_read_error;
 static unsigned dlc_writes;
 bool iz_read_game_dlc(const char *self, uint64_t id, bool *enabled) {
-    assert((id==2 || id==UINT64_C(0x0100000000300000)) && !strcmp(self,app));
+    assert((id==0x0400000000000002ULL || id==UINT64_C(0x0100000000300000)) && !strcmp(self,app));
     if (dlc_read_error) return false;
     *enabled=stored_dlc;
     return true;
 }
 bool iz_set_game_dlc(const char *self, uint64_t id, bool enabled) {
-    assert((id==2 || id==UINT64_C(0x0100000000300000)) && !strcmp(self,app));
+    assert((id==0x0400000000000002ULL || id==UINT64_C(0x0100000000300000)) && !strcmp(self,app));
     ++dlc_writes;
     if (dlc_save_error) return false;
     stored_dlc = enabled;
@@ -324,7 +327,7 @@ static bool queue_direct_with_account(Browser *b,const char *self,const char *pa
     return queue_direct(b,self,path,id,profile);
 }
 static void open_diagnostic_log(Browser *b,const char *self,const Entry *game) {
-    assert(!strcmp(self,app) && b->diagnostic==DIAG_LAUNCH_LOG && game==&b->options_game);
+    assert(!strcmp(self,app) && (b->diagnostic==DIAG_LAUNCH_LOG || b->diagnostic==DIAG_RESTORE_LOG) && game==&b->options_game);
     b->dialog=DIALOG_GAME_LOG;
 }
 static void open_game_settings(Browser *b, const char *self) {
@@ -336,6 +339,7 @@ static void open_game_settings(Browser *b, const char *self) {
 static void open_ips(Browser *b,const char *self) { assert(self);b->dialog=DIALOG_IPS; }
 static void open_switch_content(Browser *b, const Entry *game) {
     assert(game->switch1);
+    b->content_return=b->dialog;
     b->dialog = DIALOG_SWITCH_CONTENT;
 }
 
@@ -346,7 +350,7 @@ static unsigned nup_intent;
 static bool prefer_layered, read_launch_error;
 static void open_nup_prepare(Browser *b, unsigned intent) { nup_intent = intent; b->dialog = DIALOG_NUP_PREPARE; }
 bool iz_read_game_layered_launch(const char *self, uint64_t id, bool *layered) {
-    assert(id==2 && !strcmp(self,app)); *layered=prefer_layered; return !read_launch_error;
+    assert((id==2 || id==0x0400000000000002ULL) && !strcmp(self,app)); *layered=prefer_layered; return !read_launch_error;
 }
 static void open_nup_play(Browser *b, const char *self) { assert(!strcmp(self, app)); b->dialog = DIALOG_NUP_PLAY; }
 static void open_sd_parts(Browser *b) { b->dialog = DIALOG_SD_PARTS; }
@@ -375,11 +379,11 @@ typedef struct {
 
 static Row rows[GAME_OPTION_COUNT];
 static size_t row_count;
+static unsigned summaries;
 static unsigned amber_count, danger_count, selection_count, confirmation_head, confirmation_body;
 static int panel_bottom, selection_y;
 static const char *page_heading, *game_heading;
 static int clip_bottom = HEIGHT;
-static void draw_background(bool library) { (void)library; }
 static unsigned menu_icon_color(IzMenuIcon icon) { (void)icon; return TEAL; }
 static unsigned menu_icon_badge(unsigned ink, bool active) { (void)active; return ink; }
 static void menu_icon(int x, int y, IzMenuIcon icon, int size, unsigned ink) {
@@ -410,6 +414,7 @@ static int text_width(const char *label, int scale) {
 static void text(int x, int y, const char *label, unsigned ink, unsigned background, int scale, int width) {
     assert(x >= 0 && y >= 0 && x + width <= WIDTH && *label);
     if (panel_bottom) assert(y < panel_bottom);
+    if (!strcmp(label,"1.3.0") || !strcmp(label,"DLC  ·  1 of 2 selected")) ++summaries;
     if ((y == 100 || y == 294) && scale == TITLE_TEXT) page_heading = label;
     if (y == 172 && scale == BODY_TEXT) game_heading = label;
     if (x == 600 && scale == BODY_TEXT) {
@@ -439,7 +444,8 @@ code += portion(browser, 'static void show_game_options_page(', 'static bool lay
 code += portion(browser, 'static const char *display_name(', '#ifndef IZ_PREVIEW')
 code += portion(browser, 'static bool join_path(', 'static void read_game_text(')
 code += '#include "shortcut_browser.inc"\n'
-code += portion(browser, 'enum { GAME_MENU_ROW_HEIGHT', 'static void game_menu_row(')
+code += portion(browser, 'enum { GAME_MENU_ROW_HEIGHT', 'static void menu_track(')
+code += portion(browser, 'static void menu_page_frame(', 'static void game_menu_row(')
 code += portion(browser, 'static void draw_experiment_marker(', 'static void draw_game_settings(')
 code += portion(browser, 'static const u64 grid_up', '\n#include "grid_navigation.h"')
 code += portion(browser, 'typedef struct { Dialog dialog; unsigned page;', 'static bool update_grid_scroll(')
@@ -459,6 +465,8 @@ report_footer = portion(browser, '    if (b->dialog == DIALOG_GAME_LOG) {',
                         '\n#ifndef IZ_PREVIEW\n    if (b->dialog == DIALOG_RETURN_SNAPSHOT)')
 code += 'static void draw_report_footer(const Browser *b) {\n' + report_footer + '}\n'
 report_dispatch = portion(browser, 'static bool update_diagnostics(', '    if (up || down) {')
+report_dispatch += portion(browser, '    if (keys == HidNpadButton_Y && b->diagnostic == DIAG_RECOVERY',
+                           '    if (keys == HidNpadButton_X && b->diagnostic == DIAG_RECOVERY')
 test_open = portion(browser, '        } else if (b->diagnostic == DIAG_TESTS) {',
                     '        } else if (b->diagnostic == DIAG_DETAIL) {').split('\n',1)[1]
 code += (report_dispatch + '    if (keys == HidNpadButton_A && b->diagnostic == DIAG_TESTS) {\n'
@@ -474,7 +482,8 @@ code += ('static bool input(Browser *b, u64 keys) {\n    Scan *scan = NULL;\n'
 confirm_draw = portion(browser, '    int height = 495;',
                        ' else if (b->dialog == DIALOG_SAVE_BACKUP)')
 # This harness renders the experimental confirmation. Settings have their own UI test.
-confirm_draw = confirm_draw.replace('    if (b->dialog == DIALOG_PERFORMANCE) { draw_performance(b, current); return; }\n', '')
+confirm_draw = confirm_draw.replace(portion(confirm_draw, '    if (b->dialog == DIALOG_PERFORMANCE)',
+                                          '    if (b->dialog == DIALOG_SETTINGS)'), '')
 confirm_draw = confirm_draw.replace('    if (b->dialog == DIALOG_SETTINGS) { draw_game_settings(b, current); return; }\n', '')
 confirm_draw = confirm_draw.replace('    if (b->dialog == DIALOG_CONFIRM_SETTINGS) { draw_settings_confirmation(b, current); return; }\n', '')
 code += 'static void draw_confirmation(const Browser *b, const Entry *current) {\n' + confirm_draw + '\n}\n'
@@ -482,7 +491,7 @@ code += r'''
 static const Entry switch1 = {
     .name = "Games/test.nsz", .title = "Title", .title_id = 1, .switch1 = true, .archive = true
 };
-static const Entry nup = {.name = "Games/test.nup", .title = "Title", .title_id = 2, .nup = true, .nup_addons = NUP_ADDONS_PRESENT};
+static const Entry nup = {.name = "Games/test.nup", .title = "Title", .title_id = 0x0400000000000002ULL, .nup = true, .nup_addons = NUP_ADDONS_PRESENT};
 static const Entry loose = {.name = "Games/loose", .title = "Title", .title_id = 2, .loose = true};
 static const Entry archive = {
     .name = "Games/test.xci", .title = "Title", .title_id = 2, .archive = true, .layered_only = true
@@ -513,7 +522,7 @@ static void check_rows(Browser *b, const char *const *labels, size_t count, size
         if (remove) ++danger;
         if (!strcmp(labels[i], "Compatibility mode")) ++experimental;
     }
-    assert(selection_y == rows[selected].y + 4);
+    assert(selection_y == rows[selected].y - GAME_MENU_PRIMARY_Y + GAME_MENU_MARK_Y);
     assert(danger_count == danger && amber_count == experimental);
 }
 
@@ -539,20 +548,20 @@ static void check_pages(const Entry *game, const char *const *common, size_t com
 
 #define COUNT(items) (sizeof(items) / sizeof((items)[0]))
 static void page_matrix(void) {
-    const char *const switch1_common[] = {"Launch settings", "Saved data", "Game language", "Performance & display", "Mods", "Updates & DLC", "Show in IZ2S", "Advanced"};
-    const char *const switch1_tools[] = {"SD card storage", "Diagnostics", "Split archive", "Source archives", "Compatibility mode",
+    const char *const switch1_common[] = {"Launch settings", "Saved data", "Game content", "Game language", "Performance & display", "Show in IZ2S", "Advanced"};
+    const char *const switch1_tools[] = {"SD card storage", "Game activity", "Diagnostics", "Split archive", "Source archives", "Compatibility mode",
         "Delete game image", "Delete all saved data"};
-    const char *const nup_common[] = {"Launch settings", "Saved data", "Game language", "Performance & display", "Mods", "Add-on content", "IPS patches", "Show in IZ2S", "Advanced"};
-    const char *const direct_tools[] = {"SD card storage", "Diagnostics", "Direct save backups", "Source archives",
+    const char *const nup_common[] = {"Launch settings", "Saved data", "Game content", "Game language", "Performance & display", "Show in IZ2S", "Advanced"};
+    const char *const direct_tools[] = {"SD card storage", "Game activity", "Diagnostics", "Direct save backups", "Source archives",
         "Delete game image", "Delete all saved data"};
-    const char *const nup_tools[] = {"SD card storage", "Diagnostics", "Direct save backups", "Split archive", "Source archives",
+    const char *const nup_tools[] = {"SD card storage", "Game activity", "Diagnostics", "Direct save backups", "Split archive", "Source archives",
         "Launch with a fallback profile", "Delete game image", "Delete all saved data"};
-    const char *const archive_tools[] = {"SD card storage", "Diagnostics", "Direct save backups", "Split archive", "Source archives",
+    const char *const archive_tools[] = {"SD card storage", "Game activity", "Diagnostics", "Direct save backups", "Split archive", "Source archives",
         "Delete game image", "Delete all saved data"};
-    const char *const layered_common[] = {"Launch settings", "Saved data", "Game language", "Performance & display", "Mods", "Show in IZ2S", "Advanced"};
+    const char *const layered_common[] = {"Launch settings", "Saved data", "Game content", "Game language", "Performance & display", "Show in IZ2S", "Advanced"};
     check_pages(&switch1, switch1_common, COUNT(switch1_common), switch1_tools, COUNT(switch1_tools));
     check_pages(&nup, nup_common, COUNT(nup_common), nup_tools, COUNT(nup_tools));
-    const char *const loose_common[] = {"Launch settings", "Saved data", "Game language", "Performance & display", "Mods", "IPS patches", "Show in IZ2S", "Advanced"};
+    const char *const loose_common[] = {"Launch settings", "Saved data", "Game content", "Game language", "Performance & display", "Show in IZ2S", "Advanced"};
     check_pages(&loose, loose_common, COUNT(loose_common), direct_tools, COUNT(direct_tools));
     check_pages(&archive, layered_common, COUNT(layered_common), archive_tools, COUNT(archive_tools));
     check_pages(&prepared, layered_common, COUNT(layered_common), direct_tools, COUNT(direct_tools));
@@ -560,7 +569,7 @@ static void page_matrix(void) {
     Entry incomplete = switch1;
     incomplete.incomplete = true;
     const char *const incomplete_common[] = {"Saved data", "Game language", "Performance & display", "Advanced"};
-    const char *const incomplete_tools[] = {"SD card storage", "Diagnostics", "Source archives", "Delete game image", "Delete all saved data"};
+    const char *const incomplete_tools[] = {"SD card storage", "Game activity", "Diagnostics", "Source archives", "Delete game image", "Delete all saved data"};
     check_pages(&incomplete, incomplete_common, COUNT(incomplete_common), incomplete_tools, COUNT(incomplete_tools));
     incomplete = nup;
     incomplete.incomplete = true;
@@ -576,6 +585,12 @@ static void page_matrix(void) {
 #undef COUNT
 
 static void shortcut_actions(void) {
+    char title[8];
+    shortcut_text(title, sizeof title, "A🎮B🎮");
+    assert(!strcmp(title,"A🎮B"));
+    const char malformed[]={'x',(char)0xe0,(char)0x80,'y',0};
+    shortcut_text(title,sizeof title,malformed);
+    assert(!strcmp(title,"x??y"));
     Entry games[] = {nup, switch1, nup};
     games[0].art_key = 1;
     Browser b = {.items = games, .count = 2, .view = VIEW_LIBRARY};
@@ -587,14 +602,19 @@ static void shortcut_actions(void) {
     b.iz2s_menu = true;
     for (unsigned i = 0; i < 2; ++i) {
         open_game_options(&b, games + i, false);
-        b.game_option = i ? GAME_OPTION_UPDATES : GAME_OPTION_ADDONS;
+        b.game_option = GAME_OPTION_CONTENT;
+        assert(input(&b,HidNpadButton_A) && content_row(b.game_option));
+        b.game_option=GAME_OPTION_MODS;
         if (game_option_visible(&b,GAME_OPTION_IPS)) {
             assert(input(&b,HidNpadButton_Down) && b.game_option==GAME_OPTION_IPS);
             assert(input(&b,HidNpadButton_A) && b.dialog==DIALOG_IPS);
             b.dialog=DIALOG_OPTIONS;
         }
+        assert(input(&b,HidNpadButton_B) && b.game_option==GAME_OPTION_CONTENT);
+        assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_LANGUAGE);
+        assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_SETTINGS);
         assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_IZ2S && !b.shortcut_published);
-        assert(!input(&b, HidNpadButton_Y));
+        assert(!input(&b, HidNpadButton_R));
         b.library_scan_complete = false;
         assert(input(&b, HidNpadButton_A) && !global_inputs);
         assert(strstr(b.shortcut_status, "Refresh") &&
@@ -623,6 +643,70 @@ static void shortcut_actions(void) {
     assert(input(&b, HidNpadButton_Y) && iz_shortcuts_read(&catalog) == IZ_SHORTCUT_READY);
     assert(catalog.count == 1 && catalog.entries[0].icon[0] && !global_inputs);
     assert(b.detail_list && b.detail_list->count==1 && b.details_due==1);
+    // Explicit pins and exclusions must beat both global states.
+    b.original_global_settings.iz2s_all = true;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count == 1 && b.shortcut_rule == IZ_PIN_NEVER);
+    assert(input(&b, HidNpadButton_R) && b.shortcut_rule == IZ_PIN_DEFAULT);
+    assert(b.detail_list->count == 2 && !b.detail_list->entries[1].confirmed[0]);
+    uint64_t generation = b.detail_list->generation;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->generation == generation);
+    b.library_scan_complete = false;
+    b.original_global_settings.iz2s_all = false;
+    refresh_shortcuts(&b);
+    assert(iz_shortcuts_read(&catalog)==IZ_SHORTCUT_READY && catalog.generation == generation);
+    b.library_scan_complete = true;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count == 1 && b.detail_list->entries[0].confirmed[0]);
+    open_game_options(&b, games, false);
+    b.game_option = GAME_OPTION_IZ2S;
+    read_shortcut_status(&b);
+    assert(b.shortcut_rule == IZ_PIN_ALWAYS && input(&b, HidNpadButton_R));
+    assert(!b.detail_list->count);
+    assert(input(&b,HidNpadButton_Y) && b.shortcut_rule == IZ_PIN_NEVER);
+    b.original_global_settings.iz2s_all = true;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count==1 && !b.detail_list->entries[0].confirmed[0]);
+    assert(input(&b,HidNpadButton_R) && b.detail_list->count==2);
+    // New games are included on the next full scan. Missing automatic
+    // entries and ambiguous duplicate IDs never become pinned by accident.
+    b.count=3;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count==1);
+    games[2].title_id++;
+    games[2].incomplete=true;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count==2);
+    games[2].incomplete=false;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count==3);
+    Entry *large=calloc(65,sizeof *large);
+    assert(large);
+    for (unsigned i=0; i<65; ++i) {
+        large[i]=nup;
+        large[i].title_id=0x0400000000001000ull+4096*i;
+    }
+    b.items=large;
+    b.count=65;
+    b.shortcut_notify=true;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count==64 && b.details_due==UINT64_MAX && strstr(b.shortcut_feedback,"64"));
+    IzShortcut late;
+    describe_shortcut(large+64,&late);
+    assert(!iz_shortcut_find(b.detail_list,late.id));
+    open_game_options(&b, large+64, false);
+    b.game_option=GAME_OPTION_IZ2S;
+    read_shortcut_status(&b);
+    assert(input(&b,HidNpadButton_A) && b.detail_list->count==64);
+    assert(!strcmp(b.detail_list->entries[0].id,late.id));
+    b.original_global_settings.iz2s_all=false;
+    refresh_shortcuts(&b);
+    assert(b.detail_list->count==1 && !strcmp(b.detail_list->entries[0].id,late.id));
+    assert(input(&b,HidNpadButton_R) && !b.detail_list->count);
+    free(large);
+    b.items=games;
+    b.count=2;
     set_detail_list(&b,NULL); assert(!b.details_due && !b.detail_list);
     for (Dialog d = DIALOG_GLOBAL_SETTINGS; d <= DIALOG_CONFIRM_GLOBAL; ++d) {
         b.dialog = d;
@@ -649,11 +733,13 @@ static void actions(void) {
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_NUP_PLAY);
     open_game_options(&b, &nup, false);
     b.game_option = GAME_OPTION_MODS;
-    assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_ADDONS);
+    assert(input(&b, HidNpadButton_Up) && b.game_option == GAME_OPTION_UPDATES);
     assert(b.dlc_loaded && b.dlc_enabled && !dlc_writes);
-    assert(input(&b,HidNpadButton_Up) && !dlc_writes);
+    reset_draw(); draw_game_options(&b,&b.options_game);
+    assert(row_count==3 && !strcmp(rows[0].label,"DLC") && !strcmp(rows[1].label,"RomFS mods"));
+    assert(input(&b,HidNpadButton_Down) && !dlc_writes);
     dlc_read_error = true;
-    assert(input(&b,HidNpadButton_Down) && b.nup_dlc_unreadable && b.dialog == DIALOG_OPTIONS);
+    assert(input(&b,HidNpadButton_Up) && b.nup_dlc_unreadable && b.dialog == DIALOG_OPTIONS);
     assert(input(&b,HidNpadButton_A) && b.nup_dlc_unreadable && !dlc_writes);
     dlc_read_error = false;
     assert(input(&b,HidNpadButton_A) && b.dlc_loaded && !b.nup_dlc_unreadable && b.dlc_enabled && !dlc_writes);
@@ -661,37 +747,41 @@ static void actions(void) {
     assert(input(&b,HidNpadButton_A) && b.dlc_write_failed && b.dlc_enabled && stored_dlc && dlc_writes == 1);
     dlc_save_error = false;
     assert(input(&b,HidNpadButton_A) && !b.dlc_write_failed && !b.dlc_enabled && !stored_dlc && dlc_writes == 2);
-    assert(b.dialog == DIALOG_OPTIONS && b.game_option == GAME_OPTION_ADDONS);
-    assert(input(&b,HidNpadButton_Up) && input(&b,HidNpadButton_Down) && !b.dlc_enabled && dlc_writes == 2);
+    assert(b.dialog == DIALOG_OPTIONS && b.game_option == GAME_OPTION_UPDATES);
+    assert(input(&b,HidNpadButton_Down) && input(&b,HidNpadButton_Up) && !b.dlc_enabled && dlc_writes == 2);
     assert(input(&b,HidNpadButton_A) && b.dlc_enabled && stored_dlc && dlc_writes == 3);
     Entry folder = loose;
     folder.title_id=UINT64_C(0x0400000000300000);
-    assert(!game_option_available(&folder,GAME_OPTION_ADDONS));
+    assert(!game_option_available(&folder,GAME_OPTION_UPDATES));
     folder.nup_addons=NUP_ADDONS_PRESENT;
-    assert(game_option_available(&folder,GAME_OPTION_ADDONS) && !game_option_available(&folder,GAME_OPTION_UPDATES));
+    assert(game_option_available(&folder,GAME_OPTION_UPDATES));
     folder.incomplete=true;
-    assert(!game_option_available(&folder,GAME_OPTION_ADDONS));
+    assert(!game_option_available(&folder,GAME_OPTION_UPDATES));
     Entry plain = nup;
     for (unsigned status = NUP_ADDONS_UNKNOWN; status <= NUP_ADDONS_NONE; ++status) {
         plain.nup_addons = status;
         open_game_options(&b,&plain,false);
-        b.game_option = GAME_OPTION_ADDONS;
+        b.game_option = GAME_OPTION_UPDATES;
         assert(!input(&b,HidNpadButton_A) && b.dialog == DIALOG_OPTIONS);
         b.items=&plain; b.count=1; b.selected=0;
-        assert(open_game_content(&b) && b.game_option == GAME_OPTION_MODS);
-        assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODSETS && b.layered.mods_loaded && !*b.layered.folder);
+        assert(open_game_content(&b,app) && b.game_option == GAME_OPTION_MODS && b.dialog==DIALOG_OPTIONS);
+        assert(input(&b,HidNpadButton_A));
+        assert(b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODSETS && b.layered.mods_loaded && !*b.layered.folder);
+        layered_back(&b);
+        assert(b.dialog==DIALOG_OPTIONS && input(&b,HidNpadButton_B) && b.dialog==DIALOG_NONE && !b.selected);
     }
     plain = nup;
-    assert(open_game_content(&b) && b.game_option == GAME_OPTION_MODS);
-    assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_ADDONS);
+    open_game_options(&b,&plain,false);
+    b.game_option=GAME_OPTION_MODS;
+    assert(input(&b, HidNpadButton_Up) && b.game_option == GAME_OPTION_UPDATES);
     assert(b.dialog == DIALOG_OPTIONS && b.dlc_loaded && b.dlc_enabled && dlc_writes == 3);
-    assert(input(&b,HidNpadButton_B) && b.dialog == DIALOG_NONE && b.selected == 0);
+    assert(input(&b,HidNpadButton_B) && b.game_option==GAME_OPTION_CONTENT && b.dialog==DIALOG_OPTIONS);
     open_game_options(&b, &nup, false);
     b.game_option = GAME_OPTION_MODS;
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODSETS && b.layered.mods_loaded && !*b.layered.folder);
     open_game_options(&b, &switch1, false);
     b.game_option = GAME_OPTION_UPDATES;
-    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SWITCH_CONTENT);
+    assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_SWITCH_CONTENT && b.content_return==DIALOG_OPTIONS);
     assert(!game_setting_visible(&b.options_game, GAME_SETTING_REPORTED));
 
     for (unsigned split = 0; split < 2; ++split) {
@@ -699,14 +789,14 @@ static void actions(void) {
         base.title_id=0; base.needs_exefs=true;
         strcpy(base.name, split ? "Games/Title.nsz.001" : "Games/Title.nsz");
         b.items=&base; b.count=1; b.selected=0;
-        assert(open_game_content(&b) && b.game_option==GAME_OPTION_UPDATES);
+        assert(open_game_content(&b,app) && b.game_option==GAME_OPTION_UPDATES);
         assert(!game_option_visible(&b, GAME_OPTION_SAVES) && !game_option_visible(&b, GAME_OPTION_MODS));
-        assert(input(&b, HidNpadButton_A) && b.dialog==DIALOG_SWITCH_CONTENT);
+        assert(b.dialog==DIALOG_OPTIONS && input(&b,HidNpadButton_A) && b.dialog==DIALOG_SWITCH_CONTENT && b.content_return==DIALOG_OPTIONS);
         base.incomplete=true;
-        assert(!open_game_content(&b));
+        assert(!open_game_content(&b,app));
         base.incomplete=false;
         strcpy(base.name,"Games/Title.nsz.update.nsp");
-        assert(!open_game_content(&b));
+        assert(!open_game_content(&b,app));
     }
     b.items=&plain;
     const Entry *native[] = {&loose, &archive, &prepared};
@@ -722,6 +812,7 @@ static void actions(void) {
     assert(!input(&b, HidNpadButton_A) && !erase_image && b.dialog == DIALOG_OPTIONS);
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A) && b.game_option == GAME_OPTION_STORAGE);
+    assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_ACTIVITY);
     assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_DIAGNOSTICS);
     assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_BACKUP);
     Browser backup=b;
@@ -733,6 +824,7 @@ static void actions(void) {
     open_game_options(&b, &raw_archive, false);
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A));
+    assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_ACTIVITY);
     assert(input(&b, HidNpadButton_Down) && b.game_option == GAME_OPTION_DIAGNOSTICS);
     assert(input(&b, HidNpadButton_A) && b.dialog == DIALOG_DIAGNOSTICS);
     open_game_options(&b, &archive, false);
@@ -744,18 +836,36 @@ static void actions(void) {
     assert(b.dialog == DIALOG_LAYERED && b.layered.screen == IZ_LFS_MODSETS);
     layered_back(&b);
     assert(b.dialog == DIALOG_OPTIONS && b.game_option == GAME_OPTION_MODS);
-    // Content entry focuses Mods in the shared Game options menu.
+    // L3 always opens Game content. B unwinds the editor and then the page.
     Entry content_games[] = {switch1, archive};
     b.items = content_games; b.count = 2; b.selected = 1;
-    assert(open_game_content(&b) && !b.archive_return);
+    assert(open_game_content(&b,app) && !b.archive_return);
     assert(!strcmp(b.options_game.name, archive.name));
-    const char *content_rows[] = {"Launch settings", "Saved data", "Game language", "Performance & display", "Mods", "Show in IZ2S", "Advanced"};
-    check_rows(&b, content_rows, sizeof content_rows/sizeof *content_rows, 4);
-    assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_NONE && b.selected == 1);
+    assert(b.dialog==DIALOG_OPTIONS && b.game_option==GAME_OPTION_MODS);
+    reset_draw(); draw_game_options(&b,&b.options_game);
+    assert(!strcmp(page_heading,"Game content") && row_count==3);
+    assert(!strcmp(rows[0].label,"DLC") && !game_option_visible(&b,GAME_OPTION_UPDATES));
+    assert(!strcmp(rows[1].label,"RomFS mods") && !strcmp(rows[2].label,"IPS patches"));
+    assert(input(&b,HidNpadButton_A));
+    assert(b.dialog==DIALOG_LAYERED && b.layered.screen==IZ_LFS_MODSETS);
+    layered_back(&b);
+    assert(b.dialog==DIALOG_OPTIONS && input(&b,HidNpadButton_B) && b.dialog==DIALOG_NONE && b.selected==1);
     b.selected = 0;
-    assert(open_game_content(&b) && !strcmp(b.options_game.name, switch1.name));
-    b.selected = b.count; assert(!open_game_content(&b));
-    b.count = b.selected = 0; assert(!open_game_content(&b));
+    assert(open_game_content(&b,app) && !strcmp(b.options_game.name, switch1.name));
+    assert(b.dialog==DIALOG_OPTIONS && b.game_option==GAME_OPTION_UPDATES);
+    strcpy(b.content_tags.version,"1.3.0");
+    strcpy(b.content_tags.dlc,"DLC  ·  1 of 2 selected");
+    summaries=0;
+    reset_draw(); draw_game_options(&b,&b.options_game);
+    assert(summaries==2 && row_count==3 && !strcmp(rows[0].label,"Updates & DLC"));
+    memset(&b.content_tags,0,sizeof b.content_tags);
+    assert(!strcmp(rows[1].label,"RomFS mods") && !strcmp(rows[2].label,"IPS patches"));
+    assert(input(&b,HidNpadButton_Down) && b.game_option==GAME_OPTION_MODS);
+    assert(input(&b,HidNpadButton_Up) && b.game_option==GAME_OPTION_UPDATES);
+    assert(!b.dlc_loaded && dlc_writes==3);
+    assert(input(&b,HidNpadButton_A) && b.dialog==DIALOG_SWITCH_CONTENT && b.content_return==DIALOG_OPTIONS && !b.selected);
+    b.selected = b.count; assert(!open_game_content(&b,app));
+    b.count = b.selected = 0; assert(!open_game_content(&b,app));
     open_game_options(&b, &switch1, false);
     const unsigned before_launch = open_calls;
     b.game_option = GAME_OPTION_LAUNCH;
@@ -859,16 +969,16 @@ static void unicode_title(void) {
     draw_game_options(&b, &b.options_game);
     assert(!strcmp(page_heading, "Game options") && !strcmp(game_heading, game.title));
     assert(!strcmp(rows[0].label, "Launch settings"));
-    assert(!strcmp(rows[2].label,"Game language") && !strcmp(rows[3].label,"Performance & display"));
-    assert(!strcmp(rows[4].label, "Mods") && !strcmp(rows[5].label, "Updates & DLC"));
-    assert(!strcmp(rows[6].label, "Show in IZ2S") && !strcmp(rows[7].label, "Advanced"));
+    assert(!strcmp(rows[3].label,"Game language") && !strcmp(rows[4].label,"Performance & display"));
+    assert(!strcmp(rows[2].label, "Game content"));
+    assert(!strcmp(rows[5].label, "Show in IZ2S") && !strcmp(rows[6].label, "Advanced"));
     b.game_option = GAME_OPTION_TOOLS;
     assert(input(&b, HidNpadButton_A));
     reset_draw();
     draw_game_options(&b, &b.options_game);
     assert(!strcmp(page_heading, "Advanced") && amber_count == 1 && danger_count == 2);
-    assert(!strcmp(rows[2].label, "Split archive"));
-    assert(!strcmp(rows[6].label, "Delete all saved data"));
+    assert(!strcmp(rows[3].label, "Split archive"));
+    assert(!strcmp(rows[7].label, "Delete all saved data"));
     b.game_option = GAME_OPTION_COMPATIBILITY;
     assert(input(&b, HidNpadButton_A));
     reset_draw();
@@ -994,6 +1104,13 @@ static void check_crash_profile_retry(void) {
 }
 
 static void launch_error_tools(void) {
+    Browser r={.dialog=DIALOG_DIAGNOSTICS,.diagnostic=DIAG_RECOVERY};
+    assert(!update_diagnostics(&r, app, HidNpadButton_Y));
+    r.recovery_retry=true;
+    assert(update_diagnostics(&r, app, HidNpadButton_Y));
+    assert(r.dialog==DIALOG_GAME_LOG && r.diagnostic==DIAG_RESTORE_LOG && r.recovery_log_shortcut);
+    assert(update_diagnostics(&r, app, HidNpadButton_B));
+    assert(r.dialog==DIALOG_DIAGNOSTICS && r.diagnostic==DIAG_RECOVERY && !r.recovery_log_shortcut && r.recovery_retry);
     Browser b = {.dialog = DIALOG_LAUNCH_ERROR, .profile_launch_return = DIALOG_NUP_PLAY};
     assert(update_launch_error(&b, app, HidNpadButton_X) && b.dialog == DIALOG_GAME_LOG && b.direct_error_log);
     assert(update_diagnostics(&b, app, HidNpadButton_B) && b.dialog == DIALOG_LAUNCH_ERROR && !b.direct_error_log);
@@ -1170,7 +1287,7 @@ static void check_romfs_launch_routes(void) {
     classic.needs_exefs=true;
     strcpy(classic.name,"Games/Title.nsp");
     open_game_options(&b,&classic,false);
-    assert(!game_option_available(&switch1,GAME_OPTION_ADDONS));
+    assert(game_option_available(&switch1,GAME_OPTION_UPDATES));
     b.layered=(IzLayeredSession){.id=classic.title_id,.nsz=true,.settings_only=true,.screen=IZ_LFS_SETTINGS};
     open_selected_layered_section(&b,app);
     assert(!iz_layered_row_visible(&b.layered,IZ_LAYERED_MODS_ROW));
@@ -1197,10 +1314,10 @@ static void check_romfs_launch_routes(void) {
     open_game_options(&b,&compressed,true);
     assert(!game_option_visible(&b,GAME_OPTION_DIRECT1));
     open_game_options(&b,&classic,false);
-    assert(game_option_visible(&b,GAME_OPTION_UPDATES));
+    assert(game_option_visible(&b,GAME_OPTION_CONTENT) && !game_option_visible(&b,GAME_OPTION_UPDATES));
     b.game_option=GAME_OPTION_UPDATES;
     assert(game_option_visible(&b,GAME_OPTION_IPS));
-    assert(!game_option_visible(&b,GAME_OPTION_ADDONS));
+    assert(game_option_visible(&b,GAME_OPTION_UPDATES));
     assert(input(&b,HidNpadButton_A) && b.dialog==DIALOG_SWITCH_CONTENT);
     open_game_options(&b,&classic,false);
     b.game_option=GAME_OPTION_LAUNCH;
@@ -1215,10 +1332,27 @@ static void check_romfs_launch_routes(void) {
     open_game_options(&b,&classic,false);
     b.game_option=GAME_OPTION_SAVES;
     assert(input(&b,HidNpadButton_A) && b.dialog==DIALOG_SWITCH_SAVES);
+    b.original_global_settings.layered1=true;
+    open_game_options(&b,&classic,false);
+    b.game_option=GAME_OPTION_SAVES;
+    assert(input(&b,HidNpadButton_A) && b.dialog==DIALOG_LAYERED_WAIT && b.layered_work.settings_section==GAME_OPTION_SAVES);
+    open_game_options(&b,&classic,false);
+    b.game_option=GAME_OPTION_SAVES;
+    assert(input(&b,HidNpadButton_R) && b.dialog==DIALOG_SWITCH_SAVES);
+    b.original_global_settings.layered1=false;
+    open_game_options(&b,&loose,false);
+    assert(input(&b,HidNpadButton_A) && b.layered.screen==IZ_LFS_SETTINGS);
+    assert(!iz_layered_row_visible(&b.layered,IZ_LAYERED_SAVED_DATA_ROW) && !iz_layered_row_visible(&b.layered,IZ_LAYERED_MODS_ROW));
+    layered_back(&b);
+    assert(b.dialog==DIALOG_OPTIONS && input(&b,HidNpadButton_Down) && b.game_option==GAME_OPTION_SAVES);
+    assert(input(&b,HidNpadButton_R) && b.dialog==DIALOG_LAYERED && b.layered.screen==IZ_LFS_SAVED_DATA);
+    layered_back(&b);
+    assert(b.dialog==DIALOG_OPTIONS && b.game_option==GAME_OPTION_SAVES);
+    assert(input(&b,HidNpadButton_A) && b.dialog==DIALOG_SWITCH_SAVES);
     strcpy(classic.name,"Games/Card.xci.001");
-    assert(!game_option_available(&classic,GAME_OPTION_ADDONS) && game_option_available(&classic,GAME_OPTION_UPDATES));
+    assert(game_option_available(&classic,GAME_OPTION_UPDATES));
     classic.title_id=0;
-    assert(!game_option_available(&classic,GAME_OPTION_ADDONS));
+    assert(game_option_available(&classic,GAME_OPTION_UPDATES));
     assert(switch1_can_direct(&classic));
     classic.incomplete=true;
     assert(!switch1_can_direct(&classic));
@@ -1252,6 +1386,7 @@ static void mods_return_from_launch(void) {
     layered_back(&b);
     assert(b.dialog == DIALOG_OPTIONS && b.options_from_layered);
     assert(b.layered.screen == IZ_LFS_CHOOSE_DONOR && b.layered.cursor == 3 && b.layered.settings.slot == 4);
+    assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_OPTIONS && b.game_option==GAME_OPTION_CONTENT);
     assert(input(&b, HidNpadButton_B) && b.dialog == DIALOG_LAYERED);
 }
 

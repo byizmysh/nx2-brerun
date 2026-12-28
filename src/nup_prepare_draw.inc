@@ -70,7 +70,8 @@ static void draw_nup_prepare(const Browser *b) {
                  "A: preserve this work and retry  ·  X: inspect files" :
                  "Inspect these files before any manual cleanup."), MUTED,
                  PANEL, FOOTER_TEXT, 872);
-        } else if (b->nup_intent == NUP_INTENT_PLAY && b->nup_message[0]) {
+        } else if (b->nup_intent == NUP_INTENT_PLAY && b->nup_message[0] &&
+                   (b->nup_entry.title_id >> 56 != 1 || b->nup_entry.switch2_edition)) {
             wrapped_title(524, 669, "Playing once with Direct loader uses its own save slot and the same RomFS mods.",
                           FOOTER_TEXT, 872);
         } else {
@@ -87,22 +88,27 @@ static void draw_nup_prepare(const Browser *b) {
 static void draw_nup_play(const Browser *b) {
     game_menu_page("Launch settings", display_name(&b->options_game), MENU_ICON_ROCKET);
     const bool layered = b->nup_layered_default;
+    const bool classic = b->options_game.title_id >> 56 == 1 && !b->options_game.switch2_edition;
     int y = menu_section(GAME_MENU_CONTEXT_Y, "LIBRARY");
-    menu_row_status(y, "Default mode", b->nup_play_error ? "Could not read or save the launch mode. A to retry." :
+    if (classic)
+        menu_row_status(y, "Launch mode", "Switch 1 NUP uses a prepared copy on microSD.",
+                        false, false, MENU_ICON_ROCKET, false, "LayeredFS", TEAL);
+    else menu_row_status(y, "Default mode", b->nup_play_error ? "Could not read or save the launch mode. A to retry." :
         b->nup_custom ? (layered ? "This game  ·  Prepared copy" : "This game  ·  Original NUP") :
         (layered ? "Global  ·  Prepared copy" : "Global  ·  Original NUP"),
         b->nup_play_cursor == NUP_PLAY_DEFAULT, false, MENU_ICON_ROCKET, false,
         b->nup_play_error ? "Retry" : layered ? "LayeredFS" : "Direct",
         b->nup_play_error || layered ? GOLD : TEAL);
-    y = menu_section(y+GAME_MENU_ROW_STEP+12, "LAYEREDFS");
+    y = menu_section(y+GAME_MENU_ROW_STEP+GAME_MENU_GROUP_GAP, "LAYEREDFS");
     experimental_row(y,"LayeredFS settings","Choose a donor and compatibility options",
                      b->nup_play_cursor == NUP_PLAY_SETTINGS,MENU_ICON_GAMEPAD_2);
     y += GAME_MENU_ROW_STEP;
     game_menu_icon_row(y,"Prepared copy","Verify or rebuild the files on microSD",
                        b->nup_play_cursor == NUP_PLAY_PREPARED,false,MENU_ICON_FILE_SEARCH);
     y += GAME_MENU_ROW_STEP+GAME_MENU_SECTION_GAP;
-    text(524,y,"The two modes share mods and keep separate saves.",MUTED,PANEL,FOOTER_TEXT,872);
-    if (b->quick_layered)
+    text(524,y,classic ? "The original NUP is kept after preparation." :
+         "The two modes share mods and keep separate saves.",MUTED,PANEL,FOOTER_TEXT,872);
+    if (!classic && b->quick_layered)
         text(524,y+36,"In the library, ZL tries the other mode once.",TEAL,PANEL,FOOTER_TEXT,872);
     if (b->options_game.nup_addons == NUP_ADDONS_PRESENT)
         text(524,y+80,"LayeredFS needs prepared DLC and Service stand-in.",MUTED,PANEL,FOOTER_TEXT,872);

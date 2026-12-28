@@ -25,7 +25,12 @@ int main(void) {
     raw[8 + 0x309a] = 3;
     extern bool read_fact(void *, uint64_t, void *, size_t);
     Nup nup = {.source = {.user = raw, .read = read_fact, .size = sizeof raw}};
-    iz_direct_capacity = iz_nup_capacity(&nup, layers, 1);
+    uint32_t languages=0;
+    raw[8+0x302c]=0xfd;
+    raw[8+0x302d]=0x13;
+    iz_direct_capacity = iz_nup_control(&nup, layers, 1, &languages);
+    assert(languages==0x13fd);
+    assert(!iz_nup_control(&nup,layers,0,&languages).data && !languages);
     assert(iz_sd_size_binding("_ZN2nn2fs20ExtendDeviceSaveDataEll")==br_device_extend);
     assert(iz_sd_size_binding("_ZN2nn2fs21GetDeviceSaveDataSizeEPlS1_")==br_device_size);
     assert(!br_device_size(&data,&journal) && data==9*65536 && journal==3*65536);
@@ -49,7 +54,8 @@ int main(void) {
     assert(!iz_nup_capacity(&nup, layers, 1).data);
     assert(iz_nup_capacity(&nup,layers,1).device.data==9*65536);
     base.meta_size--;
-    assert(!iz_nup_capacity(&nup, layers, 1).journal);
+    languages=UINT32_MAX;
+    assert(!iz_nup_control(&nup, layers, 1, &languages).journal && !languages);
 }
 bool read_fact(void *data, uint64_t pos, void *dest, size_t length) {
     assert(pos + length <= 0x4008);

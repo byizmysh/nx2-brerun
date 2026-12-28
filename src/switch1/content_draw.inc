@@ -105,9 +105,9 @@ static void draw_switch_content(const Browser *b,const Entry *current) {
     game_menu_page("Updates & DLC",display_name(current),MENU_ICON_DOWNLOAD);
     char label[160], detail[192], section[128], size[64]="";
     const unsigned first=content_first(cursor<n ? cursor : (updates->active ? updates->active-1 : 0),n,3);
-    if (n>3) snprintf(section,sizeof section,"Game update   ·   %u–%u of %u",first+1,first+3,n);
-    else strcpy(section,"Game update");
-    text(x,GAME_MENU_CONTEXT_Y,section,TEAL,PANEL,FOOTER_TEXT,width);
+    section[0]=0;
+    if (n>3) snprintf(section,sizeof section,"%u–%u / %u",first+1,first+3,n);
+    game_menu_context("Game update",TEAL,section);
     int y=GAME_MENU_BODY_Y;
     unsigned room=8-(n>3 ? 3 : n ? n : 1);
     for (unsigned i=first;i<n && i<first+3;++i) {
@@ -147,17 +147,22 @@ static void draw_switch_content(const Browser *b,const Entry *current) {
         }
         y+=GAME_MENU_ROW_STEP;
     }
-    y+=GAME_MENU_SECTION_GAP;
+    y+=GAME_MENU_GROUP_GAP;
     const unsigned total=dlc->count+content_menu.direct;
     unsigned start=0, end=dlc_end(n,0,total,room);
     if (cursor>=n && cursor-n<total) {
         while (cursor-n>=end) end=dlc_end(n,++start,total,room);
     }
-    if (locked && total) strcpy(section,"DLC   ·   Enable a game update to use add-ons");
-    else if (start || end<total) snprintf(section,sizeof section,"DLC   ·   %u–%u of %u",start+1,end,total);
-    else strcpy(section,"DLC");
-    text(x,y,section,locked ? MUTED : TEAL,PANEL,FOOTER_TEXT,width);
-    y+=34;
+    const char *caption=locked && total ? "DLC   ·   Enable a game update to use add-ons" : "DLC";
+    int room_for_caption=width;
+    if (start || end<total) {
+        snprintf(section,sizeof section,"%u–%u / %u",start+1,end,total);
+        int w=text_width(section,FOOTER_TEXT);
+        text(GAME_MENU_END-w,y,section,MUTED,PANEL,FOOTER_TEXT,w);
+        room_for_caption-=w+GAME_MENU_PAD;
+    }
+    text(x,y,caption,locked ? MUTED : TEAL,PANEL,FOOTER_TEXT,room_for_caption);
+    y+=GAME_MENU_GROUP_HEIGHT;
     if (!dlc->count && !content_menu.direct) {
         text(x,y+6,"No add-ons found",MUTED,PANEL,BODY_TEXT,width);
         text(x,y+41,"Place tagged NSP or NSZ files beside this game or in .packages.",MUTED,PANEL,DETAIL_TEXT,width);
@@ -181,13 +186,14 @@ static void draw_switch_content(const Browser *b,const Entry *current) {
             y+=GAME_MENU_ROW_STEP;
         }
     }
+    const int info_y=GAME_MENU_BODY_Y+8*GAME_MENU_ROW_STEP+GAME_MENU_GROUP_GAP+GAME_MENU_GROUP_HEIGHT+GAME_MENU_SECTION_GAP;
     const char *source=NULL;
     if (cursor<n) source=updates->rows[cursor].path;
     else if (cursor-n<dlc->count) source=dlc->rows[cursor-n].source;
     if (source && *source) {
         const char *name=strstr(source,"/.packages/");
         if (!name) name=strrchr(source,'/');
-        text(x,817,name ? name+1 : source,MUTED,PANEL,DETAIL_TEXT,width);
+        text(x,info_y,name ? name+1 : source,MUTED,PANEL,DETAIL_TEXT,width);
     }
     const char *error=content_menu.error[0] ? content_menu.error : b->switch_update_error;
     const char *hint=!total && !n ? "Press X after adding an update or DLC." :
@@ -196,5 +202,9 @@ static void draw_switch_content(const Browser *b,const Entry *current) {
         locked ? "DLC choices are saved and will resume with an active update." :
         cursor<n && n>1 ? "One update runs at a time. Use Y to select just this version." :
         "LayeredFS DLC requires a 64-bit game and Service stand-in.";
-    text(x,855,*error ? error : hint,*error ? GOLD : MUTED,PANEL,DETAIL_TEXT,width);
+    if (content_menu.direct && cursor>=n && cursor-n<dlc->count && !content_menu.manage) {
+        br_addon_message(&content_menu.last_direct,dlc->game,dlc->rows[cursor-n].id,detail,sizeof detail);
+        hint=detail;
+    }
+    menu_message(x,info_y+GAME_MENU_GROUP_HEIGHT,width,2,*error ? error : hint,*error ? GOLD : MUTED);
 }

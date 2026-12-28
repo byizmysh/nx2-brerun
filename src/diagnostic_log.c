@@ -71,6 +71,7 @@ const char *iz_direct_media_note(const IzDiagnosticLog *log) {
     static const char copied[] = "[movie] VP9 first frame copied to player";
     static const char setup[] = "[movie] VP9 transfer failed at setup rc=200f3, restoring SDK";
     bool transfer_failed = false, sdk_failed = false, setup_refused = false;
+    bool sw_retry=false, ram_retry=false;
     bool ended_movie = false, failed_vp9 = false, copied_vp9 = false;
     const char *last = NULL;
     for (const char *line = log->text; line && *line;) {
@@ -85,7 +86,9 @@ const char *iz_direct_media_note(const IzDiagnosticLog *log) {
             log_line_starts(line, (size_t)(end-line), "[movie] VP9 transfer texture delivered")) copied_vp9 = true;
         // Match both failures within one decoder attempt, even in a clipped log.
         if (log_line_starts(line, (size_t)(end-line), "[movie] VP9 format="))
-            transfer_failed = sdk_failed = setup_refused = false;
+            transfer_failed = sdk_failed = setup_refused = sw_retry = ram_retry = false;
+        if (log_line_starts(line,(size_t)(end-line),"[movie] VP9 software retry after hardware FA66F")) sw_retry=true;
+        if (log_line_starts(line,(size_t)(end-line),"[movie] VP9 SDK RAM selected")) ram_retry=true;
         if (log_line_starts(line, (size_t)(end-line), "[movie] VP9 transfer failed")) {
             transfer_failed = true;
             sdk_failed = false;
@@ -94,11 +97,16 @@ const char *iz_direct_media_note(const IzDiagnosticLog *log) {
         if (log_line_starts(line, (size_t)(end-line), "[movie] VP9 SDK output FA66F")) sdk_failed = true;
         line = end + 1;
     }
+    if (sw_retry && last && !strncmp(last,"no-start\n",9))
+        return "VP9 retry stalled. Try a Switch 1 host or use LayeredFS.";
+    if (ram_retry && sdk_failed && last && !strncmp(last,"no-start\n",9))
+        return "VP9 output failed (FA66F). Retry Direct for software decoding.";
     if (setup_refused && sdk_failed && last && !strncmp(last, "no-start\n", 9))
         return "VP9 failed (200F3, FA66F). Try a Switch 1 host or use LayeredFS.";
     if (transfer_failed && (!last || (strncmp(last, "read-error\n", 11) &&
                                      strncmp(last, "released\n", 9) && strncmp(last, "started\n", 8))))
-        return "VP9 hardware transfer failed. Check [movie] or try a Switch 1 host.";
+        return sw_retry ? "VP9 software retry failed. Try a Switch 1 host or LayeredFS." :
+                          "VP9 hardware transfer failed. Check [movie] or try a Switch 1 host.";
     if (sdk_failed && last && !strncmp(last, "no-start\n", 9))
         return "VP9 output failed (FA66F). Retry Direct once on the same host.";
     if (failed_vp9 && (!last || strncmp(last, "read-error\n", 11)))

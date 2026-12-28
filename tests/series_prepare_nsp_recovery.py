@@ -83,8 +83,8 @@ def hfs0(files):
     return b'HFS0' + struct.pack('<III', len(files), len(names), 0) + table + names + payload
 
 
-def xci_fixture():
-    secure = hfs0([('program.nca', nca_fixture())])
+def xci_fixture(program=None):
+    secure = hfs0([('program.nca', program if program else nca_fixture())])
     root = hfs0([('secure', secure)])
     head = bytearray(0x200)
     head[0x100:0x104] = b'HEAD'
@@ -218,6 +218,18 @@ with tempfile.TemporaryDirectory(prefix='brerun-nsp-integration-') as tmp:
     (card / 'Games/split.nsp.001').write_bytes(archive[:1234])
     (card / 'Games/split.nsp.02').write_bytes(archive[1234:])
     (card / 'prod.keys').write_text('header_key=' + '00'*32 + '\nkey_area_key_application_00=' + '00'*16 + '\n')
+    for index, label in enumerate(('ExeFS', 'RomFS')):
+        sparse = bytearray(nca_fixture())
+        sparse[0x400 + index * 0x200 + 0x148] = 1
+        for ext, data in [('nsp', pfs0([('program.nca', sparse)])), ('xci', xci_fixture(sparse))]:
+            image = 'Games/sparse.' + ext
+            (card / image).write_bytes(data)
+            before = list((card / 'prepared').iterdir())
+            rejected = subprocess.run([str(exe), image, 'prepared/sparse', 'prod.keys', 'normal', 'unused'],
+                                      cwd=card, capture_output=True, text=True)
+            assert rejected.returncode == 3 and 'sparse '+label in rejected.stderr, (rejected.stderr,rejected.stdout)
+            assert list((card / 'prepared').iterdir()) == before and (card / image).read_bytes() == data
+    print('NSP/XCI sparse ExeFS and RomFS stopped before work creation, source retained.')
     result = subprocess.run([str(exe), 'Games/test.nsp', 'prepared/game', 'prod.keys', 'normal', 'unused'], cwd=card, capture_output=True, text=True)
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
     assert (card / 'prepared/game/exefs/main').read_bytes()[:4] == b'NSO0'

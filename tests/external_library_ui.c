@@ -69,10 +69,11 @@ enum { HidNpadButton_A = 1, HidNpadButton_B = 2, HidNpadButton_X = 4, HidNpadBut
     grid_up = 16, grid_down = 32, HidNpadButton_R = 64, HidNpadButton_L = 128, HidNpadButton_ZR = 256, HidNpadButton_ZL = 512 };
 typedef unsigned IzMenuIcon, Scan, SwkbdConfig;
 typedef struct { uint64_t title_id, bytes; char title[128]; bool layered_only, switch1, switch2_edition; } Entry;
-typedef struct { char name[128]; IzPathHost paths_grant; struct { int kind; } metadata; uint64_t host_candidate; struct { bool usable; } support; } Layered;
+typedef struct { char name[128]; IzPathHost paths_grant; struct { int kind; } metadata; uint64_t host_candidate; LfsSupport support; } Layered;
 typedef struct {
     ExternalLibrary external;
     unsigned dialog, layered_parent, host_platform;
+    bool recovery_retry, session_paths;
     uint64_t host_program_id;
     struct { bool active, refresh_donors; } layered_options;
     Entry layered_entry;
@@ -80,13 +81,14 @@ typedef struct {
 } Browser;
 static unsigned iz_program_platform(uint64_t id) { return id >> 56 == 1 ? IZ_HOST_SWITCH1 : IZ_HOST_SWITCH2; }
 static void ignore_arguments(int unused, ...) { (void)unused; }
-#define swkbdCreate(k,n) (ignore_arguments(0,k,n),1u)
+static const char *keyboard_input;
+#define swkbdCreate(k,n) (ignore_arguments(0,k,n),keyboard_input ? 0u : 1u)
 #define swkbdConfigMakePresetDefault(...) ignore_arguments(0,__VA_ARGS__)
 #define swkbdConfigSetHeaderText(...) ignore_arguments(0,__VA_ARGS__)
 #define swkbdConfigSetGuideText(...) ignore_arguments(0,__VA_ARGS__)
 #define swkbdConfigSetInitialText(...) ignore_arguments(0,__VA_ARGS__)
 #define swkbdConfigSetStringLenMax(...) ignore_arguments(0,__VA_ARGS__)
-#define swkbdShow(...) (ignore_arguments(0,__VA_ARGS__),1u)
+#define swkbdShow(k,p,n) (ignore_arguments(0,k),snprintf(p,n,"%s",keyboard_input),0u)
 #define swkbdClose(...) ignore_arguments(0,__VA_ARGS__)
 #define game_menu_page(...) ignore_arguments(0,__VA_ARGS__)
 #define experimental_row(...) ignore_arguments(0,__VA_ARGS__)
@@ -105,9 +107,14 @@ static void draw_file_row(unsigned row, const char *name, const char *type, uint
                           bool directory, bool active, unsigned type_ink, unsigned icon_ink) {
     ignore_arguments(0, row, name, type, bytes, directory, active, type_ink, icon_ink);
 }
-static bool displayed_pause;
+static bool displayed_pause, displayed_volume;
+void iz_usb_volume_label(char *label, size_t size) {
+    assert(!pthread_equal(pthread_self(), main_thread));
+    snprintf(label, size, "exFAT · 58.2 GiB · Ready");
+}
 static void text(int x, int y, const char *label, int color, int background, int size, int width) {
     ignore_arguments(0, x, y, color, background, size, width);
+    if (strstr(label, "exFAT") && strstr(label, "58.2 GiB")) displayed_volume = true;
     if (!strcmp(label, "No new progress for 4 s")) {
         assert(color == MUTED);
         displayed_pause = true;
@@ -123,7 +130,7 @@ static unsigned launches, begins, prepare_calls;
 static uint64_t host_pid = 81;
 static int host_protocol = 14;
 void lfs_support(LfsSupport *status) {
-    *status = (LfsSupport){.answered=host_protocol != 0, .protocol=host_protocol};
+    *status = (LfsSupport){.answered=host_protocol != 0, .protocol=host_protocol,.usable=host_protocol>=13,.ready_host_pid=host_pid};
 }
 static int probe_error;
 static bool probe_fast7;
@@ -421,6 +428,7 @@ static void br_external_direct(Browser *b, const char *self, const char *folder,
     else assert(id==title);
     ++image_calls;
 }
+static bool remember_pc_link(Browser *b,const char *address) { (void)b; (void)address;return true; }
 #include "external_library_ui.inc"
 
 static void finish(Browser *b) {
@@ -536,7 +544,9 @@ static void check_usb_files(void) {
     assert(update_external_library(&b,&scan,"self",HidNpadButton_Y));
     finish(&b);
     assert(!ext->show_all_files && ext->files.count == 4);
+    displayed_volume = false;
     draw_external_library(&b);
+    assert(displayed_volume);
     update_external_library(&b, &scan, "self", grid_down);
     update_external_library(&b, &scan, "self", HidNpadButton_A);
     finish(&b);
@@ -646,7 +656,7 @@ static void check_usb_files(void) {
     finish(&b);
     prepared_folder = false;
     assert(!ext->files.count && !ext->has_usb_game && !strcmp(ext->file_path, "/"));
-    assert(ext->usb_disconnected && !ext->last_scan[IZ_EXTERNAL_USB][0]);
+    assert(ext->usb_disconnected && !ext->last_scan[IZ_EXTERNAL_USB][0] && !ext->usb_volume[0]);
     watch_result = -1;
     assert(!poll_external_library(&b, "self") && !watching);
     directory_error = 0;
@@ -878,10 +888,21 @@ int main(int argc, char **argv) {
         drawn_note_count = 0;
         draw_external_library(&b);
         assert(drawn_note_count == 3);
-        assert(strstr(drawn_notes[0], row == LIBRARY_SOURCE_USB ? "USB drive" : "game server"));
+        assert(strstr(drawn_notes[0], row == LIBRARY_SOURCE_USB ? "USB drive" : "PC Link"));
         assert(strstr(drawn_notes[1], "freeze") && strstr(drawn_notes[1], "Unsaved"));
         assert(strstr(drawn_notes[2], "HOME") && strstr(drawn_notes[2], "restore the donor"));
     }
+    ext->source_row=LIBRARY_SOURCE_PC;
+    keyboard_input="192.168.0.2";
+    external_pc_address(&b);
+    assert(!strcmp(ext->pc_address,"192.168.0.2:28380"));
+    keyboard_input="192.168.0.2:99999";
+    external_pc_address(&b);
+    assert(!strcmp(ext->pc_address,"192.168.0.2:28380") && strstr(ext->message,"IPv4"));
+    keyboard_input="";
+    external_pc_address(&b);
+    assert(!ext->pc_address[0] && strstr(ext->message,"Automatic"));
+    keyboard_input=NULL;
     ext->source_row = LIBRARY_SOURCE_SD;
     update_external_library(&b,&scan,"self",HidNpadButton_A);
     assert(b.dialog==DIALOG_NONE && !created && !acquired);

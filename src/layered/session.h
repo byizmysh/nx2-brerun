@@ -2,6 +2,9 @@
 #define IZ_LAYERED_SESSION_H
 
 #include "bridge.h"
+#include "work_clock.h"
+#include "donor_fit.h"
+BrDonorReading lfs_measure_donor(int kind, uint64_t game, uint64_t title, int refresh);
 #include "edit_state.h"
 #include "../external_browser_backend.h"
 #include "modsets.h"
@@ -111,6 +114,8 @@ typedef struct {
     IzHomeRevision home_revision;
     bool home_catalog;
 
+    bool checking_donor;
+    BrDonorReading donor_readings[IZ_LAYERED_CHOICES];
     uint64_t donors[IZ_LAYERED_CHOICES];
     char donor_names[IZ_LAYERED_CHOICES][80];
     LfsStartupUser donor_users[IZ_LAYERED_CHOICES];
@@ -222,6 +227,12 @@ static inline int iz_layered_current_row(const IzLayeredSession *l) {
     for (int i = 0; i < l->donor_count; ++i)
         if (l->donor_users[i].current) return i;
     return -1;
+}
+
+static inline int br_donor_focus(const IzLayeredSession *l) {
+    const int row = l->cursor == IZ_DONOR_CURRENT ? iz_layered_current_row(l) :
+        l->cursor - iz_layered_donor_modes(l);
+    return row >= 0 && row < l->donor_count && !l->donor_users[row].blocked ? row : -1;
 }
 
 static inline const char *iz_layered_donor_block(const IzLayeredSession *l, int cursor) {

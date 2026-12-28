@@ -67,3 +67,68 @@ static int read_mods(Rom *r) {
     assert(!opened);
     return result;
 }
+
+static void read_dlc_mods(void) {
+    char data[704];
+    assert(iz_game_data_path(br_menu,br_expected,data,sizeof data));
+    FsFileSystem sd=0;
+    Rom base={0},addon={0},other={0};
+    BrAddonSources list={0};
+    BrModTree tree={.rom=&base,.sd=&sd,.addons=&list};
+    char error[256];
+    assert(br_mods(br_lay_mod,&tree,error,sizeof error)==4 && base.added==5);
+    assert(list.count==2 && br_apply_addons(&list,7,&addon,&sd));
+    assert(addon.added==2 && strstr(addon.winner,"/Color 2/aoc/0007/common"));
+    assert(br_apply_addons(&list,1,&other,&sd) && !other.added);
+    // Report the real overlay counts, never the files already in an image.
+    BrAddonRun run;
+    BrAddonReport result;
+    char msg[160];
+    br_addon_begin(&run,br_expected+0x800,data+5);
+    br_addon_built(&run,br_expected+0x1001,other.replaced,other.added);
+    br_addon_built(&run,br_expected+0x1007,addon.replaced,addon.added);
+    br_addon_built(&run,br_expected+0x100a,3,0);
+    run.report.state=BR_ADDON_READY;
+    br_addon_finish(&run);
+    assert(br_addon_read(data,br_expected,&result) && result.count==3);
+    br_addon_message(&result,br_expected,br_expected+0x1007,msg,sizeof msg);
+    assert(strstr(msg,"aoc/0007") && strstr(msg,"0 replaced, 2 added"));
+    br_addon_message(&result,br_expected,br_expected+0x100a,msg,sizeof msg);
+    assert(strstr(msg,"aoc/0010") && strstr(msg,"3 replaced, 0 added"));
+    br_addon_message(&result,br_expected,br_expected+0x1001,msg,sizeof msg);
+    assert(strstr(msg,"No mod files applied"));
+    br_addon_message(&result,br_expected,br_expected+0x1002,msg,sizeof msg);
+    assert(strstr(msg,"not loaded"));
+    br_addon_message(&result,br_expected,br_expected+0x2007,msg,sizeof msg);
+    assert(strstr(msg,"No launch report"));
+    assert(!br_addon_read(data,br_expected+0x1000,&result) && !result.count);
+
+    // An early return, including a read error in a later pack, invalidates
+    // the success snapshot and must not credit an earlier, unused image.
+    br_addon_begin(&run,br_expected,data+5);
+    assert(!br_addon_read(data,br_expected,&result));
+    br_addon_built(&run,br_expected+0x1001,7,9);
+    run.report.failed=br_expected+0x1007;
+    run.report.state=BR_ADDON_MOD_ERROR;
+    br_addon_finish(&run);
+    assert(br_addon_read(data,br_expected,&result) && !result.count);
+    br_addon_message(&result,br_expected,br_expected+0x1007,msg,sizeof msg);
+    assert(strstr(msg,"Mod read failed"));
+    br_addon_message(&result,br_expected,br_expected+0x1001,msg,sizeof msg);
+    assert(strstr(msg,"preparation stopped"));
+
+    br_addon_begin(&run,br_expected,data+5);
+    run.report.state=BR_ADDON_OFF;
+    br_addon_finish(&run);
+    assert(br_addon_read(data,br_expected,&result));
+    br_addon_message(&result,br_expected,br_expected+0x1007,msg,sizeof msg);
+    assert(strstr(msg,"DLC was off"));
+    FILE *damaged=fopen(run.path,"r+b");
+    assert(damaged && fputc(1,damaged)!=EOF && !fclose(damaged));
+    assert(!br_addon_read(data,br_expected,&result) && !result.count);
+    assert(!truncate(run.path,17) && !br_addon_read(data,br_expected,&result));
+    assert(!unlink(run.path));
+    puts("PASS Direct DLC mod results, decimal folder indices, title isolation, aborted loads and damaged reports");
+    br_drop_addons(&list);
+    assert(!list.count && !list.head && !list.tail && !opened);
+}

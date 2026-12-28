@@ -454,11 +454,16 @@ static void confirm_game_settings(Browser *b, bool leave) { (void)b; (void)leave
 
 static bool launcher_requests_exit(Browser *fixture, u64 keys) {
     bool dirty = false, return_to_launcher = false;
+    // No active receiver in this fixture. The delayed exit path is covered
+    // by series_transfer_lifecycle.py with a pending receiver thread.
+#define request_receiver_stop(owner,browser,action) false
 #define b (*fixture)
     do {
 #include "launcher_exit.inc"
     } while (false);
 #undef b
+#undef request_receiver_stop
+present:
     (void)dirty;
     return return_to_launcher;
 }
@@ -1107,6 +1112,13 @@ int main(void) {
     strcpy(b.switch_update_source, "sdmc:/Games/test.nsp");
     FILE *dlc=fopen("sdmc:/Games/Sample [DLC Gold] [0100000000002001][v0].nsp","wb");
     assert(dlc && !fclose(dlc));
+    char report_dir[704], last_dlc[160];
+    assert(iz_game_data_path(self,b.options_game.title_id,report_dir,sizeof report_dir));
+    BrAddonRun last_run;
+    br_addon_begin(&last_run,b.options_game.title_id,report_dir+5);
+    br_addon_built(&last_run,UINT64_C(0x0100000000002001),4,2);
+    last_run.report.state=BR_ADDON_READY;
+    br_addon_finish(&last_run);
     blocked_stat = ".update.cfg"; atomic_store(&blocked,false); atomic_store(&hold,true);
     start_layered_work(&b,self,LAYERED_UPDATE_READ);
     wait_for_read();
@@ -1141,6 +1153,11 @@ int main(void) {
     assert(update_content(&b,self,grid_down) && content_menu.direct_on);
     assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
     assert(!content_menu.direct_on && content_menu.cursor==2);
+    // Toggling both the package and the global Direct preference cannot
+    // rewrite what the previous Direct launch actually applied.
+    br_addon_message(&content_menu.last_direct,content_menu.list.game,
+                     content_menu.list.rows[0].id,last_dlc,sizeof last_dlc);
+    assert(strstr(last_dlc,"aoc/0001") && strstr(last_dlc,"4 replaced, 2 added"));
     assert(update_content(&b,self,grid_up) && update_content(&b,self,grid_up));
     assert(update_content(&b,self,HidNpadButton_A));wait_for_completion(&b);
     assert(!content_menu.unlocked && !content_menu.list.rows[0].enabled && !content_menu.direct_on);

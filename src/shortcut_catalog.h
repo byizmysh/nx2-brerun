@@ -5,6 +5,12 @@
 #include <stdint.h>
 
 #define IZ_SHORTCUT_ARGUMENT "--brerun-shortcut-v1="
+#define BR_HB_REQUEST "hb."
+#ifdef IZ_BRERUN_TEST_INSTALL
+#define BR_HB_PREFIX "brerun-test-"
+#else
+#define BR_HB_PREFIX "brerun-"
+#endif
 #define IZ_SHORTCUT_ID_SIZE 33
 #define IZ_SHORTCUT_ICON_BYTES (96u * 96u * 4u)
 enum { IZ_SHORTCUT_LIMIT = 64 };
@@ -38,6 +44,19 @@ enum { IZ_SHORTCUT_MISSING, IZ_SHORTCUT_READY, IZ_SHORTCUT_INVALID };
 int iz_shortcuts_read(IzShortcuts *);
 bool iz_shortcuts_publish(IzShortcuts *, const char *provider);
 bool iz_shortcut_id(const char *);
+bool iz_shortcut_valid(const IzShortcut *);
 bool iz_shortcut_icon(IzShortcut *, const unsigned char *rgba);
 bool iz_shortcut_read_icon(const IzShortcut *, unsigned char rgba[IZ_SHORTCUT_ICON_BYTES]);
 IzShortcut *iz_shortcut_find(IzShortcuts *, const char *id);
+
+// Private BreRun preferences. No policy bits are carried in the public catalog.
+enum { IZ_PIN_DEFAULT, IZ_PIN_ALWAYS, IZ_PIN_NEVER, IZ_PIN_RULE_LIMIT = 2048 };
+typedef struct { char id[IZ_SHORTCUT_ID_SIZE]; unsigned char mode; } IzPinRule;
+typedef struct {
+    size_t count;
+    IzPinRule rules[IZ_PIN_RULE_LIMIT];
+} IzPinRules;
+int iz_pins_read(IzPinRules *, const IzShortcuts *);
+int iz_pin_get(const IzPinRules *, const char *id);
+bool iz_pin_set(IzPinRules *, const char *id, int mode);
+bool iz_pins_write(const IzPinRules *);

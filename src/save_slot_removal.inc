@@ -19,7 +19,7 @@ static bool slot_parent_dirs(char *path) {
     return true;
 }
 
-static void run_slot_removal(const char *self, SaveSlotRemoval *r) {
+static void run_slot_removal(const char *self, SaveSlotRemoval *r, const atomic_bool *cancel) {
     const bool check = r->phase == SLOT_CHECK;
     if (!check && r->phase != SLOT_DELETE) return;
     if (lfs_in_place() || lfs_language_pending() || iz_return_pending()) {
@@ -52,10 +52,20 @@ static void run_slot_removal(const char *self, SaveSlotRemoval *r) {
         slot_problem(r, "Finish the pending save or restore before deleting this slot.");
         return;
     }
+    char digest[65];
+    if (!iz_save_deletion_digest(target, digest, cancel) || atomic_load(cancel)) {
+        slot_problem(r, "Could not verify all save files. Nothing was deleted.");
+        return;
+    }
     if (check) {
+        memcpy(r->digest, digest, sizeof digest);
         r->inode = (uint64_t)st.st_ino;
         r->modified = st.st_mtime;
         r->phase = SLOT_CONFIRM;
+        return;
+    }
+    if (memcmp(r->digest, digest, sizeof digest)) {
+        slot_problem(r, "Save files changed. Reopen Saved data and review the slot again.");
         return;
     }
     // Detach the complete tree before removing any files. An interrupted
@@ -69,8 +79,18 @@ static void run_slot_removal(const char *self, SaveSlotRemoval *r) {
         slot_problem(r, "Could not move the slot for deletion. Check the SD card and any previous cleanup.");
         return;
     }
-    if (R_FAILED(fsFsCommit(sd)) || R_FAILED(fsFsDeleteDirectoryRecursively(sd, stage + 5)) ||
-        R_FAILED(fsFsCommit(sd))) {
+    const bool detached = R_SUCCEEDED(fsFsCommit(sd));
+    // Roll back only while the tree is intact. Never replace a new slot or
+    // put a partially deleted directory back in the game's save path.
+    if (!detached && lstat(target, &st) && errno == ENOENT &&
+        R_SUCCEEDED(fsFsRenameDirectory(sd, stage + 5, target + 5))) {
+        if (R_SUCCEEDED(fsFsCommit(sd)))
+            slot_problem(r, "SD write failed. The original slot was restored.");
+        else
+            slot_problem(r, "SD write failed. Verify the original slot before playing.");
+        return;
+    }
+    if (!detached || R_FAILED(fsFsDeleteDirectoryRecursively(sd, stage + 5)) || R_FAILED(fsFsCommit(sd))) {
         r->phase = SLOT_FAILED;
         snprintf(r->problem, sizeof r->problem, "Deletion incomplete. Check the SD card and %.108s before playing.",stage);
         return;

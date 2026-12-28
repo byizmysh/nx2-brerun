@@ -14,6 +14,7 @@ probe = r'''
 #include "layered/upstream/lfs_run.h"
 #include "layered/language.h"
 #include <assert.h>
+static void br_stage(const char *label) { assert(label && *label); }
 #include <fcntl.h>
 #include <openssl/sha.h>
 #include <stdio.h>

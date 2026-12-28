@@ -117,6 +117,7 @@ static void filtered_layouts(void) {
     FILE *f=fopen("layouts/display.cfg","rb");
     assert(f && fread(raw,1,sizeof raw,f)==sizeof raw && fgetc(f)==EOF && !fclose(f));
     assert(!memcmp(raw,"BRVIEW03",8));
+    assert(raw[12]==5 && raw[BR_VIEW_BYTES+10]==BR_GRID && raw[BR_VIEW_BYTES+8]==BR_LIST);
     // A previous file survives a power cut between publication and cleanup.
     assert(br_preferences_save("layouts",saved));
     assert(!rename("layouts/display.cfg","layouts/display.cfg.previous"));
@@ -141,6 +142,15 @@ static void filtered_layouts(void) {
     br_preferences_track(&p,&(BrCardView){0});
     assert(br_preferences_save("layouts",p));
     assert(!stat("layouts/display.cfg",&s) && s.st_size==12);
+    p.remember=true;
+    p.last.type=BR_RECENT;
+    p.layouts[BR_RECENT-1]=BR_LIST;
+    assert(br_preferences_save("layouts",p));
+    assert(br_preferences_read("layouts/display.cfg",&after) && br_preferences_equal(&after,&p));
+    p.last=(BrCardView){BR_GROUP,"Recent",BR_FAVORITES};
+    p.layouts[BR_GROUP-1]=BR_GRID;
+    assert(br_preferences_save("layouts",p));
+    assert(br_preferences_read("layouts/display.cfg",&after) && br_preferences_equal(&after,&p));
     p.layouts[0]=255;
     assert(!br_preferences_save("layouts",p));
 }
@@ -247,6 +257,15 @@ static void themes(void) {
 }
 
 int main(void) {
+    assert(!mkdir("densities",0700));
+    for (unsigned i=0;i<36;++i) {
+        BrLibraryPrefs prefs={.large={i%2,i/2%2},.gap={i/4%3,i/12},.theme=i%4,.remember=true};
+        assert(br_preferences_save("densities",prefs));
+        BrLibraryPrefs loaded=br_preferences_load("densities");
+        assert(br_preferences_equal(&prefs,&loaded));
+    }
+    assert(!br_preferences_valid((BrLibraryPrefs){.gap={0,3}}));
+    assert(!br_preferences_valid((BrLibraryPrefs){.large={2,0}}));
     themes();
     assert(!mkdir("cover-settings",0700) && !chdir("cover-settings") && !mkdir("cards",0700));
     filtered_layouts();

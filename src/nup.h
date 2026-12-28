@@ -10,6 +10,8 @@
 #define NUP_NAME_LIMIT 255
 #define NUP_DISPLAY_VERSION_SIZE 16
 #define NUP_INDEX_HEX_SIZE 65
+#define NUP_MISSING_PROGRAM "No program in this NUP. Choose the base game."
+#define NUP_MISSING_ID "No game ID found in this NUP."
 #define NUP_INCOMPLETE_MESSAGE "This NUP is incomplete. Check the transfer and split parts."
 
 typedef bool (*NupRead)(void *, uint64_t, void *, size_t);
@@ -63,7 +65,9 @@ typedef struct {
     char title[128], display_version[NUP_DISPLAY_VERSION_SIZE];
     char index_digest[NUP_INDEX_HEX_SIZE];
     NupAddonStatus addons;
-    bool split, incomplete;
+    bool split, incomplete, switch2_edition, missing_program;
+    // Static message for the scan log when no selectable program was found.
+    const char *rejection;
 } NupPreview;
 
 uint32_t iz_le32(const void *);

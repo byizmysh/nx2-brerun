@@ -1,4 +1,5 @@
 #include "layered/upstream/lfs_run.h"
+#include "layered/recovery_hint.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@ enum { DIALOG_NONE, DIALOG_LAUNCH_ERROR, DIALOG_DIAGNOSTICS, DIALOG_LAYERED_WAIT
 enum { VIEW_LIBRARY, VIEW_FILES };
 typedef struct {
     bool recovery_retry, diagnostic_ok;
+    BrRecoveryHint recovery_hint;
     int diagnostic, dialog, view;
     const char *diagnostic_status;
     struct { LfsSupport support; IzPathHost paths_grant; } layered;
@@ -23,7 +25,7 @@ static const char *ui_label(const char *text) { return text; }
 
 void lfs_support(LfsSupport *out) { *out = (LfsSupport){.answered=answered, .usable=answered, .protocol=13, .ready_host_pid=answered ? 123 : 0}; }
 int lfs_in_place(void) { return pending; }
-static int iz_return_pending(void) { return file_work; }
+bool iz_return_pending(void) { return file_work; }
 int lfs_language_pending(void) { return language; }
 static void iz_layered_log_support(const char *app, const LfsSupport *support) {
     assert(!strcmp(app, expected_app) && !support->usable && support->why[0]);
@@ -59,6 +61,22 @@ static void check(const char *app) {
         assert(fresh.recovery_retry && fresh.dialog == DIALOG_NONE && !opened && !workers);
         assert(!fresh.layered.support.usable && !strcmp(fresh.layered.support.why, "Recovery incomplete"));
     }
+    recovery_interrupted(&b, app, IZ_RECOVERY_DONOR_OPEN);
+    assert(!strcmp(br_recovery_title(&b.recovery_hint),"Donor still open"));
+    assert(strstr(br_recovery_action(&b.recovery_hint),"HOME") && !opened && !workers);
+    char detail[1024] = "Current owner";
+    assert(!br_recovery_append(&b.recovery_hint,detail,3));
+    assert(br_recovery_append(&b.recovery_hint,detail,sizeof detail));
+    assert(strstr(detail,"Current owner") && strstr(detail,IZ_RECOVERY_DONOR_OPEN));
+    char failure[]="Recovery stopped. Returning the donor saves.";
+    recovery_interrupted(&b,app,failure);
+    memset(failure,0,sizeof failure);
+    assert(strstr(b.recovery_hint.reason,"donor saves") && strstr(b.recovery_hint.action,"save backups"));
+    recovery_interrupted(&b,app,"Recovery stopped. A system save changed after export.");
+    assert(!strcmp(b.recovery_hint.title,"Save changed"));
+    recovery_interrupted(&b,app,"Two recovery records. Keep both.");
+    assert(!strcmp(b.recovery_hint.title,"Recovery conflict"));
+    assert(!opened && !workers);
     b.dialog = DIALOG_LAUNCH_ERROR;
     recovery_interrupted(&b, app, "Donor files are busy");
     assert(b.dialog == DIALOG_LAUNCH_ERROR && !open_pending_recovery(&b));

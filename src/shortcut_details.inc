@@ -12,14 +12,7 @@ static void queue_selected_detail(Browser *b, const Entry *game) {
 static void write_card_export(CardWorker *work) {
     IzShortcutDetail *d = &work->detail;
     IzGameCardDetails *info = &work->result;
-    if (!work->reuse_details) {
-        card_launch_details(work);
-#ifdef IZ_HAS_SWITCH1
-        card_content(work);
-#endif
-        if (!card_still_wanted(work)) return;
-        iz_game_card_times(work->self, &work->request, info, card_still_wanted, work, &info->times);
-    }
+    if (!work->reuse_details) card_snapshot(work);
     if (!card_still_wanted(work)) return;
     if (info->active_version[0]) shortcut_text(d->version, sizeof d->version, info->active_version);
     d->direct = info->direct;
@@ -32,13 +25,32 @@ static void write_card_export(CardWorker *work) {
     shortcut_text(d->modified, sizeof d->modified, card_time_text(info->times.modified, "No saved files", date));
     shortcut_text(d->snapshot, sizeof d->snapshot, card_time_text(info->times.snapshot, "None", date));
     work->exported = iz_shortcut_detail_write(d);
+    // The bulk action never waits for archive or artwork reads on the UI thread.
+    if (work->export_icon.icon[0] && card_still_wanted(work)) {
+        unsigned char *rgba = malloc(IZ_SHORTCUT_ICON_BYTES);
+        if (rgba && !iz_shortcut_read_icon(&work->export_icon, rgba))
+            memset(work->export_icon.icon, 0, sizeof work->export_icon.icon);
+        free(rgba);
+    }
+    if (!work->export_icon.icon[0] && card_still_wanted(work) &&
+        !export_shortcut_icon(work->export_cache, work->archive_reader, &work->request, &work->export_icon))
+        work->exported = false;
 }
 
 static void finish_card_export(Browser *b) {
     CardWorker *work = &b->card;
     if (!b->detail_list || work->request_generation != work->generation) return;
-    const IzShortcut *e = iz_shortcut_find(b->detail_list, work->detail.id);
-    if (!e || strcmp(e->revision, work->detail.revision)) return;
+    IzShortcut *e = iz_shortcut_find(b->detail_list, work->detail.id);
+    if (!e || !e->available || strcmp(e->revision, work->detail.revision)) return;
+    if (work->export_icon.icon[0] && strcmp(e->icon, work->export_icon.icon)) {
+        char prior[sizeof e->icon];
+        memcpy(prior,e->icon,sizeof prior);
+        strcpy(e->icon, work->export_icon.icon);
+        if (!iz_shortcuts_publish(b->detail_list, IZ_NUP_VERSION)) {
+            memcpy(e->icon,prior,sizeof prior);
+            work->exported = false;
+        }
+    }
     b->details_due &= ~(UINT64_C(1) << (e - b->detail_list->entries));
     if (!work->exported && b->dialog == DIALOG_OPTIONS && b->options_game.title_id == work->request.title_id)
         snprintf(b->shortcut_status, sizeof b->shortcut_status, "Shortcut saved. Refresh the library to retry card details.");
@@ -88,15 +100,26 @@ static void publish_next_card(Browser *b, const char *self) {
     }
     work->self = self;
 #ifdef IZ_HAS_SWITCH1
+    work->reset_dlc=work->dlc_dirty || !work->recent_count;
+    work->dlc_dirty=false;
     strcpy(work->archive_reader, b->switch_keys);
 #endif
     work->request = *game;
+    work->export_icon = *e;
+    strcpy(work->export_cache, b->cache_dir);
     work->request_generation = work->generation;
     work->host_usable = b->layered.support.usable;
     work->host_id = b->host_program_id;
     work->layered1 = b->original_global_settings.layered1;
     work->reuse_details = work->wanted && b->card_ready && card_key_equal(&work->key, game);
     if (work->reuse_details) work->result = b->card_details;
+    else {
+        const IzRecentCard *cached=recent_card(work,game);
+        if (cached) {
+            work->result=cached->details;
+            work->reuse_details=true;
+        }
+    }
     work->exporting = true;
     work->exported = false;
     atomic_store_explicit(&work->done, false, memory_order_relaxed);

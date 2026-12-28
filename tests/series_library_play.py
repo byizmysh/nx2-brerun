@@ -86,7 +86,9 @@ int main(void) {
  assert(ALT==PLAY_ONLY);GO;
  b.original_global_settings.route_error=false;
  b.selected=1;assert(ALT==PLAY_ONLY);GO;
- b.host_platform=IZ_HOST_SWITCH2;assert(ALT==PLAY_READING);GO;
+ b.host_platform=IZ_HOST_SWITCH2;games[1].needs_exefs=true;
+ assert(ALT==PLAY_ONLY && library_needs_details(&b,games+1));GO;
+ games[1].needs_exefs=false;assert(ALT==PLAY_READING);GO;
  b.card_ready=true;assert(ALT==PLAY_ONLY);GO;
  b.card_details=iz_direct_card();assert(ALT==PLAY_LAYERED2);GO;
  b.card_details.direct=false;assert(ALT==PLAY_DIRECT2);GO;

@@ -4,7 +4,10 @@
 #include "../layered/modsets.h"
 extern int br_mods(IzVisitModDir visit, void *ctx, char *error, size_t room);
 
+#include "direct_addon_mods.inc"
+
 typedef struct {
+    BrAddonSources *addons;
     Rom *rom;
     FsFileSystem *sd;
     char path[FS_MAX_PATH];
@@ -61,10 +64,19 @@ static bool br_scan_mods(BrModTree *tree, u32 parent, size_t used, unsigned dept
 static bool br_lay_mod(void *ctx, const char *path, bool flat) {
     BrModTree *tree = ctx;
     if (!tree->sd || strncmp(path, "sdmc:/", 6) || strlen(path + 5) >= sizeof tree->path) return false;
+    if (!br_index_addons(tree->addons, path, flat)) return false;
     strcpy(tree->path, path + 5);
     tree->root = strlen(tree->path);
     const u32 before = tree->rom->replaced, extra = tree->rom->added;
     if (!br_scan_mods(tree, 0, tree->root, 0, flat)) return false;
     nx2_log("[mods] %s: %u replaced, %u added\n", path, (u64)(tree->rom->replaced-before), (u64)(tree->rom->added-extra));
+    return true;
+}
+
+static bool br_apply_addons(const BrAddonSources *list, unsigned index, Rom *rom, FsFileSystem *sd) {
+    BrModTree pack = {.rom = rom, .sd = sd};
+    for (const BrAddonRoot *root = list->head; root; root = root->next) {
+        if (root->index == index && !br_lay_mod(&pack, root->path, false)) return false;
+    }
     return true;
 }

@@ -4,7 +4,7 @@ typedef enum { PLAY_ONLY, PLAY_READING, PLAY_LAYERED1, PLAY_DIRECT1, PLAY_LAYERE
 
 static LibraryAlternative library_alternative(const Browser *b, const Entry *game) {
     if (b->view != VIEW_LIBRARY || b->dialog != DIALOG_NONE || b->recovery_retry ||
-        !game || game->arm32 || game->directory || game->incomplete || host_blocks_game(b, game)) return PLAY_ONLY;
+        !game || game->arm32 || game->directory || library_needs_details(b,game)) return PLAY_ONLY;
     if ((game->switch1 || game->loose) && switch1_can_direct(game)) {
         if (b->original_global_settings.route_error) return PLAY_ONLY;
         return b->original_global_settings.layered1 ? PLAY_DIRECT1 : PLAY_LAYERED1;
@@ -21,23 +21,22 @@ static bool suggest_switch1_host(const Browser *b, const Entry *game) {
 }
 // Leave the bottom command bar unchanged. The two routes live alongside
 // the selected game's save information, even on the compact display.
-static void play_key(int x, int w, bool primary, const char *label, bool experimental) {
+static void play_key(int x, int w, bool primary, const char *label) {
     const unsigned fill = primary ? br_palette->action : br_palette==&br_themes[BR_CLASSIC] ? 0x243249 : CONTROL;
     const unsigned key_bg = primary ? TEAL : 0x384963;
     const char *key = primary ? "A" : "ZL";
     const int cap = primary ? 34 : 50, top = 855;
     rounded_panel(x,top,w,46,13,fill,fill);
     rounded_panel(x+10,top+6,cap,34,primary ? 17 : 10,key_bg,key_bg);
-    text(x+10+(cap-text_width(key,DETAIL_TEXT))/2,top+10,key,primary ? BG : TEXT,key_bg,DETAIL_TEXT,cap);
-    const int left=x+cap+21, room=w-cap-31-(experimental ? 34 : 0);
-    text(left,top+8,label,primary ? TEAL : TEXT,fill,FOOTER_TEXT,room);
-    if (experimental) menu_icon(x+w-42,top+7,MENU_ICON_FLASK_CONICAL,32,GOLD);
+    key_mark(x+10+cap/2,top+23,key,primary ? BG : TEXT,key_bg,DETAIL_TEXT);
+    const int left=x+cap+21, room=w-cap-31;
+    text(left,cap_y(top+23,FOOTER_TEXT),label,primary ? TEAL : TEXT,fill,FOOTER_TEXT,room);
 }
 
 static bool draw_play_keys(const Browser *b, const Entry *game) {
     const LibraryAlternative alt = library_alternative(b,game);
     if (game && game->arm32 && !game->incomplete && !b->recovery_retry) {
-        play_key(1284,234,true,"LayeredFS",false);
+        play_key(1284,234,true,"LayeredFS");
         text(1534,863,"32-bit game",MUTED,PANEL,DETAIL_TEXT,288);
         text(1289,910,"Requires a matching 32-bit donor",MUTED,PANEL,DETAIL_TEXT,538);
         return true;
@@ -45,8 +44,8 @@ static bool draw_play_keys(const Browser *b, const Entry *game) {
     if (alt == PLAY_ONLY || alt == PLAY_READING) return false;
     const bool classic = alt == PLAY_LAYERED1 || alt == PLAY_DIRECT1;
     const bool direct=alt==PLAY_LAYERED1 || alt==PLAY_LAYERED2;
-    play_key(1284,234,true,direct ? "Direct" : "LayeredFS",alt==PLAY_LAYERED1 || alt==PLAY_DIRECT2);
-    play_key(1528,304,false,direct ? "LayeredFS once" : "Direct once",alt==PLAY_LAYERED2 || alt==PLAY_DIRECT1);
+    play_key(1284,234,true,direct ? "Direct" : "LayeredFS");
+    play_key(1528,304,false,direct ? "LayeredFS once" : "Direct once");
     if (direct && suggest_switch1_host(b,game)) {
         rounded_panel(1284,905,548,33,10,HOST_WARNING_BG,HOST_WARNING_BG);
         menu_icon(1298,905,MENU_ICON_GAMEPAD_2,32,GOLD);

@@ -17,7 +17,7 @@ typedef struct {
     uint64_t title, serial;
     uint32_t limit_kib, peak_kib, failed, version;
     char build[65];
-    uint8_t reserved[3];
+    uint8_t video_stalled, reserved[2]; // Reuse a zero byte of v1. No extra file.
     uint32_t checksum;
 } BrGraphicsRecord;
 #ifdef __cplusplus
@@ -34,6 +34,7 @@ static inline uint32_t br_graphics_checksum(const BrGraphicsRecord *r) {
 static inline bool br_graphics_valid(const BrGraphicsRecord *r) {
     if (r->version!=1 || !r->serial || (r->title>>56)!=1 || (r->title&4095) ||
         !r->limit_kib || r->limit_kib>16384u*1024 || r->peak_kib>r->limit_kib ||
+        r->video_stalled>1 || (r->video_stalled && r->limit_kib-r->peak_kib>4096) ||
         r->failed>1 || (r->failed && r->peak_kib!=r->limit_kib) || r->build[64] ||
         r->checksum!=br_graphics_checksum(r)) return false;
     size_t n=strspn(r->build,"0123456789abcdefABCDEF");

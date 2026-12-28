@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "modsets.h"
+#include "../display_text.h"
 #include "pack_selection.hpp"
 #include "resource_io.hpp"
 #include "../game_layout.h"
@@ -386,29 +387,31 @@ bool iz_modsets_summary(const char *data, IzModSummary *out) {
     std::vector<std::string> order;
     bool present = false;
     if (!read_selection(data, names, &order, &out->slot, false, &present)) return false;
-    out->count = static_cast<unsigned>(order.size());
-    std::string first;
-    for (size_t i = 0; i < order.size(); ++i) {
-        struct stat st{};
-        if (lstat((std::string(data) + "/mods/" + order[i]).c_str(), &st)) {
-            if (errno != ENOENT) return false;
-            out->missing = true;
-        } else if (!S_ISDIR(st.st_mode)) out->missing = true;
-        if (i < 2) { if (i) first += ", "; first += order[i]; }
-    }
-    std::snprintf(out->names, sizeof out->names, "%s", first.c_str());
-    if (present) iz_modsets_matching_profile(data, order, out->slot, out->profile);
+    std::string first, missing;
+    auto add = [&](const std::string &name) {
+        if (out->count < 2) {
+            if (out->count) first += ", ";
+            first += name;
+        }
+        ++out->count;
+    };
     IzAtmosphereMods atmosphere{};
     if (!iz_atmosphere_inspect(data, &atmosphere)) return false;
     const int local = local_romfs(data);
     if (local < 0) return false;
-    if (atmosphere_active(atmosphere) || local) {
-        std::string label = atmosphere_active(atmosphere) ? "Atmosphere" : "";
-        if (local) { if (!label.empty()) label += ", "; label += "romfs/"; }
-        label += !order.empty() ? ", " + order.front() : out->fallback ? ", mods/" : "";
-        std::snprintf(out->names, sizeof out->names, "%s", label.c_str());
-        out->count += atmosphere_active(atmosphere) + local + out->fallback;
+    if (atmosphere_active(atmosphere)) add("Atmosphere");
+    if (local) add("romfs/");
+    for (const auto &name : order) {
+        struct stat st{};
+        if (lstat((std::string(data) + "/mods/" + name).c_str(), &st)) {
+            if (errno != ENOENT) return false;
+            if (missing.empty()) missing = name;
+        } else if (!S_ISDIR(st.st_mode) && missing.empty()) missing = name;
+        add(name);
     }
+    out->missing = !missing.empty();
+    br_display_copy(out->names, sizeof out->names, (out->missing ? missing : first).c_str());
+    if (present) iz_modsets_matching_profile(data, order, out->slot, out->profile);
     return true;
 }
 

@@ -2,24 +2,13 @@
 #define IZ_TRANSFER_H
 
 #include <stdbool.h>
+#include "br_mtp.h"
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
 
 enum { IZ_TRANSFER_PORT = 38617, IZ_TRANSFER_NAME_CAP = 201, IZ_TRANSFER_CODE_DIGITS = 4,
        IZ_TRANSFER_QUEUE_CAP = 64 };
-
-typedef enum { IZ_QUEUE_WAITING, IZ_QUEUE_RECEIVING, IZ_QUEUE_SAVED, IZ_QUEUE_PAUSED,
-               IZ_QUEUE_FAILED, IZ_QUEUE_CANCELLED, IZ_QUEUE_INSTALLING, IZ_QUEUE_INSTALLED } IzTransferQueueState;
-typedef struct {
-    char name[IZ_TRANSFER_NAME_CAP];
-    uint64_t size;
-    IzTransferQueueState state;
-} IzTransferQueueItem;
-typedef struct {
-    unsigned count;
-    IzTransferQueueItem items[IZ_TRANSFER_QUEUE_CAP];
-} IzTransferQueue;
 
 typedef enum {
     IZ_TRANSFER_READY, IZ_TRANSFER_RECEIVING, IZ_TRANSFER_DONE, IZ_TRANSFER_SPLIT,
@@ -29,6 +18,19 @@ typedef enum {
     IZ_TRANSFER_INSTALLED, IZ_TRANSFER_INSTALL_ERROR, IZ_TRANSFER_READ_ERROR
 } IzTransferStatus;
 
+typedef enum { IZ_QUEUE_WAITING, IZ_QUEUE_RECEIVING, IZ_QUEUE_SAVED, IZ_QUEUE_PAUSED,
+               IZ_QUEUE_FAILED, IZ_QUEUE_CANCELLED, IZ_QUEUE_INSTALLING, IZ_QUEUE_INSTALLED } IzTransferQueueState;
+typedef struct {
+    char name[IZ_TRANSFER_NAME_CAP];
+    uint64_t size;
+    IzTransferQueueState state;
+    IzTransferStatus result;
+} IzTransferQueueItem;
+typedef struct {
+    unsigned count;
+    IzTransferQueueItem items[IZ_TRANSFER_QUEUE_CAP];
+} IzTransferQueue;
+
 typedef struct {
     unsigned files;
     uint64_t bytes;
@@ -36,7 +38,16 @@ typedef struct {
 
 typedef enum { IZ_TRANSFER_PAUSE = 1, IZ_TRANSFER_CANCEL, IZ_TRANSFER_NEXT } IzTransferCommand;
 
+typedef enum { BR_RX_HTTP, BR_RX_GAMES, BR_RX_MODS, BR_RX_IPS, BR_RX_SAVE, BR_RX_ART } BrReceive;
+
 typedef struct {
+    BrReceive usb;
+    uint64_t usb_nonce;
+    BrMtpRead usb_read;
+    void *usb_source;
+    atomic_bool usb_ended;
+    atomic_uchar usb_note[128];
+    bool (*accept_file)(void *,const char *,char *,size_t);
     const char *directory;
     bool mods; // Same receiver and protocol; only the accepted files and destination differ.
     char destination[128];
@@ -51,6 +62,7 @@ typedef struct {
     char code[IZ_TRANSFER_CODE_DIGITS + 1];
     unsigned attempts;
     atomic_bool stop;
+    atomic_uint limit_mib;
     atomic_int status;
     _Atomic uint64_t received, total;
     atomic_uint pending, completed;
@@ -79,6 +91,8 @@ bool iz_transfer_open(IzTransfer *, const char *directory, uint32_t address, uin
                       unsigned split_mib, uint64_t random);
 bool iz_transfer_open_mods(IzTransfer *, const char *directory, const char *game,
                            uint32_t address, uint16_t port, uint64_t random);
+bool br_transfer_usb_open(IzTransfer *,BrReceive,const char *,unsigned,uint64_t);
+void br_transfer_usb_run(void *);
 void iz_transfer_run(void *);
 void iz_transfer_close(IzTransfer *);
 void iz_transfer_filename(const IzTransfer *, char name[IZ_TRANSFER_NAME_CAP]);

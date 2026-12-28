@@ -38,7 +38,7 @@ extern int iz_game_language_index;
 extern bool iz_game_nvn_native;
 extern bool iz_direct_boost, iz_direct_unlock;
 extern unsigned iz_game_hud_mode;
-extern unsigned iz_hud_keys;
+extern unsigned iz_hud_keys, iz_hud_initial_cap, iz_hud_dynamic, iz_hud_target, iz_hud_display_mode;
 extern bool iz_hud_no_memory, iz_hud_menu, iz_hud_sidebar, iz_hud_visible;
 extern void *iz_hud_storage, *iz_hud_blend;
 extern unsigned iz_hud_display_w, iz_hud_display_h;

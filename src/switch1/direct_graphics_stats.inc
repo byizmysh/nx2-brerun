@@ -16,7 +16,7 @@ static struct {
     uint32_t saved_peak, observed_kib;
     BrDirectSession session;
     unsigned alert, banner;
-    bool started, saved, notified;
+    bool started, saved, notified, saved_stall;
 } br_meter;
 
 unsigned br_session_alert(void) {
@@ -103,6 +103,11 @@ static void br_graphics_poll(uint64_t tick,int last,int fatal) {
         const uint64_t ms=armTicksToNs(tick)/1000000;
         unsigned alert=br_session_step(&br_meter.session,ms,
             __atomic_load_n(&nx2_shown,__ATOMIC_RELAXED),stalled,failure && sampled && used==limit);
+        // Different from a fatal pool refusal. A high peak alone is
+        // insufficient. The VP9 fault, audio wait and live pressure must overlap.
+        if (!stalled) r->video_stalled=0;
+        else if (alert==BR_VIDEO_STALLED && sampled && limit-used<=(4ull<<20))
+            r->video_stalled=1;
         if (alert!=br_session_alert()) {
             __atomic_store_n(&br_meter.banner,alert,__ATOMIC_RELEASE);
             __atomic_store_n(&br_meter.alert,alert,__ATOMIC_RELEASE);
@@ -117,11 +122,13 @@ static void br_graphics_poll(uint64_t tick,int last,int fatal) {
         r->peak_kib=r->limit_kib;
     }
     if ((!last && tick<br_meter.next_write) ||
-        (!r->failed && br_meter.saved && br_meter.saved_peak==r->peak_kib)) return;
+        (!r->failed && br_meter.saved && br_meter.saved_peak==r->peak_kib &&
+         br_meter.saved_stall==r->video_stalled)) return;
     br_meter.next_write=tick+armNsToTicks(30000000000ull);
     if (!br_graphics_publish(br_meter.data,r)) return;
     br_meter.saved=true;
     br_meter.saved_peak=r->peak_kib;
+    br_meter.saved_stall=r->video_stalled;
     if (r->failed) {
         char file[768];
         if (iz_app_data_path(br_menu,BR_GRAPHICS_NOTICE,file,sizeof file))

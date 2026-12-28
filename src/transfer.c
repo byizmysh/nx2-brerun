@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #include "transfer.h"
+#include "sd_entry_count.h"
 #include "nup_parts.h"
 #include "settings.h"
 #include "game_layout.h"
@@ -204,7 +205,7 @@ static bool allowed_for_receiver(const IzTransfer *transfer, const char *name, u
     const size_t length = strlen(name);
     const size_t suffix = iz_mod_archive_suffix(name), stem = length - suffix;
     return upload_name_allowed(name) && !!suffix == transfer->mods && size >= upload_header_size(name) &&
-        size <= IZ_TRANSFER_AUTO_PART * NUP_PART_LIMIT && (!transfer->mods ||
+        (transfer->usb || size <= IZ_TRANSFER_AUTO_PART * NUP_PART_LIMIT) && (!transfer->mods ||
         (length < 96 && stem && stem <= 91 && name[stem-1] != '.' && name[stem-1] != ' '));
 }
 
@@ -231,7 +232,7 @@ bool iz_transfer_queue(const IzTransfer *transfer, IzTransferQueue *out, unsigne
     return false;
 }
 
-static void queue_state(IzTransfer *transfer, const char *name, uint64_t size, IzTransferQueueState state) {
+static void queue_state(IzTransfer *transfer, const char *name, uint64_t size, IzTransferQueueState state, IzTransferStatus result) {
     IzTransferQueue *queue = &transfer->queue_draft;
     unsigned row = 0;
     while (row < queue->count && (strcmp(queue->items[row].name, name) || queue->items[row].size != size)) ++row;
@@ -242,6 +243,7 @@ static void queue_state(IzTransfer *transfer, const char *name, uint64_t size, I
         queue->items[row].size = size;
     }
     queue->items[row].state = state;
+    queue->items[row].result = result;
     queue_publish(transfer);
 }
 
@@ -249,7 +251,7 @@ static void queue_result(IzTransfer *transfer, const Upload *upload, IzTransferS
     const IzTransferQueueState state = status == IZ_TRANSFER_INSTALLED ? IZ_QUEUE_INSTALLED :
         status == IZ_TRANSFER_DONE || status == IZ_TRANSFER_SPLIT ? IZ_QUEUE_SAVED :
         status == IZ_TRANSFER_INTERRUPTED ? IZ_QUEUE_PAUSED : status == IZ_TRANSFER_CANCELLED ? IZ_QUEUE_CANCELLED : IZ_QUEUE_FAILED;
-    queue_state(transfer, upload->name, upload->size, state);
+    queue_state(transfer, upload->name, upload->size, state, status);
 }
 
 void iz_transfer_install_message(const IzTransfer *transfer, char message[256]) {
@@ -265,6 +267,10 @@ static uint64_t monotonic_ms(void) {
 
 static ssize_t receive(const IzTransfer *transfer, int client, void *data, size_t size, uint64_t deadline,
                        unsigned job) {
+    if (transfer->usb_read) {
+        int n=transfer->usb_read(transfer->usb_source,data,size);
+        return n>0 && (size_t)n<=size ? n : -1;
+    }
     struct pollfd input = {.fd = client, .events = POLLIN};
     while (!interrupted(transfer, job) && monotonic_ms() < deadline) {
         const int ready = poll(&input, 1, 150);
@@ -403,8 +409,10 @@ static bool target_path(Output *out, const char *directory) {
     return true;
 }
 
-static bool publish(const Output *out) {
-    if (!path_available(out->target)) return false;
+static bool publish(const IzTransfer *transfer, unsigned selection, const Output *out) {
+    // Scanning a large library and checking the target can block on SD I/O.
+    // Honor a stop, pause or cancel before committing the rename.
+    if (!path_available(out->target) || interrupted(transfer, selection)) return false;
     char source[PATH_CAP];
     if (out->saved.part_size)
         snprintf(source, sizeof(source), "%s/data", out->staging);
@@ -487,7 +495,7 @@ static bool remove_job(const Output *out) {
     return !rmdir(out->staging) || errno == ENOENT;
 }
 
-static int reserve(const Output *out, unsigned part) {
+static int reserve(const Output *out, unsigned part, uint64_t at) {
     char path[PATH_CAP];
     if (!staged_path(out, part, path)) return -1;
     uint64_t size = out->saved.size;
@@ -499,20 +507,30 @@ static int reserve(const Output *out, unsigned part) {
         size -= part * out->saved.part_size;
         if (size > out->saved.part_size) size = out->saved.part_size;
     }
-    int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0666);
-    if (fd < 0 && errno == EEXIST) {
+    // A nonzero offset depends on bytes already on disk. Never create
+    // a replacement with a zero-filled prefix if that part disappeared.
+    if (at >= size) { errno = EINVAL; return -1; }
+    int fd = at ? -1 : open(path, O_RDWR | O_CREAT | O_EXCL, 0666);
+    const bool created = fd >= 0;
+    if (!created) {
+        if (!at && errno != EEXIST) return -1;
         fd = open(path, O_RDWR);
         if (fd < 0) return -1;
         struct stat status;
-        if (!fstat(fd, &status) && S_ISREG(status.st_mode) && (uint64_t)status.st_size == size) return fd;
-        close(fd);
-        errno = EIO;
-        return -1;
+        if (fstat(fd, &status) || !S_ISREG(status.st_mode) ||
+            ((uint64_t)status.st_size != size && (at || status.st_size))) {
+            close(fd);
+            errno = EIO;
+            return -1;
+        }
+        if (status.st_size) return fd;
+        // A stop between creation and allocation can leave the next part empty.
+        // The incoming stream starts at byte zero for this part.
     }
-    if (fd >= 0 && ftruncate(fd, (off_t)size)) {
+    if (ftruncate(fd, (off_t)size)) {
         const int error = errno;
         close(fd);
-        unlink(path);
+        if (created) unlink(path);
         errno = error;
         return -1;
     }
@@ -659,10 +677,18 @@ static bool tail_hash(Output *out, uint64_t position, uint32_t *hash) {
     return ok;
 }
 
-static bool verify_checkpoint(Output *out) {
-    if (!out->offset) return true;
+static bool check_parts(Output *out, uint64_t through, bool publishing) {
+    if (!through) return true;
     const uint64_t step = out->saved.part_size ? out->saved.part_size : out->saved.size;
-    const unsigned parts = (unsigned)((out->offset - 1) / step + 1);
+    const unsigned parts = (unsigned)((through - 1) / step + 1);
+    if (publishing && out->saved.part_size) {
+        // The entire directory will be renamed, including unexpected files.
+        char folder[PATH_CAP];
+        snprintf(folder, sizeof folder, "%s/data", out->staging);
+        uint64_t count;
+        if (!br_sd_entry_count(folder, &count)) { out->read_error = true; return false; }
+        if (count != parts) return false;
+    }
     for (unsigned i = 0; i < parts; ++i) {
         char path[PATH_CAP];
         struct stat status;
@@ -675,6 +701,12 @@ static bool verify_checkpoint(Output *out) {
         }
         if (!S_ISREG(status.st_mode) || (uint64_t)status.st_size != expected) return false;
     }
+    return true;
+}
+
+static bool verify_checkpoint(Output *out) {
+    if (!out->offset) return true;
+    if (!check_parts(out, out->offset, false)) return false;
     uint32_t hash;
     return tail_hash(out, out->offset, &hash) && hash == out->tail;
 }
@@ -709,21 +741,30 @@ static IzTransferCommand take_command(IzTransfer *transfer, const SelectedJob *s
 }
 
 static void update_pending(IzTransfer *transfer, SelectedJob *selection) {
+    if (transfer->usb) return;
     DIR *dir = opendir(transfer->directory);
-    if (!dir) return;
     unsigned count = 0;
     Output first = {0}, next = {0};
     bool after_selected = false;
-    for (struct dirent *entry; (entry = readdir(dir));) {
+    bool complete = false;
+    while (dir) {
+        errno = 0;
+        const struct dirent *entry = readdir(dir);
+        if (!entry) { complete = !errno; break; }
         if (strncmp(entry->d_name, staging_prefix, sizeof(staging_prefix) - 1)) continue;
         char state[PATH_CAP];
         const int n = snprintf(state, sizeof(state), "%s/%s/state", transfer->directory, entry->d_name);
         if (n <= 0 || (size_t)n >= sizeof(state)) continue;
         FILE *file = fopen(state, "rb");
-        if (!file) continue;
+        if (!file) {
+            if (errno == ENOENT || errno == ENOTDIR) continue;
+            break;
+        }
         Output out = {0};
         const bool valid = read_state(file, &out);
-        if (fclose(file) || !valid || !stage_path(&out, transfer->directory, out.saved.name, out.saved.size, out.saved.key) ||
+        const bool failed = ferror(file);
+        if (fclose(file) || failed) break;
+        if (!valid || !stage_path(&out, transfer->directory, out.saved.name, out.saved.size, out.saved.key) ||
             strcmp(strrchr(out.staging, '/') + 1, entry->d_name)) continue;
         if (selection) {
             if (!count) first = out;
@@ -732,14 +773,19 @@ static void update_pending(IzTransfer *transfer, SelectedJob *selection) {
         }
         ++count;
     }
-    closedir(dir);
+    // A partial listing must not replace the last known count or selected job.
+    if (!dir || closedir(dir) || !complete) {
+        if (selection && !selection->staging[0] && atomic_load(&transfer->status)==IZ_TRANSFER_READY)
+            atomic_store(&transfer->status, IZ_TRANSFER_READ_ERROR);
+        return;
+    }
     if (selection && count) {
         const Output *chosen = next.staging[0] ? &next : &first;
         set_filename(transfer, chosen->saved.name);
         atomic_store(&transfer->received, chosen->offset);
         atomic_store(&transfer->total, chosen->saved.size);
         atomic_store(&transfer->status, IZ_TRANSFER_INTERRUPTED);
-        queue_state(transfer, chosen->saved.name, chosen->saved.size, IZ_QUEUE_PAUSED);
+        queue_state(transfer, chosen->saved.name, chosen->saved.size, IZ_QUEUE_PAUSED, IZ_TRANSFER_INTERRUPTED);
         select_job(transfer, selection, chosen->staging);
     }
     atomic_store(&transfer->pending, count);
@@ -751,7 +797,7 @@ static IzTransferStatus cancel_job(IzTransfer *transfer, SelectedJob *selection,
     if (current) {
         char name[NAME_CAP];
         iz_transfer_filename(transfer, name);
-        queue_state(transfer, name, atomic_load(&transfer->total), IZ_QUEUE_CANCELLED);
+        queue_state(transfer, name, atomic_load(&transfer->total), IZ_QUEUE_CANCELLED, IZ_TRANSFER_CANCELLED);
         select_job(transfer, selection, "");
         atomic_store(&transfer->received, 0);
         atomic_store(&transfer->total, 0);
@@ -767,6 +813,12 @@ static IzTransferStatus new_destination(const IzTransfer *transfer, const Upload
     strcpy(out->saved.key, upload->key);
     if (!transfer->mods && transfer->part_size && upload->size > transfer->part_size)
         out->saved.part_size = transfer->part_size;
+    // A configured small split must never create an unreadable part 101.
+    if (out->saved.part_size && (upload->size-1)/out->saved.part_size>=NUP_PART_LIMIT) {
+        if (!transfer->usb || (upload->size-1)/IZ_TRANSFER_AUTO_PART>=NUP_PART_LIMIT)
+            return IZ_TRANSFER_FILE_LIMIT;
+        out->saved.part_size=IZ_TRANSFER_AUTO_PART;
+    }
     if (!target_path(out, transfer->directory)) return IZ_TRANSFER_DISK_ERROR;
     return destination_status(transfer, out);
 }
@@ -783,8 +835,12 @@ static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, 
     snprintf(path, sizeof(path), "%s/data", out->staging);
     IzTransferStatus failure = IZ_TRANSFER_DISK_ERROR;
     if (mkdir(path, 0777)) goto failed;
-    int fd = reserve(out, 0);
+    int fd = reserve(out, 0, 0);
     if (fd < 0 && !transfer->mods && !out->saved.part_size && upload->size > IZ_TRANSFER_WHOLE_LIMIT) {
+        if ((upload->size-1)/IZ_TRANSFER_AUTO_PART>=NUP_PART_LIMIT) {
+            failure = IZ_TRANSFER_FILE_LIMIT;
+            goto failed;
+        }
         out->saved.part_size = IZ_TRANSFER_AUTO_PART;
         if (!target_path(out, transfer->directory)) goto failed;
         const IzTransferStatus split = destination_status(transfer, out);
@@ -792,7 +848,7 @@ static IzTransferStatus prepare_job(IzTransfer *transfer, const Upload *upload, 
             failure = split;
             goto failed;
         }
-        fd = reserve(out, 0);
+        fd = reserve(out, 0, 0);
     }
     if (fd < 0) {
         if (errno == ENOSPC) failure = IZ_TRANSFER_NO_SPACE;
@@ -894,6 +950,8 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     result = IZ_TRANSFER_INTERRUPTED;
     const uint64_t step = out->saved.part_size ? out->saved.part_size : upload->size;
     while (position < upload->size) {
+        const unsigned limit = atomic_load(&transfer->limit_mib);
+        const uint64_t started = limit ? monotonic_ms() : 0;
         const uint64_t left = upload->size - position;
         const size_t want = left < CHUNK ? (size_t)left : CHUNK;
         while (buffered < want && !interrupted(transfer, selection)) {
@@ -908,7 +966,7 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
             const uint64_t at = position % step;
             if (file < 0 || file_index != index) {
                 if (!flush_part(&file)) goto disk_error;
-                file = reserve(out, index);
+                file = reserve(out, index, at);
                 if (file < 0 || lseek(file, (off_t)at, SEEK_SET) < 0) goto disk_error;
                 file_index = index;
             }
@@ -921,7 +979,18 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
             if (stored <= 0) goto disk_error;
             written += (size_t)stored;
             position += (size_t)stored;
-            if (position % CHECKPOINT == 0 && !checkpoint(out, &file, position)) goto disk_error;
+            if (!transfer->usb && position % CHECKPOINT == 0 && !checkpoint(out, &file, position)) goto disk_error;
+        }
+        // Charge actual I/O time to this chunk. Never accumulate debt after a slow write.
+        if (limit && written) {
+            const uint64_t until=started+(uint64_t)written*1000/((uint64_t)limit<<20);
+            while (!interrupted(transfer,selection) && atomic_load(&transfer->limit_mib)==limit) {
+                uint64_t now=monotonic_ms();
+                if (now>=until) break;
+                const long ms=until-now>20 ? 20 : (long)(until-now);
+                struct timespec delay={.tv_nsec=ms*1000000L};
+                nanosleep(&delay,NULL);
+            }
         }
         atomic_store_explicit(&transfer->received, position, memory_order_relaxed);
         const uint64_t now = monotonic_ms();
@@ -937,17 +1006,21 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
         buffered = 0;
     }
 
-    /* Preserve a final partial checkpoint on an ordinary disconnect or stop. */
-    if (!checkpoint(out, &file, position) || !flush_part(&file)) goto disk_error;
+    // Only Wi-Fi can resume. USB flushes each part at close, without
+    // reopening and hashing the file every 32 MiB during a long transfer.
+    if (!transfer->usb && !checkpoint(out, &file, position)) goto disk_error;
+    if (!flush_part(&file)) goto disk_error;
+    if (transfer->usb) out->offset=position;
     if (position < upload->size || interrupted(transfer, selection)) goto done;
     NupPreview preview;
+    errno = 0;
     const bool valid = seven ? check_7z(out, transfer, selection) : zip ? check_zip(out) : xci ? check_xci(out) :
         archive ? iz_archive_check_pfs0(output_read, out, upload->size) :
         nup_preview((NupSource){.user = out, .read = output_read, .size = upload->size}, &preview) && !preview.incomplete;
     if (interrupted(transfer, selection)) goto done;
-    // A failed read is inconclusive, even if a parser found an alternative header.
+    // Read failures and archive table allocation failures are inconclusive.
     // The full checkpoint can be verified again by a zero-byte resume request.
-    if (out->read_error) {
+    if (out->read_error || (!valid && errno == ENOMEM)) {
         result = IZ_TRANSFER_READ_ERROR;
     } else if (!valid) {
         result = IZ_TRANSFER_INVALID;
@@ -957,7 +1030,15 @@ static IzTransferStatus write_upload(IzTransfer *transfer, int client, const Upl
     } else {
         result = destination_status(transfer, out);
         if (result != IZ_TRANSFER_READY) goto done;
-        if (!publish(out)) {
+        if (!check_parts(out, upload->size, true)) {
+            result = out->read_error ? IZ_TRANSFER_READ_ERROR : IZ_TRANSFER_RESUME_ERROR;
+            goto done;
+        }
+        if (!publish(transfer, selection, out)) {
+            if (interrupted(transfer, selection)) {
+                result = IZ_TRANSFER_INTERRUPTED;
+                goto done;
+            }
             result = destination_status(transfer, out);
             if (result == IZ_TRANSFER_READY) result = IZ_TRANSFER_DISK_ERROR;
             goto done;
@@ -1000,6 +1081,18 @@ static void upload_reply(int client, IzTransferStatus status, bool mods) {
     respond(client, code, "text/plain", message);
 }
 
+// Keep the title, progress and reason together on preflight failures.
+// A pending job still owns its filename and cancel button.
+static void preflight_state(IzTransfer *transfer, const Upload *upload, IzTransferStatus status) {
+    if (!atomic_load(&transfer->job)) {
+        set_filename(transfer, upload ? upload->name : "");
+        atomic_store(&transfer->received, 0);
+        atomic_store(&transfer->total, 0);
+        atomic_store(&transfer->status, status);
+    }
+    if (upload) queue_result(transfer, upload, status);
+}
+
 static void receive_queue(IzTransfer *transfer, int client, size_t length, const char *initial, size_t initial_size) {
     char *body = malloc(length + 1);
     IzTransferQueue *queue = calloc(1, sizeof *queue);
@@ -1031,6 +1124,7 @@ static void receive_queue(IzTransfer *transfer, int client, size_t length, const
         at = end + 1;
     }
     if (valid && queue->count) {
+        preflight_state(transfer, NULL, IZ_TRANSFER_READY);
         transfer->queue_draft = *queue;
         queue_publish(transfer);
         respond(client, "200 OK", "application/json", "{}");
@@ -1153,7 +1247,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         default: destination = IZ_TRANSFER_RESUME_ERROR; break;
     }
     if (destination != IZ_TRANSFER_READY) {
-        queue_result(transfer, &upload, destination);
+        preflight_state(transfer, &upload, destination);
         upload_reply(client, destination, transfer->mods);
         return;
     }
@@ -1164,11 +1258,12 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         return;
     }
     if (job == JOB_NEW && transfer->part_size && upload.size > transfer->part_size * NUP_PART_LIMIT) {
+        preflight_state(transfer, &upload, IZ_TRANSFER_FILE_LIMIT);
         respond(client, "413 Content Too Large", "text/plain", "This file would need too many parts with the configured size.");
         return;
     }
     if (upload.offset != out.offset) {
-        queue_result(transfer, &upload, IZ_TRANSFER_RESUME_ERROR);
+        preflight_state(transfer, &upload, IZ_TRANSFER_RESUME_ERROR);
         respond(client, "409 Conflict", "text/plain", "The saved position changed. Select the same file to resume.");
         return;
     }
@@ -1179,7 +1274,7 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     atomic_store(&transfer->received, out.offset);
     atomic_store(&transfer->total, upload.size);
     select_job(transfer, selection, out.staging);
-    queue_state(transfer, upload.name, upload.size, IZ_QUEUE_RECEIVING);
+    queue_state(transfer, upload.name, upload.size, IZ_QUEUE_RECEIVING, IZ_TRANSFER_RECEIVING);
     atomic_store(&transfer->status, IZ_TRANSFER_RECEIVING);
     IzTransferStatus result = write_upload(transfer, client, &upload, &out, job, selection->id,
                                           (const unsigned char *)header + header_size, initial);
@@ -1189,14 +1284,14 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
     else if (path_available(out.staging)) select_job(transfer, selection, "");
     char install_error[256] = "";
     if (result == IZ_TRANSFER_DONE && transfer->mods && transfer->install_mod && !stopped(transfer)) {
-        queue_state(transfer, upload.name, upload.size, IZ_QUEUE_INSTALLING);
+        queue_state(transfer, upload.name, upload.size, IZ_QUEUE_INSTALLING, IZ_TRANSFER_INSTALLING);
         atomic_store(&transfer->bytes_per_second, 0);
         atomic_store(&transfer->seconds_left, UINT64_MAX);
         atomic_store(&transfer->status, IZ_TRANSFER_INSTALLING);
         result = transfer->install_mod(transfer->install_context, upload.name, install_error, sizeof install_error) ?
             IZ_TRANSFER_INSTALLED : IZ_TRANSFER_INSTALL_ERROR;
         if (result == IZ_TRANSFER_INSTALL_ERROR && !install_error[0])
-            strcpy(install_error, "Archive saved, but installation failed. Open Mods to retry.");
+            strcpy(install_error, "Installation failed. Open Mods to retry.");
         for (unsigned i = 0; i < sizeof transfer->install_message; ++i)
             atomic_store(&transfer->install_message[i], (unsigned char)install_error[i]);
     }
@@ -1208,7 +1303,11 @@ static void handle_request(IzTransfer *transfer, SelectedJob *selection, int cli
         if (!selection->staging[0]) update_pending(transfer, selection);
     }
     if (!stopped(transfer)) {
-        if (result == IZ_TRANSFER_INSTALL_ERROR) respond(client, "422 Unprocessable Content", "text/plain", install_error);
+        if (result == IZ_TRANSFER_INSTALL_ERROR) {
+            char detail[320];
+            snprintf(detail, sizeof detail, "Archive saved. %s", install_error);
+            respond(client, "422 Unprocessable Content", "text/plain", detail);
+        }
         else upload_reply(client, result, transfer->mods);
     }
 }
@@ -1223,6 +1322,50 @@ static void close_client(const IzTransfer *transfer, int client) {
     }
     close(client);
 }
+
+static void receiver_init(IzTransfer *transfer,const char *directory,unsigned split_mib,uint64_t random,int fd) {
+    transfer->usb=BR_RX_HTTP;
+    transfer->usb_read=NULL;
+    transfer->usb_source=NULL;
+    transfer->usb_nonce=random;
+    transfer->accept_file=NULL;
+    atomic_init(&transfer->usb_ended,false);
+    for (size_t i=0;i<sizeof transfer->usb_note;++i) atomic_init(&transfer->usb_note[i],0);
+    transfer->directory = directory;
+    transfer->mods = false;
+    strcpy(transfer->destination, "SD:/Games/");
+    transfer->logo = NULL;
+    transfer->logo_size = 0;
+    transfer->install_mod = NULL;
+    transfer->install_context = NULL;
+    for (unsigned i = 0; i < sizeof transfer->install_message; ++i) atomic_init(&transfer->install_message[i], 0);
+    transfer->listener = fd;
+    transfer->part_size = (uint64_t)split_mib << 20;
+    transfer->attempts = 0;
+    snprintf(transfer->code, sizeof(transfer->code), "%04u", (unsigned)(random % 10000));
+    atomic_init(&transfer->stop, false);
+    atomic_init(&transfer->limit_mib,0);
+    atomic_init(&transfer->status, IZ_TRANSFER_READY);
+    atomic_init(&transfer->received, 0);
+    atomic_init(&transfer->total, 0);
+    atomic_init(&transfer->pending, 0);
+    atomic_init(&transfer->completed, 0);
+    atomic_init(&transfer->completed_bytes[0], 0);
+    atomic_init(&transfer->completed_bytes[1], 0);
+    atomic_init(&transfer->job, 0);
+    atomic_init(&transfer->command, 0);
+    atomic_init(&transfer->bytes_per_second, 0);
+    atomic_init(&transfer->seconds_left, UINT64_MAX);
+    atomic_init(&transfer->rate_updated_ms, 0);
+    memset(&transfer->queue_draft, 0, sizeof transfer->queue_draft);
+    atomic_init(&transfer->queue_revision, 0);
+    for (size_t i = 0; i < sizeof transfer->queue_draft; ++i) atomic_init(&transfer->queue_bytes[i], 0);
+    for (unsigned i = 0; i < NAME_CAP; ++i) atomic_init(&transfer->filename[i], 0);
+}
+
+#if defined(__SWITCH__) || defined(BR_MTP_TEST)
+#include "usb_receive.inc"
+#endif
 
 bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t address, uint16_t port,
                       unsigned split_mib, uint64_t random) {
@@ -1240,35 +1383,7 @@ bool iz_transfer_open(IzTransfer *transfer, const char *directory, uint32_t addr
         close(fd);
         return false;
     }
-    transfer->directory = directory;
-    transfer->mods = false;
-    strcpy(transfer->destination, "SD:/Games/");
-    transfer->logo = NULL;
-    transfer->logo_size = 0;
-    transfer->install_mod = NULL;
-    transfer->install_context = NULL;
-    for (unsigned i = 0; i < sizeof transfer->install_message; ++i) atomic_init(&transfer->install_message[i], 0);
-    transfer->listener = fd;
-    transfer->part_size = (uint64_t)split_mib << 20;
-    transfer->attempts = 0;
-    snprintf(transfer->code, sizeof(transfer->code), "%04u", (unsigned)(random % 10000));
-    atomic_init(&transfer->stop, false);
-    atomic_init(&transfer->status, IZ_TRANSFER_READY);
-    atomic_init(&transfer->received, 0);
-    atomic_init(&transfer->total, 0);
-    atomic_init(&transfer->pending, 0);
-    atomic_init(&transfer->completed, 0);
-    atomic_init(&transfer->completed_bytes[0], 0);
-    atomic_init(&transfer->completed_bytes[1], 0);
-    atomic_init(&transfer->job, 0);
-    atomic_init(&transfer->command, 0);
-    atomic_init(&transfer->bytes_per_second, 0);
-    atomic_init(&transfer->seconds_left, UINT64_MAX);
-    atomic_init(&transfer->rate_updated_ms, 0);
-    memset(&transfer->queue_draft, 0, sizeof transfer->queue_draft);
-    atomic_init(&transfer->queue_revision, 0);
-    for (size_t i = 0; i < sizeof transfer->queue_draft; ++i) atomic_init(&transfer->queue_bytes[i], 0);
-    for (unsigned i = 0; i < NAME_CAP; ++i) atomic_init(&transfer->filename[i], 0);
+    receiver_init(transfer,directory,split_mib,random,fd);
     return true;
 }
 
@@ -1320,5 +1435,6 @@ void iz_transfer_run(void *arg) {
 }
 
 void iz_transfer_close(IzTransfer *transfer) {
-    close(transfer->listener);
+    if (transfer->listener>=0) close(transfer->listener);
+    transfer->listener=-1;
 }

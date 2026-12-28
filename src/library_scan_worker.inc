@@ -5,7 +5,7 @@ struct LibraryScanWork {
     UEvent wake, decision;
     atomic_bool stopping, canceled, awaiting, approved, finished;
     atomic_size_t found;
-    bool started, busy, retiring, show_all, switch_saves_active;
+    bool started, busy, retiring, show_all, switch_saves_active, read_reports;
     View view;
     char path[512], keys[512], save_root[512];
     char shortcut_path[512];   // One lookup only. Never publish this as the SD index.
@@ -170,6 +170,9 @@ static void read_library_scan(void *context) {
                 atomic_store_explicit(&w->found, w->view == VIEW_LIBRARY ? catalog->scan_count : catalog->count, memory_order_relaxed);
             }
             scan_stop(&scan);
+#ifdef BR_PLAY_HISTORY
+            if (w->read_reports && !atomic_load(&w->canceled)) br_play_read(&br_scanned_reports,w->self);
+#endif
         }
         w->result = catalog;
         atomic_store_explicit(&w->finished, true, memory_order_release);
@@ -307,7 +310,12 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
         if (result && result->cache_generation > b->cache_generation) b->cache_generation = result->cache_generation;
         const bool available = result != NULL;
         w->shortcut_path[0] = 0;
-        if (current && available) apply_library_scan(b, result);
+        if (current && available) {
+#ifdef BR_PLAY_HISTORY
+            if (w->read_reports && !br_reports.loaded) br_reports=br_scanned_reports;
+#endif
+            apply_library_scan(b, result);
+        }
         w->retiring = true;
         atomic_store_explicit(&w->finished, false, memory_order_relaxed);
         ueventSignal(&w->wake);
@@ -344,6 +352,9 @@ static bool poll_library_scan(Browser *b, LibraryScanWork *w) {
     w->copied += n;
     if (w->copied < w->count) return false;
     w->self = b->self;
+#ifdef BR_PLAY_HISTORY
+    w->read_reports=b->view==VIEW_LIBRARY && !w->shortcut_path[0] && !br_reports.loaded;
+#endif
     w->view = b->view;
     if (w->view != VIEW_LIBRARY) strcpy(w->path, view_path(b));
     if (w->view == VIEW_FILES) {

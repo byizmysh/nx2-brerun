@@ -16,14 +16,17 @@ code = r'''
 #include <string.h>
 #include "settings.h"
 typedef uint64_t u64;
-typedef struct { bool switch1,layered_only,nup,loose; } Entry;
+typedef struct { bool switch1,layered_only,nup,loose; uint64_t title_id; unsigned package_version; } Entry;
+static bool card_key_equal(const Entry *a,const Entry *b){return a->title_id==b->title_id;}
 typedef struct {
     Entry options_game; IzGameSettings settings,original_settings; IzLibrarySettings original_global_settings;
+    struct {bool wanted; Entry key;} card; bool card_ready; struct {uint64_t active_revision;} card_details; BrRun last_run; bool show_run, show_stream; uint64_t host_program_id;
     uint64_t game_settings_title;
     unsigned game_setting,requested_room,perf_cursor,dialog,settings_return;
     bool settings_discard,settings_error,settings_exit,exit_requested;
 } Browser;
-enum { HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Up=8,HidNpadButton_Down=16,
+static void forget_card(void *card,const Entry *game) {assert(game); (void)card;}
+enum { HidNpadButton_ZR=4096,HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Up=8,HidNpadButton_Down=16,
        HidNpadButton_StickLUp=32,HidNpadButton_StickLDown=64,HidNpadButton_Y=128,HidNpadButton_Left=256,HidNpadButton_Right=512,HidNpadButton_L=1024,HidNpadButton_R=2048 };
 enum { DIALOG_SETTINGS,DIALOG_OPTIONS,DIALOG_ROOM,DIALOG_EXEFS,DIALOG_REPORTED_MEMORY,DIALOG_PERFORMANCE,DIALOG_LANGUAGE,
        DIALOG_CONFIRM_SETTINGS,LAYERED_SAVE_SWITCH_SETTINGS };
@@ -40,7 +43,7 @@ static void edit_memory(Browser *b,u64 keys) {(void)b;(void)keys;}
 '''
 a = browser.index('enum { GAME_SETTING_LANGUAGE')
 code += browser[a:browser.index(';', a) + 1] + '\n'
-for signature in ('static bool game_setting_visible(', 'static bool settings_dirty(',
+for signature in ('static unsigned br_suggest(', 'static bool game_setting_visible(', 'static bool settings_dirty(',
                   'static unsigned min_room_for_settings(', 'static void confirm_game_settings(',
                   'static void reset_game_setting(', 'static void finish_game_settings(', 'static void update_game_settings('):
     code += function(signature)
@@ -54,7 +57,11 @@ int main(void) {
     b.original_settings=b.settings;b.requested_room=1024;
     b.dialog=DIALOG_LANGUAGE;
     press(&b,HidNpadButton_Y);assert(b.settings.language==IZ_LANGUAGE_DEFAULT && b.settings.reported_mib==8192);
-    press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_OPTIONS && !saves && b.settings.language==IZ_LANGUAGE_RUSSIAN);
+    press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_CONFIRM_SETTINGS && !saves);
+    press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_LANGUAGE && b.settings.language==IZ_LANGUAGE_DEFAULT);
+    press(&b,HidNpadButton_B);press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(b.dialog==DIALOG_OPTIONS && !saves && b.settings.language==IZ_LANGUAGE_RUSSIAN);
+    b.dialog=DIALOG_LANGUAGE;press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_OPTIONS && !saves);
     b.dialog=DIALOG_LANGUAGE;press(&b,HidNpadButton_Y);press(&b,HidNpadButton_A);
     assert(b.dialog==DIALOG_OPTIONS && saves==1 && b.settings.language==IZ_LANGUAGE_DEFAULT);
     b.settings=b.original_settings;saves=0;b.dialog=DIALOG_SETTINGS;
@@ -82,10 +89,54 @@ int main(void) {
     b.settings.hud=0;
     b.game_setting=GAME_SETTING_PERFORMANCE;
     press(&b,HidNpadButton_A);assert(b.dialog==DIALOG_PERFORMANCE);
-    press(&b,HidNpadButton_Right);assert(b.settings.performance.value[BR_PACING]==1);
+    press(&b,HidNpadButton_Right);assert(b.settings.performance.value[BR_PROFILE]==BR_FAST);
+    press(&b,HidNpadButton_Right);assert(b.settings.performance.value[BR_PROFILE]==BR_CUSTOM);
+    press(&b,HidNpadButton_Down);
     press(&b,HidNpadButton_Right);assert(!b.settings.performance.value[BR_PACING]);
+    b.settings.native_nvn=false;
+    press(&b,HidNpadButton_Right);assert(b.settings.performance.value[BR_PACING]==1);
+    b.settings.native_nvn=true;
+    press(&b,HidNpadButton_Y);press(&b,HidNpadButton_A);press(&b,HidNpadButton_Left);
+    assert(b.settings.performance.value[BR_PACING]==1);
+    b.settings.native_nvn=false;
+    press(&b,HidNpadButton_Right);assert(!b.settings.performance.value[BR_PACING]);
+    b.settings.native_nvn=true;
     press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
     assert(b.settings.performance.value[BR_BOOST]);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    // Save from an inactive presentation row, including recovery from a write error.
+    Browser trial=b;
+    trial.card_ready=trial.card.wanted=true; trial.card_details.active_revision=1;
+    trial.last_run=(BrRun){.serial=1,.revision=1,.host=42,.classic=1,.seconds=16,.samples=300,.timing=(15<<16)|49,.profile=BR_CUSTOM};
+    trial.last_run.settings=br_profile_stamp(trial.settings.performance);
+    trial.host_program_id=42;
+    press(&trial,HidNpadButton_ZR); assert(trial.show_run);
+    press(&trial,HidNpadButton_R); assert(trial.show_stream);
+    press(&trial,HidNpadButton_A); assert(trial.show_stream && !saves);
+    press(&trial,HidNpadButton_R); assert(!trial.show_stream);
+    press(&trial,HidNpadButton_X); assert(trial.show_run && !saves);
+    press(&trial,HidNpadButton_A);
+    assert(!trial.show_run && trial.settings.performance.value[BR_PROFILE]==BR_STABLE && !saves);
+    Browser changed=b;
+    unsigned saved_count=saves;
+    fail=true;
+    press(&changed,HidNpadButton_X);
+    assert(changed.settings_error && changed.dialog==DIALOG_CONFIRM_SETTINGS && saves==saved_count+1);
+    press(&changed,HidNpadButton_B);
+    assert(changed.dialog==DIALOG_PERFORMANCE && changed.perf_cursor==b.perf_cursor);
+    fail=false;
+    press(&changed,HidNpadButton_X);
+    assert(changed.dialog==DIALOG_OPTIONS && !changed.settings_error && saves==saved_count+2);
+    saves=saved_count;
+    assert(!b.settings.performance.value[BR_PORTABLE_CAP]);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(!b.settings.performance.value[BR_TV_CAP]);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(!b.settings.performance.value[BR_PORTABLE_PRESET]);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(!b.settings.performance.value[BR_TV_PRESET]);
+    press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
+    assert(!b.settings.performance.value[BR_CHARGE_CAP]);
     press(&b,HidNpadButton_Down);press(&b,HidNpadButton_A);
     assert(!b.settings.performance.value[BR_BOOST] && b.settings.direct_slot==8 && b.settings.native_nvn);
     press(&b,HidNpadButton_B);
@@ -93,6 +144,11 @@ int main(void) {
     Browser launch_reset=b;
     launch_reset.game_setting=GAME_SETTING_RESET; press(&launch_reset,HidNpadButton_A);
     assert(!launch_reset.settings.dlc_enabled && launch_reset.settings.direct_slot==8 && launch_reset.settings.language==IZ_LANGUAGE_RUSSIAN);
+    b.game_setting=GAME_SETTING_NATIVE_NVN;
+    press(&b,HidNpadButton_Left); press(&b,HidNpadButton_Left);
+    assert(!b.settings.native_nvn);
+    press(&b,HidNpadButton_Right); press(&b,HidNpadButton_Right);
+    assert(b.settings.native_nvn);
     reset(&b,GAME_SETTING_NATIVE_NVN);assert(!b.settings.native_nvn);
     press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_CONFIRM_SETTINGS && !saves);
     press(&b,HidNpadButton_B);assert(b.dialog==DIALOG_SETTINGS && settings_dirty(&b));
@@ -113,11 +169,13 @@ int main(void) {
     b.settings.learned.enabled=true;reset(&b,GAME_SETTING_REPORTED);assert(b.settings.learned.enabled);
     reset(&b,GAME_SETTING_RESET);assert(b.settings.learned.enabled && b.settings.direct_slot==8);
     b.game_setting=GAME_SETTING_PERFORMANCE;press(&b,HidNpadButton_A);
+    press(&b,HidNpadButton_Left);assert(b.settings.performance.value[BR_PROFILE]==BR_CUSTOM);
+    press(&b,HidNpadButton_Down);
     b.settings.performance.value[BR_FORCE_FPS]=2;
     press(&b,HidNpadButton_A);
     assert(!b.settings.performance.value[BR_FORCE_FPS] && !b.settings.performance.value[BR_PACING]);
     for(unsigned i=0;i<br_tuning_rows(true);i++){
-        assert(b.perf_cursor==i);
+        assert(b.perf_cursor==i+1);
         press(&b,HidNpadButton_Left);
         unsigned field=br_tuning_row(i,true);
         if(field==BR_POWER) {
@@ -136,9 +194,9 @@ int main(void) {
     }
     assert(br_needs_overlay(b.settings.performance));
     assert(!strcmp(br_engine_preference(b.settings.performance,"framerate"),"120"));
-    assert(!strcmp(br_engine_preference(b.settings.performance,"fsr"),"sharper"));
+    assert(!strcmp(br_engine_preference(b.settings.performance,"fsr"),"adaptive"));
     press(&b,HidNpadButton_A);
-    assert(!br_needs_overlay(b.settings.performance) && b.settings.direct_slot==8 && b.settings.learned.enabled);
+    assert(!b.perf_cursor && !br_needs_overlay(b.settings.performance) && b.settings.direct_slot==8 && b.settings.learned.enabled);
 }
 '''
 with tempfile.TemporaryDirectory() as work:

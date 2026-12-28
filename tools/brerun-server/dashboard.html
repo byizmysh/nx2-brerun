@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC Link · NX2 BreRun</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d1421;color:#f1f5fe;font:16px/1.46 system-ui,sans-serif;--mint:#87e6d7;--muted:#aab9ce;--line:#2b374b;--amber:#ffca80}
+main{max-width:1040px;margin:auto;padding:4vh 4vw}header,article,.row,.legend{display:flex;align-items:center;gap:14px}header{border-bottom:1px solid var(--line);padding-bottom:19px;font-weight:700;font-size:20px}
+header svg{width:36px;height:36px;color:var(--mint)}header span{font-weight:500;color:var(--muted);font-size:14px}header b{margin-left:auto;color:var(--mint);font-size:14px;display:flex;align-items:center;gap:9px}header b:before{content:"";display:block;border-radius:50%;background:currentColor;width:9px;height:9px}
+#state[data-warn]{color:var(--amber)}h1{font-size:clamp(28px,4vw,42px);line-height:1.16;margin:6px 0 10px;letter-spacing:-1px;overflow-wrap:anywhere}h2{font-size:19px;margin:0}p{margin:4px 0;color:var(--muted)}small{color:var(--muted);font-size:14px}article{padding:32px 0;align-items:flex-start;flex-wrap:wrap}article>div:first-child{flex:1;min-width:220px}.kicker{text-transform:uppercase;font-size:12px;color:var(--mint);font-weight:700;letter-spacing:1.4px}
+#addresses{display:flex;flex-direction:column;gap:5px;font:600 17px/1.55 ui-monospace,monospace;font-variant-numeric:tabular-nums;color:var(--mint);user-select:all;overflow-wrap:anywhere}
+.panel{border-radius:18px;background:#172234;padding:24px;border:1px solid var(--line)}
+.row{justify-content:space-between;flex-wrap:wrap}.row h2{font-size:17px;color:var(--muted);font-weight:500}
+strong{font-size:32px;font-variant-numeric:tabular-nums;letter-spacing:-.6px}strong small{font-weight:500;letter-spacing:0}.legend{flex-wrap:wrap;color:var(--muted);font-size:14px;border-top:1px solid var(--line);padding-top:14px;gap:10px 28px}
+.legend b{color:#e6efff;font-variant-numeric:tabular-nums;margin-right:5px}.legend span:last-child{margin-left:auto}
+canvas{width:100%;height:120px;display:block;margin:10px 0 15px}
+#recent{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px;margin-top:12px}section{margin:28px 0}
+#counts{display:grid;grid-template-columns:repeat(4,1fr);margin-top:15px;gap:10px}#counts div{padding:13px 18px;border-radius:12px;background:#172234;display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted)}#counts b{font-size:21px;color:#eff4ff}
+#warning,details{color:var(--amber);margin-top:15px;overflow-wrap:anywhere}li{margin-bottom:4px}summary{cursor:pointer}
+footer{display:flex;flex-wrap:wrap;justify-content:space-between;border-top:1px solid var(--line);padding-top:18px;gap:8px}
+@media(max-width:760px){main{padding:22px 18px}header{gap:8px;font-size:16px}header span{display:none}header b{font-size:12px}.panel{padding:16px}#counts{grid-template-columns:repeat(2,1fr)}.legend span:last-child{margin-left:0}canvas{height:88px}article{padding:22px 0}}
+</style>
+<main>
+<header><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="2" y="4" width="28" height="19" rx="4"/><path d="M10 28h12M16 23v5M9 14h14m-5-5 5 5-5 5"/></svg>BreRun PC Link <span id="version"></span><b id="state" role="status">Connecting</b></header>
+<article><div><div class="kicker">Shared folder</div><h1 id="folder">Opening library…</h1><p id="guide"></p></div><div><small id="manual">Manual address · Y</small><div id="addresses"></div></div></article>
+<div class="panel">
+<div class="row"><h2>Game data sent</h2><strong><span id="rate">—</span> <small>MiB/s</small></strong></div>
+<canvas aria-label="Transfer speed over the last minute" id="graph"></canvas>
+<div class="legend"><span><b id="sent">—</b>total</span><span><b id="reads">—</b><span id="readsUnit">reads</span></span><span><b id="clients">—</b><span id="connUnit">connections</span></span><span>Last 60 seconds</span></div>
+<p id="recent"></p><p id="warning" hidden></p>
+</div>
+<section><div class="row"><h2>Shared library</h2><small id="meta">Checking file layout…</small></div>
+<div id="counts"><div>NUP <b id="NUP">—</b></div><div>NSP <b id="NSP">—</b></div><div>XCI <b id="XCI">—</b></div><div>Prepared <b id="Prepared">—</b></div></div>
+<details hidden id="issues"><summary id="notices"></summary><ul id="reasons"></ul></details>
+</section>
+<footer><small>Read-only sharing on your LAN. Keep PC Link running while you play.</small><small>Close this tab anytime.</small></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id), text=(id,value)=>$(id).textContent=value;
+const historyPoints=[],canvas=$('graph'),ctx=canvas.getContext('2d');
+let prev=null,failures=0,library=false;
+function graph(){
+ const w=canvas.clientWidth,h=canvas.clientHeight,ratio=window.devicePixelRatio||1
+ canvas.width=w*ratio;canvas.height=h*ratio;ctx.scale(ratio,ratio)
+ ctx.strokeStyle='#2b394d';ctx.lineWidth=1;ctx.beginPath()
+ for(let i=0;i<4;i++){const y=4+i*(h-8)/3;ctx.moveTo(0,y);ctx.lineTo(w,y)}ctx.stroke()
+ const max=Math.max(1,...historyPoints.map(p=>p.v))*1.15
+ const last=historyPoints.at(-1);if(!last)return
+ const x=t=>w*(1-(last.t-t)/60000)
+ ctx.beginPath();historyPoints.forEach(p=>ctx.lineTo(x(p.t),h-4-p.v*(h-8)/max))
+ ctx.strokeStyle='#87e6d7';ctx.lineWidth=2.5;ctx.stroke()
+ ctx.lineTo(w,h);ctx.lineTo(x(historyPoints[0].t),h);ctx.closePath()
+ const gradient=ctx.createLinearGradient(0,0,0,h);gradient.addColorStop(0,'#75ebda4a');gradient.addColorStop(1,'#75ebda06');ctx.fillStyle=gradient;ctx.fill()
+}
+function statusLabel(label,warn){text('state',label);$('state').toggleAttribute('data-warn',warn)}
+function show(d){
+ const ips=d.Addresses||[],loop=ips.length===1&&ips[0].startsWith('127.')
+ text('version',d.Version);text('folder',d.Folder)
+ statusLabel(d.Connections?'Connected':loop?'Local test':ips.length?'Ready':'Waiting for LAN',!ips.length||loop)
+ text('guide',loop?'Only this computer can connect.':!ips.length?'Join the same network as your console.':d.Automatic?'Open BreRun → − Sources → PC Link.':'Select PC Link in Sources and press Y to enter the address.')
+ text('manual',ips.length>1?'Use the address on your console’s network':loop?'Local test address':'Manual address · Y')
+ $('addresses').replaceChildren(...ips.map(ip=>{let el=document.createElement('span');el.textContent=ip;return el}))
+ const now=performance.now(),rate=prev&&now>prev.t?Math.max(0,d.Sent-prev.n)*1000/(now-prev.t)/1048576:0
+ prev={n:d.Sent,t:now};historyPoints.push({v:rate,t:now});while(historyPoints[0].t<now-60000)historyPoints.shift();graph()
+ text('rate',rate.toFixed(1));text('sent',(d.Sent/1048576).toFixed(1)+' MiB');text('reads',d.Reads.toLocaleString());text('clients',d.Connections)
+ text('connUnit',d.Connections===1?'connection':'connections');text('readsUnit',d.Reads===1?'read':'reads')
+ text('recent',d.Open?'Last opened · '+d.Open:'Waiting for the first read')
+ $('warning').hidden=!d.Failed;if(d.Failed)text('warning','Read errors · '+d.Failed+' — '+d.Problem)
+ const s=d.Library;if(!s)return
+ const next=JSON.stringify(s);if(next===library)return
+ library=next;for(const f of ['NUP','NSP','XCI','Prepared'])text(f,s[f])
+ text('meta',!s.Scanned?'Waiting for folder data':s.Split?s.Split+(s.Split===1?' split set':' split sets')+' joined · File counts only':'File counts include updates and DLC')
+ $('issues').hidden=!s.Skipped;$('reasons').replaceChildren()
+ if(s.Skipped){text('notices','Check file layout · '+s.Skipped+(s.Skipped===1?' notice':' notices'));for(const issue of s.Issues||[]){const li=document.createElement('li');li.textContent=issue;$('reasons').append(li)}}
+}
+async function poll(){
+ try{const res=await fetch('status',{cache:'no-store',signal:window.AbortSignal?.timeout?.(3500)});if(!res.ok)throw Error();show(await res.json());failures=0}
+ catch{failures++;statusLabel('PC Link offline',true);text('rate','—');text('guide','Start PC Link again and open its new dashboard.');prev=null}
+ if(failures<4)setTimeout(poll,document.hidden?5000:1000)
+}
+window.addEventListener('resize',graph);poll()
+</script></html>

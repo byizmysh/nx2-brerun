@@ -7,7 +7,7 @@
 // Preserve the program index. Two unrelated bases must never share a slot.
 typedef struct {
     uint64_t title;
-    bool mixed, update_only;
+    bool mixed, update_only, indexed;
 } BrNupIdentity;
 
 #define BR_NUP_AMBIGUOUS "This NUP contains unrelated games. Choose an archive for one game."
@@ -48,11 +48,24 @@ static inline bool br_nup_update_owner(BrNupIdentity *game, uint64_t id) {
 }
 
 static inline bool br_nup_update(const BrNupIdentity *game, uint64_t id) {
+    if (game->indexed && (id & 0x7ff) != 1) return false;
     return ((game->title ^ id) & ~UINT64_C(0xfff)) == 0;
 }
 
-static inline bool br_nup_addon(uint64_t game, uint64_t id) {
+static inline bool br_nup_executable(const BrNupIdentity *game, uint64_t id) {
+    if (game->indexed) return (id & ~UINT64_C(0x800)) == game->title;
+    return !game->mixed || id >> 56 == 4;
+}
+
+// Some Switch 2 editions package their DLC with the Switch 1 prefix.
+// Map only that pair and still check the entire owner and the nonzero index.
+static inline uint64_t br_nup_addon_title(uint64_t game, uint64_t id) {
+    if ((game >> 56) == 4 && (id >> 56) == 1) id ^= UINT64_C(5) << 56;
     const uint64_t mask = ~UINT64_C(0xfff);
     return (game & mask) && (id & 0xfff) && (id & mask) >= 0x1000 &&
-           (id & mask) - 0x1000 == (game & mask);
+           (id & mask) - 0x1000 == (game & mask) ? id : 0;
+}
+
+static inline bool br_nup_addon(uint64_t game, uint64_t id) {
+    return br_nup_addon_title(game, id) != 0;
 }

@@ -20,6 +20,14 @@ int main(void) {
     assert(!br_folder_stem(stem,bad) && !br_folder_stem(stem,"") && !br_folder_stem(stem,"\x01"));
     assert(!br_folder_stem(stem,"\xc2"));
     Cover image={0};
+    assert(!br_focus_read("cards",0,&image));
+    assert(!br_focus_read("alias",1,&image));
+    for (unsigned i=2;i<=7;++i) assert(!br_focus_read("cards",i,&image));
+    assert(!image.pixels && br_focus_read("cards",1,&image));
+    assert(image.width==960 && image.height==300 && image.pixels[0]==198);
+    assert(br_focus_read("cards",0xABCDEF,&image));
+    assert(image.width==640 && image.height==360);
+    cover_clear(&image);
     const char *invalid[]={"broken","colorless","huge","tall","long","link","../outside","absent","directory"};
     for (unsigned i=0;i<sizeof invalid/sizeof *invalid;++i) {
         assert(!br_folder_read("cards",BR_ALL,invalid[i],&image));
@@ -53,6 +61,14 @@ with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp)
     d=p/'cards/folders'
     d.mkdir(parents=True)
+    a=p/'cards/banners'
+    a.mkdir()
+    (a/'0000000000000001.jpg').write_bytes(b'truncated')
+    Image.new('RGB',(960,300),(198,12,11)).save(a/'0000000000000001.png')
+    Image.new('RGB',(640,360)).save(a/'0000000000ABCDEF.jpg')
+    (a/'0000000000000002.jpg').symlink_to(a/'0000000000000001.png')
+    for i,size in enumerate([(300,600),(128,64),(2049,800),(1000,180)],3):
+        Image.new('RGB',size).save(a/f'{i:016X}.png')
     (p/'alias').symlink_to(p/'cards')
     (p/'other').mkdir()
     (p/'other/folders').symlink_to(d)

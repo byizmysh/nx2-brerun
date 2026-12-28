@@ -19,13 +19,14 @@ import (
 
 var (
 	errParts   = errors.New("RomFS parts must be consecutive nonempty files numbered 00 through 63")
-	errChanged = errors.New("shared image changed; restart BreRun PC Server after finishing the current game")
+	errChanged = errors.New("shared image changed; restart BreRun PC Link after finishing the current game")
 	errLimit   = errors.New("library limit exceeded")
 )
 
 type library struct {
-	root *os.Root
-	mu   sync.Mutex
+	meter *monitor
+	root  *os.Root
+	mu    sync.Mutex
 	// Keep the identity of streamed images across console reconnects. Only
 	// metadata is retained. The next server session accepts library updates.
 	pinned map[string][]os.FileInfo
@@ -80,6 +81,15 @@ func fileMatches(a, b os.FileInfo) bool {
 // Read only enough entries to decide whether the split image is usable.
 func (l *library) describe(name string) (*imageFile, error) {
 	st, err := l.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) && archiveType(name) != "" {
+		idx, e := l.index(filepath.Dir(name))
+		if e != nil {
+			return nil, e
+		}
+		if im := idx.virtual[filepath.Base(name)]; im != nil {
+			return im, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -97,10 +107,22 @@ func (l *library) describe(name string) (*imageFile, error) {
 		return nil, err
 	}
 	defer dir.Close()
-	list, err := dir.ReadDir(65)
+	list, err := dir.ReadDir(132)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
+	// Finder and Explorer can add their own metadata to a split image.
+	if len(list) >= 132 {
+		return nil, errParts
+	}
+	visible := list[:0]
+	for _, f := range list {
+		if f.Name() == ".DS_Store" || strings.HasPrefix(f.Name(), "._") || f.Name() == "desktop.ini" || f.Name() == "Thumbs.db" {
+			continue
+		}
+		visible = append(visible, f)
+	}
+	list = visible
 	if len(list) == 0 || len(list) > 64 {
 		return nil, errParts
 	}
@@ -208,61 +230,53 @@ func (im *imageFile) read(l *library, offset uint64, out []byte) error {
 // them. Expose a malformed romfs.bin directory as a directory, never as a
 // successful partial image.
 func (l *library) listing(name string) ([]byte, error) {
-	d, err := l.root.OpenFile(name, os.O_RDONLY|regularOpenFlags, 0)
+	idx, err := l.index(name)
 	if err != nil {
 		return nil, err
 	}
-	defer d.Close()
 	var out bytes.Buffer
-	entries := 0
-	for {
-		batch, err := d.ReadDir(128)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-		for _, e := range batch {
-			entries++
-			if entries > 100000 {
-				return nil, errLimit
-			}
-			if !componentOK(e.Name()) || e.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			p := filepath.Join(name, e.Name())
-			info, err := l.root.Lstat(p)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if info.IsDir() && e.Name() == "romfs.bin" {
-				im, err := l.describe(p)
-				switch {
-				case err == nil:
-					fmt.Fprintf(&out, "F %d %s\n", im.size, e.Name())
-				case errors.Is(err, errParts):
-					fmt.Fprintf(&out, "D %s\n", e.Name())
-				default:
-					return nil, err
-				}
-			} else if info.IsDir() {
-				fmt.Fprintf(&out, "D %s\n", e.Name())
-			} else if info.Mode().IsRegular() {
-				fmt.Fprintf(&out, "F %d %s\n", info.Size(), e.Name())
-			}
-			if out.Len() > 4<<20 {
-				return nil, errLimit
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return out.Bytes(), nil
+	names := make([]string, 0, len(idx.virtual))
+	for name := range idx.virtual {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, leaf := range names {
+		im := idx.virtual[leaf]
+		fmt.Fprintf(&out, "F %d %s\n", im.size, leaf)
+		if out.Len() > 4<<20 {
+			return nil, errLimit
 		}
 	}
+	for _, info := range idx.entries {
+		e := info
+		p := filepath.Join(name, e.Name())
+		if info.IsDir() && e.Name() == "romfs.bin" {
+			im, err := l.describe(p)
+			idx.splitRomChecked, idx.splitRomOK = true, err == nil && im.size > 0
+			switch {
+			case err == nil:
+				fmt.Fprintf(&out, "F %d %s\n", im.size, e.Name())
+			case errors.Is(err, errParts):
+				fmt.Fprintf(&out, "D %s\n", e.Name())
+			default:
+				return nil, err
+			}
+		} else if info.IsDir() {
+			fmt.Fprintf(&out, "D %s\n", e.Name())
+		} else if info.Mode().IsRegular() {
+			fmt.Fprintf(&out, "F %d %s\n", info.Size(), e.Name())
+		}
+		if out.Len() > 4<<20 {
+			return nil, errLimit
+		}
+	}
+	if l.meter != nil && filepath.Base(name) != "exefs" && filepath.Base(name) != "romfs.bin" {
+		l.meter.catalog.put(name, l.describeFolder(name, idx), false)
+	}
+	return out.Bytes(), nil
 }
 
-// Only plain images and their numbered parts are shared. Validate the
-// complete part sequence in the console reader before opening a game.
+// Recognize plain images and the numbered inputs used by the virtual reader.
 func gameArchive(leaf string) bool {
 	name := strings.ToLower(leaf)
 	if dot := strings.LastIndexByte(name, '.'); dot > 0 {

@@ -16,6 +16,12 @@ adapter=r'''
 #define _DEFAULT_SOURCE
 #include "library_cache.h"
 #include "shortcut_catalog.h"
+static IzShortcut hb_entry;
+static bool br_hb_read(const char *id,IzShortcut *out) {
+    if (strcmp(id,hb_entry.id)) return false;
+    *out=hb_entry;
+    return true;
+}
 #include <inttypes.h>
 #include <openssl/sha.h>
 #include "archive_inventory.h"
@@ -45,7 +51,7 @@ typedef struct {pthread_mutex_t guard;pthread_cond_t wait;bool set;} UEvent;
 #define R_SUCCEEDED(value) (!(value))
 #define R_FAILED(value) (!!(value))
 #define IZ_SCAN_LOG "scan.txt"
-#define IZ_NUP_VERSION "fixture"
+#define IZ_NUP_VERSION "1.3-65"
 enum {FsDirOpenMode_ReadDirs=1,FsDirOpenMode_ReadFiles=2,VIEW_LIBRARY,VIEW_FILES,VIEW_SAVES,GAME_COLUMNS=4,FILE_PAGE=10};
 enum { GRID_Y=222, GRID_BOTTOM=938, TILE_HEIGHT=480, TILE_Y_GAP=18, TILE_STRIDE=TILE_HEIGHT+TILE_Y_GAP };
 static const char sd_root[]="sdmc:/";
@@ -85,6 +91,7 @@ typedef struct {uint64_t title;char path[512];const char *stage,*reason;} IzLaun
 typedef struct {
     Entry *items;size_t count,capacity,selected,first,library_column,cover_warm,scan_count;
     bool library_cache_filtered,library_scan_complete, shortcuts_refresh_pending,scanning,restore_game,card_ready,exit_requested,options_from_layered;
+    struct { bool hb_all; } original_global_settings;
     bool shortcut_launch,recovery_retry,nup_checking,settings_exit,transfer_refresh;
     struct {int action;} layered_work;
     int profile_launch_return;
@@ -115,7 +122,7 @@ static bool card_key_equal(const Entry *a,const Entry *b) { return a->title_id==
 enum {HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8,HidNpadButton_Minus=16,
     HidNpadButton_L=32,HidNpadButton_R=64,HidNpadButton_Left=128,HidNpadButton_Right=256,
     HidNpadButton_StickLLeft=512,HidNpadButton_StickLRight=1024,grid_up=2048,grid_down=4096,GAME_ROWS=2};
-enum {GAME_OPTION_MODS, NUP_INTENT_PLAY};
+enum {GAME_OPTION_MODS, GAME_OPTION_UPDATES, GAME_OPTION_CONTENT, NUP_INTENT_PLAY};
 static bool iz_read_game_layered_launch(const char *self,uint64_t id,bool *enabled) {
     (void)self;(void)id;*enabled=false;return true;
 }
@@ -467,9 +474,9 @@ code=(adapter+save_path+select("static size_t game_rows(", "static const char *v
       +save_rows+entries+faults+select("static bool scan_step_io(","static void move(Browser")
       +select("static void switch_view(","static bool add_switch_save_folder(")
       +select("static void delete_save(","static bool delete_layered_romfs(")
+      +select("static bool game_is_switch2(","static bool host_blocks_game(")
       +select("static void back(",'\n#include "library_performance.h"')
       +select("static bool update_archives(","static bool update_launch_error(")
-      +select("static bool game_is_switch2(","static bool host_blocks_game(")
       +support+shortcuts+launch+(root/"tests/shortcut_start.c").read_text()+main)
 with tempfile.TemporaryDirectory() as temp:
     tmp=Path(temp); (tmp/"scanner.c").write_text(code)

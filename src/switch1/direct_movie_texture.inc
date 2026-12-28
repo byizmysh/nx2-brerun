@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "direct_movie_rgb.h"
 // The decoder and its queue share one serialized, short-lived loan. Only
 // take unused tail pages. No game pool can be moved or partially reclaimed.
 enum { BR_VIDEO_RESERVE = 128u << 20, BR_VIDEO_COMMAND = 256u << 10,
        BR_VIDEO_QUEUE = 4u << 20 };
 static struct {
     u8 *base;
-    size_t cursor;
+    size_t cursor, capacity;
     unsigned pages;
     void *live[16];
     bool fenced, poisoned;
 } br_loan;
 
-bool br_video_borrow(void) {
+static bool br_video_reserve_tail(unsigned bytes) {
     if (br_loan.base || br_loan.poisoned) return false;
-    const unsigned need = BR_VIDEO_RESERVE / BR_POOL_ALIGNMENT;
+    const unsigned need = bytes / BR_POOL_ALIGNMENT;
     nx2_spin_lock(&br_pools.lock);
     unsigned n = br_pools.pages;
     bool ok = br_pools.storage && n >= need;
     for (unsigned i = 0; ok && i < need; ++i) ok = !br_pools.owners[n-1-i];
     if (ok) {
         br_loan.pages = n;
+        br_loan.capacity = bytes;
         br_pools.pages -= need;
         br_loan.base = br_pools.storage + br_pools.pages * BR_POOL_ALIGNMENT;
     }
@@ -27,14 +29,24 @@ bool br_video_borrow(void) {
     return ok;
 }
 
-// Only the private copy of libounce decoder.o calls these allocation hooks.
+bool br_video_borrow(unsigned width, unsigned height) {
+    // libounce VP9 work, input, images, upload and queue.
+    return br_video_reserve_tail(width<=1280 && height<=720 ? 80u<<20 : BR_VIDEO_RESERVE);
+}
+
+bool br_video_borrow_output(void) {
+    // The game's SDK owns the decoder. One 8 MiB scratch buffer plus
+    // an RGBA staging area, queue and alignment, with no decoder work area.
+    return br_video_reserve_tail(24u<<20);
+}
+
 // libounce withholds free if the service has not returned the work memory.
 void *br_video_alloc(size_t alignment, size_t bytes) {
     if (!br_loan.base || !bytes || !alignment || alignment > (2u<<20) ||
         (alignment & (alignment - 1))) return NULL;
     const size_t pad = -(uintptr_t)(br_loan.base + br_loan.cursor) & (alignment - 1);
     const size_t at = br_loan.cursor + pad;
-    if (at >= BR_VIDEO_RESERVE || bytes > BR_VIDEO_RESERVE - at) return NULL;
+    if (at >= br_loan.capacity || bytes > br_loan.capacity - at) return NULL;
     for (unsigned i = 0; i < 16; ++i) if (!br_loan.live[i]) {
         br_loan.cursor = at + bytes;
         return br_loan.live[i] = br_loan.base + at;
@@ -196,11 +208,13 @@ static void br_pack_texture(u32 *out, const u8 *y, unsigned ys, const u8 *uv, un
     }
 }
 
-bool br_texture_submit(void *texture, void *device, void *sync, const u8 *y, unsigned ys,
+static u64 br_pack_time;
+u64 br_texture_pack_ticks(void) { return br_pack_time; }
+static bool br_texture_send(const BrVP9Picture *planar,void *texture, void *device, void *sync, const u8 *y, unsigned ys,
                        const u8 *uv, unsigned uvs, unsigned w, unsigned h) {
     BrVideoUpload *v = &br_upload;
     if (!v->sync_ok || !texture || (device && device != v->device) || !y || !uv ||
-        w!=v->width_px || h!=v->height_px || ((w|h)&1) || ys<w || uvs<w || ys>16384 || uvs>16384 ||
+        w!=v->width_px || h!=v->height_px || ((w|h)&1) || ys<w || uvs<(planar?w/2:w) || ys>16384 || uvs>16384 ||
         br_loan.fenced || v->width(texture)!=(int)w || v->height(texture)!=(int)h) return false;
     const int format = v->format(texture);
     const bool bgr = format>=0x99 && format<=0x9c;
@@ -208,7 +222,13 @@ bool br_texture_submit(void *texture, void *device, void *sync, const u8 *y, uns
         nx2_log("[movie] VP9 unsupported texture format %x\n",(u64)format);
         return false;
     }
-    br_pack_texture((u32 *)((u8 *)v->storage + BR_VIDEO_COMMAND),y,ys,uv,uvs,w,h,bgr);
+    u32 *dst=(u32 *)((u8 *)v->storage + BR_VIDEO_COMMAND);
+    if (planar) {
+        const u64 start=armGetSystemTick();
+        br_pack_planar(dst,planar,w,h,bgr);
+        br_pack_time=armGetSystemTick()-start;
+    }
+    else br_pack_texture(dst,y,ys,uv,uvs,w,h,bgr);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     const int box[6] = {0,0,0,(int)w,(int)h,1};
     v->add_cmd(v->cmd,v->pool,0,BR_VIDEO_COMMAND);
@@ -226,4 +246,17 @@ bool br_texture_submit(void *texture, void *device, void *sync, const u8 *y, uns
     if (rc!=0 && rc!=1) return false;
     br_loan.fenced = false;
     return true;
+}
+
+
+bool br_texture_submit(void *texture,void *device,void *sync,const u8 *y,unsigned ys,
+                       const u8 *uv,unsigned uvs,unsigned w,unsigned h) {
+    return br_texture_send(NULL,texture,device,sync,y,ys,uv,uvs,w,h);
+}
+
+bool br_texture_planar(void *texture,void *device,void *sync,const BrVP9Picture *pic,
+                       unsigned w,unsigned h) {
+    if (!pic || !pic->plane[2] || pic->pitch[2]<w/2 || pic->pitch[2]>16384) return false;
+    return br_texture_send(pic,texture,device,sync,pic->plane[0],pic->pitch[0],
+                           pic->plane[1],pic->pitch[1],w,h);
 }

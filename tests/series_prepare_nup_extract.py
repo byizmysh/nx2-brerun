@@ -468,7 +468,8 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     source = work / "Games/dlc.nup"
     source.write_bytes(pack_fixture([(b"main", b"NSO0"+bytes(256)), (b"base.bin", b"base files")],
         [(b"",[1,2],[]), (b"exefs",[],[0]), (b"romfs",[],[1])],
-        addons=[(dlc, 2, b"new extra"), (dlc, 1, b"old extra"), (TITLE+0x2003, 5, b"foreign")]))
+        addons=[(dlc ^ (5 << 56), 2, b"new extra"), (dlc, 1, b"old extra"),
+                (TITLE + 0x2003, 5, b"foreign"), ((TITLE + 0x2004) ^ (5 << 56), 4, b"foreign alias")]))
     run = [executable, "Games/dlc.nup", "prepared/dlc"]
     subprocess.run([*run,"normal"], cwd=work, check=True, timeout=15)
     folder = work / "prepared/dlc"
@@ -479,7 +480,20 @@ with tempfile.TemporaryDirectory(prefix="brerun-nup-extract-") as temp:
     subprocess.run([*run,"verify"], cwd=work, check=True, timeout=15)
     image.write_bytes(image.read_bytes().replace(b"new extra", b"bad extra"))
     subprocess.run([*run,"verify-fail"], cwd=work, check=True, timeout=15)
-    print("NUP DLC selection, isolation and comparison passed.")
+    for total in (128, 129):
+        source.write_bytes(pack_fixture([(b"main", b"NSO0"+bytes(256)), (b"base.bin", b"base files")],
+            [(b"",[1,2],[]), (b"exefs",[],[0]), (b"romfs",[],[1])],
+            addons=[(TITLE+0x1001+i, 2, b"extra") for i in range(total)]))
+        dest = f"prepared/count-{total}"
+        result = subprocess.run([executable, "Games/dlc.nup", dest, "normal"],
+                                cwd=work, capture_output=True, timeout=30)
+        assert result.returncode == (0 if total == 128 else 2), result.stderr
+        if total == 128:
+            assert len(list((work/dest/"aoc").glob("*/romfs.bin"))) == total
+        else:
+            assert b"more than 128 distinct add-ons" in result.stderr
+            assert not (work/dest).exists()
+    print("NUP DLC ownership, alias, limit, isolation and comparison passed.")
     shared = work / "shared-switch1"
     (shared / "exefs").mkdir(parents=True)
     (shared / "exefs/main").write_bytes(bytes(256))

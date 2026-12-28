@@ -27,6 +27,8 @@ bool iz_cached_launch_profile(uint64_t profile[2]) {
 }
 
 static void capture_preselected_user(void) {
+    extern void br_activity_select(uint64_t,uint64_t);
+    br_activity_select(0,0);
     nx2_preselected_reset(1);
     if (iz_game_startup_account == 0) {
         // The game owns user selection. Consume the donor's launch hint and do
@@ -41,10 +43,13 @@ static void capture_preselected_user(void) {
     }
     if (iz_requested_profile[0] || iz_requested_profile[1]) {
         nx2_preselected_set(iz_requested_profile[0], iz_requested_profile[1]);
+        br_activity_select(iz_requested_profile[0],iz_requested_profile[1]);
         memset(iz_requested_profile, 0, sizeof iz_requested_profile);
         return;
     }
     uint64_t selection[2];
-    if (iz_cached_launch_profile(selection))
+    if (iz_cached_launch_profile(selection)) {
         nx2_preselected_set(selection[0], selection[1]);
+        br_activity_select(selection[0],selection[1]);
+    }
 }

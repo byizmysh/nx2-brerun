@@ -11,6 +11,8 @@ extern "C" {
 int iz_usb_source_open(IzExternalSource *out);
 int iz_usb_source_open_cancellable(IzExternalSource *out, bool (*cancel)(void *), void *ctx);
 int iz_usb_source_close(IzExternalSource *source);
+// Worker only. Uses the most recent mount and file index, with no device I/O.
+void iz_usb_volume_label(char *out, size_t capacity);
 #define IZ_USB_PREPARED_DEVICE "brusb"
 #define IZ_USB_PREPARED_PREFIX IZ_USB_PREPARED_DEVICE ":/"
 // Exclusive writable mount for preparation. The worker must close every

@@ -36,6 +36,7 @@ int iz_external_image_check(IzPathHost *host) {
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <openssl/sha.h>
 typedef SHA256_CTX Sha256Context;
+static void br_stage(const char *label) { if (!label || !*label) abort(); }
 static void sha256ContextCreate(Sha256Context *sha) { if (!SHA256_Init(sha)) abort(); }
 static void sha256ContextUpdate(Sha256Context *sha, const void *data, size_t size) {
     if (!SHA256_Update(sha, data, size)) abort();

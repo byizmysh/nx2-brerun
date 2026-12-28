@@ -3,6 +3,7 @@
 #include "save_backup.h"
 #include "settings.h"
 #include <assert.h>
+static void br_stage(const char *label) { assert(label && *label); }
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

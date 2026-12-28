@@ -18,7 +18,8 @@ c = r"""
 #include <string.h>
 enum { IZ_LFS_HOME_TITLES, IZ_LFS_HOME_VERSIONS, IZ_LFS_HOME_PACKS, IZ_LFS_ATMOSPHERE, IZ_LFS_GAME_ERROR, IZ_LFS_DONOR_ERROR };
 typedef struct { bool incomplete, needs_exefs, switch1, directory; } Entry;
-typedef struct { int count, selected; Entry items[1];
+typedef struct { int count, selected; Entry items[1]; char notice[16];
+    struct { bool gallery,focus; } original_global_settings;
     struct { char name[16]; } layered_entry;
     struct { int cursor; char path[16]; struct { bool program,enabled; } atmosphere; } layered; } Browser;
 static int count;
@@ -39,6 +40,8 @@ static int iz_home_packs_count(void){return count;}
 static bool iz_home_version_current(int n){assert(n==0);return current;}
 static void tools(const Browser *b,int screen){int next=0;action=NULL;open_log=play_direct=false;
 """
+i=s.index("static bool library_needs_details(")
+c=c.replace("static void tools(",s[i:s.index("\n}",i)+2]+"\nstatic void tools(")
 c += section("        if (screen == IZ_LFS_HOME_TITLES", "        if (screen == IZ_LFS_PATCHES)")
 c += section("        if (screen == IZ_LFS_ATMOSPHERE)", "        if (screen != IZ_LFS_EXTRACTING")
 c += "}\nstatic void shelf(const Browser *b,bool library,bool saves){int next=0;action=NULL;\n"
@@ -62,6 +65,15 @@ int main(void) {
     direct_fallback=true;
     tools(&b,IZ_LFS_GAME_ERROR);assert(!action && open_log && play_direct);
     b.count=1;shelf(&b,true,false);assert(!strcmp(action,"Play"));
+    b.original_global_settings.gallery=true;
+    shelf(&b,true,false);assert(!action);  // Play already appears in Gallery.
+    shelf(&b,false,false);assert(!strcmp(action,"Open"));
+    strcpy(b.notice,"Status");
+    shelf(&b,true,false);assert(!strcmp(action,"Play"));
+    b.items[0].incomplete=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));
+    b.original_global_settings.focus=true;shelf(&b,true,false);assert(!action);
+    b.original_global_settings.focus=false;
+    b.notice[0]=0;b.original_global_settings.gallery=false;
     b.items[0].incomplete=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));
     b.items[0].incomplete=false;b.items[0].needs_exefs=true;shelf(&b,true,false);assert(!strcmp(action,"Details"));
     b.items[0].switch1=true;shelf(&b,true,false);assert(!strcmp(action,"Play"));

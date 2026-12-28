@@ -1,42 +1,50 @@
-# BreRun PC Server
+# BreRun PC Link
 
-Play a NUP or prepared game from a computer on the same local network. The server is a standalone program for Windows, Linux and macOS.
+Play supported games over a private local network. The computer serves the selected folder read-only while the console runs the game and keeps its own settings and saves. The existing BreRun PC Server protocol and command-line program names still work.
 
-1. Open the program for your computer and choose the folder containing your games. On a headless PC, pass the folder on the command line.
-2. On the console, open the library, press **− · Sources** and choose **PC server (Experimental)**.
-3. Select a game and press **A · Play**. Leave the server window open until the game has closed. **Ctrl+C** stops sharing.
+## Start playing
 
-For Direct, share a .nup or numbered parts like .nup.001, .nup.002 and so on. Press **A** to play or **Y** to copy to microSD. These actions do not require protocol 14.
+1. Extract the PC Link ZIP for your computer. On Windows run the included EXE. On macOS open **Start PC Link.command**. On Linux or FreeBSD run **Start PC Link.sh** in a terminal. Linux and FreeBSD can use Zenity or KDialog, with a terminal prompt as a fallback.
+2. Select a dedicated games folder. PC Link remembers this folder for future starts. To change it, finish playing, stop PC Link with **Ctrl+C** and run **Choose game folder**. A missing folder brings back the picker.
+3. In BreRun press **− → Sources → PC Link**. The console discovers the server automatically. Select a supported game and press **A** for Direct. Leave the computer awake and PC Link running until the game closes.
 
-A typical prepared library contains `Games/My Game/exefs/main`, `Games/My Game/exefs/main.npdm` and `Games/My Game/romfs.bin`. Keep the rest of the game's ExeFS with them. A split image uses `romfs.bin/00`, `01` and consecutive nonempty parts, up to 64. BreRun reads them as one image. Use a folder on a local disk. If a folder is missing from the console list, check the game layout and remove `#`, `;` or `=` from game and parent folder names. Spaces and Unicode names are supported.
+The local dashboard shows library counts, skipped layouts, network addresses, connections, recent throughput and the last file opened. Counts include updates and DLC. Open PC Link in BreRun or press **X** in the list to update the folder counts. The dashboard reuses console listings without polling your disk. A failed listing preserves the last successful folder count. The folder check reads names and metadata. BreRun checks the actual game format when opening a title. Closing the browser tab leaves sharing active. Only the computer can access the dashboard.
 
-The default port is 28380. Automatic discovery uses UDP and game reads use TCP. If discovery is unavailable, highlight **PC server (Experimental)**, press **Y · Server address** and enter the manual address printed by the server. If prompted by your firewall, allow the server on the private network used by the console. The console needs an active kaiHEN running protocol 14 and compatible HEN and RO files with external-path support for LayeredFS streaming.
+## Supported layouts
 
-The server accepts read-only requests from the private IPv4 LAN and this computer. Devices on that LAN can list the selected library and read its game files, so select a dedicated games folder. Finish playing and restart the server after changing an image or its parts. If the source goes away during play, the game may freeze or close and unsaved progress may be lost. Close it from HOME if necessary and reopen BreRun for donor recovery.
+| Source on the PC | What to expect |
+| --- | --- |
+| Switch 2 NUP | A single file or consecutive parts such as Game.nup.001 and Game.nup.002 |
+| Switch 1 NSP or XCI | Direct for compatible 64-bit games with the required compat modules. Keep matching updates and DLC beside the base image. |
+| Numbered NUP, NSP or XCI | At least two consecutive parts such as Game.nsp.00, Game.nsp.01 or Cart.xci.001, Cart.xci.002. PC Link joins reads in memory. The console receives one entry with the combined size. A whole file takes precedence. Check for gaps, empty files and inconsistent number widths if a set is missing. |
+| Prepared Switch 1 game | A complete exefs folder including main and main.npdm, plus romfs.bin. A romfs.bin directory may contain consecutive nonempty parts 00 through 63. |
+| NSZ | Convert to NSP on microSD before playing. |
+
+Numbered sets must be complete before sharing. A missing final part cannot always be detected. Use the same case and number width across an entire set. Use short folder names without #, ; or = and keep games within four subdirectories of the shared folder. Spaces and Unicode names are supported. Restart PC Link after changing files. An open image that changes during play can interrupt the game. Unsaved progress may be lost if the PC sleeps or the network disconnects.
+
+External Direct works without protocol 14. Only the external LayeredFS option for prepared games requires protocol 14 and compatible external paths. On a compatible prepared Switch 1 game, use **ZL** for the LayeredFS alternative.
+
+## Connections
+
+The default port is 28380. UDP handles discovery and TCP carries game reads. If a router blocks broadcasts or discovery is busy, highlight **PC Link**, press **Y · PC address** and enter the private IPv4 address and port shown on your PC. Clear the field to return to automatic discovery. With more than one PC, use a specific address to choose one. A manually selected address is saved on microSD. BreRun adapts read size to large transfers without a separate benchmark.
+
+Use a trusted private network. Devices on that network can list the library and request supported game files without a login. Choose a folder containing only games you intend to share. Do not expose the port to the internet. The server does not install a background service or change firewall rules.
 
 ## Command line
 
-```sh
-brerun-server "/path/to/Games"
-brerun-server --bind 192.168.1.20 --port 28380 "/path/to/Games"
-```
-
-With a specific bind address or custom port, use the manual address on the console. With no arguments, the program opens the system folder chooser. Linux uses Zenity or KDialog when available and otherwise prompts in the terminal.
-
-## Build from source
-
-From this directory, with Go 1.24 or newer:
+Run the executable with no arguments for the usual desktop setup. Replace the sample program name below with the one in your ZIP.
 
 ```sh
-go test ./...
-go build -trimpath -o brerun-server .
+./brerun-server-linux-amd64 --check "/path/to/Games"
+./brerun-server-linux-amd64 --no-ui "/path/to/Games"
+./brerun-server-linux-amd64 --bind 192.168.1.20 --port 28380 "/path/to/Games"
+./brerun-server-linux-amd64 --choose
 ```
 
-On Windows use `brerun-server.exe` as the output name. The program uses the Go standard library.
+Passing a folder selects it for this run only and keeps the dashboard off unless you pass **--ui**. Use **--check** for a local folder report without network listeners. The desktop preference lives under BreRun/PC Link/folder.txt in the user configuration directory. Explicit bind addresses and custom ports may need manual connection.
 
-From the repository root, `python3 tools/package_pc_server.py /path/to/new-output` creates executables for Windows x64, Linux x64 and macOS (Intel and Apple Silicon), licence texts and SHA-256 checksums. To run the console client integration checks against a packaged native executable, use `python3 tests/series_brerun_server.py --binary /path/to/brerun-server`.
+## Build
 
-Switch 1 Direct also accepts whole NSP and XCI files. Select **PC Server**
-and press **A** on the archive or **ZL** on a prepared Switch 1 folder.
-Keep any matching update or DLC alongside the base game. Leave the server
-running during play. Separate NSZ files are not streamed.
+Use Go 1.24 or newer with the standard library. In this directory run **go test ./...** and **go build -trimpath -o brerun-server .**. From the repository root run **python3 tools/package_pc_server.py /path/to/new-output** for the Windows, macOS, Linux and FreeBSD packages with SHA-256 checksums.
+
+For a PC-only update, pass **--revision 1** to append .1 to the PC Link version while keeping the console binary unchanged.

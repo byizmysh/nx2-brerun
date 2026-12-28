@@ -20,7 +20,7 @@ static struct {
     int lock, status;
     u64 builder, texture_builder, pending_device, pending[8], device, window, textures[8], address;
     unsigned slow_paints;
-    unsigned count, texture_count, page, generation, sent, warned, stalls;
+    unsigned count, texture_count, page, generation, sent, warned, stalls, pauses;
     void (*crop)(void *,int *);
     bool upper, expanded, view_changed;
     BrMeter meter;
@@ -134,7 +134,7 @@ static void br_window(u64 window,u64 builder) {
     hud.window=window;
     memcpy(hud.textures,found,sizeof found);
     hud.texture_count=n;
-    hud.sent=hud.warned=hud.stalls=0;
+    hud.sent=hud.warned=hud.stalls=hud.pauses=0;
     hud.due=0;
     ++hud.generation;
     nx2_log("[overlay] Window %u: %u textures.\n",(u64)hud.generation,(u64)n);
@@ -174,6 +174,7 @@ static void br_present(u64 queue, u64 window, unsigned index) {
             (u64)format,(u64)width,(u64)height,(u64)v[0],(u64)v[1],(u64)v[2],(u64)v[3],(u64)hud.upper);
         hud.warned|=2;
     }
+    br_trace_size((unsigned)v[2],(unsigned)v[3]);
     const uint64_t now=armTicksToNs(armGetSystemTick());
     const bool screen=iz_hud_menu && v[2]>=640 && v[3]>=360 && v[2]<=4096 && v[3]<=2304;
     BrMenu m=br_menu_frame(now,screen,v[2],v[3],hud.back_gpu!=0);
@@ -181,6 +182,7 @@ static void br_present(u64 queue, u64 window, unsigned index) {
     // The title owns its acquired images and display interval. Only pace
     // CPU submissions here. Never reconfigure an in-flight window.
     br_limit(m.cap,now);
+    if (m.cap<sizeof br_caps/sizeof *br_caps) br_observe_limit(br_caps[m.cap]);
     if (hud.console!=m.console) {
         hud.console=m.console;
         nx2_log("[overlay] Console mode requested: %s (%s).\n",m.console==1?"handheld":m.console==2?"docked":"system",
@@ -208,7 +210,9 @@ static void br_present(u64 queue, u64 window, unsigned index) {
     if (m.hidden && !m.open) return;
     BrFrame *frame=&hud.frames[hud.page];
     if (!br_retire_command(frame)) {
-        if (++hud.stalls==60) nx2_log("[overlay] GPU fence busy for 60 frames.\n");
+        if (++hud.stalls==3 && ++hud.pauses<=3)
+            nx2_log("[overlay] HUD paused after 3 busy GPU fences. Game rendering continues.\n");
+        if (hud.stalls==60 && hud.pauses<=3) nx2_log("[overlay] GPU fence busy for 60 frames.\n");
         if (hud.stalls>=3) br_menu_frame(0,false,0,0,false);
         return;
     }

@@ -87,7 +87,8 @@ static bool take_cached_covers(Browser *b, size_t first, size_t end) {
         for (size_t i = 0; i < sizeof cache->batch / sizeof *cache->batch; ++i)
             if (cache->batch[i].image.pixels) cache->reclaim = true;
     } else if (cache->epoch != b->cover_worker.epoch || b->view != VIEW_LIBRARY ||
-             b->selected != cache->selected || first != cache->first || end != cache->end)
+             first != cache->first || end != cache->end ||
+             (b->selected!=cache->selected && (b->selected<first || b->selected>=end)))
         atomic_store_explicit(&cache->cancel, true, memory_order_release);
     return changed;
 }

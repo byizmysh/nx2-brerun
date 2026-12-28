@@ -8,7 +8,9 @@
 
 static FILE *image;
 static unsigned char pattern(unsigned long i) { return (unsigned char)(i * 43 + i / 256); }
-enum { FILE_BYTES = 66037, SECTOR = 512 };
+enum { FILE_BYTES = 66037, SECTOR = 512, STRIPE = 128 * 1024, STRIPES = 24 };
+static const char fragmented[] = "/Fragmented.bin";
+static unsigned char stripe_pattern(unsigned i) { return pattern(i) ^ (i / STRIPE); }
 
 #ifdef CREATE_FIXTURE
 #include "../empty_romfs.h"
@@ -36,6 +38,27 @@ static void write_file(const char *dir, const char *leaf, const void *data, size
     assert(f_open(&f, path, FA_WRITE | FA_CREATE_NEW) == FR_OK);
     assert(f_write(&f, data, size, &wrote) == FR_OK && wrote == size && f_close(&f) == FR_OK);
 }
+static void write_fragmented(FATFS *fs) {
+    FIL f, filler;
+    UINT wrote;
+    static unsigned char data[STRIPE];
+    assert(f_open(&f, fragmented, FA_WRITE | FA_CREATE_NEW) == FR_OK);
+    assert(f_open(&filler, "/Gap.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
+    for (unsigned n = 0; n < STRIPES; ++n) {
+        for (unsigned i = 0; i < STRIPE; ++i) data[i] = stripe_pattern(n * STRIPE + i);
+        assert(f_write(&f, data, STRIPE, &wrote) == FR_OK && wrote == STRIPE);
+        memset(data, 0xaa, sizeof data);
+        assert(f_write(&filler, data, STRIPE, &wrote) == FR_OK && wrote == STRIPE);
+    }
+    assert(f_close(&filler) == FR_OK && f_close(&f) == FR_OK);
+    assert(f_open(&f, fragmented, FA_READ) == FR_OK);
+    if (fs->fs_type == FS_EXFAT) assert(f.obj.stat != 2);
+    assert(f_lseek(&f, STRIPE) == FR_OK);
+    DWORD last = f.clust;
+    assert(f_lseek(&f, STRIPE + SECTOR) == FR_OK && f.clust != last + 1);
+    assert(f_close(&f) == FR_OK);
+}
+
 static void write_game(const char *folder) {
     unsigned char meta[192] = {0}, romfs[256] = {0};
     memcpy(meta, "META", 4); meta[12] = 1; meta[0x70] = 128; meta[0x74] = 64;
@@ -68,6 +91,7 @@ int main(int argc, char **argv) {
     assert(f_open(&f, "/Games/Long test file.bin", FA_WRITE | FA_CREATE_NEW) == FR_OK);
     assert(f_write(&f, data, sizeof data, &wrote) == FR_OK && wrote == sizeof data);
     assert(f_close(&f) == FR_OK);
+    write_fragmented(&fs);
     write_game("/Prepared");
     write_game("/Split");
     assert(f_mkdir("/$Recycle.Bin") == FR_OK && f_mkdir("/$Recycle.Bin/S-1-5-21") == FR_OK);
@@ -100,6 +124,7 @@ int RemoveDevice(const char *name) {
 
 static u8 cbw[HS_CBW_LEN], input[0x4000 * HS_MAX_URB];
 static unsigned blocks, faults, attempts, reads, writes, syncs;
+static u32 bad_sector, bad_cluster, replacement;
 static bool write_test, awaiting_output;
 static const u8 *unplug_after_first_sector;
 enum { NO_SERVICE = 1, NO_DRIVE, SHORT_READ, BAD_CSW, UNPLUG, BAD_RESIDUE, REFUSE_ONCE,
@@ -182,6 +207,10 @@ int hs_receive(u32 bytes, u32 n, u32 *got) {
         }
         if (faults == UNPLUG) return -1;
         assert(!fseek(image, (long)lba * SECTOR, SEEK_SET) && fread(input, 1, len, image) == len);
+        if (bad_sector && lba <= bad_sector && bad_sector < lba + sectors) {
+            u8 *entry = input + (bad_sector - lba) * SECTOR + (4 * bad_cluster) % SECTOR;
+            for (unsigned i = 0; i < 4; ++i) entry[i] = replacement >> (8 * i);
+        }
         if (faults == SHORT_READ) --len;
     }
     *got = len;
@@ -359,6 +388,66 @@ static void check_writes(const char *path) {
     assert(!fclose(image));
 }
 
+static void check_fragmented(IzExternalSource *source) {
+    const size_t bytes = STRIPE * STRIPES;
+    static u8 dest[STRIPE * 2 + 777];
+    FIL f;
+    assert(f_open(&f, fragmented, FA_READ) == FR_OK);
+    bool exfat = f.obj.fs->fs_type == FS_EXFAT;
+    LBA_t volume;
+    assert(disk_ioctl(0, GET_SECTOR_COUNT, &volume) == RES_OK);
+    bad_cluster = f.obj.sclust;
+    u32 first_link = blocks - volume + f.obj.fs->fatbase + 4 * bad_cluster / SECTOR;
+    assert(f_close(&f) == FR_OK);
+    char volume_label[96];
+    unsigned probes = reads;
+    iz_usb_volume_label(volume_label, sizeof volume_label);
+    assert(strstr(volume_label, exfat ? "exFAT" : "FAT32") && strstr(volume_label,"64.0 MiB"));
+    assert(reads == probes && !strstr(volume_label, "fragments"));
+    // A small probe should not walk the whole chain.
+    unsigned before = reads;
+    assert(!source->read(source->ctx, fragmented, bytes, 0, dest, 37));
+    assert(reads - before < 10);
+    const size_t positions[] = {STRIPE * 17 - 129, STRIPE - 9, bytes - sizeof dest, 512, 0};
+    for (unsigned k = 0; k < sizeof positions / sizeof positions[0]; ++k) {
+        size_t pos = positions[k];
+        before = reads;
+        assert(!source->read(source->ctx, fragmented, bytes, pos, dest, sizeof dest));
+        for (unsigned i = 0; i < sizeof dest; ++i) assert(dest[i] == stripe_pattern(pos + i));
+        if (k && exfat) assert(reads - before <= 20); // One 16 KiB command per block plus edges.
+    }
+    probes = reads;
+    iz_usb_volume_label(volume_label, sizeof volume_label);
+    assert(reads == probes && (strstr(volume_label, "24 fragments") != NULL) == exfat);
+    memset(dest, 0xa5, sizeof dest);
+    unplug_after_first_sector = dest;
+    assert(source->read(source->ctx, fragmented, bytes, 0, dest, sizeof dest) == EIO);
+    assert(!unplug_after_first_sector && faults == UNPLUG && dest[sizeof dest-1] == 0xa5);
+    assert(!iz_usb_source_close(source));
+    faults = 0;
+    assert(!iz_usb_source_open(source));
+    iz_usb_volume_label(volume_label, sizeof volume_label);
+    assert(!strstr(volume_label, "fragments"));
+    assert(!source->read(source->ctx, fragmented, bytes, bytes - 1, dest, 1));
+    assert(dest[0] == stripe_pattern(bytes - 1) && !writes);
+    if (!exfat) return;
+
+    // Corrupt only the simulated USB response. Never change the disk image.
+    const u32 cases[] = {bad_cluster, 0xffffffffu, 0xfffffff7u};
+    for (unsigned n = 0; n < sizeof cases / sizeof cases[0]; ++n) {
+        assert(!iz_usb_source_close(source));
+        bad_sector = first_link;
+        replacement = cases[n]; // Loop, premature end, bad cluster.
+        assert(!iz_usb_source_open(source));
+        before = reads;
+        assert(source->read(source->ctx, fragmented, bytes, 0, dest, sizeof dest) == EIO);
+        assert(reads - before < 10);
+        bad_sector = 0;
+    }
+    assert(!iz_usb_source_close(source));
+    assert(!iz_usb_source_open(source));
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "write")) {
         check_writes(argv[2]);
@@ -412,6 +501,7 @@ int main(int argc, char **argv) {
     assert(source.read(source.ctx, file, FILE_BYTES, UINT64_MAX, &out, 1) == EINVAL);
     assert(source.read(source.ctx, "/missing", 1, 0, &out, 1) == ENOENT);
     assert(disk_write(0, &out, 0, 1) == RES_WRPRT);
+    check_fragmented(&source);
     IzExternalSource stale = source;
     iz_usb_source_close(&source);
     for (unsigned err = SHORT_READ; err <= BAD_RESIDUE; ++err) {

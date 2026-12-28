@@ -8,6 +8,7 @@ This inventory covers NX2 BreRun. Individual source headers and the original lic
 | --- | --- |
 | Lucide | Pinned SVG menu icons from revision `8e3f283942b76e31d97515695d2cc250db1f2fa4`, rasterized with supersampling into 32/48 px alpha masks. ISC; inherited Feather icons retain MIT. [Source](https://github.com/lucide-icons/lucide/tree/8e3f283942b76e31d97515695d2cc250db1f2fa4) · [Retained license](assets/menu-icons/LICENSE) |
 | libarchive, liblzma and bzip2 | Streaming 7z reader: pinned libarchive 3.8.9 (BSD-2-Clause), liblzma 5.8.2 (0BSD), bzip2 library (BSD-style terms). The shipped `THIRD_PARTY_LICENSES.txt` retains the notices. Only the 7z reader and unfiltered input are enabled; no external extraction commands run on the console. [libarchive](https://github.com/libarchive/libarchive/tree/v3.8.9) · [XZ](https://github.com/tukaani-project/xz/tree/v5.8.2) |
+| Expat | XML parser used for the WebDAV directory listing. [MIT license](licenses/common/Expat-MIT.txt) |
 | ftpsrv | FTP protocol by TotalJustice, MIT. Vendored from the IZ2S 0.5.0 adaptation of upstream revision `99253bdd62fac99f251f1bf25043afdf3f4b38e7`. BreRun adds a per-game virtual filesystem, upload transaction handling, an optional login-free endpoint, and fixes for disconnected clients and partial replies. [Source](https://github.com/TotalJustice/ftpsrv) · [Retained license](licenses/common/ftpsrv-MIT.txt) |
 | kaiHEN configuration parser | The read-only environment view uses the official 20261201.1 parser under GPL-2.0-only. The local header uses portable integer types. [Source](https://github.com/ouncebrew/kaihen/blob/20261201.1/hen/source/config.cpp) |
 | nx2-relink | The direct-launch runtime is adapted from 0.1.12, including per-title numbered Direct save slots and read-only cross-title routing to the selected slot. MIT. [Source](https://github.com/Olmectron/nx2-relink/tree/v0.1.12) |
@@ -44,6 +45,12 @@ The repository tree contains NX2 BreRun's source and build scripts. A complete c
 The local mod archive workflow uses minizip/zlib for ZIP and libarchive for 7z for automatic verification and installation after a completed transfer. Original author ZIP and 7z archives are preserved; per-game completion records prevent repeated automatic imports. No third-party mod assets are embedded in the application.
 
 ## Optional Switch 1 Direct loader
+
+The VP9 fallback uses [FFmpeg](https://ffmpeg.org/), copyright the FFmpeg
+developers, from the devkitPro Switch portlibs GPL build (libavcodec 61).
+See the [FFmpeg source](https://github.com/FFmpeg/FFmpeg/tree/n7.1) and
+[portlibs build recipes](https://github.com/devkitPro/pacman-packages).
+This build reports GPL version 2 or later. The GPL version 2 text is in LICENSE.
 
 BreRun compiles a modified game component from Olmectron's
 [nx2-flow v0.8.0](https://github.com/Olmectron/nx2-flow/tree/v0.8.0/loader).

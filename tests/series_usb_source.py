@@ -172,7 +172,7 @@ def main():
                 before = digest(path)
                 run(tmp / "reader", path)
                 assert digest(path) == before
-                print(f"{fmt} {layout}: listing, nested read, EOF, cancellation, SCSI errors, reconnect, SHA-256 OK")
+                print(f"{fmt} {layout}: listing, fragmented reads, EOF, cancellation, SCSI errors, reconnect, SHA-256 OK")
                 writable = tmp / "writable"
                 shutil.copyfile(path, writable)
                 run(tmp / "reader", "write", writable)

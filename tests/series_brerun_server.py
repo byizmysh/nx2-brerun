@@ -67,6 +67,29 @@ def request(sock, action, offset=0, size=0, path=b""):
     return status, count
 
 
+def check_split_images(share, port):
+    for leaf in ("cart.xci","demo.nsp"):
+        stem = "/" + leaf
+        (share / (leaf + ".00")).write_bytes(b"abcd")
+        part = share / (leaf + ".01")
+        part.write_bytes(b"efgh")
+        with socket.create_connection((LOOPBACK,port),timeout=3) as sock:
+            assert request(sock,1,path=stem.encode()) == (0,8)
+            assert request(sock,2,2,5) == (0,5)
+            with sock.makefile("rb",buffering=0) as stream:
+                data = bytearray()
+                while len(data)<5:
+                    chunk = stream.read(5-len(data))
+                    assert chunk
+                    data.extend(chunk)
+                assert data == b"cdefg"
+            part.write_bytes(b"replacement")
+            assert request(sock,2,4,1) == (3,0)
+        with socket.create_connection((LOOPBACK,port),timeout=3) as sock:
+            assert request(sock,1,path=stem.encode()) == (3,0)
+    print("Split NSP and XCI over TCP: cross-part read, replacement and reconnect passed.")
+
+
 def check_io_errors(share, port):
     probe = share / "set/prepared/control.nacp"
     probe.write_bytes(b"0123456789")
@@ -105,10 +128,11 @@ with tempfile.TemporaryDirectory(prefix="brerun-pc-server-") as name:
             discover(port)
             generation = verify_game(client, port, cache, game)
             check_io_errors(share, port)
+            check_split_images(share, port)
             (share / "test.nup.001").write_bytes(b"01234")
             (share / "test.nup.002").write_bytes(b"56789x")
-            subprocess.run([client, f"192.168.2.7:{port}", "--split-nup"], check=True, timeout=10)
-            print("Split NUP over TCP: part boundary, EOF, cancellation passed.")
+            subprocess.run([client, f"192.168.2.7:{port}", "--joined-nup"], check=True, timeout=10)
+            print("Joined NUP over TCP: part boundary, EOF, cancellation passed.")
             interrupted = cleanup.enter_context(subprocess.Popen(
                 [client, f"192.168.2.7:{port}", "--wait-for-disconnect"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -124,4 +148,4 @@ with tempfile.TemporaryDirectory(prefix="brerun-pc-server-") as name:
         discover(restarted)
         assert verify_game(client, restarted, cache, game) == generation
 
-print("BreRun PC Server: discovery, real client, split boundary reads, cache, live truncation, shutdown and restart passed.")
+print("BreRun PC Link: discovery, real client, split boundary reads, cache, live truncation, shutdown and restart passed.")

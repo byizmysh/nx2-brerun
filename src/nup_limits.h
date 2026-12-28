@@ -2,7 +2,8 @@
 #define IZ_NUP_LIMITS_H
 #define NUP_TOC_LIMIT (48u << 20)
 #define NUP_NODE_LIMIT 500000
-#define NUP_PACKAGE_LIMIT 128
+#define NUP_PACKAGE_LIMIT 256
+#define NUP_ADDON_LIMIT 128
 
 // Shared by the Direct reader, the diagnostic check and LayeredFS preparation.
 // The ceiling applies to individual frames. Memory grows only as needed.

@@ -9,7 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-// The NUP reader accepts at most 128 packages. Only a sorted list of the
+// The provider accepts at most 128 distinct images. Only a sorted list of the
 // current game's indices is passed to the optional kaiHEN AOC1 provider.
 typedef struct IzAddonCatalog {
     char path[448];

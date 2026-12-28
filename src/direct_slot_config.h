@@ -9,12 +9,14 @@
 typedef struct {
     unsigned slot;
     size_t length;
-    bool overflow;
+    // Structural damage is sticky across records. A later slot assignment
+    // cannot repair a lost line boundary or a NUL in another setting.
+    bool damaged;
     char line[512];
 } IzDirectSlotConfig;
 static inline bool iz_slot_space(char c) { return c == ' ' || c == '\t' || c == '\r'; }
 static inline void iz_direct_slot_config_line(IzDirectSlotConfig *p) {
-    if (p->overflow) { p->slot = 0; return; }
+    if (p->damaged) return;
     p->line[p->length] = 0;
     const char *s = p->line;
     while (iz_slot_space(*s)) ++s;
@@ -30,15 +32,17 @@ static inline void iz_direct_slot_config_line(IzDirectSlotConfig *p) {
     p->slot = slot && (!*s || *s == '#') ? slot : 0;
 }
 static inline void iz_direct_slot_config_feed(IzDirectSlotConfig *p, const char *data, size_t size) {
+    if (p->damaged) return;
     for (size_t i = 0; i < size; ++i) {
         if (data[i] == '\n') {
             iz_direct_slot_config_line(p);
-            p->length = 0; p->overflow = false;
-        } else if (!data[i] || p->length + 1 >= sizeof p->line) p->overflow = true;
+            p->length = 0;
+        } else if (!data[i] || p->length + 1 >= sizeof p->line) { p->damaged = true; return; }
         else p->line[p->length++] = data[i];
     }
 }
 static inline unsigned iz_direct_slot_config_finish(IzDirectSlotConfig *p) {
-    if (p->length || p->overflow) iz_direct_slot_config_line(p);
+    if (p->damaged) return 0;
+    if (p->length) iz_direct_slot_config_line(p);
     return p->slot;
 }

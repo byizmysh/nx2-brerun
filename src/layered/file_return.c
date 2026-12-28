@@ -160,7 +160,7 @@ static bool under(const char *p, const char *root) {
 static bool library_path(const char *home, bool missing_ok, bool import_leaf) {
     const char *base = NULL;
     if (!home || strlen(home) >= 256 || strncmp(home, "sdmc:/", 6)) return false;
-    char root[160];
+    char root[256];
     if (under(home, NATIVE)) base = NATIVE;
     for (size_t i = 0; !base && iz_library_roots[i]; ++i) {
         if (join(root, sizeof root, "sdmc:", iz_library_roots[i]) && under(home, root)) base = root;
@@ -400,7 +400,7 @@ static bool scan(const char *root, int mask, uint64_t id, const char *suggest, i
 // Locate an older prepared copy's source by its full import identity. The
 // search shares the library roots and directory exclusions used by recovery.
 bool iz_find_prepared_import(const char *prepared, char imported[256]) {
-    char root[144];
+    char root[256];
     imported[0] = 0;
     for (size_t i = 0; iz_library_roots[i] && !*imported; ++i) {
         if (join(root, sizeof root, "sdmc:", iz_library_roots[i]))
@@ -411,7 +411,7 @@ bool iz_find_prepared_import(const char *prepared, char imported[256]) {
 
 bool iz_return_choices(uint64_t donor) {
     iz_return_clear();
-    char at[96], suggest[256], root[144];
+    char at[96], suggest[256], root[256];
     source_dir(at, donor);
     if (iz_return_detect(donor) != 1) return false;
     uint64_t id = title_from(at);

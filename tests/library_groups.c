@@ -22,7 +22,7 @@ enum { DIALOG_NONE,DIALOG_CARDS };
 enum { CARD_MAIN,CARD_VIEWS,CARD_GROUPS,CARD_UNGROUP };
 enum { CARD_VIEW,CARD_COLLECTION };
 static struct {
-    unsigned row,page,group_count,scope;
+    unsigned row,page,group_count,scope,status_filter;
     bool from_library;
     const char *groups[BR_MAX_CARDS],*status;
     BrGroupCount counts[BR_MAX_CARDS];
@@ -35,7 +35,7 @@ int __wrap_fsync(int fd) {
 }
 static const char *input;
 static bool card_text(const char *caption,const char *initial,char *out,size_t cap,size_t length) {
-    assert(caption && initial && length==32);
+    assert(caption && initial && (length==32 || length==64));
     if (!input) return false;
     assert(strlen(input)<cap);
     strcpy(out,input);
@@ -50,6 +50,11 @@ static void card_reselect(Browser *b) {
     }
 }
 #include "library_groups.inc"
+static uint32_t library_focus_offset(const Browser *b) { (void)b; return 14; }
+static void position_library_card(Browser *b,size_t index,uint32_t offset) {
+    assert(index<b->count && (offset==14 || offset==0));
+    b->selected=index;
+}
 #include "library_shelf_input.inc"
 static void missing_directory(void) {
     BrCards c={0};
@@ -253,7 +258,90 @@ static void edited_view(void) {
     puts("PASS startup view after emptying a folder, reusing its name and unmarking the last favorite");
 }
 
+static void quick_search(void) {
+    IzLibraryEntry entries[]={{.name="Games/Multi.xci",.collection=true,.title_id=11,.title="First"},
+                              {.name="Games/Multi.xci",.collection=true,.title_id=12,.title="Second"}};
+    Browser b={.items=entries,.count=2,.selected=1};
+    assert(br_cards_open(&br_cards,"quick"));
+    assert(br_card_put(&br_cards,&(BrCard){.id=11,.favorite=true}));
+    assert(br_card_put(&br_cards,&(BrCard){.id=12,.favorite=true}));
+    card_choose_view(&b,BR_FAVORITES);
+    b.selected=0;
+    card_choose_view(&b,BR_ALL);
+    assert(b.selected==1);
+    card_choose_view(&b,BR_FAVORITES);
+    assert(b.selected==0);
+    input="missing";
+    card_choose_view(&b,BR_SEARCH);
+    assert(card_view.type==BR_FAVORITES && b.selected==0 && !entries[0].hidden);
+    input="Second";
+    card_choose_view(&b,BR_SEARCH);
+    assert(card_view.type==BR_SEARCH && entries[0].hidden && !entries[1].hidden);
+    b.selected=1;
+    card_return_to_shelf(&b);
+    assert(card_view.type==BR_FAVORITES && !b.dialog && b.selected==0);
+    card_choose_view(&b,BR_RECENT);
+    assert(card_view.type==BR_FAVORITES && strstr(card_tools.status,"No recent"));
+    br_cards.recent.keys[0]=br_recent_key(entries[0].name,11);
+    card_choose_view(&b,BR_RECENT);
+    assert(card_view.type==BR_RECENT && !entries[0].hidden && entries[1].hidden);
+    br_cards_close(&br_cards);
+    memset(&view_memory,0,sizeof view_memory);
+    memset(&card_tools,0,sizeof card_tools);
+    card_view=(BrCardView){0};
+    input=NULL;
+    puts("PASS independent view cursors, search return, empty Recent and distinct XCI members");
+}
+static void filtered_view(void) {
+    IzLibraryEntry items[]={
+        {.title_id=1,.name="prepared",.switch1=true,.needs_exefs=true},
+        {.title_id=2,.name="broken",.switch1=true,.incomplete=true},
+        {.title_id=UINT64_C(0x0400000000000100),.name="native",.nup=true},
+        {.title_id=UINT64_C(0x0100000000000100),.name="edition",.switch2_edition=true,.needs_exefs=true}
+    };
+    Browser b={items,4,DIALOG_CARDS};
+    assert(br_cards_open(&br_cards,"filter-view"));
+    card_view=(BrCardView){0};
+    card_prefs=(BrLibraryPrefs){.remember=true,.theme=BR_DUSK,.region=2};
+    card_prefs.layouts[BR_RECENT-1]=BR_LIST;
+    assert(br_preferences_save(br_cards.dir,card_prefs));
+    assert(br_card_put(&br_cards,&(BrCard){.id=1,.favorite=1,.position=8,.collection="Keep"}));
+    card_submenu(&b,CARD_VIEWS);
+    card_shelf_input(&b,HidNpadButton_Y);
+    assert(card_tools.status_filter==BR_READY && card_view.type==BR_ALL);
+    card_tools.row=BR_SWITCH1;
+    card_shelf_input(&b,HidNpadButton_A);
+    assert(card_view.type==BR_READY && card_view.scope==BR_SWITCH1 && !items[0].hidden);
+    assert(items[1].hidden && items[2].hidden && items[3].hidden);
+    BrLibraryPrefs stored=br_preferences_load(br_cards.dir);
+    assert(br_preferences_equal(&stored,&card_prefs) && stored.last.type==BR_READY && stored.last.scope==BR_SWITCH1);
+    card_submenu(&b,CARD_VIEWS);
+    assert(card_tools.row==BR_SWITCH1 && card_tools.status_filter==BR_READY);
+    card_shelf_input(&b,HidNpadButton_Y);
+    card_tools.row=BR_SWITCH2;
+    card_shelf_input(&b,HidNpadButton_A);
+    stored=br_preferences_load(br_cards.dir);
+    assert(stored.last.type==BR_ATTENTION && stored.last.scope==BR_SWITCH2);
+    assert(!items[3].hidden && items[0].hidden && items[1].hidden && items[2].hidden);
+    br_cards.switch1_host=true;
+    assert(br_card_view(&br_cards,items,4,&stored.last)==2 && !items[2].hidden && !items[3].hidden);
+    card_submenu(&b,CARD_VIEWS);
+    card_tools.row=BR_FAVORITES;
+    card_shelf_input(&b,HidNpadButton_A);
+    assert(card_tools.status && card_view.type==BR_ATTENTION && card_view.scope==BR_SWITCH2);
+    card_shelf_input(&b,HidNpadButton_Y);
+    assert(!card_tools.status_filter);
+    card_shelf_input(&b,HidNpadButton_A);
+    assert(card_view.type==BR_FAVORITES && !items[0].hidden);
+    BrCard c=br_card_get(&br_cards,1);
+    assert(c.position==8 && !strcmp(c.collection,"Keep"));
+    assert(!br_remember_view(br_cards.dir,&card_prefs,&(BrCardView){.type=BR_READY,.scope=BR_GROUP}));
+    br_cards_close(&br_cards);
+    puts("PASS status filters, host-aware scope, remembered view, empty matches and folder isolation");
+}
+
 int main(void) {
+    quick_search();
     IzLibraryEntry items[]={{.title_id=1,.collection=true},{.title_id=1},{.title_id=3},{.title_id=5}};
     Browser browser={items,4}, *b=&browser;
     BrCards *c=&br_cards;
@@ -370,5 +458,6 @@ int main(void) {
     missing_directory();
     sections();
     edited_view();
+    filtered_view();
     puts("Collections passed, including unavailable games, stale catalogs, write failure and 8192 folders.");
 }

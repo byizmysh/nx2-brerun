@@ -66,9 +66,12 @@ Select **Game language** in the game's options.
 the console's language, even if the library default is different. Choose a
 specific language to override the library setting for this game.
 
-Restart the game with **Switch 1 Direct** to apply the choice. The game must
-support the selected language. Some games also have their own text or voice
-settings. Changing the language keeps the current Direct save slot.
+Direct checks the game's declared languages before launch. If the chosen
+language is unavailable, it tries English (US), English (UK), then the first
+supported language in Nintendo's list. The choice lasts for one run. It never
+changes your preferences or save slot. Missing or inconclusive metadata leaves
+the original choice intact. This also applies to Switch 2 Direct. LayeredFS
+checks explicit language overrides and leaves **System** alone.
 
 ## Saved data
 
@@ -162,12 +165,12 @@ console test; local fault-injection tests only check error handling and logging.
 ## External games
 
 For a whole Switch 1 NSP or XCI on a USB drive, **A** starts Direct in
-either USB list. **ZL** prepares it on microSD. On **PC Server** press
+either USB list. **ZL** prepares it on microSD. On **PC Link** press
 **A** for Direct or **Y** to copy a whole archive. For a prepared Switch 1
 folder on either source, use **A** for Direct. **ZL** installs a USB folder
 on microSD or starts a PC folder through LayeredFS. Only external LayeredFS needs protocol 14.
-External Direct requires a whole Switch 1 archive or a prepared folder.
-Use the microSD import path for numbered NSP/XCI parts. A missing drive,
+PC Link can also join consecutive numbered NSP/XCI files during reads. Each complete set appears as one entry with its combined size.
+For numbered parts on a USB drive, use the microSD import path. A missing drive,
 a read error or a change in size stops inspection. A stalled read during play
 ends the Direct session after 45 seconds. Save before unplugging a drive.
 
@@ -176,6 +179,15 @@ update to Direct. BreRun prepares NSZ updates automatically. Direct reads matchi
 NSP add-ons beside the game when an update is active. The Direct DLC preference
 and individual add-on switches both apply. A prepared folder already contains
 the chosen game version.
+
+Highlight an add-on in **Updates & DLC** to see **Last Direct** below its file
+name. For example, `aoc/0007` refers to DLC number 7. The counts show file
+replacements and additions made by enabled mods while Direct built that DLC
+image. Two packs writing the same file can count as two operations. The
+switches show your current choices for the next launch. Changing a switch
+leaves the previous result intact. The report cannot tell which files the game
+subsequently read. A missing or damaged `direct-addons.bin` in the game's
+data directory leaves the result unavailable.
 
 ## Diagnosing a black screen in Direct
 
@@ -236,27 +248,40 @@ log writer and keeps a bounded number of samples.
 Switch 1 Direct starts with the game's own movie player. If the first VP9
 texture stalls with FA66F and AudioOut never starts, try Direct again on
 the same host. BreRun checks the last complete game log before rotation.
-It requires a matching executable build, texture mode, decoder interface
-and remote memory limit. A different limit, a read error or a missing log
-keeps the normal player path. No game ID or manual setting is required.
+It requires a matching host program ID, game build, texture mode, decoder
+interface and graphics limit. Unknown hosts and logs without an ID start
+with the native decoder. If a larger host played the movie between attempts,
+BreRun also checks the preceding log for a match on the current budget.
+A previous startup skip that acquired an output or reached end of stream
+and repeatedly failed to start audio also qualifies on the same small budget.
+A read error or a missing log keeps the normal path. No game ID, replacement
+video, or manual setting is required.
 
-The retry uses the console's hardware video decoder through libounce.
-For supported VP9 profile 0 movies up to 1920 × 1080 it temporarily reserves
-128 MiB of unused graphics storage, with up to four decoded pictures in
-flight. The CPU packs decoded NV12 pixels into the texture's channel order.
-NVN copies them to the player's texture. The game still handles audio.
-BreRun includes no software video decoder.
+At up to 64 MiB, the first confirmed hardware stall enables a second
+hardware attempt with SDK output in RAM. Only a subsequent FA66F from
+that path with stalled video and no audio start enables software decoding
+on the next launch. A different host starts with the native decoder even
+if its limit is identical.
 
-When setup fails before the first packet, BreRun returns control to the
-original decoder. Once decoding starts, errors are reported to the player.
-If the GPU does not complete the copy in time, BreRun holds the affected
-storage until exit. A failed transfer will not trigger another transfer on
-the next launch.
+The retry uses the FFmpeg VP9 decoder on the original compressed packets.
+The original audio decoder, timestamps and player remain in control. The
+decoder uses up to three threads for HD playback within the same bounded
+render memory loan. On hosts without enough cores or worker support, it can
+still decode synchronously. Input and texture upload can overlap. Output
+timestamps come from decoded pictures, including those delayed until EOF.
+The texture uploader reads the decoder planes directly and uses ARM NEON
+to convert color. The log summarizes decode, color conversion and upload
+times in microseconds. Playback may cost
+more CPU time. The host's graphics limit stays unchanged.
 
-In **Game log**, check the `[movie]` lines for remote memory before playback,
-`VP9 hardware transfer ready`, `VP9 transfer texture delivered` or the failed
-step. A completed copy alone cannot confirm visible playback. Check the
-`[media]` lines for audio activity and file errors too.
+In **Game log**, look for `VP9 software retry after hardware FA66F`,
+`VP9 first software frame decoded` and `VP9 transfer texture delivered`.
+The last message confirms a GPU copy. Verify playback and sound on the console.
+The retry is retained for matching launches after a delivered frame with
+playback activity. After confirmed playback, an out-of-memory error while decoding can
+reduce the worker count on the same game build, host and graphics budget.
+Other software failures and file errors cancel the retry. The decoder uses
+reserved video memory for large VP9 work buffers during software playback.
 
 Run `python3 tests/series_direct_media.py` for the local queue, memory,
 texture and error tests. They simulate hardware calls. Verify playback and
@@ -308,3 +333,24 @@ the message. BreRun can return to the library during startup. After a game
 takes control, it shares the host process. If the system closes that process,
 reopen BreRun to see the report once. A forced termination may also prevent
 the report from being saved.
+
+### Auto after a graphics memory failure
+
+In **Direct performance**, **Auto** checks the last valid graphics record
+when the game loads its main module. If that record confirms a fatal
+graphics allocation failure for this exact title and build, a host with
+the same or a smaller graphics budget will request handheld mode for
+that session. This can reduce render target sizes in games that adapt to
+handheld mode. A confirmed VP9 stall with at most 4 MiB of remaining
+graphics space can also trigger handheld mode on the same budget. This
+requires a decoder error, sustained missing video output, audio waiting
+to start and continued frame submissions. The graphics record stores the
+stall separately from a fatal allocation error. The television stays
+connected. A larger host budget, a
+different build or a newer normal session restores the game defaults.
+
+Look for `[graphics] Auto: handheld` in **Game log**. This adjustment does
+not allocate extra scaling buffers, raise clocks or change save slots.
+In-game graphics edits during this fallback are temporary. To keep manual
+choices, select **Custom** before launch. **Try safe settings once** still
+takes priority. LayeredFS and Switch 2 Direct keep their own settings.

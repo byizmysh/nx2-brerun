@@ -82,7 +82,7 @@ static void card_finish_request(void) {
     }
 }
 
-static void card_request(Browser *b,const Entry *e) {
+static void card_request(Browser *b,const Entry *e,int operation,const char *subdir) {
     BrArtRequest *r=&card_tools.request;
     memset(r,0,sizeof *r);
     atomic_init(&r->finished,false);
@@ -90,8 +90,12 @@ static void card_request(Browser *b,const Entry *e) {
     r->id=e->title_id;
     r->preferences=card_prefs;
     strcpy(r->dir,br_cards.dir);
-    r->local=card_tools.row==CARD_LOCAL;
-    if (card_tools.row==CARD_MISSING) {
+    r->local=operation;
+    if (operation) {
+        r->picker=&card_tools.picker;
+        r->selected=card_tools.row;
+        if (subdir) strcpy(r->subdir,subdir);
+    } else if (card_tools.row==CARD_MISSING) {
         const size_t count=br_card_visible(b->items,b->count);
         if (!count || count>8192 || b->scanning || !*br_cards.dir) {
             card_tools.status="Wait for the library scan or choose a smaller view.";
@@ -158,7 +162,7 @@ static void card_preferences_input(u64 keys) {
         const u64 left=HidNpadButton_Left|HidNpadButton_StickLLeft;
         const u64 right=HidNpadButton_Right|HidNpadButton_StickLRight|HidNpadButton_A;
         if (!(keys & (left|right))) return;
-        if (card_tools.row==PREF_LAYOUT) { br_layout_step(p,card_view.type,(keys & left)!=0); return; }
+        if (card_tools.row==PREF_LAYOUT) { br_layout_step(p,br_dynamic_view(card_view.type) ? BR_ALL : card_view.type,(keys & left)!=0); return; }
         if (card_tools.row==PREF_REMEMBER) { p->remember=!p->remember; return; }
         if (card_tools.row==PREF_THEME) {
             p->theme=(p->theme+((keys & left) ? BR_THEME_COUNT-1 : 1))%BR_THEME_COUNT;
@@ -168,10 +172,77 @@ static void card_preferences_input(u64 keys) {
             p->sounds=(p->sounds+((keys & left) ? BR_SOUND_LEVELS-1 : 1))%BR_SOUND_LEVELS;
             return;
         }
+        if (card_tools.row==PREF_SCREEN) { br_style_target^=1; return; }
+        if (card_tools.row==PREF_TEXT) { p->large[br_style_target]^=1; return; }
+        if (card_tools.row==PREF_SPACING) {
+            unsigned char *gap=&p->gap[br_style_target];
+            *gap=(*gap+((keys&left)?2:1))%3;
+            return;
+        }
         bool region=card_tools.row==PREF_REGION;
         unsigned *value=region ? &p->region : &p->quality;
         unsigned count=region ? BR_ART_REGIONS : BR_ART_QUALITIES;
         *value=(*value+((keys & left) ? count-1 : 1))%count;
+    }
+}
+
+static inline void br_refresh_picker_after_usb(Browser *b) {
+    if (card_tools.page!=CARD_COVERS || card_tools.running || card_tools.picker.data ||
+        b->selected>=b->count || b->items[b->selected].title_id!=card_tools.picker.title) return;
+    card_request(b,b->items+b->selected,BR_LOCAL_SCAN,"");
+}
+
+static void card_discard_preview(void) {
+    BrArtPicker *p=&card_tools.picker;
+    free(p->data);
+    p->data=NULL;
+    p->wide=false;
+    p->size=0;
+    cover_clear(&p->preview);
+}
+
+static void card_end_picker(void) {
+    br_art_clear(&card_tools.picker);
+    card_tools.page=CARD_MAIN;
+    card_tools.row=CARD_LOCAL;
+}
+
+static void card_pick_input(Browser *b,u64 keys) {
+    BrArtPicker *p=&card_tools.picker;
+    if (b->selected>=b->count || b->items[b->selected].title_id!=p->title) {
+        card_end_picker();
+        card_tools.status="The selected game changed. Choose it again.";
+        return;
+    }
+    const Entry *e=b->items+b->selected;
+    if (keys&HidNpadButton_B) {
+        if (p->data) card_discard_preview();
+        else if (*p->subdir) {
+            char parent[512];
+            strcpy(parent,p->subdir);
+            char *end=strrchr(parent,'/');
+            if (end) *end=0;
+            else *parent=0;
+            card_request(b,e,BR_LOCAL_SCAN,parent);
+        } else card_end_picker();
+    } else if (p->data) {
+        if (keys==HidNpadButton_A) card_request(b,e,BR_LOCAL_APPLY,NULL);
+        else if (keys==HidNpadButton_Y && p->wide) card_request(b,e,BR_LOCAL_BACKGROUND,NULL);
+    } else if (p->count) {
+        unsigned n=p->count;
+        if (keys&grid_up) card_tools.row=(card_tools.row+n-1)%n;
+        else if (keys&grid_down) card_tools.row=(card_tools.row+1)%n;
+        else if (keys==HidNpadButton_R) card_tools.row=card_tools.row+CARD_LIST_ROWS<n ? card_tools.row+CARD_LIST_ROWS : n-1;
+        else if (keys==HidNpadButton_L) card_tools.row=card_tools.row>CARD_LIST_ROWS ? card_tools.row-CARD_LIST_ROWS : 0;
+        else if (keys==HidNpadButton_A) {
+            BrArtFile *file=&p->files[card_tools.row];
+            if (!file->folder) card_request(b,e,BR_LOCAL_PREVIEW,NULL);
+            else {
+                char sub[512];
+                int length=snprintf(sub,sizeof sub,"%s%s%s",p->subdir,*p->subdir ? "/" : "",file->name);
+                if (length>0 && length<(int)sizeof sub) card_request(b,e,BR_LOCAL_SCAN,sub);
+            }
+        }
     }
 }
 
@@ -201,6 +272,23 @@ static bool card_input(Browser *b,u64 keys) {
             return true;
         }
         card_tools.status=canceled ? "Canceled." : r->status;
+        if (r->local==BR_LOCAL_SCAN) {
+            if (canceled || (r->status && card_tools.page==CARD_COVERS) || !card_tools.picker.files)
+                card_end_picker();
+            else { card_tools.page=CARD_COVERS; card_tools.row=0; }
+            return true;
+        }
+        if (r->local==BR_LOCAL_BACKGROUND) {
+            if (r->result) {
+                card_end_picker();
+                card_tools.status=r->status;
+                b->banner_id=0;
+                ++b->cover_worker.epoch;
+            }
+            return true;
+        }
+        if (r->local==BR_LOCAL_PREVIEW && canceled) card_discard_preview();
+        if (r->local==BR_LOCAL_APPLY && r->result && !canceled) card_end_picker();
         if (!canceled && r->result && b->selected<b->count && b->items[b->selected].title_id==r->id) {
             BrCard row=br_card_get(&br_cards,r->id);
             row.cover=r->result;
@@ -210,12 +298,15 @@ static bool card_input(Browser *b,u64 keys) {
     }
     if (!keys) return false;
     card_tools.status=NULL;
+    if (card_tools.page==CARD_COVERS) { card_pick_input(b,keys); return true; }
     if (card_group_input(b,keys)) return true;
     if (card_tools.page==CARD_VIEWS) { card_shelf_input(b,keys); return true; }
     if (card_tools.page==CARD_PREFERENCES) { card_preferences_input(keys); return true; }
     if (card_tools.page==CARD_ARRANGE) { card_move_input(b,keys); return true; }
+    if (card_tools.page==CARD_MAIN && keys==HidNpadButton_R) { card_choose_view(b,BR_SEARCH); return true; }
     if (card_tools.page==CARD_MAIN && keys==HidNpadButton_X) { card_begin_move(b); return true; }
     if (card_tools.page==CARD_MAIN && (keys&HidNpadButton_Y) && !(keys&HidNpadButton_B)) {
+        br_style_target=br_tv_ui;
         card_tools.draft=card_prefs;
         card_tools.previous_row=card_tools.row;
         card_tools.row=0;
@@ -247,7 +338,8 @@ static bool card_input(Browser *b,u64 keys) {
                 break;
             case CARD_ORIGINAL: row.alias[0]=0; break;
             case CARD_RESET: row.cover=0; break;
-            default: card_request(b,e); return true;
+            case CARD_LOCAL: card_request(b,e,BR_LOCAL_SCAN,""); return true;
+            default: card_request(b,e,0,NULL); return true;
         }
         card_save(b,&row);
     }

@@ -1,14 +1,31 @@
 # BreRun Shortcut Catalog v1
 
-Open BreRun from IZ2S, highlight the game in the SD library and press **Y**.
-On the **Show in IZ2S** row, press **A** to add or refresh the shortcut.
-The row shows its status immediately. This action is hidden in stock kaiHEN.
-Press **X** instead if you have already launched this
-edition and version of the game with the installed version of BreRun. Confirmation
-is user-reported. Press **Y** to remove the published shortcut. IZ2S reads the
-catalog on library entry or refresh. Press **Y** on a card in IZ2S to view its
-status, set a favorite or hide the shortcut. Hiding a card in IZ2S persists in
-IZ2S preferences.
+Open BreRun from IZ2S. Use **R3 → Pin all games in IZ2S** and save with
+**X**. On includes eligible SD games added on future scans. Off removes
+automatic pins and leaves individual pins in place. Both controls are hidden
+in stock kaiHEN.
+
+Highlight a game and press **Y → Show in IZ2S**. The row shows its current
+rule and status. Each action takes effect immediately.
+
+| Button | Result |
+| --- | --- |
+| **A** | Always pin this game or refresh its existing pin. |
+| **X** | Always pin and confirm that you tested this edition with this version of BreRun. |
+| **Y** | Always hide this game, even when global pinning is enabled. |
+| **R** | Clear the exception and follow the global setting again. |
+
+The first sync preserves earlier shortcuts as individual pins. BreRun stores
+exceptions in its private `shortcuts/pins.v1` file. Only a complete SD scan can
+update the catalog. Ambiguous or incomplete games are skipped for automatic
+pinning. An unavailable individual pin keeps its place until removed.
+The v1 catalog holds 64 shortcuts. Individual pins take priority, followed
+by previously published automatic pins and then new games in library order.
+If the panel is full, hide a game to free a place. No game or save files change.
+
+IZ2S reads the catalog on library entry or refresh. Press **Y** on a card
+in IZ2S to view its status, mark it as a favorite or hide it. IZ2S keeps
+its own hidden cards and favorites across catalog updates.
 
 The installed provider is `SD:/switch/nx2-brerun/nx2-brerun.nro`.
 The regular build publishes `SD:/nx2-brerun/shortcuts/v1/catalog.brc`.
@@ -52,7 +69,8 @@ records and reject invalid lengths, malformed fields or duplicate IDs.
 Ignore unsupported schemas and leave the installed BreRun app available.
 Only a missing primary catalog permits trying `catalog.brc.previous`.
 
-BreRun publishes complete icons before the catalog. It keeps the previous
+Bulk sync can publish titles first. The card worker adds artwork in the background.
+Each icon is complete before a catalog references it. It keeps the previous
 catalog and its referenced icons readable after replacement. The ID
 distinguishes the platform, Title ID and source kind. For NUP images with an
 index digest it follows the source across a move, provided there is a unique
@@ -71,8 +89,10 @@ An unknown provider version or unavailable game must never lead to a guessed
 path or to another game being selected.
 
 After updating BreRun, open it once and let the SD library refresh. Return to
-IZ2S and refresh the cards. The previous catalog can only open BreRun until
-the installed version and the published version match.
+IZ2S and refresh the cards. A launcher may offer only **Open BreRun** until
+the versions match. A v1 request already issued against an earlier numbered
+build in the same release series can still complete after live verification.
+This never transfers a working-status confirmation to a newer build.
 
 On a shortcut launch, BreRun shows the game title and icon while it completes
 any pending donor recovery and automatic save snapshot. The last library

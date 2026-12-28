@@ -61,6 +61,7 @@ int main(void) {
     assert(!ips_input(&b,"self",HidNpadButton_A) && selected==-1);
     assert(ips_input(&b,"self",HidNpadButton_B) && closed==1 && imported==2 && !b.ips_ftp);
     assert(ips_menu.failed && strstr(ips_menu.message,"1/2 imported") && selected==-1);
+    assert(ips_input(&b,"self",grid_down) && ips_menu.cursor==2 && selected==-1); // USB inbox row
     for(int i=0;i<5;++i){
         assert(ips_input(&b,"self",grid_down) && ips_input(&b,"self",HidNpadButton_A));
         assert(selected==i);

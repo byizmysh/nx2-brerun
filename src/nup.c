@@ -1,5 +1,7 @@
 #include "nup_check.h"
-#include "nup_identity.h"
+#include "nup_addon_report.h"
+#include "nup_program_report.h"
+#include "nup_edition.h"
 #include "nup_toc_layout.h"
 #include "game_account.h"
 #include "nup_lz4b.h"
@@ -105,15 +107,24 @@ static unsigned package_facts(const Nup *nup, const NupPackage *pack, Fact facts
 }
 
 IzDirectCapacity iz_nup_capacity(const Nup *nup, const NupPackage *const *layers, size_t count) {
+    return iz_nup_control(nup, layers, count, NULL);
+}
+
+IzDirectCapacity iz_nup_control(const Nup *nup, const NupPackage *const *layers, size_t count, uint32_t *languages) {
+    if (languages) *languages = 0;
     IzDirectCapacity result = {0};
     for (size_t i = count; i; --i) {
         Fact facts[FACT_COUNT + 1] = {0};
         const unsigned first = package_facts(nup, layers[i - 1], facts);
         Fact nacp = facts[first + FACT_NACP];
-        unsigned char sizes[32];
+        unsigned char control[0x30a0 - 0x302c];
         const size_t bytes = nacp.size >= 0x30a0 ? 32 : 16;
+        const size_t offset = languages && nacp.size == 0x4000 ? 0x302c : 0x3080;
+        const size_t prefix = 0x3080 - offset;
         if (!fact_is_nacp(nacp) || nacp.size < 0x3090 ||
-            !nup->source.read(nup->source.user, nacp.at + 0x3080, sizes, bytes)) continue;
+            !nup->source.read(nup->source.user, nacp.at + offset, control, prefix + bytes)) continue;
+        if (prefix && !*languages) *languages = iz_le32(control);
+        const unsigned char *sizes = control + prefix;
         if (!result.data && !result.journal) {
             IzDirectCapacity account = iz_nacp_capacity(sizes);
             result.data = account.data;
@@ -234,15 +245,34 @@ void nup_display_version(const Nup *nup, const NupPackage *const *layers, size_t
 
 static bool content_identity(const Nup *nup, BrNupIdentity *game) {
     *game = (BrNupIdentity){0};
+    BrNupEdition pair = {0};
     for (uint32_t i = 0; i < nup->package_count; ++i) {
         const NupPackage *p = nup->packages + i;
-        if (!p->kind && !br_nup_base(game, p->id)) return false;
+        if (!p->kind && !br_nup_record(game, &pair, p->id, p->meta_at, p->meta_size)) return false;
     }
+    if (!br_nup_confirm(&pair, nup->data_at, nup->source.size, nup->source.read, nup->source.user)) return false;
     for (uint32_t i = 0; i < nup->package_count; ++i) {
         const NupPackage *p = nup->packages + i;
         if (p->kind == 1 && !br_nup_update_owner(game, p->id)) return false;
     }
     return true;
+}
+
+// Diagnostic only. Never strip program indices when resolving a game or a save.
+static const char *identity_error(const Nup *nup) {
+    uint64_t first=0;
+    bool indices=false;
+    for (uint32_t i=0; i<nup->package_count; ++i) {
+        const NupPackage *p=nup->packages+i;
+        if (p->kind || !(p->id >> 12)) continue;
+        const unsigned gen=p->id >> 56;
+        if (gen!=1 && gen!=4) return BR_NUP_AMBIGUOUS;
+        if (!first) first=p->id;
+        if ((first ^ p->id) & UINT64_C(0x00fffffffffffff0)) return BR_NUP_AMBIGUOUS;
+        if ((first ^ p->id) & 15) indices=true;
+    }
+    if (!first) return "Updates in this NUP belong to different games. Check the base game.";
+    return indices ? "Multiple program indices in this NUP. Cannot safely select one game." : BR_NUP_AMBIGUOUS;
 }
 
 static uint64_t package_title(const NupPackage *const *layers, size_t count) {
@@ -257,6 +287,8 @@ static uint64_t package_title(const NupPackage *const *layers, size_t count) {
 }
 
 bool nup_preview(NupSource source, NupPreview *preview) {
+    if (!preview) return false;
+    *preview = (NupPreview){0};
     unsigned char header[128];
     if (!source.read || source.size < sizeof(header) ||
         !source.read(source.user, 0, header, sizeof(header)) ||
@@ -285,10 +317,19 @@ bool nup_preview(NupSource source, NupPreview *preview) {
     }
     const NupPackage *layers[NUP_PACKAGE_LIMIT];
     size_t count = nup_layers(&nup, layers);
-    if (!count) {
-        BrNupIdentity game;
-        return content_identity(&nup, &game);
+    BrNupIdentity game;
+    if (!content_identity(&nup, &game)) {
+        preview->rejection=identity_error(&nup);
+        return false;
     }
+    preview->switch2_edition = game.mixed;
+    // An update can be self-contained. Only flag a missing program if
+    // none of the selected packages even declares an executable directory.
+    preview->missing_program = true;
+    for (size_t i=0; i<count; ++i)
+        if (layers[i]->exefs != NUP_NONE && br_nup_executable(&game, layers[i]->id))
+            preview->missing_program = false;
+    if (!count) return true;
     preview->title_id = package_title(layers, count);
     preview->package_version = layers[count - 1]->version;
     read_metadata(&nup, layers, count, preview->display_version, preview);
@@ -305,7 +346,7 @@ bool nup_preview(NupSource source, NupPreview *preview) {
     return true;
 }
 
-bool nup_open(Nup *nup, NupSource source, const char **error) {
+static bool open_index(Nup *nup, NupSource source, const char **error) {
     const char *reason = "Unreadable NUP header.";
     unsigned char header[128];
     memset(nup, 0, sizeof(*nup));
@@ -358,14 +399,20 @@ bool nup_open(Nup *nup, NupSource source, const char **error) {
             (pack->exefs != NUP_NONE && pack->exefs >= dir_count) ||
             (pack->romfs != NUP_NONE && pack->romfs >= dir_count)) goto fail;
     }
-    BrNupIdentity game;
-    reason = BR_NUP_AMBIGUOUS;
-    if (!content_identity(nup, &game)) goto fail;
     return true;
 
 fail:
     nup_close(nup);
     if (error) *error = reason;
+    return false;
+}
+
+bool nup_open(Nup *nup, NupSource source, const char **error) {
+    BrNupIdentity game;
+    if (!open_index(nup, source, error)) return false;
+    if (content_identity(nup, &game)) return true;
+    if (error) *error = identity_error(nup);
+    nup_close(nup);
     return false;
 }
 
@@ -535,7 +582,7 @@ const NupPackage *nup_program(const Nup *nup, const NupPackage *const *layers, s
     BrNupIdentity game;
     if (!content_identity(nup, &game)) return NULL;
     for (size_t i = 0; i < count; ++i) {
-        if (game.mixed && layers[i]->id >> 56 != 4) continue;
+        if (!br_nup_executable(&game, layers[i]->id)) continue;
         if (nup_find_file(nup, layers[i]->exefs, "main") != NUP_NONE) code = layers[i];
     }
     *title = package_title(layers, count);
@@ -604,8 +651,8 @@ fail:
 bool nup_inspect_game(NupSource archive, uint64_t expected_title, BrImageCheck *report, const char **error) {
     Nup nup;
     const char *why = NULL;
-    if (report) report->text[0] = report->detail[0] = 0;
-    if (!nup_open(&nup, archive, &why) || !nup_check_index(&nup, &why)) {
+    if (report) report->program_count = report->addon_count = report->text[0] = report->detail[0] = 0;
+    if (!open_index(&nup, archive, &why) || !nup_check_index(&nup, &why)) {
         nup_close(&nup);
         if (error) *error = why;
         return false;
@@ -614,7 +661,11 @@ bool nup_inspect_game(NupSource archive, uint64_t expected_title, BrImageCheck *
     const size_t count = nup_layers(&nup, layers);
     uint64_t title = 0;
     const NupPackage *code = nup_program(&nup, layers, count, &title);
-    const BrNupIdentity selected = {.title = title};
+    BrNupIdentity identity;
+    const bool known = content_identity(&nup, &identity);
+    if (!known) identity = (BrNupIdentity){0};
+    BrNupIdentity selected = identity;
+    selected.title = title;
     unsigned bases = 0, updates = 0, dlc = 0, ignored = 0, compressed = 0;
     unsigned skipped_updates = 0, skipped_dlc = 0;
     uint64_t largest = 0;
@@ -631,7 +682,8 @@ bool nup_inspect_game(NupSource archive, uint64_t expected_title, BrImageCheck *
             else ++skipped_dlc;
         } else ++ignored;
     }
-    if (!code || !title) why = "No executable entry with a Switch 2 title ID was found.";
+    if (!known) why = identity_error(&nup);
+    else if (!code || !title) why = !title ? NUP_MISSING_ID : identity.mixed ? BR_NUP_NO_NATIVE : NUP_MISSING_PROGRAM;
     else if (expected_title && title != expected_title) why = "The NUP belongs to a different title.";
     for (uint32_t i = 0; !why && i < nup.file_count; ++i) {
         if (report && report->cancelled && report->cancelled(report->context)) {
@@ -646,6 +698,7 @@ bool nup_inspect_game(NupSource archive, uint64_t expected_title, BrImageCheck *
         why = br_nup_window(&archive, &file, &window);
     }
     if (report) {
+        if (dlc && (!expected_title || title == expected_title)) br_collect_addons(&nup, title, report);
         if (!why && report->verify) why = report->verify(&nup,report);
         const char *coverage = report->verify ? (report->detail[0] ? report->detail : "Content check incomplete.") :
             "Index and large compressed file headers only. Game data was not fully decompressed.";
@@ -654,15 +707,20 @@ bool nup_inspect_game(NupSource archive, uint64_t expected_title, BrImageCheck *
             snprintf(skipped, sizeof skipped,
                 "Skipped for launch (title ID mismatch)    Updates  %u    DLC  %u\n",
                 skipped_updates, skipped_dlc);
+        br_collect_programs(&nup, code, layers, count, report);
+        const char *platform=identity.mixed ? "Switch 2 Edition" : title>>56==4 ? "Switch 2" :
+            title>>56==1 ? "Switch 1" : "Unknown platform";
         const int n = snprintf(report->text, sizeof report->text,
             "NUP %s  |  %s\n"
+            "%s    %s    Program index  %u\n"
             "Title ID  %016llX    Program package  %016llX    Revision  %u\n"
             "Base packages  %u    Matching updates  %u    DLC packages  %u    Other  %u\n"
             "%sImage  %llu bytes    Parts  %u    Files  %u    Folders  %u\n"
             "Zstandard files examined  %u    Largest  %llu bytes\n"
             "Window measured so far  %zu MiB  (limit 64 MiB)\n"
             "%s\n%s", report->verify ? "contents" : "structure",
-            why ? "Stopped" : "Checked", (unsigned long long)title, (unsigned long long)(code ? code->id : 0),
+            why ? "Stopped" : "Checked", platform, identity.update_only ? "Update only" : bases ? "Base present" : "No base",
+            (unsigned)((code ? code->id : title) & 15), (unsigned long long)title, (unsigned long long)(code ? code->id : 0),
             code ? code->version : 0, bases, updates, dlc, ignored, skipped,
             (unsigned long long)archive.size, report && report->parts ? report->parts : 1, nup.file_count, nup.dir_count, compressed,
             (unsigned long long)largest, (window + 1048575) >> 20, why ? why : "Executable entry found.", coverage);

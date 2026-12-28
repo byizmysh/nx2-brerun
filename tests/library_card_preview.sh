@@ -57,3 +57,13 @@ done
 cmp "$out/grid.ppm" "$out/theme-0.ppm"
 "$out/scene" theme 255 | cmp - "$out/grid.ppm"
 echo "PASS live menu, grid, list, cached tiles and unknown theme"
+
+for index in 0 1 5 12 15 16; do
+    BR_CHECK_DOCK=1 "$out/scene" gallery "$index"
+done
+echo "PASS Gallery dock stable across artwork and detail changes on two pages"
+
+for view in gallery focus; do
+    BR_CHECK_BAKED=1 "$out/scene" "$view" 0
+done
+echo "PASS warm and cold Gallery/Focus pixels match across themes, cover updates and page changes"

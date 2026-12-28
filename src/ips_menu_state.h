@@ -1,6 +1,6 @@
 #pragma once
 // SD / FTP import and game-local Direct switches use the existing content worker.
-enum { IPS_IMPORT_ROWS=2 };
+enum { IPS_IMPORT_ROWS=3 };
 static struct {
     enum { IPS_SCAN, IPS_BROWSE, IPS_COPY, IPS_CHANGE, IPS_RECEIVED, IPS_PACKS, IPS_BIND } action;
     IzModFtpStatus status;

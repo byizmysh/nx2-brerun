@@ -81,7 +81,7 @@ static const char *br_external_inspect(Browser *b) {
     char endpoint[IZ_PC_HOST_CAP];
     int rc = pc ? iz_pc_source_open(&src, work->engine_pc, stop_image_work, work, endpoint) :
                   iz_usb_source_open_cancellable(&src, stop_image_work, work);
-    if (rc) return pc ? "PC server unavailable." : "USB drive unavailable.";
+    if (rc) return pc ? "PC Link unavailable." : "USB drive unavailable.";
     const char *path = work->path + 4;
     if (work->entry.loose) {
         IzExternalGame current;
@@ -321,6 +321,7 @@ static void br_launch_engine(Browser *b, uint64_t title) {
     if (!br_direct_args(args, sizeof args, work->engine_path, work->self, target, title,
                         !work->entry.loose, work->use_update, work->engine_pc) ||
         !br_direct_patch(args,sizeof args,work->selected_update) ||
+        !br_safe_arg(args,sizeof args,b->safe_once_title,title) ||
         !br_direct_modules(args,sizeof args,work->module_set)) {
         direct_note(b, "Direct requires a Switch 1 game and a supported file name.");
         return;
@@ -334,6 +335,11 @@ static void br_launch_engine(Browser *b, uint64_t title) {
         direct_note(b, "Could not start Direct. Reopen BreRun and try again.");
         return;
     }
+    // Mark the resolved slot only after a successful handoff request. The
+    // separate game engine never links the browser's network or ZIP code.
+#ifdef BR_DAV_UI
+    br_dav_mark_direct(work->self,title,0);
+#endif
     if (work->previous != DIALOG_EXTERNAL_GAMES) remember_launch_focus(b, work->path);
     b->exit_requested = true;
 }

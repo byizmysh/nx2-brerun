@@ -189,6 +189,16 @@ static void layered_end_clean(IzLayeredSession *l) {
 }
 static void layered_back(Browser *b) {
     IzLayeredSession *l = &b->layered;
+#ifdef BR_CARD_UI
+    if (l->screen==IZ_LFS_MODSETS && l->mods_loaded && l->id==b->options_game.title_id &&
+        b->game_option==GAME_OPTION_MODS) {
+        unsigned enabled=0;
+        int count=iz_modsets_count();
+        for (int i=0;i<count;++i) enabled+=iz_modset_selected(i);
+        snprintf(b->content_tags.mods,64,"%u sets selected",enabled);
+        b->content_tags.ips[0]=0; // Linked IPS may now be different.
+    }
+#endif
     const bool back = iz_layered_back(l);
     if (back && l->screen == IZ_LFS_MODSETS && l->mods_loaded && l->cursor >= iz_modsets_count() + 2)
         l->cursor = 0;
@@ -212,10 +222,16 @@ static void read_layered_donors(IzLayeredSession *l, const char *self) {
         else if (l->settings.mode == IZ_DONOR_TITLE) excluded = l->settings.donor;
     }
     const bool candidates = iz_layered_donor_candidates(l);
-    l->donor_count = lfs_titles(candidates ? LFS_SWITCH1_CANDIDATES : l->metadata.kind, l->metadata.aspace, l->id, l->settings.self,
+    l->donor_count = lfs_menu_titles(candidates ? LFS_SWITCH1_CANDIDATES : l->metadata.kind, l->metadata.aspace, l->id, l->settings.self,
                                 iz_layered_switch1_data(l) && !l->settings_only, l->metadata.kind == 4, excluded,
                                 l->donors, l->donor_names, native ? l->donor_users : NULL,
                                 catalog ? IZ_LAYERED_CHOICES : 256, catalog ? &l->preview : NULL);
+    memset(l->donor_readings, 0, sizeof l->donor_readings);
+    if (catalog) {
+        const int row = iz_layered_current_row(l);
+        if (row >= 0 && !l->donor_users[row].blocked)
+            l->donor_readings[row] = lfs_measure_donor(l->metadata.kind, l->id, l->donors[row], 0);
+    }
     if (l->nsz || native) {
         char path[512];
         if (iz_app_data_path(self, IZ_LAYERED_DONORS_LOG, path, sizeof path)) {
@@ -247,7 +263,10 @@ static void layered_progress_line(void *context, const char *line) {
     const size_t length = strcspn(line, "\r\n");
     if (!length) return;
     mutexLock(&work->progress_lock);
-    snprintf(work->last_line, sizeof work->last_line, "%.*s", (int)length, line);
+    if (!strncmp(line, "@stage ", 7))
+        br_work_stage(&work->phases, line + 7, armTicksToNs(armGetSystemTick()-work->started)/1000000);
+    else if (!work->compact_progress)
+        snprintf(work->last_line, sizeof work->last_line, "%.*s", (int)length, line);
     work->progress_changed = true;
     mutexUnlock(&work->progress_lock);
 }
@@ -372,7 +391,7 @@ static void run_layered_work(void *argument) {
     Browser *b = argument;
     LayeredWork *work = &b->layered_work;
     IzLayeredSession *l = &b->layered;
-    if (!work->compact_progress && layered_donor_progress(work->action))
+    if (layered_donor_progress(work->action) || work->action == LAYERED_PREVIEW || work->action == LAYERED_OPEN)
         lfs_hooks(work, layered_progress_line, layered_progress_file);
     switch (work->action) {
         case LAYERED_DIRECT_INSPECT:
@@ -558,6 +577,18 @@ static void run_layered_work(void *argument) {
             work->result = lfs_return_files(l->return_donor, l->return_home, l->return_new, l->message, sizeof l->message);
             break;
         case LAYERED_DONORS:
+            if (l->checking_donor) {
+                const int row = br_donor_focus(l);
+                if (row >= 0) {
+                    BrDonorReading r = lfs_measure_donor(l->metadata.kind, l->id, l->donors[row], 1);
+                    l->donor_readings[row] = r;
+                    if (r.measured && (l->preview.requested_srs || l->preview.requested_stack))
+                        l->donor_users[row].low_memory = iz_donor_memory_fit(l->preview.requested_srs,
+                            l->preview.requested_stack, r.reserve, r.stack) == IZ_DONOR_MEMORY_SMALL;
+                    if (!r.measured || l->donor_users[row].low_memory) l->donor_users[row].recommended = 0;
+                }
+                break;
+            }
             read_layered_donors(l, work->self);
             work->result = l->donor_count;
             break;
@@ -629,6 +660,12 @@ static void run_layered_work(void *argument) {
                     (unsigned long long)l->id,
                     layered_actions[work->action],
                     (unsigned long long)(armTicksToNs(work->ended - work->started) / UINT64_C(1000000)), work->result);
+            const uint64_t elapsed = armTicksToNs(work->ended - work->started)/1000000;
+            if (elapsed >= 500) for (unsigned i=0;i<work->phases.count;i++) {
+                uint64_t end=i+1<work->phases.count ? work->phases.stage[i+1].start : elapsed;
+                fprintf(log,"  %s | %llu ms\n",work->phases.stage[i].title,
+                    (unsigned long long)(end-work->phases.stage[i].start));
+            }
             fclose(log);
         }
     }
@@ -649,7 +686,9 @@ static void start_layered_work(Browser *b, const char *self, LayeredAction actio
         (layered_donor_progress(action) && !b->original_global_settings.progress_screens);
     work->previous = b->dialog;
     work->back_requested = false;
-    work->seconds = 0;
+    work->seconds = work->half_seconds = 0;
+    work->phases.count = 0;
+    work->visible_stage[0] = 0;
     mutexInit(&work->progress_lock);
     work->last_line[0] = 0;
     work->nsp_clock=(BrNspClock){0};
@@ -921,25 +960,34 @@ static void open_nup_layered_saves(Browser *b, const char *self) {
     Entry game = b->options_game;
     game.nup = false;
     game.loose = game.layered_only = true;
-    game.switch2_edition = (game.title_id >> 56) != 4;
+    if (switch1_nup(&b->options_game)) game.switch2_edition=false;
+    else game.switch2_edition = (game.title_id >> 56) != 4;
     open_layered(b, self, "", &game, true);
+}
+
+static void open_layered_section(Browser *b, const char *self) {
+    if (b->options_from_layered) {
+        open_layered_options_editor(b);
+        open_selected_layered_section(b,self);
+    } else {
+        char path[512];
+        if (join_path(path,view_path(b),b->options_game.name)) open_layered(b,self,path,&b->options_game,true);
+        else notice(b,"The game path is too long.");
+    }
 }
 
 static void open_game_saves(Browser *b, const char *self) {
     const Entry *game = &b->options_game;
-    if (b->options_from_layered) {
-        open_layered_options_editor(b);
-        open_selected_layered_section(b, self);
+    if (!b->options_from_layered && switch1_nup(game)) {
+        open_nup_layered_saves(b,self);
+    } else if (b->options_from_layered || game->switch1 || game->layered_only) {
+        open_layered_section(b,self);
     } else if (game->nup) {
         bool layered;
         if (!iz_read_game_layered_launch(self, game->title_id, &layered))
             notice(b, "Could not read the saved launch method. Check microSD and try again.");
         else if (layered) open_nup_layered_saves(b, self);
         else open_saves(b);
-    } else if (game->switch1 || game->layered_only) {
-        char path[512];
-        if (join_path(path, view_path(b), game->name)) open_layered(b, self, path, game, true);
-        else notice(b, "Could not open this path.");
     } else open_saves(b);
 }
 
@@ -1073,14 +1121,14 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     const bool retreat = (keys & HidNpadButton_B) && layered_work_can_go_back(work->action) && !work->back_requested;
     if (retreat) work->back_requested = true;
     if (!atomic_load_explicit(&work->finished, memory_order_acquire)) {
-        const unsigned seconds = armTicksToNs(armGetSystemTick() - work->started) / UINT64_C(1000000000);
-        if (work->compact_progress) {
-            const bool changed = retreat || seconds != work->seconds;
-            work->seconds = seconds;
-            return changed;
-        }
+        const uint64_t ms = armTicksToNs(armGetSystemTick() - work->started) / UINT64_C(1000000);
+        const unsigned seconds = ms/1000;
         mutexLock(&work->progress_lock);
-        const bool changed = retreat || seconds != work->seconds || work->progress_changed;
+        const bool step = work->phases.count && ms/500 != work->half_seconds;
+        if (step) br_work_line(&work->phases,ms,work->visible_stage,sizeof work->visible_stage);
+        work->half_seconds = ms/500;
+        const bool changed = retreat || step || seconds != work->seconds ||
+            (!work->compact_progress && work->progress_changed);
         if (work->progress_changed) {
             work->visible_operations = work->operations;
             strcpy(work->visible_line, work->last_line);
@@ -1094,6 +1142,10 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
     join_layered_work(work);
     if (work->action==LAYERED_DIRECT_INSPECT && work->nsp.writing) b->transfer_refresh=true;
     b->dialog = DIALOG_LAYERED;
+    if (work->action == LAYERED_DONORS && l->checking_donor) {
+        l->checking_donor = false;
+        return true;
+    }
     if (work->action == LAYERED_ENLARGE && work->result == 0) l->preview.small = 0;
     // A completed USB import already changed the card. Finish its refresh
     // and restore focus before processing Back from the archive list.
@@ -1129,6 +1181,21 @@ static bool update_layered_work(Browser *b, const char *self, u64 keys) {
         case LAYERED_UPDATE_READ:
         case LAYERED_UPDATE_CHANGE:
             if (work->action == LAYERED_UPDATE_CHANGE && work->result) b->transfer_refresh = true;
+#ifdef BR_CARD_UI
+            if (work->action==LAYERED_UPDATE_CHANGE) b->content_tags.ips[0]=0;
+            char *version=b->content_tags.version, *addons=b->content_tags.dlc;
+            if (*b->switch_update_error || *content_menu.error) strcpy(version,"Check files");
+            else if (!b->switch_update_enabled) strcpy(version,"Update off");
+            else if (*b->switch_update_display_version) snprintf(version,64,"%s",b->switch_update_display_version);
+            else if (b->switch_update_version) snprintf(version,64,"Revision %u",b->switch_update_version);
+            else strcpy(version,"Base game");
+            unsigned enabled=0;
+            for (unsigned i=0;i<content_menu.list.count;++i) enabled+=content_menu.list.rows[i].enabled;
+            if (*content_menu.error || *b->switch_update_error || content_menu.direct_error) strcpy(addons,"DLC  ·  Check files");
+            else if (!content_menu.unlocked) strcpy(addons,"DLC requires an active update");
+            else if (content_menu.list.count) snprintf(addons,64,"DLC  ·  %u of %u selected",enabled,(unsigned)content_menu.list.count);
+            else strcpy(addons,content_menu.direct ? (content_menu.direct_on?"Direct loader DLC  ·  On":"Direct loader DLC  ·  Off"):"No add-ons found");
+#endif
             b->dialog = DIALOG_SWITCH_CONTENT;
             break;
         case LAYERED_DIRECT_INSPECT:
@@ -1522,7 +1589,7 @@ static void open_selected_layered_section(Browser *b, const char *self) {
     const Entry *game=&b->options_game;
     l->separate_mods = l->id && l->id==game->title_id && game_option_available(game,GAME_OPTION_MODS);
     l->separate_saves = l->id && l->id==game->title_id &&
-        (b->options_from_layered || game->switch1 || game->nup || game->layered_only);
+        (b->options_from_layered || game->switch1 || game->nup || game->layered_only || has_save_shortcut(b));
     if (b->game_option == GAME_OPTION_LAUNCH) {
         l->cursor = iz_layered_row_visible(l, IZ_LAYERED_METHOD_ROW) ? IZ_LAYERED_METHOD_ROW : IZ_LAYERED_DONOR_ROW;
         return;
@@ -1918,6 +1985,13 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
         l->cursor = IZ_MODS_IMPORT;
         return true;
     }
+    if (l->screen == IZ_LFS_CHOOSE_DONOR && (keys & HidNpadButton_X) &&
+        iz_layered_full_donors(l) && br_donor_focus(l) >= 0) {
+        l->checking_donor = true;
+        start_layered_work(b, self, LAYERED_DONORS);
+        if (!b->layered_work.active) l->checking_donor = false;
+        return true;
+    }
     if (l->screen == IZ_LFS_MODSETS && (keys & HidNpadButton_X)) {
         if (l->cursor < iz_modsets_count()) {
             request_modfiles(&b->mod_files, l->data, l->cursor);
@@ -1947,8 +2021,8 @@ static bool update_layered(Browser *b, const char *self, u64 keys) {
     }
     switch (l->screen) {
         case IZ_LFS_MOD_UPLOAD:
-            if (keys & grid_up) l->cursor = 0;
-            else if (keys & grid_down) l->cursor = 1;
+            if (keys & grid_up) { if (l->cursor) --l->cursor; }
+            else if (keys & grid_down) { if (l->cursor<2) ++l->cursor; }
             else if (accept) {
                 if (!l->cursor) b->mod_usb_requested = true;
                 else {

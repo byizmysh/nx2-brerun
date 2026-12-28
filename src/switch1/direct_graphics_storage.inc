@@ -24,6 +24,9 @@ static struct {
     unsigned active;
     unsigned initialized;
     unsigned reports;
+    unsigned ready, peak, biggest, shortfalls, rejected;
+    unsigned sampled, sampled_active, sampled_rejected;
+    u64 sample_ms;
     u64 refusal_count;
     struct { u64 first, last; } refusals[BR_REFUSAL_LIMIT];
     u64 owners[BR_POOL_PAGES];
@@ -99,9 +102,43 @@ u64 br_prepare_graphics_storage(u64 title, int compat) {
     const uintptr_t padding = (-(uintptr_t)raw) & mask;
     br_pools.storage = (u8 *)raw + padding;
     br_pools.pages = (unsigned)((bytes - padding) / BR_POOL_ALIGNMENT);
+    __atomic_store_n(&br_pools.ready, 1, __ATOMIC_RELEASE);
     nx2_log("[direct] separate render storage: %u MiB reserved, %u pages\n",
             bytes >> 20, (u64)br_pools.pages);
     return bytes;
+}
+
+// Single consumer, called by the existing log worker. Never wait for the
+// driver lock during shutdown. Both pending and accepted pages consume space.
+size_t br_pool_sample(char *out, size_t cap, u64 ms, int terminal) {
+    if (!out || !cap || !__atomic_load_n(&br_pools.ready, __ATOMIC_ACQUIRE)) return 0;
+    if (!terminal && br_pools.sampled && ms >= br_pools.sample_ms && ms - br_pools.sample_ms < 5000) return 0;
+    if (__atomic_exchange_n(&br_pools.lock, 1u, __ATOMIC_ACQUIRE)) return 0;
+    const unsigned total = br_pools.pages, active = br_pools.active, peak = br_pools.peak;
+    const unsigned biggest = br_pools.biggest, shortfalls = br_pools.shortfalls;
+    const unsigned rejected = br_pools.rejected, requests = br_pools.reports;
+    if (!requests || (requests == br_pools.sampled && active == br_pools.sampled_active &&
+                      rejected == br_pools.sampled_rejected)) {
+        nx2_spin_unlock(&br_pools.lock);
+        return 0;
+    }
+    unsigned gap = 0, largest = active ? 0 : total;
+    for (unsigned i = 0; active && i < total; ++i) {
+        gap = br_pools.owners[i] ? 0 : gap + 1;
+        if (gap > largest) largest = gap;
+    }
+    nx2_spin_unlock(&br_pools.lock);
+
+    const int n = snprintf(out, cap,
+        "[direct] render reserve (64 KiB pages): active=%u/%u peak=%u largest request=%u "
+        "largest free=%u attempts=%u no space=%u rejected=%u\n",
+        active, total, peak, biggest, largest, requests, shortfalls, rejected);
+    if (n <= 0 || (size_t)n >= cap) return 0;
+    br_pools.sampled = requests;
+    br_pools.sampled_active = active;
+    br_pools.sampled_rejected = rejected;
+    br_pools.sample_ms = ms;
+    return (size_t)n;
 }
 
 static void br_end_pool(u64 object) {
@@ -147,6 +184,9 @@ static void *br_claim_render_storage(BrLivePool request, unsigned *report) {
         storage = br_pools.storage + start * BR_POOL_ALIGNMENT;
         if (start + need > cleared) br_pools.initialized = start + (unsigned)need;
     }
+    if (br_pools.active > br_pools.peak) br_pools.peak = br_pools.active;
+    if (need > br_pools.biggest) br_pools.biggest = (unsigned)need;
+    if (!storage && nested && !duplicate) ++br_pools.shortfalls;
     const unsigned active = br_pools.active;
     const unsigned initialized = br_pools.initialized;
     *report = ++br_pools.reports;
@@ -156,7 +196,8 @@ static void *br_claim_render_storage(BrLivePool request, unsigned *report) {
     // whole reserve at launch or writing to previously submitted GPU pages.
     if (initialized > cleared)
         memset(br_pools.storage + cleared * BR_POOL_ALIGNMENT, 0, (initialized - cleared) * BR_POOL_ALIGNMENT);
-    if (!storage) nx2_log("[direct] separate render storage skipped: %s (%u pages requested, %u active of %u)\n",
+    if (!storage && (*report <= 8 || !(*report & (*report - 1))))
+        nx2_log("[direct] separate render storage skipped: %s (%u pages requested, %u active of %u)\n",
                           duplicate ? "duplicate pool" : !nested ? "no enclosing live pool" : "no contiguous space",
                           (u64)need, (u64)active, (u64)br_pools.pages);
     return storage;
@@ -209,7 +250,11 @@ static u64 br_init_pool(Fn4 init, u64 object, u64 builder, u64 c, u64 d) {
     const u64 retry = init(object, (u64)fresh, c, d);
     if (!(retry & 0xff)) {
         br_end_pool(object);
-        nx2_log("[direct] separate render pool rejected: %u bytes\n", (u64)pool.size);
+        nx2_spin_lock(&br_pools.lock);
+        const unsigned rejected = ++br_pools.rejected;
+        nx2_spin_unlock(&br_pools.lock);
+        if (rejected <= 8 || !(rejected & (rejected - 1)))
+            nx2_log("[direct] separate render pool rejected: %u bytes\n", (u64)pool.size);
         return result;
     }
     if (report <= 8 || !(report & (report - 1)))

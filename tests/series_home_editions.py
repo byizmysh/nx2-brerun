@@ -16,6 +16,7 @@ def section(source, first, after, offset=0):
 
 header=r'''
 #include "layered/session.h"
+#include "nup.h"
 #include "layered/save_slot.h"
 #include "layered/addon_catalog.h"
 #include "layered/switch_dlc.h"
@@ -161,6 +162,7 @@ int main(int argc,char **argv){
 code=(header+section(session,'static bool ready_folder(', 'static void log_step(')
       +section(session,'bool iz_layered_game_data(', 'static void data_path(')
       +section(session,'static void find_launch_slots(', 'bool iz_layered_check_save_folder(')
+      +section(session,'static uint64_t guest_language(', 'static bool read_native_control(')
       +section(session,'int iz_layered_start(', 'const char *iz_layered_kind(')
       +section(session,'void iz_layered_show(', 'void iz_layered_choose_archive(')
       +section(actions,'static bool refresh_home_packs(', 'static bool stop_image_work(')+runner+main)
@@ -168,7 +170,7 @@ with tempfile.TemporaryDirectory() as temp:
     tmp=Path(temp); (tmp/'menu.c').write_text(code)
     flags=['-O1','-ffunction-sections','-fdata-sections','-DIZ_HAS_SWITCH1','-DIZ_HOME_TEST','-Wall','-Wextra','-Werror','-Isrc','-Itests/home_catalog_host']
     shared=[]
-    for src in ['src/save_backup.c','src/layered/home_catalog.c','src/layered/home_installed.c','src/layered/save_slot.c',
+    for src in ['src/nup.c','src/save_backup.c','src/layered/home_catalog.c','src/layered/home_installed.c','src/layered/save_slot.c',
                 'src/layered/home_resources.cpp','src/layered/modsets.cpp','src/layered/modimport.cpp']:
         obj=tmp/(Path(src).stem+'.o'); shared.append(obj)
         cpp=src.endswith('.cpp')
@@ -179,7 +181,7 @@ with tempfile.TemporaryDirectory() as temp:
         for src in (tmp/'menu.c', Path('src/settings.c')):
             obj=tmp/(binary+'-'+src.stem+'.o'); objs.append(obj)
             subprocess.run(['cc','-std=gnu17',*flags,*edition,'-c',src,'-o',obj],cwd=repo,check=True)
-        subprocess.run(['c++',*shared,*objs,'-Wl,--gc-sections','-lminizip','-larchive','-lz','-lcrypto','-o',tmp/binary],check=True)
+        subprocess.run(['c++',*shared,*objs,'-Wl,--gc-sections','-lminizip','-larchive','-lz','-lcrypto','-lzstd','-o',tmp/binary],check=True)
     def write(path,value):
         path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
     status=tmp/'sdmc:/kaihen/layeredfs/status.txt'

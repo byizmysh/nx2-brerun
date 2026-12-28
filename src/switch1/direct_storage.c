@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Linked into the optional Direct engine together with BreRun's settings.c.
-#include "../settings.h"
+#ifdef __SWITCH2__
+#include <switch.h>
+#endif
+#include "../launch_language.h"
+#include "../direct_power.h"
+#include "../graphics_record.h"
+#include <strings.h>
 #include "../layered/modsets.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,13 +31,30 @@ FILE *br_open_direct_defaults(void) {
 }
 
 uint64_t br_expected;
+uint64_t br_program_revision;
 int br_updates = 1;
+int br_safe_once;
 const char *br_patch;
 unsigned br_hud;
 const char *br_global_menu_keys;
 int br_sidebar, br_menu_enabled, br_show_panel;
-static BrPerformance perf;
+static BrPerformance perf,saved_perf;
+static BrPowerState br_power;
+static bool auto_handheld,display_preset;
 static uint64_t tuning_title;
+static unsigned br_screen_mode, br_display_cap;
+void br_display_changed(unsigned mode) {
+    if (mode<2) __atomic_store_n(&br_screen_mode,mode+1,__ATOMIC_RELEASE);
+}
+bool br_power_poll(uint64_t ms) {
+    if (!br_power_update(&br_power,__atomic_load_n(&br_screen_mode,__ATOMIC_ACQUIRE),ms)) return false;
+    __atomic_store_n(&br_display_cap,br_power_cap(&br_power),__ATOMIC_RELEASE);
+    return true;
+}
+int br_screen_limit(int normal) {
+    const unsigned limit=__atomic_load_n(&br_display_cap,__ATOMIC_ACQUIRE);
+    return limit ? (int)limit : normal;
+}
 
 // Only send fields the user changed. Startup fallbacks (for example a
 // disabled FSR pool) must not quietly overwrite the saved choices.
@@ -46,7 +69,7 @@ int br_overlay_tuning(const char *const *names,const char before[][32],const cha
         if (panel) mode=after[i];
         if (!strcmp(before[i],after[i])) continue;
         if (panel) panel_changed=true;
-        for (unsigned j=0;j<BR_TUNING_COUNT;++j) {
+        for (unsigned j=0;j<BR_PROFILE;++j) {
             if (strcmp(names[i],br_tuning_keys[j])) continue;
             unsigned k=0;
             if (after[i][0]) {
@@ -69,7 +92,15 @@ int br_overlay_tuning(const char *const *names,const char before[][32],const cha
         else return -1;
     }
     if (!br_performance_changed(next,perf) && hud==br_hud) return 0;
-    if (!iz_save_direct_tuning(br_menu,tuning_title,&next,hud)) return -1;
+    // Keep the live settings separate from a parked Custom profile. The
+    // panel is independent, even if both were changed in the same update.
+    // A temporary mode chosen for a constrained host must not become a
+    // permanent Custom setting when an unrelated HUD control changes.
+    const bool persist=!display_preset && !auto_handheld && br_performance_changed(next,perf) && !br_custom_parked(saved_perf);
+    if (persist) next.value[BR_PROFILE]=BR_CUSTOM;
+    if ((persist || hud!=br_hud) &&
+        !iz_save_direct_tuning(br_menu,tuning_title,persist ? &next : &saved_perf,hud)) return -1;
+    if (persist) saved_perf=next;
     br_hud=hud;
     perf=next;
     return 0;
@@ -92,14 +123,46 @@ const char *br_direct_setting(const char *key) {
     return br_engine_preference(perf,key);
 }
 bool br_panel_required(void) {
-    return br_menu_enabled || br_show_panel || br_needs_overlay(perf);
+    return br_menu_enabled || br_show_panel || br_needs_overlay(perf) ||
+        (br_power.saved.value[BR_PROFILE]==BR_CUSTOM && br_power.saved.value[BR_CHARGE_CAP]);
 }
 static char app_data[704];
+
+// Called once after loading main, before the engine reads display settings.
+// Compare the actual host budget, not a guess based on the host generation.
+// Handheld asks the game to choose its own smaller targets without reserving
+// extra memory for resolution forcing, FSR, or an overlay the user disabled.
+unsigned br_auto_graphics(const char *build,uint64_t host_limit) {
+    if (!tuning_title || tuning_title!=br_expected || br_safe_once ||
+        saved_perf.value[BR_PROFILE]!=BR_AUTO || !host_limit || (host_limit & 1023) ||
+        !build || !*build || strnlen(build,65)>64 || !app_data[0]) return 0;
+    BrGraphicsRecord previous;
+    if (!br_graphics_latest(app_data,tuning_title,&previous) ||
+        strcasecmp(previous.build,build) || host_limit/1024>previous.limit_kib) return 0;
+    // Video pressure is specific to the measured budget. A different
+    // host or an unconfirmed black screen must not force handheld mode.
+    if (!previous.failed && !(previous.video_stalled && host_limit/1024==previous.limit_kib)) return 0;
+    perf.value[BR_MODE]=1;
+    auto_handheld=true;
+    return previous.limit_kib;
+}
+
 // Used by the engine's application-language request and the game's SDK binding.
 extern char nx2_game_language[8];
+static IzGameLanguage requested_language;
+
+// Called after reading the active layers, before resolving the guest's imports.
+int br_filter_game_language(uint32_t mask) {
+    IzGameLanguage effective = iz_direct_language(requested_language, mask);
+    const uint64_t code = iz_game_language_code(effective);
+    for (unsigned i = 0; i < sizeof nx2_game_language; ++i)
+        nx2_game_language[i] = (char)(code >> (8 * i));
+    return effective != requested_language;
+}
 
 bool br_storage(uint64_t title, char *home, size_t capacity, char *save, size_t room) {
     tuning_title=0;
+    auto_handheld=false;
     app_data[0]=0;
     if (!home || !save || room < sizeof "saves/direct/slot-9") return false;
     title &= ~UINT64_C(0xfff);
@@ -126,16 +189,34 @@ bool br_storage(uint64_t title, char *home, size_t capacity, char *save, size_t 
     br_global_menu_keys=br_keys_config(start.keys);
     br_show_panel=start.panel;
     br_hud=start.mode;
-    perf = iz_game_performance(br_menu,title);
-    br_sidebar = br_panel_required() && iz_overlay_start(br_menu,title,0);
-    tuning_title=title;
-    const uint64_t code = iz_game_language_code(iz_switch1_game_language(br_menu, title));
-    for (unsigned i = 0; i < sizeof nx2_game_language; ++i)
-        nx2_game_language[i] = (char)(code >> (8 * i));
+    saved_perf=iz_game_performance(br_menu,title);
+    br_screen_mode=0;
+#ifdef __SWITCH2__
+    if (serviceIsActive(appletGetServiceSession_CommonStateGetter()))
+        br_display_changed((unsigned)appletGetOperationMode());
+#endif
+    const bool safe=br_safe_once && br_expected==title;
+    BrPerformance launch=br_power_begin(&br_power,safe ? (BrPerformance){0} : saved_perf,true,br_screen_mode);
+    display_preset=saved_perf.value[BR_PROFILE]==BR_CUSTOM && br_performance_changed(saved_perf,launch);
+    perf=br_launch_effective(launch,true);
+    if (safe) br_menu_enabled=br_show_panel=0;
+    br_display_cap=br_power_cap(&br_power);
+    br_sidebar = br_panel_required() && iz_overlay_start(br_menu,title,0,start);
+    tuning_title=br_safe_once ? 0 : title;
+    requested_language = iz_switch1_game_language(br_menu, title);
+    br_filter_game_language(0);
     return true;
 }
 
 int br_mods(IzVisitModDir visit, void *ctx, char *error, size_t room) {
     if (!app_data[0] || !visit) return -1;
     return iz_modsets_inspect_roots(app_data, NULL, visit, ctx, error, room);
+}
+
+const char *br_run_config(BrRun *r) {
+    r->classic=1;
+    r->title=br_expected;
+    r->revision=br_program_revision;
+    br_power_report(&br_power,r);
+    return app_data;
 }

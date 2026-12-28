@@ -18,6 +18,7 @@ enum {
 typedef struct {
     int records;
     uLong checksum;
+    const char *failed_step; // transient, never serialized
 } BrRecoverySelection;
 
 // Keep an independent expected copy until the file actually on SD has been

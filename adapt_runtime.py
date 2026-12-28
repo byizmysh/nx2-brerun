@@ -993,7 +993,10 @@ replace("svc.c", "            const u64 visible_heap = iz_visible_game_heap(live
             if (total && live_base) iz_learn_report_seen(visible_heap);""")
 replace("svc.c", "        const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void *)r[0], r[1]) : svcUnmapPhysicalMemory((void *)r[0], r[1]);",
         """        const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void *)r[0], r[1]) : svcUnmapPhysicalMemory((void *)r[0], r[1]);
-        if (n == 0x2C && rc == KERNELRESULT(OutOfMemory)) iz_learn_physical_refusal();""")
+        _Static_assert(IZ_MAP_LIMIT == KERNELRESULT(OutOfResource) && IZ_MAP_MEMORY == KERNELRESULT(OutOfMemory),
+                       "Check physical memory result codes against the target SDK");
+        if (n == 0x2C && (rc || iz_map_pending()))
+            iz_map_result(R_VALUE(rc), r[1], armTicksToNs(armGetSystemTick()) / 1000);""")
 replace("svc.c", "            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);",
         """            const u32 rc = size > heap_max ? 0x10801 : svcSetHeapSize(&at, live_host + size);
             if (rc == KERNELRESULT(OutOfMemory)) iz_learn_physical_refusal();""")

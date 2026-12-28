@@ -25,6 +25,7 @@ typedef struct {
     FsSaveDataInfo roster[MAX_SOURCES];
     char root[IZ_HISTORY_PATH];
     unsigned count, slot;
+    bool direct,download_only;
     uint64_t block;
     Totals expected, current;
     BrHomePhase phase;
@@ -107,6 +108,13 @@ static bool destination(Copy *c) {
     unsigned lfs=iz_save_history_active_slot(c->self,roots[0],c->game);
     unsigned direct=iz_game_direct_slot(c->self,c->game.title);
     if (!lfs || lfs>9 || !direct || direct>9) return failed(c,"Could not check the selected slots.");
+    if (c->direct) {
+        char direct_root[IZ_HISTORY_PATH];
+        if (!iz_game_data_path(c->self,c->game.title,direct_root,sizeof direct_root) ||
+            !iz_direct_slots_ready(direct_root))
+            return failed(c,"Could not check Direct slots.");
+        strcpy(roots[0],direct_root);
+    }
     available &= ~(reserved | (1u<<lfs) | (1u<<direct));
     if (c->slot) return (!strcmp(roots[0],c->root) && (available&(1u<<c->slot))) ||
         failed(c,"The destination changed. No existing slot was replaced.");
@@ -115,6 +123,7 @@ static bool destination(Copy *c) {
         c->slot=n;
         return true;
     }
+    if (c->download_only) { strcpy(c->root,roots[0]); return true; }
     return failed(c,"No unused slot. Existing slots and backups were kept.");
 }
 
@@ -264,7 +273,7 @@ static IzSaveBackupResult import_locked(Copy *c) {
         return IZ_SAVE_BACKUP_ERROR;
     }
     atomic_store(&job->total,c->expected.bytes);
-    IzSaveBackupResult result=iz_save_stage_home(c->root,c->slot,stage_pass,c);
+    IzSaveBackupResult result=iz_save_stage_home(c->root,c->slot,false,stage_pass,c);
     if (result==IZ_SAVE_BACKUP_DONE || result==IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
         job->slot=c->slot;
         for (unsigned i=0;i<c->count;i++) {
@@ -305,3 +314,102 @@ IzSaveBackupResult br_home_import(const char *self,IzSaveHistoryGame game,BrHome
         job->error="Could not finish the copy. Check the SD card.";
     return result;
 }
+
+typedef struct {
+    Copy *copy;
+    const IzSaveFolder *folder;
+} FolderPass;
+
+static bool folder_pass(void *context,const char *stage,bool verify) {
+    FolderPass *pass=context;
+    Copy *c=pass->copy;
+    if (!destination(c)) return false;
+    atomic_store(&c->job->phase,verify ? BR_HOME_VERIFY : BR_HOME_COPY);
+    if (!iz_folder_copy(pass->folder,stage,verify) || !proceed(c)) return false;
+    if (verify) {
+        atomic_store(&c->job->phase,BR_HOME_COMMIT);
+        if (!destination(c)) return false;
+    }
+    return true;
+}
+
+static IzSaveBackupResult folder_locked(Copy *c,IzSaveFolder *folder,unsigned index,bool review) {
+    if (!safe_session(c)) return IZ_SAVE_BACKUP_ERROR;
+    const bool named=review && index==BR_HOME_NAMED_EXPORT;
+    if (named) {
+        if (folder->title!=c->game.title || folder->external || !folder->digest[0])
+            return IZ_SAVE_BACKUP_ERROR;
+        folder->index=0;
+        folder->count=1;
+    } else if (review) {
+        if (!iz_folder_select(folder,c->game.title,index)) {
+            failed(c,"No save found. Use a BreRun export or place save/ or lfs-save/ inside SD:/BreRun/imports/<TitleID>/.");
+            return IZ_SAVE_BACKUP_ERROR;
+        }
+    } else {
+        if (!folder->slot || folder->slot>9 || folder->title!=c->game.title || !folder->digest[0])
+            return IZ_SAVE_BACKUP_ERROR;
+        strcpy(c->root,folder->root);
+        c->slot=folder->slot;
+    }
+    c->direct=folder->direct;
+    c->download_only=review && !folder->external;
+    if (!destination(c)) return IZ_SAVE_BACKUP_ERROR;
+    struct statvfs space;
+    if (statvfs("sdmc:/",&space) || !(c->block=space.f_frsize ? space.f_frsize : space.f_bsize)) {
+        failed(c,"Could not check the free space on the SD card.");
+        return IZ_SAVE_BACKUP_ERROR;
+    }
+    IzSaveFolder checked=*folder;
+    checked.slot=c->slot ? c->slot : 1;
+    strcpy(checked.root,c->root);
+    if (!iz_folder_inspect(&checked,c->block) || ((!review || named) && strcmp(checked.digest,folder->digest))) {
+        failed(c,folder->external ? "The source changed or has an unsupported layout. Check the original save folder." :
+                 "This export changed, is incomplete or belongs to a different game. Check the original files.");
+        return IZ_SAVE_BACKUP_ERROR;
+    }
+    checked.slot=c->slot;
+    if (c->download_only && space.f_bavail<checked.blocks) checked.slot=0;
+    else if (space.f_bavail<checked.blocks) {
+        failed(c,"Not enough space for this export on the SD card.");
+        return IZ_SAVE_BACKUP_ERROR;
+    }
+    if (!proceed(c)) return IZ_SAVE_BACKUP_ERROR;
+    *folder=checked;
+    atomic_store(&c->job->total,folder->bytes);
+    if (review) return IZ_SAVE_BACKUP_DONE;
+    if (!iz_app_data_prepare(c->self) || !destination(c)) return IZ_SAVE_BACKUP_ERROR;
+    FolderPass pass={c,folder};
+    IzSaveBackupResult result=iz_save_stage_home(c->root,c->slot,folder->direct,folder_pass,&pass);
+    if (result==IZ_SAVE_BACKUP_DONE || result==IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED) {
+        c->job->slot=c->slot;
+        c->job->accounts=folder->profiles;
+        c->job->device=folder->device;
+    }
+    return result;
+}
+
+IzSaveBackupResult br_folder_import(const char *self,IzSaveHistoryGame game,BrHomeSave *job,
+                                    IzSaveFolder *folder,unsigned index,bool review) {
+    job->slot=job->accounts=0;
+    job->device=false;
+    job->error=NULL;
+    if (!iz_save_metadata_begin()) {
+        job->error="Another save operation is in progress.";
+        return IZ_SAVE_BACKUP_ERROR;
+    }
+    Copy *c=calloc(1,sizeof *c);
+    IzSaveBackupResult result=IZ_SAVE_BACKUP_ERROR;
+    if (c) {
+        c->self=self;
+        c->game=game;
+        c->job=job;
+        result=folder_locked(c,folder,index,review);
+        free(c);
+    }
+    iz_save_metadata_end();
+    if (result==IZ_SAVE_BACKUP_ERROR && !job->error)
+        job->error="Could not verify the copy. Check the SD card and try again.";
+    return result;
+}
+#include "save_batch.inc"

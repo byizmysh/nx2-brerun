@@ -137,6 +137,12 @@ int main() {
     put(fs::path(canonical)/"mods/Named/romfs/message.txt","named");
     put(fs::path(canonical)/"profiles/selection.txt","Named\n");
     v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==3 && v.winner=="named");
+    assert(iz_modsets_summary(canonical,&summary) && summary.count==3 &&
+           !summary.missing && std::string(summary.names)=="Atmosphere, romfs/");
+    put(fs::path(canonical)/"profiles/selection.txt","Named\nMissing\n");
+    assert(iz_modsets_summary(canonical,&summary) && summary.count==4 &&
+           summary.missing && std::string(summary.names)=="Missing");
+    put(fs::path(canonical)/"profiles/selection.txt","Named\n");
     put(fs::path(canonical)/"flags/fsmitm_disable.flag","");
     v={}; assert(iz_modsets_inspect_roots(canonical,nullptr,visit,&v,error,sizeof error)==2 && v.winner=="named");
     fs::remove(fs::path(canonical)/"flags/fsmitm_disable.flag");

@@ -17,6 +17,12 @@
 #define STBI_MAX_DIMENSIONS 2048
 #include <stb_image.h>
 
+bool br_image_wide(const void *data, size_t size) {
+    int w,h,channels;
+    return data && size && size<=COVER_BYTES_LIMIT &&
+           stbi_info_from_memory(data,(int)size,&w,&h,&channels) && br_focus_size(w,h);
+}
+
 // Keep one small RGBA tile per visible collection. Weight colors by alpha
 // before averaging so transparent edges don't acquire a dark outline.
 static bool thumbnail(const Cover *src, Cover *out) {
@@ -140,4 +146,34 @@ bool br_folder_accept(BrFolderPage *page, uint64_t generation, unsigned pos, Cov
     tile->image=*result;
     *result=(Cover){0};
     return true;
+}
+
+// Focus artwork is optional and never replaces a cover or enters the icon cache.
+bool br_focus_read(const char *dir,uint64_t id,Cover *out) {
+    char path[592];
+    struct stat st;
+    if (!dir || !*dir || !id || !out || lstat(dir,&st) || !S_ISDIR(st.st_mode)) return false;
+    int n=snprintf(path,sizeof path,"%s/banners",dir);
+    if (n<0 || (size_t)n+34>=sizeof path || lstat(path,&st) || !S_ISDIR(st.st_mode)) return false;
+    const char *types[]={"focus","focus.previous","jpg","png"};
+    for (unsigned i=0;i<sizeof types/sizeof *types;i++) {
+        snprintf(path+n,sizeof path-n,"/%016llX.%s",(unsigned long long)id,types[i]);
+        if (lstat(path,&st) || !S_ISREG(st.st_mode) || st.st_size<1 || st.st_size>COVER_BYTES_LIMIT) continue;
+        size_t size=(size_t)st.st_size;
+        unsigned char *data=malloc(size);
+        if (!data) return false;
+        FILE *file=fopen(path,"rb");
+        int w=0,h=0,ch=0;
+        bool ok=file && fread(data,1,size,file)==size && fgetc(file)==EOF && !ferror(file);
+        if (file && fclose(file)) ok=false;
+        ok=ok && stbi_info_from_memory(data,(int)size,&w,&h,&ch) &&
+           br_focus_size(w,h);
+        unsigned char *pixels=ok?stbi_load_from_memory(data,(int)size,&w,&h,&ch,4):NULL;
+        free(data);
+        if (!pixels) continue;
+        cover_clear(out);
+        *out=(Cover){pixels,w,h};
+        return true;
+    }
+    return false;
 }

@@ -264,6 +264,8 @@ static void external_worker(void *ctx) {
         if (!job->result && job->files.count > 1)
             qsort(job->files.rows, job->files.count, sizeof(*job->files.rows), usb_file_order);
     }
+    if (job->kind == IZ_EXTERNAL_USB && !job->result && !job->needs_grant && !external_cancelled(job))
+        iz_usb_volume_label(job->usb_volume, sizeof job->usb_volume);
     atomic_store_explicit(&job->finished, true, memory_order_release);
 }
 

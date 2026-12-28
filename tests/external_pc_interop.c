@@ -37,10 +37,11 @@ int main(int argc, char **argv) {
     stop = false;
     assert(!iz_pc_source_open(&src, argv[1], cancel, &stop, endpoint) && !strcmp(endpoint, argv[1]));
     assert(iz_pc_source_open(&src, argv[1], cancel, &stop, endpoint) == EBUSY);
-    if (!strcmp(argv[2], "--split-nup")) {
+    if (!strcmp(argv[2], "--split-nup") || !strcmp(argv[2], "--joined-nup")) {
+        const char *name = !strcmp(argv[2], "--joined-nup") ? "/test.nup" : "/test.nup.001";
         IzUsbDumpReader *reader = NULL;
         NupSource source;
-        assert(!iz_usb_nup_reader_open(&src, "/test.nup.001", cancel, &stop, &reader, &source));
+        assert(!iz_usb_nup_reader_open(&src, name, cancel, &stop, &reader, &source));
         unsigned char bytes[8];
         assert(source.size == 11 && source.read(source.user, 2, bytes, 8));
         assert(!memcmp(bytes, "23456789", sizeof bytes));

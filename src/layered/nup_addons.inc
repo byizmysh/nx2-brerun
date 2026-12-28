@@ -4,8 +4,14 @@
 static bool PlanAddons(const NupToc& toc, u64 game, NupPlan& plan, std::string& error, const NupStop& stop) {
     std::map<u64, const NupPackage*> selected;
     for (const auto& pack : toc.packages) {
-        if (pack.kind != 2 || pack.romfs == UINT32_MAX || !br_nup_addon(game, pack.title)) continue;
-        auto& current = selected[pack.title];
+        if (pack.kind != 2 || pack.romfs == UINT32_MAX) continue;
+        const auto title = br_nup_addon_title(game, pack.title);
+        if (!title) continue;
+        auto& current = selected[title];
+        if (selected.size() > NUP_ADDON_LIMIT) {
+            error = "This NUP has more than 128 distinct add-ons.";
+            return false;
+        }
         if (!current || pack.version > current->version) current = &pack;
         else if (pack.version == current->version && pack.romfs != current->romfs) {
             error = "The NUP contains conflicting copies of the same add-on.";

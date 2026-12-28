@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "nup.h"
-#include "../../nup_identity.h"
+#include "../../nup_edition.h"
 #include "../../nup_limits.h"
 #define STBI_NO_DDS
 #define STBI_NO_PVR
@@ -305,11 +305,17 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
         pk.meta_size = Rd32(p + 0x28);
     }
     BrNupIdentity identity{};
+    BrNupEdition pair{};
     for (const Package& pk : packages) {
-        if (pk.kind == 0 && !br_nup_base(&identity, pk.title)) {
+        if (pk.kind == 0 && !br_nup_record(&identity, &pair, pk.title, pk.meta_at, pk.meta_size)) {
             error = BR_NUP_AMBIGUOUS;
             return false;
         }
+    }
+    if (!br_nup_confirm(&pair, Rd64(head + 56), Rd64(head + 64),
+            [](void* c, uint64_t at, void* dst, size_t n) { return static_cast<Bytes*>(c)->ReadAt(at, dst, n); }, &f)) {
+        error = BR_NUP_AMBIGUOUS;
+        return false;
     }
     for (const Package& pk : packages) {
         if (pk.kind == 1 && !br_nup_update_owner(&identity, pk.title)) {

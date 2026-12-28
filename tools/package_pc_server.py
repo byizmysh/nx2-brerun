@@ -1,4 +1,4 @@
-"""Build standalone BreRun PC Server executables from the current source checkout."""
+"""Build standalone BreRun PC Link executables from the current source checkout."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -9,14 +9,20 @@ import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "tools/brerun-server"
-TARGETS = [("windows", "amd64"), ("linux", "amd64"), ("darwin", "arm64"), ("darwin", "amd64")]
+TARGETS = [(os_name, arch) for os_name in ("windows", "linux", "darwin", "freebsd")
+           for arch in ("amd64", "arm64")] + [("linux", "arm")]
 
 
-def package(output):
+def package(output, revision=0):
     version = re.search(r"^version=(.+)$", (ROOT / "build.sh").read_text(), re.M).group(1)
+    if revision < 0:
+        raise SystemExit("PC Link revision must be non-negative")
+    if revision:
+        version += f".{revision}"
     if output.exists():
         raise SystemExit(f"Choose a new output directory: {output}")
     output.parent.mkdir(exist_ok=True, parents=True)
@@ -33,11 +39,12 @@ def package(output):
         def build(target):
             system, arch = target
             label = "macos" if system == "darwin" else system
+            platform = "armv7" if arch == "arm" else arch
             suffix = ".exe" if system == "windows" else ""
-            file = stage / f"brerun-server-{label}-{arch}{suffix}"
+            file = stage / f"brerun-server-{label}-{platform}{suffix}"
             subprocess.run(["go", "build", "-p", "4", "-trimpath", "-buildvcs=false", "-ldflags",
                             f"-s -w -X main.version={version}", "-o", file, "."],
-                           cwd=SERVER, env={**env, "GOOS": system, "GOARCH": arch}, check=True)
+                           cwd=SERVER, env={**env, "GOOS": system, "GOARCH": arch, "GOARM": "7"}, check=True)
             meta = subprocess.check_output(["go", "version", "-m", file], text=True)
             if any(f"build\t{k}={v}" not in meta for k, v in (("GOOS", system), ("GOARCH", arch), ("CGO_ENABLED", "0"))):
                 raise RuntimeError(f"Incorrect target in {file.name}")
@@ -49,6 +56,21 @@ def package(output):
         shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE-BreRun.txt")
         shutil.copyfile(licence, stage / "LICENSE-Go.txt")
         (stage / "build.json").write_text(json.dumps(dict(version=version, toolchain=toolchain, binaries=binaries), indent=2) + "\n")
+        for target in binaries:
+            exe = stage / target["file"]
+            name = exe.stem.replace("brerun-server-", f"brerun-pc-link-v{version}-")
+            with zipfile.ZipFile(stage / f"{name}.zip", "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                for src in (exe, stage/"README.md", stage/"LICENSE-BreRun.txt", stage/"LICENSE-Go.txt"):
+                    bundle.write(src, src.name)
+                if target["os"] == "windows":
+                    bundle.writestr("Choose game folder.cmd", f'@echo off\r\n"%~dp0{exe.name}" --choose\r\n')
+                else:
+                    ext = "command" if target["os"] == "darwin" else "sh"
+                    for label, args in [("Start PC Link",""), ("Choose game folder"," --choose")]:
+                        entry = zipfile.ZipInfo(f"{label}.{ext}")
+                        entry.create_system = 3
+                        entry.external_attr = 0o100755 << 16
+                        bundle.writestr(entry, f'#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec "./{exe.name}"{args}\n')
         (stage / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(stage.iterdir())))
         stage.rename(output)
@@ -57,4 +79,6 @@ def package(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    package(parser.parse_args().output.resolve())
+    parser.add_argument("--revision", type=int, default=0, help="PC Link-only revision for the current NRO version")
+    args = parser.parse_args()
+    package(args.output.resolve(), args.revision)

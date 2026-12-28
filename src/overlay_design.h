@@ -3,6 +3,7 @@
 // pixel conversion and glyph atlas. Neither needs to read the upload page.
 #pragma once
 #include "overlay_surface.h"
+#include <stdio.h>
 enum {
     BR_BG=0x0d1421, BR_PANEL=0x131d30, BR_CARD=0x1b2940, BR_LINE=0x34445c,
     BR_ACTIVE=0x294357, BR_WHITE=0xf4f7fc, BR_TEAL=0x8ce8d7, BR_DIM=0xb1bed1,
@@ -18,8 +19,8 @@ typedef struct {
     int (*measure)(int,const char *);
 } BrPaint;
 typedef struct {
-    unsigned fps, ms, memory, used, limit, width, height, system_w, system_h;
-    int cpu,gpu,classic;
+    unsigned timing, fps, ms, memory, used, limit, width, height, system_w, system_h;
+    int cpu,gpu,classic,needs_power;
     unsigned history[60],cpu_line[60],gpu_line[60];
     const char *mode;
 } BrStats;
@@ -100,14 +101,17 @@ static inline char *bv_num(char *end,unsigned n) {
     *end=0;
     return end;
 }
-static inline void bv_value(BrPaint *p,int x,int y,int w,int size,int n,const char *unit,uint32_t col) {
+static inline void bv_number(BrPaint *p,int x,int y,int w,int size,int n,const char *unit,uint32_t col,int align) {
     char buf[32]="--";
     if (n>=0) {
         char *e=bv_num(buf,(unsigned)n);
         while(*unit && e<buf+31) *e++=*unit++;
         *e=0;
     }
-    bv_text(p,x,y,w,size,buf,n>=0?col:BR_DIM,BR_PANEL,1);
+    bv_text(p,x,y,w,size,buf,n>=0?col:BR_DIM,BR_PANEL,align);
+}
+static inline void bv_value(BrPaint *p,int x,int y,int w,int size,int n,const char *unit,uint32_t col) {
+    bv_number(p,x,y,w,size,n,unit,col,1);
 }
 static inline uint32_t bv_rate(unsigned n) { return !n?BR_DIM:n<25?BR_RED:n<50?BR_GOLD:BR_GREEN; }
 static inline uint32_t bv_load(unsigned n) { return n>=90?BR_RED:n>=75?BR_GOLD:BR_GREEN; }
@@ -133,7 +137,7 @@ static inline void bv_icon(BrPaint *p,int x,int y,int kind,uint32_t col) {
 }
 static inline void bv_graph(BrPaint *p,const unsigned *line,int x,int y,int w,int h,int percent) {
     unsigned peak=percent?100:60;
-    if (!percent) for(int i=0;i<60;i++) if(line[i]>peak) peak=120;
+    if (!percent) for(int i=0;i<60;i++) if(line[i]>peak) peak=line[i]>120?120:line[i];
     bv_fill(p,x,y+h,w,1,BR_LINE);
     bv_fill(p,x,y+h/2,w,1,BR_CARD);
     for(int i=0;i<60;i++) {
@@ -148,7 +152,7 @@ static inline void bv_size(BrPaint *p,int x,int y,int span,unsigned w,unsigned h
     if(w && h) {char *e=bv_num(text,w); *e++=' ';*e++='x';*e++=' ';bv_num(e,h);}
     bv_text(p,x,y,span,17,text,BR_WHITE,BR_PANEL,1);
 }
-static inline void bv_pool(BrPaint *p,const BrStats *s,int x,int y,int width) {
+static inline void bv_pool_bar(BrPaint *p,const BrStats *s,int x,int y,int width,int bar_y) {
     char text[36]="--";
     if(s->limit) {
         char *e=bv_num(text,s->used);*e++=' '; *e++='/'; *e++=' ';e=bv_num(e,s->limit);
@@ -156,11 +160,14 @@ static inline void bv_pool(BrPaint *p,const BrStats *s,int x,int y,int width) {
     }
     bv_text(p,x,y,110,16,"Graphics pool",BR_DIM,BR_PANEL,0);
     bv_text(p,x+114,y,width-114,17,text,BR_WHITE,BR_PANEL,1);
-    bv_box(p,x,y+19,width,6,3,BR_LINE,BR_PANEL);
+    bv_box(p,x,bar_y,width,6,3,BR_LINE,BR_PANEL);
     if(s->limit) {
         unsigned pct=s->used>=s->limit?100:s->used*100/s->limit;
-        bv_box(p,x,y+19,width*pct/100,6,3,bv_load(pct),BR_LINE);
+        bv_box(p,x,bar_y,width*pct/100,6,3,bv_load(pct),BR_LINE);
     }
+}
+static inline void bv_pool(BrPaint *p,const BrStats *s,int x,int y,int width) {
+    bv_pool_bar(p,s,x,y,width,y+19);
 }
 static inline void bv_stat(BrPaint *p,const BrStats *s,int x,int y,int w,int index,int gfx) {
     const char *label=index==0?"FPS":index==1?(s->classic?"CPU":"Time"):s->classic?"GPU":gfx?"GFX":"RAM";
@@ -184,45 +191,117 @@ static inline void bv_strip(BrPaint *p,const BrStats *s,int x,int y,int span,int
         bv_stat(p,s,x+left+8,y,right-left-16,i,gfx);
     }
 }
-static inline void bv_panel(BrPaint *p,const BrStats *s,int w,int h,int gfx) {
-    bv_fill(p,0,0,w,h,BR_PANEL);
-    if(w<=BR_FPS_W) {bv_stat(p,s,10,h/2,w-20,0,gfx);return;}
-    if(w==BR_STRIP_W) {bv_strip(p,s,0,h/2,w,gfx);return;}
-    const int full=h>=BR_HUD_FULL_H;
-    bv_stat(p,s,16,27,112,0,gfx);
-    bv_icon(p,170,18,3,BR_BLUE);
-    bv_value(p,197,27,87,18,s->ms?(int)s->ms:-1," ms",BR_WHITE);
-    bv_fill(p,16,51,268,1,BR_LINE);
-    bv_text(p,16,73,170,16,"FPS history",BR_TEAL,BR_PANEL,0);
-    bv_text(p,176,73,108,15,"30 seconds",BR_DIM,BR_PANEL,1);
-    bv_graph(p,s->history,16,94,268,59,0);
+static inline void bv_sensors(BrPaint *p,const BrStats *s) {
+#if defined(__SWITCH2__) || defined(BR_HUD_SENSOR_TEST)
+    extern uint64_t br_sensor_get(void);
+    const uint64_t live=br_sensor_get();
+#else
+    const uint64_t live=0;
+#endif
+    const unsigned cable=(live>>16)&3, battery=live&255, temp=(live>>8)&255;
+    const int speed=(int)(live>>32)-1;
+    const unsigned minutes=(live>>18)&2047;
+    bv_fill(p,16,302,268,1,BR_LINE);
+    for(int i=0;i<3;i++) {
+        const int x=16+89*i;
+        if(i) bv_fill(p,x,311,1,32,BR_LINE);
+        const char *label=i==0?(cable==2?"Plugged in":cable==1?"Battery":"Power"):i==1?"Case temp":"Read speed";
+        char estimate[24];
+        if (!i && minutes && cable==1) {
+            estimate[0]='~';
+            char *end=bv_num(estimate+1,minutes/60);
+            *end++='h'; *end++=' ';
+            end=bv_num(end,minutes%60);
+            *end++='m'; *end=0;
+            label=estimate;
+        }
+        if (!i && s->needs_power) label="Plug in";
+        bv_text(p,x+3,315,83,13,label,!i && s->needs_power?BR_GOLD:BR_DIM,BR_PANEL,2);
+        const int value=i==0?(int)battery-1:i==1?(int)temp-1:speed;
+        const uint32_t col=i?BR_WHITE:battery<=16?BR_GOLD:cable==2?BR_TEAL:BR_WHITE;
+        bv_number(p,x+3,335,83,15,value,!i?"%":i==1?" C":" MiB/s",col,2);
+    }
+}
+// One set of rows for the live HUD and its full-screen counterpart.
+#ifdef BR_MEASURE_API
+static inline const char *bv_measure_status(char text[24],int classic) {
+    unsigned left=br_measure_badge();
+    if (left>30) return "Test done";
+    if (!left) return br_measure_running()?"Starting":br_measure_ready()?"Results":">";
+    BrMeasureText t={text,24};
+    br_mtext(&t,classic?"Paused  ":"Test  ");
+    br_mnum(&t,left); br_mtext(&t," s");
+    return text;
+}
+#endif
+static inline void bv_performance(BrPaint *p,const BrStats *s,int full) {
+    bv_icon(p,16,14,0,BR_TEAL);
+    bv_text(p,40,23,41,16,"FPS",BR_WHITE,BR_PANEL,0);
+    bv_value(p,83,23,57,20,s->fps?(int)s->fps:-1,"",bv_rate(s->fps));
+    bv_fill(p,150,13,1,20,BR_LINE);
+    bv_icon(p,160,14,3,BR_BLUE);
+    bv_text(p,184,23,40,16,"Time",BR_WHITE,BR_PANEL,0);
+    bv_value(p,227,23,57,18,s->ms?(int)s->ms:-1," ms",BR_WHITE);
+    bv_fill(p,16,43,268,1,BR_LINE);
+    bv_text(p,16,59,150,16,"FPS history",BR_TEAL,BR_PANEL,0);
+    const char *period="30 seconds";
+    uint32_t period_color=BR_DIM;
+#ifdef BR_MEASURE_API
+    char status[24];
+    if (br_measure_badge()) { period=bv_measure_status(status,0); period_color=BR_TEAL; }
+#endif
+    bv_text(p,168,59,116,15,period,period_color,BR_PANEL,1);
+    bv_graph(p,s->history,16,73,268,full?29:71,0);
+    const int t=full?122:164;
+    const unsigned p95=s->timing&65535,slow=s->timing>>16;
+    bv_text(p,16,t,41,15,"P95",BR_DIM,BR_PANEL,0);
+    bv_value(p,58,t,82,15,p95?(int)p95:-1,p95==256?"+ ms":" ms",BR_WHITE);
+    bv_fill(p,150,t-8,1,16,BR_LINE);
+    bv_text(p,160,t,76,15,"Slow / 10s",BR_DIM,BR_PANEL,0);
+    bv_value(p,238,t,46,15,p95?(int)slow:-1,"",slow?BR_GOLD:BR_GREEN);
+    bv_fill(p,16,t+17,268,1,BR_LINE);
     if(s->classic) {
         for(int i=0;i<2;++i) {
-            int y=181+41*i;
+            const int y=full?156+24*i:201+32*i;
             bv_icon(p,16,y-9,i+1,i?BR_TEAL:BR_BLUE);
-            bv_text(p,41,y,42,16,i?"GPU":"CPU",BR_WHITE,BR_PANEL,0);
-            bv_graph(p,i?s->gpu_line:s->cpu_line,89,y-12,133,24,1);
+            bv_text(p,40,y,40,16,i?"GPU":"CPU",BR_WHITE,BR_PANEL,0);
+            bv_graph(p,i?s->gpu_line:s->cpu_line,86,y-9,136,18,1);
             int n=i?s->gpu:s->cpu;
             bv_value(p,226,y,58,17,n,"%",bv_load((unsigned)n));
         }
-    } else {
-        bv_text(p,16,179,110,16,"Process RAM",BR_DIM,BR_PANEL,0);
-        bv_value(p,130,179,154,17,s->memory?(int)s->memory:-1," MiB",BR_WHITE);
-        bv_pool(p,s,16,213,268);
+        if(!full) return;
     }
+    const int ram=s->classic?205:full?163:199;
+    const int pool=s->classic?229:full?192:226;
+    bv_text(p,16,ram,110,16,"Process RAM",BR_DIM,BR_PANEL,0);
+    bv_value(p,130,ram,154,17,s->memory?(int)s->memory:-1," MiB",BR_WHITE);
+    bv_pool_bar(p,s,16,pool,268,pool+15);
     if(!full) return;
-    const int line=s->classic?264:277;
-    bv_fill(p,16,line-21,268,1,BR_LINE);
-    bv_text(p,16,line,125,16,"Game buffer",BR_DIM,BR_PANEL,0);
-    bv_size(p,142,line,142,s->width,s->height);
+    const int buffer=s->classic?266:239;
+    bv_text(p,16,buffer,117,16,"Game buffer",BR_DIM,BR_PANEL,0);
+    bv_size(p,137,buffer,147,s->width,s->height);
     if(s->classic) {
-        bv_text(p,16,289,143,16,s->mode,BR_DIM,BR_PANEL,0);
-        bv_value(p,161,289,123,16,s->memory?(int)s->memory:-1," MiB RAM",BR_WHITE);
-        bv_pool(p,s,16,314,268);
+        bv_text(p,16,288,108,16,"Console mode",BR_DIM,BR_PANEL,0);
+        bv_text(p,130,288,154,16,s->mode,BR_WHITE,BR_PANEL,1);
     } else {
-        bv_text(p,16,310,125,16,"System display",BR_DIM,BR_PANEL,0);
-        bv_size(p,142,310,142,s->system_w,s->system_h);
+        bv_text(p,16,272,117,16,"System display",BR_DIM,BR_PANEL,0);
+        bv_size(p,137,272,147,s->system_w,s->system_h);
     }
+    bv_sensors(p,s);
+}
+static inline void bv_panel(BrPaint *p,const BrStats *s,int w,int h,int gfx) {
+    bv_fill(p,0,0,w,h,BR_PANEL);
+    if(w<=BR_FPS_W) bv_stat(p,s,10,h/2,w-20,0,gfx);
+    else if(w==BR_STRIP_W) bv_strip(p,s,0,h/2,w,gfx);
+    else bv_performance(p,s,h>=BR_HUD_FULL_H);
+#ifdef BR_MEASURE_API
+    unsigned badge=br_measure_badge();
+    if (badge) {
+        int span=w-32, done=badge>30?span:1+(span-1)*(30-(int)badge)/30;
+        bv_fill(p,16,h-5,span,3,BR_LINE);
+        bv_fill(p,16,h-5,done,3,badge>30?BR_GREEN:BR_TEAL);
+    }
+#endif
 }
 static inline void bv_header(BrPaint *p,const BrStats *s,const char *title,int side,int paused) {
     const char *status=paused?"Rendering paused":"Game running";
@@ -238,28 +317,11 @@ static inline void bv_header(BrPaint *p,const BrStats *s,const char *title,int s
     bv_text(p,926,61,310,21,"NX2 BreRun  /  Direct",BR_TEAL,BR_BG,1);
     bv_fill(p,46,104,1190,1,BR_LINE);
     bv_box(p,46,BR_MENU_TOP,398,480,18,BR_PANEL,BR_BG);
-    bv_text(p,70,158,350,18,paused?"PERFORMANCE AT OPEN":"LIVE PERFORMANCE",BR_TEAL,BR_PANEL,0);
-    bv_value(p,66,207,96,44,s->fps?(int)s->fps:-1,"",bv_rate(s->fps));
-    bv_text(p,171,214,74,20,"FPS",BR_WHITE,BR_PANEL,0);
-    bv_value(p,270,211,150,22,s->ms?(int)s->ms:-1," ms",BR_WHITE);
-    bv_graph(p,s->history,70,250,350,85,0);
-    bv_text(p,70,360,148,17,"Game buffer",BR_DIM,BR_PANEL,0);
-    bv_size(p,225,360,195,s->width,s->height);
-    if (s->classic) {
-        bv_text(p,70,398,148,17,"Console mode",BR_DIM,BR_PANEL,0);
-        bv_text(p,225,398,195,17,s->mode,BR_WHITE,BR_PANEL,1);
-    } else {
-        bv_text(p,70,398,148,17,"System display",BR_DIM,BR_PANEL,0);
-        bv_size(p,225,398,195,s->system_w,s->system_h);
-    }
-    bv_text(p,70,436,148,17,"Process RAM",BR_DIM,BR_PANEL,0);
-    bv_value(p,225,436,195,17,s->memory?(int)s->memory:-1," MiB",BR_WHITE);
-    bv_pool(p,s,70,478,350);
-    bv_fill(p,70,529,350,1,BR_LINE);
-    if(s->classic) {
-        bv_stat(p,s,70,557,154,1,0);
-        bv_stat(p,s,266,557,154,2,0);
-    } else bv_text(p,70,557,350,17,"Frame history   /   30 seconds",BR_DIM,BR_PANEL,0);
+    BrPaint card=*p;
+    card.scale=(p->scale*398+BR_HUD_W/2)/BR_HUD_W;
+    card.ox+=bv_px(p,46);
+    card.oy+=bv_px(p,BR_MENU_TOP+6);
+    bv_performance(&card,s,1);
     bv_text(p,46,676,398,21,status,paused?BR_DIM:BR_GOLD,BR_BG,0);
 }
 static inline void bv_row(BrPaint *p,int side,int pos,const char *label,const char *value,
@@ -317,3 +379,82 @@ static inline void bv_footer(BrPaint *p,int side,const char *hint,int warn) {
         bv_text(p,k+36,BR_KEYS_Y+24,tw,17,labels[i],BR_WHITE,BR_CARD,0);
     }
 }
+
+#ifdef BR_MEASURE_API
+static inline void bv_measure_decimal(BrMeasureText *t,uint64_t tenths) {
+    br_mnum(t,tenths/10); br_mtext(t,"."); br_mnum(t,tenths%10);
+}
+static inline void bv_measure_cell(char *text,size_t cap,const BrMeasure *m,unsigned i) {
+    BrMeasureText t={text,cap};
+    if (m->frames) switch(i) {
+    case 0: bv_measure_decimal(&t,m->fps10); return;
+    case 1:
+        if (m->p95>=BR_MEASURE_BINS-1) br_mtext(&t,">500 ms");
+        else { br_mnum(&t,m->p95); br_mtext(&t," ms"); }
+        return;
+    case 2: case 3: {
+        unsigned free_mib=i==2?m->ram:m->gpu;
+        if (free_mib) { br_mnum(&t,free_mib-1); br_mtext(&t," MiB"); return; }
+        break;
+    }
+    case 4:
+        if (m->reads) {
+            uint64_t us=m->us/m->reads;
+            bv_measure_decimal(&t,us/100+(us%100>=50));
+            br_mtext(&t," ms");
+            return;
+        }
+        break;
+    case 5:
+        if (m->reads) { br_mnum(&t,m->pauses); return; }
+        break;
+    case 6:
+        if (m->hits+m->misses) {
+            br_mnum(&t,m->hits*100/(m->hits+m->misses)); br_mtext(&t,"%");
+            return;
+        }
+        break;
+    case 7:
+        if (m->drain10) {
+            br_mtext(&t,"~"); bv_measure_decimal(&t,m->drain10); br_mtext(&t,"%/h");
+            return;
+        }
+        break;
+    }
+    br_mtext(&t,"--");
+}
+static inline void bv_measure_panel(BrPaint *p,int side,int classic) {
+    BrMeasureView v={0};
+    char tip[96],buf[32];
+    if (br_measure_view(&v)) br_measure_tip(&v,classic,tip);
+    else strcpy(tip,"Reading samples...");
+    const int x=bv_left(side),span=bv_span(side),cell=(span-32)*3/10;
+    const int top=BR_MENU_TOP+2*BR_MENU_STEP, left=x+16, width=span-32;
+    bv_box(p,x,top,span,360,14,BR_PANEL,BR_BG);
+    static const char *const labels[]={"Average FPS","P95 frame","Free RAM","Free graphics","Mean read","Reads >=50 ms","Shader hits","Battery use"};
+    int fs=side?17:20;
+    const char *label="30 s sample";
+    if (v.left) label=bv_measure_status(buf,classic);
+    else if (v.latest.frames) {
+        BrMeasureText t={buf,sizeof buf};
+        br_mtext(&t,"Done  ");
+        if (v.latest.elapsed<1000) br_mtext(&t,"<1");
+        else br_mnum(&t,v.latest.elapsed/1000);
+        br_mtext(&t," s"); label=buf;
+    }
+    bv_text(p,left,top+23,width-2*cell,fs,label,BR_DIM,BR_PANEL,0);
+    for (int j=0;j<2;++j) bv_text(p,left+width-(2-j)*cell,top+23,cell,fs,
+        j?(v.left?"Current":"Latest"):"Previous",j?BR_TEAL:BR_DIM,BR_PANEL,1);
+    bv_fill(p,left,top+43,width,1,BR_LINE);
+    for (unsigned i=0;i<sizeof labels/sizeof labels[0];++i) {
+        const int cy=top+63+32*i;
+        bv_text(p,left,cy,width-2*cell,fs,labels[i],BR_DIM,BR_PANEL,0);
+        for (int j=0;j<2;++j) {
+            bv_measure_cell(buf,sizeof buf,j?&v.latest:&v.before,i);
+            bv_text(p,left+width-(2-j)*cell,cy,cell,fs,buf,j?BR_WHITE:BR_DIM,BR_PANEL,1);
+        }
+    }
+    bv_fill(p,left,top+308,width,1,BR_LINE);
+    bv_text(p,left,top+332,width,fs,tip,BR_TEAL,BR_PANEL,0);
+}
+#endif

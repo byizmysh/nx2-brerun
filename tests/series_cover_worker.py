@@ -18,6 +18,9 @@ cover_type = extract("typedef struct {\n    char name[512];\n    uint64_t key;",
 preamble = r'''
 #define _POSIX_C_SOURCE 200809L
 #include "folder_art.h"
+#include "library_gallery.h"
+#include "library_preferences.h"
+#include "library_list.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -56,18 +59,25 @@ static void waitSingle(UEvent *e,uint64_t timeout) {
     while (!e->set) pthread_cond_wait(&e->cv,&e->lock);
     e->set=false; pthread_mutex_unlock(&e->lock);
 }
-enum {VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES, GAME_COLUMNS=4,GAME_ROWS=2,TILE_STRIDE=498,GRID_Y=222,GRID_BOTTOM=938};
+enum {VIEW_LIBRARY, VIEW_FILES, VIEW_SAVES, GAME_COLUMNS=4,GAME_ROWS=2,GAME_PAGE=8,FILE_PAGE=9,TILE_STRIDE=498,GRID_Y=222,GRID_BOTTOM=938};
 '''
 fakes = r'''
 typedef struct {
     Entry *items; size_t count, selected, next_cover, cover_warm;
     int view; double scroll; char cache_dir[512], switch_keys[512];
     bool scanning;
-    CoverSlot covers[16];
+    CoverSlot covers[BR_GALLERY_PAGE + 2];
+    Cover banner;
+    uint64_t banner_id, banner_epoch;
+    IzLibrarySettings original_global_settings;
+    size_t first,library_column;
+    struct { char path[10]; } launch_focus;
     CoverWorker cover_worker;
     CachedCovers cached_covers;
 } Browser;
 static BrCards br_cards;
+static BrLibraryPrefs card_prefs;
+static BrCardView card_view;
 static BrFolderPage folder_page;
 static struct { unsigned row,group_count,scope; const char *groups[6]; } card_tools;
 static atomic_int folders_started;
@@ -337,6 +347,8 @@ static void hot_page(const char *path) {
     expect_cover(&b,6); expect_cover(&b,0);
     assert(!find_cover(&b,&list[1]) && !b.cover_worker.started);
     assert(!atomic_load(&b.cached_covers.done));
+    b.selected=5;
+    assert(!load_next_cover(&b,false) && !atomic_load(&b.cached_covers.cancel));
     atomic_store(&release_cache,true);
     batch_ready(&b.cached_covers);
     const unsigned order[]={7,1,2,3,4,5,6,8};
@@ -483,12 +495,12 @@ static void benchmark(const char *path) {
 static void collection_pages(void) {
     Browser b={0};
     strcpy(br_cards.dir,"cards");
-    card_tools.group_count=6;
+    card_tools.group_count=5;
     char title[48]="Alpha";
     card_tools.groups[0]=title;
     card_tools.groups[1]="Bravo"; card_tools.groups[2]="Charlie";
-    card_tools.groups[3]="Delta"; card_tools.groups[4]="Echo";
-    card_tools.groups[5]="missing";
+    card_tools.groups[3]="Echo";
+    card_tools.groups[4]="missing";
     card_tools.row=BR_GROUP;
     atomic_store(&release,false);
     assert(!tick_folder_page(&b,true)); wait_for(&folders_started,1);
@@ -509,7 +521,7 @@ static void collection_pages(void) {
     for (int i=0;i<200;++i) assert(!tick_folder_page(&b,true));
     assert(folders_started==5 && !b.cover_worker.busy && !b.next_cover);
     assert(folder_page.tiles[1].checked && !folder_page.tiles[1].image.pixels);
-    card_tools.row=5;
+    card_tools.row=BR_GROUP;
     atomic_store(&release,false);
     assert(!tick_folder_page(&b,true));
     wait_for(&folders_started,6);
@@ -531,17 +543,104 @@ static void collection_pages(void) {
     stop_cover_worker(&b.cover_worker);
 }
 
+static void gallery_page(const char *path) {
+    Entry list[24]={0}; Browser b=catalog(list,path);
+    b.original_global_settings.gallery=true;
+    card_prefs.list=true;
+    for (unsigned i=0;i<24;++i) {
+        seed(path,i+1);
+        list[i].hidden=i>=19;
+    }
+    reset_fixture(0);
+    // No requests for a hidden selection or a stale pre-filter cursor.
+    b.selected=19;
+    assert(!load_next_cover(&b,true) && !b.cached_covers.busy && !b.cover_worker.busy);
+    b.selected=b.count;
+    assert(!load_next_cover(&b,true) && !b.cached_covers.busy && !b.cover_worker.busy);
+    b.selected=0;
+    for (unsigned turn=0;turn<3;++turn) {
+        const unsigned first=turn==1?16:0,end=turn==1?19:16;
+        for (unsigned poll=0;;++poll) {
+            load_next_cover(&b,false);
+            unsigned i=first;
+            while (i<end && find_cover(&b,&list[i])) ++i;
+            if (i==end) break;
+            assert(poll<1000);
+            pause_ms(1);
+        }
+        for (unsigned i=first;i<end;++i) expect_cover(&b,i);
+        for (unsigned i=19;i<24;++i) assert(!find_cover(&b,&list[i]));
+        // 18 slots hold all but one of these 19 games. On return, reading
+        // the missing cover must not displace another visible cover.
+        assert(fast_count==(turn==0 ? 16 : turn==1 ? 19 : 20));
+        if (!turn) {
+            move_game(&b,1,0); move_game(&b,0,1); assert(b.selected==9);
+            move_game(&b,0,GAME_ROWS); assert(b.selected==18);
+        } else if (turn==1) {
+            move_game(&b,1,0); assert(b.selected==18);
+            move_game(&b,0,-GAME_ROWS); assert(b.selected==2);
+        }
+    }
+    // Only a settled selection may request a wide illustration.
+    b.scanning=false;
+    b.original_global_settings.focus=true;
+    b.cover_warm=b.count;
+    strcpy(br_cards.dir,path);
+    list[2].title_id=77;
+    load_next_cover(&b,false); assert(!b.cover_worker.banner_request);
+    load_next_cover(&b,true); assert(b.cover_worker.banner_request==77);
+    ready(&b.cover_worker); ++b.cover_worker.epoch;
+    assert(!take_cover(&b) && !b.banner_id);
+    load_next_cover(&b,true); ready(&b.cover_worker);
+    b.selected=3;
+    assert(!take_cover(&b) && !b.banner_id);
+    b.selected=2;
+    load_next_cover(&b,true); ready(&b.cover_worker);
+    assert(!take_cover(&b) && b.banner_id==77 && !b.banner.pixels);
+    load_next_cover(&b,true); assert(!b.cover_worker.banner_request);
+    b.original_global_settings.focus=false;
+    close_browser(&b);
+    b.original_global_settings.gallery=false;
+    move_game(&b,0,1); assert(b.selected==3); // retained List
+    card_prefs.list=false;
+    move_game(&b,0,1); assert(b.selected==7); // Classic Grid
+    assert(br_focus_move(8,13,1,0)==9 && br_focus_move(9,13,0,-2)==0);
+    assert(br_focus_move(8,13,0,2)==12 && br_focus_move(12,13,0,2)==12);
+    assert(br_focus_move(3,13,0,1)==3 && br_focus_move(3,13,0,-1)==3);
+    assert(br_gallery_columns(13)==7 && br_gallery_columns(16)==8);
+    assert(br_gallery_move(2,13,0,1)==9 && br_gallery_move(9,13,0,-1)==2);
+    assert(br_gallery_move(6,13,0,1)==12 && br_gallery_move(12,13,0,1)==12);
+    assert(br_gallery_move(18,29,0,1)==25 && br_gallery_move(25,29,0,-1)==18);
+    assert(br_gallery_move(18,29,0,-2)==2 && br_gallery_move(2,29,0,2)==18);
+    for (size_t tail=1;tail<=16;tail++) {
+        const size_t cols=tail<8?tail:br_gallery_columns(tail);
+        for (size_t i=8;i<16;++i) {
+            const size_t landing=br_gallery_move(i,16+tail,0,1);
+            assert(landing>=16 && landing<16+cols);
+            assert(br_gallery_move(landing,16+tail,0,-1)==landing-8);
+        }
+    }
+    for (size_t n=0;n<50;++n) for(size_t i=0;i<=n;++i)
+        for(int d=-2;d<=2;++d) {
+            assert(br_focus_move(i,n,0,d)<(n?n:1));
+            assert(br_gallery_move(i,n,0,d)<(n?n:1));
+            assert(br_gallery_move(i,n,d,0)<(n?n:1));
+        }
+}
 int main(int argc, char **argv) {
     assert(argc>=2); legacy(); fail_create=0; collection_pages(); real_disk=true;
     race_available_cover(argv[1],true); race_available_cover(argv[1],false);
     cold_archive(argv[1]); hot_page(argv[1]); move_and_invalidate(argv[1]); fallback(argv[1]);
-    custom_recovery(argv[1]);
+    custom_recovery(argv[1]); gallery_page(argv[1]);
     if (argc>2) benchmark(argv[1]);
 
 }
 '''
 code = (preamble + worker_type + cover_type + fakes + extract("static const CoverSlot *find_cover(", "static void cover_pixels(")
-        + "\n#define BR_CARD_UI 1\n" + extract("enum CoverSource {", '#ifndef IZ_PREVIEW') + '\n#undef BR_CARD_UI\n' + worker + main)
+        + "\n#define BR_CARD_UI 1\n" + extract("enum CoverSource {", '#ifndef IZ_PREVIEW') + worker +
+        extract("static size_t game_rows(", "static const char *view_path(") +
+        extract("static void select_entry(", "static const Entry *find_game(") +
+        extract("static void move_game(", "static u64 menu_buttons(") + main)
 with tempfile.TemporaryDirectory() as temp:
     path=Path(temp); (path/"test.c").write_text(code)
     (path/"restored.png").write_bytes(base64.b64decode(

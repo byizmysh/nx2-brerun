@@ -255,7 +255,7 @@ static bool snapshot_tree(const char *source,const char *target,unsigned char *l
     return snapshot_pass(source,target,left,right,depth,copy,has_files,false);
 }
 
-static bool snapshot_accounts(const char *slot, const char *stage, unsigned char *left,
+static bool snapshot_accounts_for_layout(const char *layout, const char *slot, const char *stage, unsigned char *left,
                               unsigned char *right, bool copy, bool *has_files, const char *allowed_metadata) {
     uint64_t remaining;
     DIR *dir = iz_open_save_directory(slot, &remaining);
@@ -264,7 +264,7 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
     while (ok) {
         const struct dirent *entry = iz_next_save_entry(dir, &remaining, &ok);
         if (!entry) break;
-        if (!snapshot_root(slot, entry->d_name)) continue; // diagnostics and unrelated slot metadata
+        if (!snapshot_root(layout, entry->d_name)) continue; // diagnostics and unrelated slot metadata
         char from[PATH_SIZE], to[PATH_SIZE];
         struct stat st, other;
         ok = join(from, slot, entry->d_name) && join(to, stage, entry->d_name) &&
@@ -283,11 +283,16 @@ static bool snapshot_accounts(const char *slot, const char *stage, unsigned char
         if (allowed_metadata && !strcmp(entry->d_name, allowed_metadata)) continue;
         char from[PATH_SIZE];
         struct stat st;
-        ok = snapshot_root(slot, entry->d_name) && join(from, slot, entry->d_name) &&
+        ok = snapshot_root(layout, entry->d_name) && join(from, slot, entry->d_name) &&
              !lstat(from, &st) && S_ISDIR(st.st_mode);
     }
     if (closedir(dir)) ok = false;
     return ok;
+}
+
+static bool snapshot_accounts(const char *slot, const char *stage, unsigned char *left,
+                              unsigned char *right, bool copy, bool *has_files, const char *allowed_metadata) {
+    return snapshot_accounts_for_layout(slot, slot, stage, left, right, copy, has_files, allowed_metadata);
 }
 
 static bool publish_new_directory(const char *stage, const char *target) {
@@ -438,6 +443,18 @@ static bool read_save_publication(const SavePublicationFormat *format, const cha
         if (ok) strcpy(proof->digest, line);
     }
     return !fclose(f) && ok;
+}
+
+// Deletion removes the entire directory, including files excluded by the
+// account-only export filter. Bind confirmation to everything it will remove.
+bool iz_save_deletion_digest(const char *tree, char digest[65], const atomic_bool *cancel) {
+    ExportInventory inventory = {0};
+    unsigned char *buffer = malloc(BUFFER_SIZE);
+    bool ok = buffer && return_directory(tree) && capture_export_inventory(&inventory, tree, NULL) &&
+              inventory_digest_checked(tree, &inventory, buffer, digest, cancel);
+    free_export_inventory(&inventory);
+    free(buffer);
+    return ok;
 }
 
 static bool save_tree_digest(const char *tree, char digest[65], unsigned proof_entries) {
@@ -930,32 +947,42 @@ static bool export_paths(const char *root, const char *leaf, char stage[PATH_SIZ
     return n > 0 && (size_t)n < sizeof pending && join(stage, root, pending) && join(target, root, leaf);
 }
 
-IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf) {
+#include "save_direct_batch.inc"
+#include "save_folder.inc"
+
+static IzSaveBackupResult export_accounts(const char *source, const char *root, const char *leaf, uint64_t title) {
     char target[PATH_SIZE], stage[PATH_SIZE];
     if (!export_paths(root, leaf, stage, target) || !new_save_destination(source, root, leaf, target, false) ||
         mkdir(stage, 0777)) return IZ_SAVE_BACKUP_ERROR;
     const IzSaveBackupResult copied = copy_and_verify_accounts(source, stage, true);
-    if (copied == IZ_SAVE_BACKUP_DONE && sync_prepared_save(stage, root) && publish_new_directory(stage, target))
+    if (copied == IZ_SAVE_BACKUP_DONE && (!title || write_folder_receipt(stage, source, title, leaf)) &&
+        sync_prepared_save(stage, root) && publish_new_directory(stage, target))
         return sync_save_directory(root) ? IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
     clear_save_stage(stage);
     return copied == IZ_SAVE_BACKUP_EMPTY ? copied : IZ_SAVE_BACKUP_ERROR;
+}
+
+IzSaveBackupResult iz_export_save_accounts_new(const char *source, const char *root, const char *leaf) {
+    return export_accounts(source, root, leaf, 0);
 }
 
 static bool ensure_save_folder(const char *path) {
     return !mkdir(path, 0777) || (errno == EEXIST && return_directory(path));
 }
 
-IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[IZ_SAVE_BACKUP_LABEL_SIZE]) {
+static IzSaveBackupResult backup_direct_slot(const char *self,uint64_t title,unsigned number,
+                                             const char *digest,char label[IZ_SAVE_BACKUP_LABEL_SIZE]) {
     char source[PATH_SIZE], data[PATH_SIZE], backups[PATH_SIZE], direct[PATH_SIZE], folder[PATH_SIZE];
     struct stat st;
     label[0] = 0;
-    if (!iz_game_save_path(self, title, source, sizeof source)) return IZ_SAVE_BACKUP_ERROR;
+    if (!iz_game_data_path(self,title,data,sizeof data) || !iz_direct_slots_ready(data) ||
+        !iz_direct_slot_path(data,number,source,sizeof source)) return IZ_SAVE_BACKUP_ERROR;
     if (lstat(source, &st)) return errno == ENOENT ? IZ_SAVE_BACKUP_EMPTY : IZ_SAVE_BACKUP_ERROR;
     const char *slot = strrchr(source, '/');
     if (!slot || !iz_game_slot_number(slot + 1)) return IZ_SAVE_BACKUP_ERROR;
     ++slot;
     if (!S_ISDIR(st.st_mode) ||
-        !iz_game_data_path(self, title, data, sizeof data) || !iz_game_layout_prepare(data) ||
+        !iz_game_layout_prepare(data) ||
         !join(backups, data, "backups") || !join(direct, backups, "direct") || !join(folder, direct, slot) ||
         !ensure_save_folder(direct) || !ensure_save_folder(folder)) return IZ_SAVE_BACKUP_ERROR;
 #ifndef __SWITCH__
@@ -981,7 +1008,7 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
         bool has_files = false, verified_files = false;
         const bool verified = buffers && snapshot_tree(source, stage, buffers, buffers + BUFFER_SIZE, MAX_DEPTH, true, &has_files) &&
             snapshot_tree(source, stage, buffers, buffers + BUFFER_SIZE, MAX_DEPTH, false, &verified_files) &&
-            has_files == verified_files;
+            has_files == verified_files && (!digest || direct_matches(stage,digest));
         free(buffers);
         if (verified && has_files && sync_prepared_save(stage, folder) && publish_new_directory(stage, target)) {
             snprintf(label, IZ_SAVE_BACKUP_LABEL_SIZE, "direct/%s/%s", slot, name);
@@ -992,7 +1019,12 @@ IzSaveBackupResult iz_backup_saves(const char *self, uint64_t title, char label[
     return IZ_SAVE_BACKUP_ERROR;
 }
 
+IzSaveBackupResult iz_backup_saves(const char *self,uint64_t title,char label[IZ_SAVE_BACKUP_LABEL_SIZE]) {
+    return backup_direct_slot(self,title,iz_game_direct_slot(self,title),NULL,label);
+}
+
 #include "direct_restore.inc"
+#include "save_direct_probe.inc"
 
 IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, unsigned slot, char out[IZ_HISTORY_PATH]) {
     out[0] = 0;
@@ -1020,7 +1052,7 @@ IzSaveBackupResult iz_save_history_export(const char *source, uint64_t title, un
         if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
         if (!lstat(stage, &st)) continue;
         if (errno != ENOENT) return IZ_SAVE_BACKUP_ERROR;
-        const IzSaveBackupResult status = iz_export_save_accounts_new(source, root, leaf);
+        const IzSaveBackupResult status = export_accounts(source, root, leaf, title);
         if (status == IZ_SAVE_BACKUP_DONE || status == IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED)
             strcpy(out, target);
         return status;
@@ -1366,12 +1398,14 @@ bool iz_switch1_data_path(const char *self, uint64_t title, char *out, size_t ca
 }
 #endif
 
-IzSaveBackupResult iz_save_stage_home(const char *data,unsigned number,IzStageHomeSave pass,void *context) {
+IzSaveBackupResult iz_save_stage_home(const char *data,unsigned number,bool direct,IzStageHomeSave pass,void *context) {
     char target[PATH_SIZE],parent[PATH_SIZE],stage[PATH_SIZE];
     struct stat status;
     if (!data || !pass || !iz_game_layout_prepare(data) ||
-        !iz_game_slot_path(data,number,target,sizeof target) || !lstat(target,&status) || errno!=ENOENT ||
-        !save_parent_directory(target,parent) || !create_staging_directory(stage,parent,".home-copy-"))
+        !(direct ? iz_direct_slot_path : iz_game_slot_path)(data,number,target,sizeof target) ||
+        !lstat(target,&status) || errno!=ENOENT ||
+        !save_parent_directory(target,parent) || (direct && !iz_direct_slots_ready(data)) ||
+        !create_staging_directory(stage,direct ? data : parent,".home-copy-"))
         return IZ_SAVE_BACKUP_ERROR;
     if (!pass(context,stage,false) || !sync_prepared_save(stage,parent) ||
         !pass(context,stage,true) || !publish_new_directory(stage,target)) {
@@ -1381,3 +1415,11 @@ IzSaveBackupResult iz_save_stage_home(const char *data,unsigned number,IzStageHo
     return sync_save_directory(parent) && sync_save_directory(data) ?
         IZ_SAVE_BACKUP_DONE : IZ_SAVE_BACKUP_PUBLISHED_UNCONFIRMED;
 }
+
+#if defined(__SWITCH__) || defined(BR_SAVE_ZIP)
+#include "save_zip.inc"
+#include "save_download.inc"
+#if defined(__SWITCH__) || defined(BR_SAVE_DAV)
+#include "save_dav.inc"
+#endif
+#endif

@@ -12,6 +12,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'tools'))
 from direct_overlay_theme import style_overlay
 from direct_render import configure_render
+from direct_presentation import stage_presentation
 
 
 def source(variable, version, digest, member):
@@ -49,6 +50,8 @@ with tempfile.TemporaryDirectory() as work:
             "7bf0ad000f72e3c77b017116b727783de8a066ffa9a9bb0d0a62b76d8871fd98",member))
     configure_render(Path(work),replace)
     style_overlay(watch, replace)
+    (Path(work)/"nx2.h").write_text("#define NX2_OVERLAY_POOL 0xFA9000")
+    stage_presentation(Path(work),root/"src/switch1",replace)
     text = watch.read_text()
     # Run the actual size selection, window guard and alpha mask against
     # a fake driver. A 1080p window must never call the texture builder.
@@ -76,7 +79,7 @@ static void fps_setup(void) { setups++; fps.state=1; }
     test += section(text, 'static int br_window_starting', 'static int game_interval')
     test += section(big, 'static float big_scale', 'static s32 big_px')
     test += 'static float selected_scale; static void frame(s32 *v) { int w=0,index=0;\n'
-    test += section(text, '    if (br_window_starting()) return;', '    if (fps.state != 1 || index >= 8)')
+    test += section(text, '    if (br_window_starting()) return;', '    if (fps.state != 1 || index >= 8 ||')
     test += section(text, '    if (!drawn_items()) return;\n    // At 1080p', '    if (pf != ov_pf')
     test += '''    selected_scale=up;
 }
@@ -154,3 +157,33 @@ int main(void) {
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+work,
                     '-I'+str(root/'src'),root/'tests/direct_render_fallback.c','-o',exe],check=True)
     subprocess.run([exe],check=True,timeout=10)
+
+    presentation = Path(work)/'presentation'
+    subprocess.run(['cc','-std=c11','-O1','-Wall','-Werror','-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=all','-no-pie','-I'+str(root/'src'),
+                    root/'tests/direct_present.c','-o',presentation],check=True)
+    subprocess.run([presentation],check=True,timeout=10)
+
+    # Exercise the real menu order, touch bounds and input branches against
+    # the observer. Omit GPU calls and unrelated graphics settings.
+    loop = section(text, '    br_measure_pause(true);', '    br_measure_pause(false);')
+    assert 'return;' not in loop and 'if (waited >= 2) break;' in loop
+    fragment = section(text, 'enum { PAGE_MAIN', 'static const s16 try_heights')
+    fragment += section(text, 'enum { ROWS_RES', 'static int res_risky')
+    fragment += section(text, 'enum { ROWS_MAIN', 'static const int opacities')
+    fragment += section(text, 'static struct {\n    Canvas c;', 'static void patch_chosen')
+    fragment += section(text, '// A finger on the menu:', '// The menu, run on')
+    fragment += 'static void layout(BrPaint paint) {\n'
+    fragment += section(text, '    menu.rows_x=bv_left(', '    if (menu.sel < menu.top)')
+    fragment += '}\nstatic int press(int pressed) { int closing=0,changed=1,redraw=0;\n'
+    fragment += section(loop, '            const int rows = menu_rows(), page_row', '            if (!pressed)')
+    fragment += 'if (!pressed) return 0;\n'
+    fragment += section(loop, '            else if (pressed & UP)', '                if (row == ROW_LIMIT)')
+    fragment += section(loop, 'if (row==ROW_MEASURE)', '            } else if ((pressed & (A | LEFT | RIGHT)) && menu.page == PAGE_PATCHES)')
+    fragment += '}\nreturn closing ? -1 : changed || redraw;\n}\n'
+    (Path(work)/'measure_runtime.inc').write_text(fragment)
+    measure=Path(work)/'measure'
+    subprocess.run(['cc','-std=gnu11','-O1','-g','-no-pie','-Wall','-Werror',
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+work,
+                    '-I'+str(root/'src'),root/'tests/switch1_measure_menu.c','-o',measure],check=True)
+    subprocess.run([measure],check=True,timeout=10)

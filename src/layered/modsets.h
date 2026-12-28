@@ -27,7 +27,7 @@ int iz_modsets_enabled(const char *data);
 bool iz_mod_resource_path(const char *relative);
 
 static inline bool iz_modset_flat_metadata(const char *name) {
-    return !strcasecmp(name, "about.txt") || !strcasecmp(name, "Code") ||
+    return !strcasecmp(name, "aoc") || !strcasecmp(name, "about.txt") || !strcasecmp(name, "Code") ||
            !strcasecmp(name, "exefs") || !strcasecmp(name, "exefs_patches");
 }
 typedef struct {

@@ -56,6 +56,25 @@ static void label(IzDlcRow *row, const char *name) {
     }
 }
 
+static bool add_source(IzDlcList *list,IzDlcSources *copies,const char *dir,const char *name,uint64_t id) {
+    char full[512];
+    struct stat st;
+    if (!child(full,dir,name) || lstat(full,&st)) return false;
+    if (!S_ISREG(st.st_mode)) return true;
+    IzDlcRow *row = row_for(list,id);
+    if (!row) return false;
+    if (copies && id==copies->id) {
+        unsigned i=0;
+        while (i<copies->count && strcasecmp(copies->files[i],full)) ++i;
+        if (i==IZ_DLC_LIMIT) return false;
+        if (i==copies->count) strcpy(copies->files[copies->count++],full);
+    }
+    if (row->source[0] && strcasecmp(row->source,full)) { row->duplicate=true; return true; }
+    strcpy(row->source, full);
+    label(row,name);
+    return true;
+}
+
 // One directory at a time, never descend into arbitrary library subfolders.
 static bool scan_dir(IzDlcList *list, const char *dir, bool prepared, IzDlcSources *copies) {
     if (!directory(dir,false)) return errno == ENOENT;
@@ -82,29 +101,84 @@ static bool scan_dir(IzDlcList *list, const char *dir, bool prepared, IzDlcSourc
             if ((kind!=IZ_ARCHIVE_NSP && kind!=IZ_ARCHIVE_NSZ) || !iz_archive_first(name)) continue;
             uint64_t id = iz_archive_title_tag(name);
             if (!belongs(list->game,id)) continue;
-            char full[512];
-            struct stat st;
-            if (!child(full,dir,name) || lstat(full,&st)) { ok=false; break; }
-            if (!S_ISREG(st.st_mode)) continue;
-            IzDlcRow *row = row_for(list,id);
-            if (!row) { ok=false; break; }
-            if (copies && id==copies->id) {
-                unsigned i=0;
-                while (i<copies->count && strcasecmp(copies->files[i],full)) ++i;
-                if (i==IZ_DLC_LIMIT) { ok=false; break; }
-                if (i==copies->count) strcpy(copies->files[copies->count++],full);
-            }
-            if (row->source[0] && strcasecmp(row->source,full)) { row->duplicate=true; continue; }
-            strcpy(row->source, full);
-            label(row,name);
+            ok=add_source(list,copies,dir,name,id);
         }
     }
     return !closedir(d) && ok;
 }
 
-static bool packages(IzDlcList *list, const char *root, const char *leaf, IzDlcSources *copies) {
+// Keep only tagged candidates, not file contents. Bound heap use across
+// all roots. Missing directories and incomplete scans are never memoized.
+typedef struct { uint64_t id; char name[]; } DlcCandidate;
+typedef struct { char dir[512]; unsigned count; DlcCandidate **items; } DlcFolder;
+struct IzDlcIndex { DlcFolder folders[4]; unsigned next; };
+static void drop_folder(DlcFolder *f) {
+    for (unsigned i=0;i<f->count;i++) free(f->items[i]);
+    free(f->items);
+    *f=(DlcFolder){0};
+}
+void iz_dlc_index_drop(IzDlcIndex **index) {
+    if (!index || !*index) return;
+    for (unsigned i=0;i<4;i++) drop_folder(&(*index)->folders[i]);
+    free(*index);
+    *index=NULL;
+}
+static bool build_folder(DlcFolder *f,const char *dir) {
+    DIR *d=opendir(dir);
+    if (!d) return false;
+    bool ok=false;
+    for (;;) {
+        errno=0;
+        struct dirent *e=readdir(d);
+        if (!e) { ok=!errno; break; }
+        const char *name=e->d_name;
+        if (*name=='.' || strpbrk(name,"/:\\")) continue;
+        uint64_t id=iz_archive_title_tag(name);
+        if ((id>>56)!=1 || !(id&0xfff)) continue;
+        IzArchiveKind k=iz_archive_kind(name,NULL);
+        if ((k!=IZ_ARCHIVE_NSP && k!=IZ_ARCHIVE_NSZ) || !iz_archive_first(name)) continue;
+        size_t n=strlen(name)+1;
+        if (n>512 || f->count>=1024) break;
+        if (!(f->count%32)) {
+            DlcCandidate **items=realloc(f->items,(f->count+32)*sizeof *items);
+            if (!items) break;
+            f->items=items;
+        }
+        DlcCandidate *item=malloc(sizeof *item+n);
+        if (!item) break;
+        item->id=id;
+        memcpy(item->name,name,n);
+        f->items[f->count++]=item;
+    }
+    if (closedir(d)) ok=false;
+    if (ok) strcpy(f->dir,dir);
+    else drop_folder(f);
+    return ok;
+}
+static bool shared_scan(IzDlcList *list,const char *dir,IzDlcSources *copies,IzDlcIndex *index) {
+    if (!index) return scan_dir(list,dir,false,copies);
+    DlcFolder *f=NULL;
+    for (unsigned i=0;i<4;i++)
+        if (!strcmp(index->folders[i].dir,dir)) { f=&index->folders[i]; break; }
+    if (!f) {
+        if (!directory(dir,false)) return errno==ENOENT;
+        f=&index->folders[index->next++%4];
+        drop_folder(f);
+        if (!build_folder(f,dir)) return scan_dir(list,dir,false,copies);
+    }
+    for (unsigned i=0;i<f->count;i++) {
+        const DlcCandidate *item=f->items[i];
+        if (belongs(list->game,item->id) && !add_source(list,copies,dir,item->name,item->id)) {
+            drop_folder(f);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool packages(IzDlcList *list, const char *root, const char *leaf, IzDlcSources *copies, IzDlcIndex *index) {
     char dir[512], sub[512], title[256];
-    if (!child(dir,root,".packages") || !scan_dir(list,dir,false,copies)) return false;
+    if (!child(dir,root,".packages") || !shared_scan(list,dir,copies,index)) return false;
     size_t n = strcspn(leaf,"[");
     while (n && leaf[n-1]==' ') --n;
     if (!n || n>=sizeof title || *leaf=='.' || strpbrk(leaf,"/\\:")) return true;
@@ -121,7 +195,7 @@ bool iz_dlc_scan(IzDlcList *list, const char *source, const char *data) {
     return iz_dlc_sources(list,source,data,NULL);
 }
 
-bool iz_dlc_sources(IzDlcList *list, const char *source, const char *data, IzDlcSources *copies) {
+static bool inventory(IzDlcList *list, const char *source, const char *data, IzDlcSources *copies, IzDlcIndex *index) {
     if (copies) copies->count=0;
     list->count = 0;
     char root[512], dir[512];
@@ -139,10 +213,18 @@ bool iz_dlc_sources(IzDlcList *list, const char *source, const char *data, IzDlc
     if (n<6 || n>=sizeof dir) return false;
     memcpy(dir, source, n); dir[n]=0;
     static const char shared[]="sdmc:/Games/Switch1";
-    if (!scan_dir(list,root,true,NULL) || !scan_dir(list,dir,false,copies) || !packages(list,dir,leaf,copies) ||
-        (strcasecmp(dir,shared) && !packages(list,shared,leaf,copies))) return false;
+    if (!scan_dir(list,root,true,NULL) || !shared_scan(list,dir,copies,index) || !packages(list,dir,leaf,copies,index) ||
+        (strcasecmp(dir,shared) && !packages(list,shared,leaf,copies,index))) return false;
     qsort(list->rows,list->count,sizeof list->rows[0],order);
     return true;
+}
+
+bool iz_dlc_sources(IzDlcList *list,const char *source,const char *data,IzDlcSources *copies) {
+    return inventory(list,source,data,copies,NULL);
+}
+bool iz_dlc_card_scan(IzDlcList *list,const char *source,const char *data,IzDlcIndex **index) {
+    if (!*index) *index=calloc(1,sizeof **index);
+    return inventory(list,source,data,NULL,*index);
 }
 
 typedef struct {

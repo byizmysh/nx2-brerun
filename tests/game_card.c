@@ -9,7 +9,8 @@
 #include <unistd.h>
 
 static unsigned extra_slot_queries;
-unsigned iz_game_direct_slot(const char *self,uint64_t id) {(void)self;(void)id;++extra_slot_queries;return 4;}
+static unsigned selected_direct=4;
+unsigned iz_game_direct_slot(const char *self,uint64_t id) {(void)self;(void)id;++extra_slot_queries;return selected_direct;}
 bool iz_save_history_roots(const char *self, uint64_t id, bool sw1,
         char roots[IZ_HISTORY_ROOTS][IZ_HISTORY_PATH], size_t *count) {
     (void)self; (void)id; (void)sw1; strcpy(roots[0],"data"); *count = 1; return true;
@@ -91,11 +92,25 @@ int main(void) {
         assert(!strcmp(card.active_version,"Update 1.1.0") && !strcmp(card.profile,"DLC 1/3  / Story"));
     }
     const uint64_t id=UINT64_C(0x0100111122223000);
-    IzLibraryEntry g={.title_id=id,.switch1=true}, nup={.nup=true,.title_id=id};
+    IzLibraryEntry g={.title_id=id,.switch1=true}, nup={.nup=true,.title_id=id,.switch2_edition=true};
     cfg=(IzLayeredSettings){.mode=IZ_DONOR_TITLE,.donor=id+0x2000,.method=IZ_LAYERED_ENABLED,.slot=2};
     IzGameCardDetails d=read_card(nup);assert(strstr(d.route,"Direct") && strstr(d.route,"Slot 4") && d.slot==4 && d.direct && !reads && !lookups);
+    assert(!strcmp(d.mods,"Mods: Translation, Textures") && strstr(d.profile,"Story") && !d.mod_warning);
+    assert(!rename("data/mods/Textures","data/mods/Moved"));
+    d=read_card(nup);
+    assert(d.mod_warning && !strcmp(d.mods,"Missing mod folder  /  Textures") && d.slot==4);
+    assert(!rename("data/mods/Moved","data/mods/Textures"));
+    assert(!rename("data/profiles/selection.txt","data/profiles/original"));
+    assert(!mkdir("data/profiles/selection.txt",0777));
+    d=read_card(nup);
+    assert(d.mod_warning && strstr(d.mods,"unavailable") && d.slot==4 && d.direct);
+    assert(!rmdir("data/profiles/selection.txt"));
+    assert(!rename("data/profiles/original","data/profiles/selection.txt"));
     d=read_card(g);assert(strstr(d.route,"slot 7") && strstr(d.route,"binding") && strstr(d.profile,"Story"));
     assert(strstr(d.mods,"Translation") && strstr(d.accounts,"Alex") && strstr(d.accounts,"bbbbbbbb") && lookups==1);
+    nup.switch2_edition=false;
+    d=read_card(nup);assert(!d.direct && d.slot==7 && strstr(d.route,"LayeredFS"));
+    nup.switch2_edition=true;
     prefer_layered=true;
     d=read_card(nup);assert(!d.direct && d.slot==7 && strstr(d.route,"LayeredFS"));
     cfg.method=IZ_LAYERED_DIRECT;
@@ -110,8 +125,11 @@ int main(void) {
     cfg.mode=IZ_DONOR_AUTO;cfg.self=true;d=read_card(g);assert(strstr(d.route,"Donor slot 7") && strstr(d.route,"own game: slot 3"));
     assert(!mkdir("data/saves/slot-7/cccccccccccccccccccccccccccccccc",0777));
     d=read_card(g);assert(strstr(d.accounts,"slot 7: 3"));
-    g.switch1=false;cfg.method=IZ_LAYERED_DIRECT;d=read_card(g);assert(strstr(d.route,"Direct") && !*d.profile);
+    g.switch1=false;cfg.method=IZ_LAYERED_DIRECT;d=read_card(g);assert(strstr(d.route,"Direct") && d.slot==4 && strstr(d.profile,"Story"));
     cfg.method=IZ_LAYERED_AUTO;d=read_card(g);assert(strstr(d.route,"Auto") && strstr(d.route,"Direct slot 4"));
+    selected_direct=0;d=read_card(g);
+    assert(strstr(d.route,"Direct slot unavailable") && !strstr(d.route,"slot 0") && d.slot==7);
+    selected_direct=4;
     g.switch1=true;cfg.mode=IZ_DONOR_CURRENT;d=read_card(g);assert(!strstr(d.route,"Own installed game"));
     const IzLibraryEntry edition={.title_id=UINT64_C(0x0400111122223000),.layered_only=true};
     cfg.method=IZ_LAYERED_ENABLED;d=read_card(edition);

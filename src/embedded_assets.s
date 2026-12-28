@@ -31,3 +31,13 @@ iz_overlay32_start:
 iz_overlay32_end:
 
 .section .note.GNU-stack, ""
+
+.section .rodata.br_hb, "a"
+.balign 16
+.global br_hb_start, br_hb_end, br_hb_icon, br_hb_icon_end
+br_hb_start:
+.incbin "br-hb.nro"
+br_hb_end:
+br_hb_icon:
+.incbin "nx2-brerun-icon.jpg"
+br_hb_icon_end:

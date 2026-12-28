@@ -1,4 +1,4 @@
-#include "play_tests.h"
+#include "play_history.h"
 #include <assert.h>
 
 int __real_fsync(int);
@@ -83,6 +83,27 @@ int main(void) {
     assert(!br_test_store(app,"invalid\n"));
     assert(br_test_line(row,game,42,"game\n|test","1.1",2,true,"NUP","1.1-43",true,4,100));
     assert(br_test_store(app,row) && br_test_view(app,game,&log));
+    BrPlayBook book={0};
+    br_play_read(&book,app);
+    assert(book.loaded && book.count==1);
+    assert(br_play_latest(&book,game,true,true,"NUP","1.1",2)->host==42);
+    assert(!br_play_latest(&book,game,false,true,"NUP","1.1",2));
+    assert(!br_play_latest(&book,game,true,true,"NUP","1.2",2));
+    assert(!br_play_latest(&book,game,true,true,"NUP","1.1",3));
+    assert(!br_play_latest(&book,game,true,false,"NUP","1.1",2));
+    assert(!br_play_latest(&book,game,true,true,"RomFS","1.1",2));
+    book.rows[1]=book.rows[0]; book.count=2;
+    book.rows[0].outcome=2;
+    assert(!br_play_latest(&book,game,true,true,"NUP","1.1",2));
+    book.rows[0].host++;
+    assert(br_play_latest(&book,game,true,true,"NUP","1.1",2)->host==42);
+    book.rows[0].outcome=6;
+    assert(br_play_latest(&book,game,true,true,"NUP","1.1",2)->host==43);
+    assert(!br_play_parse("0123456789ABCDEF|junk|x|Host ?\n",&book.rows[0]));
+    fail_read=true;
+    br_play_read(&book,app);
+    assert(!book.loaded && !book.count);
+    fail_read=false;
     assert(strstr(log.text,"game  test") && strstr(log.text,"Reached gameplay") &&
            !strstr(log.text,"Reloaded save") && strstr(log.text,"1.1-43"));
     assert(iz_app_data_path(app,BR_TEST_FILE,path,sizeof path));

@@ -122,7 +122,19 @@ static bool ips_input(Browser *b,const char *self,u64 keys) {
     }
     const unsigned count=ips_menu.count+(ips_menu.browsing?0:IPS_IMPORT_ROWS);
     if(keys&HidNpadButton_B) {
-        if(!ips_menu.browsing) { b->dialog=b->content_return;return true; }
+        if(!ips_menu.browsing) {
+#ifdef BR_CARD_UI
+            unsigned enabled=0,mismatch=0;
+            for(unsigned i=0;i<ips_menu.count;++i) {
+                enabled+=iz_ips_on(i);
+                mismatch+=iz_ips_on(i) && iz_ips_result(i)==IZ_IPS_WRONG_BUILD;
+            }
+            if(ips_menu.failed) strcpy(b->content_tags.ips,"Check patches");
+            else if(mismatch) snprintf(b->content_tags.ips,64,"%u on · %u mismatched last run",enabled,mismatch);
+            else snprintf(b->content_tags.ips,64,"%u enabled",enabled);
+#endif
+            b->dialog=b->content_return;return true;
+        }
         if(!ips_menu.level) {
             ips_menu.browsing=false;ips_menu.cursor=0;ips_menu.action=IPS_SCAN;
         } else {

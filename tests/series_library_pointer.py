@@ -10,6 +10,7 @@ case=r'''
 #include <string.h>
 #include "library_pointer.h"
 typedef uint64_t u64;
+enum {SLOT_IDLE=0,HISTORY_NO_ACTION=0,DIALOG_SWITCH_SAVES=100,DIALOG_SAVE_HISTORY,DIALOG_STORAGE};
 typedef struct { int unused; } PadState;
 typedef struct { int dx,dy; } HidAnalogStickState;
 typedef struct {
@@ -22,11 +23,21 @@ enum { HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_Y=4,HidNpadButton_Up=8,
        HidNpadButton_L=32,HidNpadButton_ZL=64,HidNpadButton_R=128,HidNpadButton_ZR=256,
        HidNpadButton_StickLUp=512,HidNpadButton_StickLDown=1024,HidNpadButton_StickLLeft=2048,HidNpadButton_StickLRight=4096,
        HidNpadButton_StickRUp=8192,HidNpadButton_StickRDown=16384,HidNpadButton_StickRLeft=32768,HidNpadButton_StickRRight=65536 };
-enum { DIALOG_NONE,DIALOG_OPTIONS,DIALOG_CARDS,DIALOG_SETTINGS,DIALOG_GLOBAL_SETTINGS,DIALOG_LANGUAGE,DIALOG_GLOBAL_LANGUAGE };
+enum { DIALOG_NONE,DIALOG_OPTIONS,DIALOG_CARDS,DIALOG_SETTINGS,DIALOG_GLOBAL_SETTINGS,DIALOG_LANGUAGE,DIALOG_GLOBAL_LANGUAGE,
+       DIALOG_GAME_FOLDER,DIALOG_PERFORMANCE,DIALOG_TRANSPORT,DIALOG_CONFIRM_GLOBAL,DIALOG_CONFIRM_SETTINGS };
 enum { WIDTH=1920,HEIGHT=1080,GAME_COLUMNS=4,VIEW_LIBRARY=0,TEAL=2,BG=1,TEXT=3 };
 typedef struct { unsigned dialog,page; u64 axes; } NavigationPage;
 typedef struct {
+    struct {unsigned phase;} slot_removal;
+    bool storage_scan,storage_confirm,storage_verifying;
+    struct {unsigned count,cursor;} *storage_review;
     unsigned dialog,view,library_column,game_setting,game_option,global_setting,selected;
+    unsigned receive_row,perf_cursor;
+    bool switch_saves_loading,history_menu,history_policy,history_loading,history_details;
+    bool history_list_loading,history_list_failed;
+    unsigned switch_save_count,switch_save_cursor,history_job,history_target,history_profile,history_cursor;
+    struct {size_t count;} history_profiles,history;
+    bool settings_exit,settings_discard,draft_paths,session_paths;
     struct { int language; } settings,global_settings;
     size_t count;
     struct { bool hidden; } items[4];
@@ -41,6 +52,8 @@ static struct { bool running,reset_order; unsigned row,page,order; } card_tools;
 static void br_card_order_move(unsigned *target,unsigned position) { *target=position; }
 static unsigned card_row_count(void) { return 9; }
 static BrHitMap hit_map;
+static struct {bool busy;unsigned row;struct {unsigned count;} list;} folder_select;
+static void folder_focus(unsigned i) {folder_select.row=i;}
 static void select_entry(Browser *b,size_t i) { b->selected=i; }
 static void padPointerUpdate(PadPointer *p,const PadState *s) {(void)p;(void)s;}
 static unsigned padPointerGetButtons(const PadPointer *p) {return p->buttons;}
@@ -116,6 +129,42 @@ int main(void) {
     p.pad.buttons=1; assert(!POLL());
     p.pad.buttons=0; POLL();
     p.pad.buttons=2; assert(POLL()==HidNpadButton_B);
+    BrHit target={.type=BR_HIT_ROW,.value=1};
+    b.dialog=DIALOG_SWITCH_SAVES;b.switch_save_count=2;
+    assert(pointer_menu_hit(&b,&target,true,&dirty)==HidNpadButton_A && b.switch_save_cursor==1);
+    b.slot_removal.phase=1;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty));
+    b.dialog=DIALOG_SAVE_HISTORY;b.history.count=2;
+    assert(pointer_menu_hit(&b,&target,true,&dirty)==HidNpadButton_A && b.history_cursor==1);
+    b.history_target=2;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty));
+    b.history_target=0;b.history_details=true;b.history_profiles.count=2;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty) && b.history_profile==1);
+    b.dialog=DIALOG_TRANSPORT;
+    assert(pointer_menu_hit(&b,&target,true,&dirty)==HidNpadButton_A && b.receive_row==1);
+    b.dialog=DIALOG_CONFIRM_GLOBAL;
+    b.session_paths=true;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty) && !b.settings_discard);
+    b.session_paths=false;
+    assert(pointer_menu_hit(&b,&target,true,&dirty)==HidNpadButton_A && b.settings_discard);
+    b.dialog=DIALOG_GAME_FOLDER;
+    target.value=599;folder_select.list.count=600;
+    folder_select.busy=true;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty));
+    folder_select.busy=false;
+    assert(pointer_menu_hit(&b,&target,true,&dirty)==HidNpadButton_A && folder_select.row==599);
+    b.dialog=DIALOG_STORAGE;
+    __typeof__(*b.storage_review) review={.count=9};
+    b.storage_review=&review; target.value=8; dirty=false;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty) && dirty && review.cursor==8);
+    b.storage_confirm=true; target.value=0; dirty=false;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty) && !dirty && review.cursor==8);
+    b.dialog=DIALOG_PERFORMANCE;hit_map.global_row=13;
+    target.value=10;
+    assert(!pointer_menu_hit(&b,&target,false,&dirty) && !b.perf_cursor);
+    assert(pointer_menu_hit(&b,&target,true,&dirty)==HidNpadButton_A && b.perf_cursor==10);
+    target.value=13;
+    assert(!pointer_menu_hit(&b,&target,true,&dirty) && b.perf_cursor==10);
     for(int i=0;i<200;i++) br_bind(&hit_map,0,0,10,10,BR_HIT_ROW,i);
     assert(hit_map.count==64);
     puts("PASS surface activation, bounds, fallback deltas, wheel debounce, stale frames, row clicks, controller isolation and disconnect");

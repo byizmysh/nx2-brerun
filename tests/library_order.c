@@ -104,7 +104,7 @@ static void section_order(void) {
         {.title_id=2,.name="B",.switch1=true},
         {.title_id=2,.name="B2",.switch1=true},
         {.title_id=3,.name="C",.switch2_edition=true,.switch1=true},
-        {.title_id=4,.name="D",.nup=true}};
+        {.title_id=4,.name="D",.nup=true,.switch2_edition=true}};
     Browser b={rows,5,0,44};
     BrCardOrder *order=&card_tools.order;
     assert(br_cards_open(&br_cards,"view-order"));
@@ -204,7 +204,25 @@ static void section_order(void) {
     br_cards_close(&br_cards);
     puts("PASS independent section ranks, inherited order, Edition, duplicates, interrupted write, stale favorites and per-view reset");
 }
+static void recent_ranks(void) {
+    Entry rows[]={{.title_id=1,.name="Games/A.nsp"},{.title_id=2,.name="Games/B.nsp"},
+                  {.title_id=3,.name="Games/C.nsp"}};
+    BrCards cards={0};
+    assert(br_cards_open(&cards,"recent-order"));
+    assert(br_card_put(&cards,&(BrCard){.id=3,.position=1}));
+    cards.recent.keys[0]=br_recent_key(rows[1].name,0);
+    cards.recent.keys[1]=br_recent_key(rows[0].name,0);
+    assert(br_card_view(&cards,rows,3,&(BrCardView){.type=BR_RECENT})==2);
+    qsort(rows,3,sizeof *rows,entry_order);
+    assert(rows[0].title_id==2 && rows[1].title_id==1 && rows[2].hidden);
+    assert(br_card_view(&cards,rows,3,&(BrCardView){0})==3);
+    qsort(rows,3,sizeof *rows,entry_order);
+    assert(rows[0].title_id==3 && rows[1].title_id==1 && !rows[2].hidden);
+    br_cards_close(&cards);
+    puts("PASS recent sorting and unchanged manual order");
+}
 int main(void) {
+    recent_ranks();
     // IDs 2 and 3 share one physical XCI. ID 2 has a second copy.
     Entry items[6]={{.name="1",.title_id=1},{.name="2.xci",.title_id=2,.title="B"},
                     {.name="2.xci",.title_id=3,.title="Copper"},{.name="3",.title_id=2,.title="D"},

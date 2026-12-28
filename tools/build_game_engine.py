@@ -46,6 +46,9 @@ def change(path, old, new, end=None):
         old = text[begin:text.index(end,begin)]
     path.write_text(text.replace(old,new))
 
+from direct_usb import configure_usb
+configure_usb(engine.parent/"menu/source/usb", change)
+
 from direct_render import configure_render
 watch = runtime/"nvnwatch.c"
 configure_render(runtime,change)
@@ -103,12 +106,13 @@ change(main, '    nx2_preselected_capture();', """    if (!br_capture_profile(ar
     }""")
 change(main, "    // (started with no file named,", '''    extern const char *br_menu;
     extern u64 br_expected;
-    extern int br_updates;
+    extern int br_updates,br_safe_once;
     extern const char *br_patch;
     extern int br_select_modules(const char *);
     for (int k = 2; k < argc; ++k) {
         if (!strncmp(argv[k],"modules=",8) && !br_select_modules(argv[k]+8)) return -1;
         if (!strcmp(argv[k], "updates=off")) br_updates = 0;
+        if (!strcmp(argv[k], "safe=once")) br_safe_once = 1;
         if (!strncmp(argv[k],"patch=sdmc:/",12)) br_patch = argv[k]+6;
     }
     br_menu = menu;
@@ -171,7 +175,7 @@ change(runtime/"nsp.c", "            !update.romfs.patch) {",
             update.title!=((title & ~0xFFFull) | 0x800) || update.version<=game.version))) {
             if (br_patch) return -1;""")
 change(runtime/"nsp.c", "    find_addons(title);",
-       '    if (with_update || strncmp(path,"sdmc:/",6)) find_addons(title);')
+       '    extern u64 br_program_revision;\n    if (with_update ? update.has_meta : game.has_meta) br_program_revision=(u64)(with_update ? update.version : game.version)+1;\n    if (with_update || strncmp(path,"sdmc:/",6)) find_addons(title);')
 change(runtime/"nsp.c", "            int have = 0;  // (the same one in two files: the first)",
        """            extern _Bool br_addon_enabled(u64, u64);
             if (!strncmp(path,"sdmc:/",6) && !br_addon_enabled(title, a->nca.title)) continue;
@@ -194,7 +198,13 @@ change(game, '    {  // game.cfg\'s "save":', '', '    {  // game.cfg\'s "memory
 # br_storage already resolved the game's loader.cfg and the active library.cfg.
 # Do not overwrite that choice with the engine's private defaults.
 change(game, '    // The language the game is told to use when it asks',
-       r'''    nx2_log("[lang] Switch 1 Direct: %s\n", nx2_game_language[0] ? nx2_game_language : "system");
+       r'''    extern int br_filter_game_language(u32);
+    char br_preference[8];
+    memcpy(br_preference, nx2_game_language, sizeof br_preference);
+    if (br_filter_game_language(br_language_mask))
+        nx2_log("[lang] Unsupported %s (NACP mask %x), using %s for this run\n",
+                br_preference[0] ? br_preference : "system", (u64)br_language_mask, nx2_game_language);
+    nx2_log("[lang] Switch 1 Direct: %s\n", nx2_game_language[0] ? nx2_game_language : "system");
 ''', '    for (u32 k = 0; k < aoc_pkg_count;)')
 change(runtime/'gl2.c', 'void *nx2_override(const char *name) {',
        '#include "' + str(root/'src/switch1/direct_language.inc') + '"\n' +
@@ -208,14 +218,16 @@ change(runtime/'svc.c', 'the game asks its language (command 21): told \\"%s\\" 
 change(game, 'static char modset[64];', '', '\n')
 change(game, 'static int lay_card(Rom *r,', '#include "' + str(root/'src/switch1/direct_mods.inc') + '"\n\n',
        '// (the names in order, as the image')
-change(game, '    setting("modset", modset, sizeof modset);', '''    {
+change(game, '    setting("modset", modset, sizeof modset);', '''    BrAddonSources br_packs __attribute__((cleanup(br_drop_addons))) = {0};
+    {
         char error[256] = "", said[8];
         setting("mods", said, sizeof said);
         nx2_mods_codes = 0;
         roms[0].replaced = roms[0].added = 0;
-        BrModTree tree = {.rom = &roms[0], .sd = nup.sd};
+        BrModTree tree = {.rom = &roms[0], .sd = nup.sd, .addons = aoc_pkg_count ? &br_packs : NULL};
         if (!strcmp(said, "off")) nx2_log("[mods] disabled in game.cfg\\n");
         else if (br_mods(br_lay_mod, &tree, error, sizeof error) < 0) {
+            br_drop_addons(&br_packs);
             nx2_log("[mods] Could not index RomFS sources: %s\\n", error);
             return -1;
         }
@@ -351,11 +363,13 @@ svc.write_text(graphics_report + svc.read_text())
 for header in ('device_quota.h', 'device_runtime.inc'):
     (runtime/header).write_bytes((root/'src'/header).read_bytes())
 change(game,'s64 nx2_game_save_data_size, nx2_game_save_journal_size;',
-       '#include "device_quota.h"\nBrDeviceQuota br_game_device;\ns64 nx2_game_save_data_size, nx2_game_save_journal_size;')
+       '#include "device_quota.h"\nBrDeviceQuota br_game_device;\nstatic u32 br_language_mask;\ns64 nx2_game_save_data_size, nx2_game_save_journal_size;')
 change(game,'        nx2_game_save_data_size = 0, nx2_game_save_journal_size = 0;',
-       '        br_game_device = (BrDeviceQuota){0};\n        nx2_game_save_data_size = 0, nx2_game_save_journal_size = 0;')
+       '        br_language_mask = 0;\n        br_game_device = (BrDeviceQuota){0};\n        nx2_game_save_data_size = 0, nx2_game_save_journal_size = 0;')
 change(game,'        if (kind == nacp_kind && size >= 0x3090) {',
-       '''        if (kind == nacp_kind && size >= 0x30a0 && !br_game_device.data && !br_game_device.journal)
+       '''        if (kind == nacp_kind && size == 0x4000 && !br_language_mask)
+            br_language_mask = r32(meta + at + 8 + 0x302c);
+        if (kind == nacp_kind && size >= 0x30a0 && !br_game_device.data && !br_game_device.journal)
             br_game_device = br_device_sizes(meta + at + 8 + 0x3090, size - 0x3090);
         if (kind == nacp_kind && size >= 0x3090) {''')
 change(runtime/'gl2.c','#include "nx2.h"', '''#include "nx2.h"
@@ -453,13 +467,13 @@ change(rom, '        __atomic_add_fetch(&nx2_rom_ticks, armGetSystemTick() - t0,
 # The regular nx2_log can wait for its own writer. Enqueue a complete sample
 # directly on that thread before the existing flush, including on clean exit.
 change(runtime/'log.c', 'static void writer_main(void *arg) {',
-       f'#include "{media}/direct_graphics_stats.inc"\nstatic void writer_main(void *arg) {{')
+       f'#define BR_CLASSIC_METER\n#include "{media}/direct_graphics_stats.inc"\nstatic void writer_main(void *arg) {{')
 from direct_return import install_return_cleanup
 install_return_cleanup(runtime, change)
 change(runtime/'log.c', '        if (due) looked = tick, mode_said();',
-       """        if (due) looked = tick, mode_said();
-        br_graphics_poll(tick,q || (closing && !closed_said) || crash_now,
+       """        br_graphics_poll(tick,q || (closing && !closed_said) || crash_now,
                          crash_now || (q && crash_why && !closing));
+        if (due) looked = tick, mode_said();
         extern int iz_overlay_flush(void);
         if (!crash_now && (due || q || closing)) iz_overlay_flush();
         if (due || q || (closing && !closed_said) || crash_now) {
@@ -491,11 +505,25 @@ change(game, 'if (!strcmp(rate, "75") ||', 'if (!strcmp(rate, "100")) nx2_hud_al
 change(runtime/'keep.c', 'if (nx2_hud_alpha < 100) snprintf(v[OPACITY]', 'snprintf(v[OPACITY]')
 from direct_movie import stage_movie
 stage_movie(runtime, builder, media, change)
+from direct_presentation import stage_adaptive, stage_display_profiles
+stage_adaptive(runtime,media,change)
+stage_display_profiles(runtime,change)
 change(game,'    if (!strcmp(name, "main")) br_movie_build(bid_hex);',
        '''    if (!strcmp(name, "main")) {
         extern void br_graphics_main_id(const char *);
         br_movie_build(bid_hex);
         br_graphics_main_id(bid_hex);
+        extern unsigned br_auto_graphics(const char *,u64);
+        u64 host_limit=0;
+        if (R_SUCCEEDED(svcGetInfo(&host_limit,31,CUR_PROCESS_HANDLE,0))) {
+            const unsigned failed_kib=br_auto_graphics(bid_hex,host_limit);
+            if (failed_kib) {
+                extern int nx2_mode_forced;
+                nx2_mode_forced=1;
+                nx2_log("[graphics] Auto: handheld for this run. Last graphics pressure at %u KiB, host limit %u KiB.\\n",
+                        (u64)failed_kib,host_limit>>10);
+            }
+        }
     }''')
 from direct_ips import attach_ips
 attach_ips(root,runtime,builder,change)
@@ -503,6 +531,12 @@ from runtime_safety import add_startup_detail
 add_startup_detail(runtime)
 from direct_mod_paths import check_mod_paths
 check_mod_paths(runtime)
+from direct_addons import configure_direct_addons
+configure_direct_addons(runtime, change)
+from direct_compat import configure_direct_compat
+configure_direct_compat(runtime,change)
+from direct_fault import install_fault_retry
+install_fault_retry(runtime,media,change)
 subprocess.run([sys.executable,builder,'--out',out],check=True)
 nro = (out/'nx2-game.nro').read_bytes()
 assert nro[16:20] == b'NRO0' and len(nro)<8*1024*1024

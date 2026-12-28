@@ -14,7 +14,9 @@
 #include <unistd.h>
 
 #include "boot.h"
+#include "save_dav.h"
 #include "direct_room.h"
+#include "loader_memory.h"
 #include "layered/patch_catalog.h"
 #include "shortcut_catalog.h"
 #include "layered/upstream/lfs_run.h"
@@ -24,7 +26,8 @@
 #include "nup_parts.h"
 #include "nup_check.h"
 #include "rom_io.h"
-#include "settings.h"
+#include "launch_language.h"
+#include "direct_power.h"
 #include "switch_archive.h"
 #include "virtual_romfs.h"
 #include "usb_import.h"
@@ -53,7 +56,7 @@ int iz_game_language_index = -1;
 bool iz_game_nvn_native;
 bool iz_direct_boost, iz_direct_unlock;
 unsigned iz_game_hud_mode;
-unsigned iz_hud_keys;
+unsigned iz_hud_keys, iz_hud_initial_cap, iz_hud_dynamic, iz_hud_target, iz_hud_display_mode;
 bool iz_hud_no_memory, iz_hud_menu, iz_hud_sidebar, iz_hud_visible;
 void *iz_hud_storage, *iz_hud_blend;
 unsigned iz_hud_display_w, iz_hud_display_h;
@@ -66,6 +69,57 @@ char iz_save_dir[FS_MAX_PATH];
 char iz_content_home[512];
 
 #include "direct_crash_paths.h"
+
+static BrPowerState br_power;
+static void br_publish_limit(void) {
+    unsigned cap=br_power_cap(&br_power);
+    unsigned choice=cap==120 ? 5 : cap==60 ? 3 : cap==40 ? 2 : cap==30 ? 1 : iz_hud_initial_cap;
+    // Zero means no policy. Encode the no-limit choice explicitly.
+    __atomic_store_n(&iz_hud_target,iz_hud_dynamic ? choice+1 : 0,__ATOMIC_RELEASE);
+}
+bool br_power_poll(uint64_t ms) {
+    if (iz_game_nvn_native || !iz_game_hud_mode ||
+        !br_power_update(&br_power,__atomic_load_n(&iz_hud_display_mode,__ATOMIC_ACQUIRE),ms)) return false;
+    br_publish_limit();
+    return true;
+}
+static uint64_t br_program_revision, br_module_peak;
+#ifdef BR_HEAP_METRICS
+BrLoaderHeap br_loader_heap;
+static bool br_auto_room, br_fitted_room, br_heap_live;
+static uint64_t br_biggest_copy;
+
+// The existing checkpoint writer samples the live allocator once at a save
+// point, after normal startup. Never inspect the allocator in a fault path.
+void br_loader_checkpoint(BrRun *r, int terminal) {
+    if (!br_auto_room || !iz_room_representative(r) || !iz_map_allows_trim()) return;
+    if (!terminal) {
+        const unsigned before = br_loader_heap.samples;
+        br_loader_sample();
+        if (br_loader_heap.samples == before) return;
+    }
+    if (terminal && !br_heap_live) return;
+    if (br_loader_heap.samples >= 5 && br_biggest_copy <= ((uint64_t)(IZ_EXEFS_MIN_MIB - IZ_ROOM_STEP) << 20))
+        r->room_hint = iz_measured_hint(r, br_loader_heap.least_free, iz_loader_room_mib(), br_fitted_room);
+    if (!br_heap_live) {
+        nx2_log("[loader] in play: minimum free %u KiB, largest module copy %u KiB, overhead %u MiB, next credit %u MiB\n",
+                br_loader_heap.least_free >> 10, (br_biggest_copy + 1023) >> 10,
+                (uint64_t)(IZ_ROOM_OVERHEAD_MIB - (br_fitted_room ? IZ_ROOM_STEP : 0)),
+                (uint64_t)((r->room_hint & 0xffff0000u) == IZ_ROOM_FIT ? IZ_ROOM_STEP : 0));
+        br_heap_live = true;
+    }
+}
+#endif
+const char *br_run_config(BrRun *r) {
+    static char data[FS_MAX_PATH];
+    r->title=iz_game_title_id;
+    r->revision=br_program_revision;
+    r->room_hint=iz_room_hint(br_module_peak);
+    br_power_report(&br_power,r);
+    if (iz_game_nvn_native) r->display=iz_hud_display_mode;
+    snprintf(data,sizeof data,"sdmc:%s",iz_home);
+    return data;
+}
 
 static const char *const known_paths[] = {
     ".unsupported-library-path", IZ_CRASH_PENDING, IZ_CRASH_RETIRED, IZ_CRASH_WRITING,
@@ -98,7 +152,7 @@ const char *iz_path(const char *name) {
     return paths[0];
 }
 
-static bool game_paths(const char *self, uint64_t id, const char **error) {
+static bool game_paths(const char *self, uint64_t id, uint32_t languages, const char **error) {
     const char *filename = self && !strncmp(self, "sdmc:/", 6) ? strrchr(self, '/') : NULL;
     if (!filename || !filename[1]) {
         *error = "Could not find the folder containing the " IZ_NUP_TITLE " NRO.";
@@ -135,19 +189,30 @@ static bool game_paths(const char *self, uint64_t id, const char **error) {
     iz_rom_program_index = (uint8_t)id;
     for (size_t i = 0; i < sizeof(known_paths) / sizeof(*known_paths); ++i)
         snprintf(paths[i], sizeof(paths[i]), "sdmc:%s/%s", iz_home, known_paths[i]);
-    const IzGameLanguage language = iz_game_language(self, id);
+    const IzGameLanguage language = iz_direct_language(iz_game_language(self, id), languages);
     iz_game_language_override = iz_game_language_code(language);
     iz_game_language_index = iz_game_application_language(language);
     iz_game_nvn_native = iz_game_native_nvn(self, id);
-    const BrPerformance perf=iz_game_performance(self,id);
+    iz_hud_display_mode=0;
+    if (serviceIsActive(appletGetServiceSession_CommonStateGetter())) {
+        unsigned physical=(unsigned)appletGetOperationMode();
+        if (physical<2) iz_hud_display_mode=physical+1;
+    }
+    BrPerformance saved=iz_game_performance(self,id);
+    BrPerformance launch=br_power_begin(&br_power,saved,false,iz_game_nvn_native ? 0 : iz_hud_display_mode);
+    const BrPerformance perf=br_launch_effective(launch,false);
     iz_direct_boost=perf.value[BR_BOOST]!=0;
     iz_direct_unlock=!iz_game_nvn_native && perf.value[BR_PACING]==1;
     iz_hud_no_memory=false;
     const IzOverlayStartup start=iz_game_nvn_native ? (IzOverlayStartup){0} : iz_overlay_startup(self,id);
     iz_game_hud_mode = start.menu || start.panel ? start.mode : 0;
+    iz_hud_dynamic=saved.value[BR_PROFILE]==BR_CUSTOM &&
+        (saved.value[BR_PORTABLE_CAP] || saved.value[BR_TV_CAP] || saved.value[BR_CHARGE_CAP]);
     iz_hud_visible = start.panel;
     iz_hud_keys=start.keys;
-    iz_hud_sidebar = iz_game_hud_mode && iz_overlay_start(self,id,iz_game_hud_mode);
+    iz_hud_initial_cap=iz_game_hud_mode && perf.value[BR_PACING]==2 ? 1 : 0;
+    br_publish_limit();
+    iz_hud_sidebar = iz_game_hud_mode && iz_overlay_start(self,id,iz_game_hud_mode,start);
     // Capture the system default before Direct closes the applet sessions.
     // The game can use a larger presentation buffer. Neither value is EDID.
     iz_hud_display_w=iz_hud_display_h=0;
@@ -516,7 +581,8 @@ bool iz_check_game_image(const char *path, bool loose, uint64_t expected_title, 
 int iz_game_startup_account = -1;
 IzDirectCapacity iz_direct_capacity;
 
-static IzDirectCapacity folder_capacity(const char *path) {
+static IzDirectCapacity folder_capacity(const char *path, uint32_t *languages) {
+    *languages = 0;
     char control[544];
     struct stat st;
     if (snprintf(control, sizeof control, "%s/control.nacp", path) >= (int)sizeof control ||
@@ -524,10 +590,13 @@ static IzDirectCapacity folder_capacity(const char *path) {
         return (IzDirectCapacity){0};
     FILE *f = fopen(control, "rb");
     if (!f) return (IzDirectCapacity){0};
-    unsigned char sizes[32];
+    unsigned char control_data[0x30a0 - 0x302c];
     const size_t bytes = st.st_size >= 0x30a0 ? 32 : 16;
-    const bool ok = !fseek(f, 0x3080, SEEK_SET) && fread(sizes, 1, bytes, f) == bytes && !ferror(f);
+    const size_t span = 0x3080 - 0x302c + bytes;
+    const bool ok = !fseek(f, 0x302c, SEEK_SET) && fread(control_data, 1, span, f) == span && !ferror(f);
     if (fclose(f) || !ok) return (IzDirectCapacity){0};
+    if (st.st_size == 0x4000) *languages = iz_le32(control_data);
+    const unsigned char *sizes = control_data + (0x3080 - 0x302c);
     IzDirectCapacity capacity = iz_nacp_capacity(sizes);
     capacity.device = br_device_sizes(sizes + 16, bytes - 16);
     return capacity;
@@ -575,6 +644,13 @@ static void clear_game(void) {
     iz_game_language_index = -1;
     iz_game_nvn_native = false;
     iz_direct_boost=iz_direct_unlock=false;
+    iz_hud_initial_cap=iz_hud_dynamic=iz_hud_target=0;
+    br_program_revision=br_module_peak=0;
+#ifdef BR_HEAP_METRICS
+    br_loader_heap = (BrLoaderHeap){0};
+    br_auto_room = br_fitted_room = br_heap_live = false;
+    br_biggest_copy = 0;
+#endif
     iz_game_hud_mode = 0;
     free(iz_hud_blend);
     iz_hud_blend=NULL;
@@ -596,7 +672,7 @@ typedef struct {
 } ExefsLimits;
 
 static ExefsLimits exefs_limits(const char *self, uint64_t id, IzLaunchError *report) {
-    const unsigned available = iz_loader_room_mib() - IZ_ROOM_OVERHEAD_MIB;
+    unsigned available = iz_loader_room_mib() - IZ_ROOM_OVERHEAD_MIB;
     const unsigned budget = iz_game_exefs_budget(self, id);
     report->stage = "Loader settings";
     report->title = id;
@@ -609,6 +685,13 @@ static ExefsLimits exefs_limits(const char *self, uint64_t id, IzLaunchError *re
 #endif
     report->room = iz_loader_room_mib();
     report->saved_budget = budget;
+    report->room_fitted = report->room_fitted && report->room_auto && !budget &&
+                          report->room <= IZ_ROOM_MAX_MIB - IZ_ROOM_STEP;
+    if (report->room_fitted) available += IZ_ROOM_STEP;
+#ifdef BR_HEAP_METRICS
+    br_auto_room = report->room_auto && !budget;
+    br_fitted_room = report->room_fitted;
+#endif
     if (budget > available) {
         report->reason = "The configured ExeFS budget exceeds the space available in Loader room.";
         report->exefs = (IzExefsFailure){IZ_EXEFS_CHECK_SETTINGS, (uint64_t)budget << 20, (uint64_t)available << 20};
@@ -632,14 +715,22 @@ static bool add_module(const Nup *nup, const NupFile *file, const char *name,
         return false;
     }
     const unsigned j = nx2_module_count;
-    const bool automatic = !report->saved_budget && report->room == IZ_ROOM_DEFAULT_MIB;
+    const bool automatic = iz_room_automatic(report);
     const uint64_t mapping_limit = automatic ? (uint64_t)IZ_EXEFS_MAX_MIB << 20 : limits.budget;
-    const IzModuleRoom room = {.previous = *footprint, .available = limits.budget};
+    const IzModuleRoom room = {.previous = *footprint, .available = limits.budget, .peak = &br_module_peak,
+                               .fitted = report->room_fitted};
     if (!iz_nso_prepare_sized(nup, file, name, mapping_limit, limits.initialized_limit,
                               &nx2_modules[j], &nx2_images[j], &report->reason, &report->exefs,
                               report->saved_budget ? NULL : &room)) return false;
     ++nx2_module_count;
+#ifdef BR_HEAP_METRICS
+    const uint64_t copy = file->size > nx2_images[j].image_size ? file->size : nx2_images[j].image_size;
+    if (copy > br_biggest_copy) br_biggest_copy = copy;
+#endif
+    const uint64_t source_peak = *footprint + iz_nso_round_pages(file->size);
+    if (source_peak > br_module_peak) br_module_peak = source_peak;
     *footprint += iz_nso_mapping_bytes(&nx2_modules[j], &nx2_images[j]);
+    if (*footprint > br_module_peak) br_module_peak = *footprint;
     if (*footprint > mapping_limit) {
         report->reason = IZ_EXEFS_BUDGET_ERROR;
         report->exefs = (IzExefsFailure){IZ_EXEFS_CHECK_TOTAL, *footprint, mapping_limit};
@@ -673,7 +764,8 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
         report->reason = "Reopen BreRun to finish the interrupted RomFS conversion before launching.";
         return false;
     }
-    iz_direct_capacity = folder_capacity(path);
+    uint32_t languages;
+    iz_direct_capacity = folder_capacity(path, &languages);
     iz_game_startup_account = iz_probe_startup_account(path);
     unsigned char header[128];
     SdNup source;
@@ -722,7 +814,7 @@ static bool prepare_loose(const char *self, const char *path, IzLaunchError *rep
         return false;
     }
     report->stage = "Game data folder";
-    if (!game_paths(self, id, &report->reason)) {
+    if (!game_paths(self, id, languages, &report->reason)) {
         clear_game();
         return false;
     }
@@ -819,7 +911,8 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     const ExefsLimits limits = exefs_limits(self, title, report);
     if (!limits.budget) goto fail;
     iz_memory = iz_game_memory(&container, layers, layers_count, code);
-    iz_direct_capacity = iz_nup_capacity(&container, layers, layers_count);
+    uint32_t languages;
+    iz_direct_capacity = iz_nup_control(&container, layers, layers_count, &languages);
     iz_game_startup_account = iz_nup_startup_account(&container, layers, layers_count);
     report->stage = "ExeFS";
     uint64_t footprint = 0;
@@ -840,14 +933,19 @@ static bool prepare_game(const char *self, IzLaunchError *report) {
     }
     if (!modules_fit(footprint, limits, report)) goto fail;
     report->stage = "RomFS";
-    if (!nup_rom_set_open(&rom, &container, layers, layers_count,
-                          iz_game_dlc(self, title), &report->reason)) goto fail;
+    bool dlc_enabled;
+    if (!iz_read_game_dlc(self, title, &dlc_enabled)) {
+        report->reason = "Could not read add-on settings. Check loader.cfg and the microSD card.";
+        goto fail;
+    }
+    if (!nup_rom_set_open(&rom, &container, layers, layers_count, dlc_enabled, &report->reason)) goto fail;
     report->stage = "Game data folder";
-    if (!game_paths(self, report->title, &report->reason)) goto fail;
+    if (!game_paths(self, report->title, languages, &report->reason)) goto fail;
     /* Update-only NUPs use the base ID for settings, but may carry a nonzero program index. */
     if ((uint8_t)code->id && (code->id & ~UINT64_C(0xfff)) == iz_game_title_id)
         iz_rom_program_index = (uint8_t)code->id;
     nup_display_version(&container, layers, layers_count, iz_game_display_version);
+    br_program_revision=(uint64_t)code->version+1;
     if (code->version >> 16)
         snprintf(iz_game_update_label, sizeof(iz_game_update_label), "update %u", code->version >> 16);
     if (pc && !start_pc_reads()) {
@@ -912,10 +1010,17 @@ static bool decode_launch_profile(const char *arg, uint64_t profile[2]) {
     return true;
 }
 
+// Sample the monotonic clock before heap resizing. This runs before libc,
+// so no allocation, file I/O or services are allowed here.
+uint64_t br_heap_tick;
+
 unsigned iz_loader_room_mib(void) {
     // libounce provides the raw argument string before it allocates the libc heap.
     static unsigned room;
-    if (!room) room = iz_room_from_args((const char *)envGetArgv());
+    if (!room) {
+        br_heap_tick=armGetSystemTick();
+        room = iz_room_from_args((const char *)envGetArgv());
+    }
     return room;
 }
 
@@ -949,7 +1054,10 @@ static bool queue_game_room(const char *self, const char *path, uint64_t title, 
         NupPreview preview;
         if (iz_probe_nup(path, &preview)) title = preview.title_id;
     }
-    const int suffix = snprintf(args + used, sizeof(args) - used, " room=%u", room ? room : iz_game_room(self, title));
+    bool automatic = false, fitted = false;
+    if (!room) room = iz_direct_initial_room(self, title, &automatic, lfs_host_title(), &fitted);
+    const int suffix = snprintf(args + used, sizeof(args) - used, " room=%s%u",
+                                fitted ? "fit" : automatic ? "auto" : "", room);
     if (suffix < 0 || (size_t)suffix >= sizeof(args) - used) {
         report->reason = "The selected path is too long.";
         return false;
@@ -982,28 +1090,48 @@ bool iz_queue_game(const char *self, const char *path, uint64_t title, const uin
 extern int nx2_game_main(int, char **);
 #ifdef IZ_HAS_SWITCH1
 extern unsigned iz_switch1_active;
+extern int r129_br_legacy_tables_ready(void);
 extern int r129_main(int argc, char **argv);
 #endif
 
+uint64_t br_entry_tick, br_mount_tick;
+
 int main(int argc, char **argv) {
+#ifdef __SWITCH__
+    br_entry_tick=armGetSystemTick();
+#endif
     const char *self = argc > 0 ? argv[0] : NULL;
     if (!fsdevGetDeviceFileSystem("sdmc") && R_FAILED(fsdevMountSdmc())) {
         iz_restore_host_heap();
         return 1;
     }
+#ifdef __SWITCH__
+    br_mount_tick=armGetSystemTick();
+#endif
+    // The normal library loads its optional root after the first visible frame.
+    if (argc>1) br_library_extra_load(self);
 #ifdef IZ_HAS_SWITCH1
     if (iz_switch1_active) {
+        if (!r129_br_legacy_tables_ready()) {
+            fprintf(stderr, "Not enough memory for the compatibility renderer.\n");
+            return 1;
+        }
         return r129_main(argc > 1 && !strcmp(argv[1], "--switch1-menu") ? 1 : argc, argv);
     }
 #endif
-    IzLaunchError report = {.stage = "Launch request"};
+    const bool fitted = argc > 2 && !strncmp(argv[2], "room=fit", 8);
+    IzLaunchError report = {.stage = "Launch request", .room_fitted = fitted,
+                            .room_auto = fitted || (argc > 2 && !strncmp(argv[2], "room=auto", 9))};
     const char *shortcut_id = NULL;
     if (argc > 1 && !strncmp(argv[1], "--brerun-shortcut-", sizeof "--brerun-shortcut-" - 1)) {
         const size_t prefix = sizeof IZ_SHORTCUT_ARGUMENT - 1;
-        if (argc == 2 && !strncmp(argv[1], IZ_SHORTCUT_ARGUMENT, prefix) && iz_shortcut_id(argv[1] + prefix))
+        if (argc == 2 && !strncmp(argv[1], IZ_SHORTCUT_ARGUMENT, prefix) &&
+            (iz_shortcut_id(argv[1] + prefix) ||
+             (!strncmp(argv[1]+prefix,BR_HB_REQUEST,sizeof BR_HB_REQUEST-1) &&
+              iz_shortcut_id(argv[1]+prefix+sizeof BR_HB_REQUEST-1))))
             shortcut_id = argv[1] + prefix;
         else
-            report.reason = "Unsupported or invalid IZ2S shortcut. Open the game from the library.";
+            report.reason = "Unsupported or invalid game shortcut. Open the game from the library.";
     } else if (argc > 1) {
         if (!iz_decode_path(argv[1], report.path, sizeof(report.path))) {
             report.path[0] = 0;
@@ -1015,6 +1143,8 @@ int main(int argc, char **argv) {
                               !iz_confirm_launch_profile(iz_requested_profile))) {
             report.reason = "Could not confirm the selected profile. Choose it again from Game options.";
         } else if (prepare_game(self, &report)) {
+            const char *slot_leaf=strrchr(iz_save_dir,'/');
+            if (slot_leaf) br_dav_mark_direct(self,iz_game_title_id,iz_game_slot_number(slot_leaf+1));
             const int result = argc == 4 ? nx2_game_main(0, NULL) : nx2_game_main(argc, argv);
             if (result) {
                 report.stage = "Game runtime";
@@ -1027,7 +1157,7 @@ int main(int argc, char **argv) {
         }
         const unsigned retry_room = iz_auto_bss_room(&report);
         char initial_room[24];
-        snprintf(initial_room, sizeof initial_room, "room=%u", (unsigned)IZ_ROOM_DEFAULT_MIB);
+        snprintf(initial_room, sizeof initial_room, "room=%s%u", fitted ? "fit" : report.room_auto ? "auto" : "", report.room);
         if (retry_room && argc >= 3 && !strcmp(argv[2], initial_room) &&
             queue_game_room(self, report.path, report.title, argc == 4 ? iz_requested_profile : NULL,
                             retry_room, &report)) {

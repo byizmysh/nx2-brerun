@@ -52,8 +52,8 @@ static bool return_paths(ReturnPaths *p, const char *slot, uint64_t attempt, uin
 
 /* SHA-256 covers ordered type, size, escaped relative path, then exactly
  * that many file bytes. Directory records preserve empty directories. */
-static bool return_digest(const char *root, ExportInventory *list, unsigned char *buf, char out[65]) {
-    if (!capture_export_inventory(list, root, root)) return false;
+static bool inventory_digest_checked(const char *root, const ExportInventory *list, unsigned char *buf,
+                                     char out[65], const atomic_bool *stop) {
     unsigned char digest[32];
     bool ok = true;
 #ifdef __SWITCH__
@@ -66,6 +66,7 @@ static bool return_digest(const char *root, ExportInventory *list, unsigned char
 #define RETURN_HASH(data, length) (EVP_DigestUpdate(sha, (data), (length)) == 1)
 #endif
     for (size_t i = 0; ok && i < list->count; ++i) {
+        if (stop && atomic_load(stop)) { ok=false; break; }
         const ExportEntry *entry = &list->entries[i];
         char row[EXPORT_ROW_SIZE], path[PATH_SIZE];
         size_t size = export_row(entry, row);
@@ -80,7 +81,7 @@ static bool return_digest(const char *root, ExportInventory *list, unsigned char
         off_t left = entry->size;
         while (ok && left > 0) {
             size_t want = left > BUFFER_SIZE ? BUFFER_SIZE : (size_t)left;
-            ok = fread(buf, 1, want, f) == want && RETURN_HASH(buf, want);
+            ok = (!stop || !atomic_load(stop)) && fread(buf, 1, want, f) == want && RETURN_HASH(buf, want);
             left -= (off_t)want;
         }
         ok = ok && fgetc(f) == EOF && !ferror(f);
@@ -103,6 +104,14 @@ static bool return_digest(const char *root, ExportInventory *list, unsigned char
         out[64] = 0;
     }
     return ok;
+}
+
+static bool inventory_digest(const char *root, const ExportInventory *list, unsigned char *buf, char out[65]) {
+    return inventory_digest_checked(root,list,buf,out,NULL);
+}
+
+static bool return_digest(const char *root, ExportInventory *list, unsigned char *buf, char out[65]) {
+    return capture_export_inventory(list, root, root) && inventory_digest(root, list, buf, out);
 }
 
 static bool return_directory(const char *path) {

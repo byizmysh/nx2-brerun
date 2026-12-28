@@ -33,13 +33,14 @@ with tempfile.TemporaryDirectory() as work:
     ui = (src / "external_library_ui.inc").read_text()
     browser = (src / "browser.c").read_text()
     footer = section(browser, '    const int launcher = 1856 - shortcut_width("+", "Launcher");',
-                     "    if (b->dialog == DIALOG_SWITCH_CONTENT)")
+                     "    if (b->dialog == DIALOG_IPS)")
     footer = footer.replace("#ifndef IZ_PREVIEW", "").replace("#endif", "")
     helpers = (section(ui, "static const char *external_name", "static void open_external_prepared")
+               + section(ui, "static const char *external_folder_action", "static void external_clear_list")
                + section(ui, "static void draw_usb_files", "static void usb_file_action")
                + "static void collect_external_footer(const Browser *b) {\n" + footer + "}\n")
     (build / "external_preview_functions.inc").write_text(helpers)
-    subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-O2", "-DIZ_PREVIEW", '-DIZ_NUP_TITLE="NX2 BreRun"',
+    subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-O2", "-DIZ_PREVIEW", "-DIZ_DIRECT_ENGINE", '-DIZ_NUP_TITLE="NX2 BreRun"',
                     '-DIZ_NUP_VERSION=""', "-I"+str(src), "-I"+str(assets), "-I"+work,
                     "-ffunction-sections", "-fdata-sections", repo / "tests/external_library_preview.c",
                     src / "font_atlas.s", src / "usb_import.c", src / "external_source.c",

@@ -5,11 +5,11 @@
 #include "menu_keys.h"
 #include "direct_ips.h"
 enum { BR_PLUS_MINUS=BR_CHORD_MASK, BR_A=1, BR_B=2, BR_Y=8, BR_L=1<<12, BR_U=1<<13, BR_R=1<<14, BR_D=1<<15 };
-enum { BR_VISIBILITY, BR_VIDEO, BR_SETTINGS, BR_PATCHES, BR_RESUME, BR_ROWS,
+enum { BR_VISIBILITY, BR_VIDEO, BR_SETTINGS, BR_MEASURE, BR_PATCHES, BR_RESUME, BR_ROWS,
        BR_DEFAULTS, BR_BACK, BR_SELECT,
        BR_MODE_ROW, BR_OPACITY, BR_POSITION, BR_LAYOUT, BR_MEMORY, BR_SETTINGS_BACK,
-       BR_CAP, BR_CONSOLE, BR_RETURN, BR_END };
-enum BrMenuPage { BR_HOME_PAGE, BR_GRAPHICS_PAGE, BR_VIEW_PAGE, BR_PATCH_PAGE };
+       BR_CAP, BR_CONSOLE, BR_RETURN, BR_START_TEST, BR_TEST_BACK, BR_END };
+enum BrMenuPage { BR_HOME_PAGE, BR_GRAPHICS_PAGE, BR_VIEW_PAGE, BR_TEST_PAGE, BR_PATCH_PAGE };
 enum { BR_ROW_Y=BR_MENU_TOP, BR_STEP=BR_MENU_STEP };
 static const unsigned br_caps[]={0,30,40,60,90,120};
 typedef struct {
@@ -29,22 +29,24 @@ static unsigned br_patch_visible(const BrMenu *m) {
 }
 static unsigned br_resume(void) { return iz_ips_count()?BR_RESUME:BR_PATCHES; }
 static unsigned br_first(const BrMenu *m) {
+    if(m->page==BR_TEST_PAGE) return BR_START_TEST;
     if(m->page==BR_PATCH_PAGE) return BR_END;
     return m->page==BR_GRAPHICS_PAGE?BR_CAP:m->page==BR_VIEW_PAGE?BR_MODE_ROW:BR_VISIBILITY;
 }
 static unsigned br_count(const BrMenu *m) {
     if(m->page==BR_PATCH_PAGE) return br_patch_visible(m)+1+(iz_ips_count()>BR_PATCH_PAGE_SIZE);
-    return m->page==BR_GRAPHICS_PAGE?BR_END-BR_CAP:m->page==BR_VIEW_PAGE?BR_CAP-BR_MODE_ROW:br_resume()+1;
+    if (m->page==BR_TEST_PAGE) return 2;
+    return m->page==BR_GRAPHICS_PAGE?BR_START_TEST-BR_CAP:m->page==BR_VIEW_PAGE?BR_CAP-BR_MODE_ROW:br_resume()+1;
 }
 static void br_back(BrMenu *m) {
     if (m->page==BR_HOME_PAGE) m->open=false;
     else {
-        m->row=m->page==BR_GRAPHICS_PAGE?BR_VIDEO:m->page==BR_PATCH_PAGE?BR_PATCHES:BR_SETTINGS;
+        m->row=m->page==BR_TEST_PAGE?BR_MEASURE:m->page==BR_GRAPHICS_PAGE?BR_VIDEO:m->page==BR_PATCH_PAGE?BR_PATCHES:BR_SETTINGS;
         m->page=BR_HOME_PAGE;
     }
 }
 static struct {
-    unsigned lock, owner;
+    unsigned lock, owner, limit_target;
     uint64_t heartbeat, previous[9];
     bool releasing[9];
     uint64_t held[9];
@@ -61,7 +63,10 @@ static uint8_t (*br_real_pop)(uint32_t *);
 static unsigned br_console_mode,br_pending;
 static int br_operation(void) {
     unsigned mode=__atomic_load_n(&br_console_mode,__ATOMIC_ACQUIRE);
-    return mode ? mode==2 : br_real_operation();
+    if (mode && !iz_hud_dynamic) return mode==2;
+    const int actual=br_real_operation();
+    if ((unsigned)actual<2) __atomic_store_n(&iz_hud_display_mode,1u+actual,__ATOMIC_RELEASE);
+    return mode ? (int)(mode==2) : actual;
 }
 static int br_performance(void) {
     unsigned mode=__atomic_load_n(&br_console_mode,__ATOMIC_ACQUIRE);
@@ -96,7 +101,13 @@ static BrMenu br_menu_frame(uint64_t now,bool available,int width,int height,boo
         br_keys.state.mode=iz_game_hud_mode;
         br_keys.state.hidden=!iz_hud_visible;
         br_keys.state.opacity=75;
+        br_keys.state.cap=iz_hud_initial_cap;
         br_keys.state.sidebar=iz_hud_sidebar;
+    }
+    const unsigned target=__atomic_load_n(&iz_hud_target,__ATOMIC_ACQUIRE);
+    if (target && br_keys.limit_target!=target) {
+        br_keys.limit_target=target;
+        br_keys.state.cap=target-1;
     }
     br_keys.state.can_blend=can_blend;
     br_keys.state.can_mode=br_real_operation || br_real_performance;
@@ -113,6 +124,9 @@ static BrMenu br_menu_frame(uint64_t now,bool available,int width,int height,boo
     }
     br_keys.heartbeat=available ? now : 0;
     BrMenu state=br_keys.state;
+    // Switch 2 keeps presenting the game under the overlay. Only the
+    // blocking Switch 1 menu pauses measurement. Sleep gaps are excluded
+    // by the frame sampler on both runtimes.
     __atomic_store_n(&br_keys.lock,0,__ATOMIC_RELEASE);
     return state;
 }
@@ -164,6 +178,14 @@ static void br_action(BrMenu *m,bool back) {
         break;
     case BR_MEMORY: m->graphics=!m->graphics; break;
     case BR_LAYOUT: m->sidebar=!m->sidebar; break;
+    case BR_MEASURE: m->page=BR_TEST_PAGE; m->row=BR_START_TEST; break;
+    case BR_START_TEST: {
+        bool start=!br_measure_running();
+        br_measure_request(start);
+        if (start) m->open=false;
+        break;
+    }
+    case BR_TEST_BACK: br_back(m); break;
     case BR_VIDEO: m->page=BR_GRAPHICS_PAGE; m->row=BR_CAP; break;
     case BR_SETTINGS: m->page=BR_VIEW_PAGE; m->row=BR_MODE_ROW; break;
     case BR_SETTINGS_BACK:
@@ -215,7 +237,10 @@ static bool br_pad_event(unsigned id,uint64_t keys,uint64_t now) {
                 else if (down & BR_Y) br_defaults(m);
                 else if (down & BR_U) m->row=br_first(m)+(m->row-br_first(m)+br_count(m)-1)%br_count(m);
                 else if (down & BR_D) m->row=br_first(m)+(m->row-br_first(m)+1)%br_count(m);
-                else if (down & (BR_L|BR_R|BR_A)) br_action(m,(down & BR_L)!=0);
+                else if ((down & BR_A) || ((down & (BR_L|BR_R)) && m->page!=BR_TEST_PAGE)) {
+                    br_action(m,(down & BR_L)!=0);
+                    if (!m->open) br_keys.releasing[id]=true;
+                }
             }
         }
     }
@@ -386,11 +411,12 @@ static void *br_touch_controller(const char *name,bool many) {
 }
 
 void *br_hud_controller(const char *name) {
-    if (!iz_game_hud_mode || !iz_hud_menu) return NULL;
+    if (!iz_game_hud_mode || (!iz_hud_menu && !iz_hud_dynamic)) return NULL;
     if (!strcmp(name,"_ZN2nn2oe16GetOperationModeEv")) {
         br_real_operation=nx2_symbol(name);
         return br_real_operation?(void *)br_operation:NULL;
     }
+    if (!iz_hud_menu) return NULL;
     if (!strcmp(name,"_ZN2nn2oe18GetPerformanceModeEv")) {
         br_real_performance=nx2_symbol(name);
         return br_real_performance?(void *)br_performance:NULL;

@@ -21,3 +21,11 @@ for test in direct_profile_ipc direct_profile_capture; do
         "$project/tests/$test.c" "$scratch/runtime/preselected.c" -o "$scratch/$test"
     ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$scratch/$test"
 done
+
+for test in memory_learning reported_memory; do
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie \
+        -ffunction-sections -fdata-sections -I"$project/src" "$project/tests/$test.c" \
+        "$project/src/settings.c" "$project/src/memory_learning.c" -Wl,--gc-sections -o "$scratch/$test"
+    UBSAN_OPTIONS=halt_on_error=1 "$scratch/$test"
+    echo "PASS $test"
+done

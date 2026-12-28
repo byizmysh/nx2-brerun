@@ -38,7 +38,7 @@ static bool clean(const char *text, size_t capacity, bool empty) {
     return true;
 }
 
-static bool valid(const IzShortcut *e) {
+bool iz_shortcut_valid(const IzShortcut *e) {
     const unsigned char zero[sizeof e->reserved] = {0};
     return iz_shortcut_id(e->id) && hex(e->title_id, 16) && hex(e->revision, 32) &&
         (!e->icon[0] || hex(e->icon, 16)) && clean(e->title, sizeof e->title, false) &&
@@ -97,7 +97,7 @@ int iz_shortcuts_read(IzShortcuts *out) {
         ok = fread(out->entries, sizeof out->entries[0], out->count, file) == out->count &&
             fgetc(file) == EOF && !ferror(file);
         for (size_t i = 0; ok && i < out->count; ++i) {
-            ok = valid(&out->entries[i]);
+            ok = iz_shortcut_valid(&out->entries[i]);
             for (size_t j = 0; ok && j < i; ++j) ok = strcmp(out->entries[i].id, out->entries[j].id) != 0;
         }
     }
@@ -115,7 +115,7 @@ bool iz_shortcuts_publish(IzShortcuts *catalog, const char *provider) {
     if (!export_dir(true) || !clean(provider, 16, false) || catalog->count > IZ_SHORTCUT_LIMIT ||
         catalog->generation == UINT64_MAX) return false;
     for (size_t i = 0; i < catalog->count; ++i) {
-        if (!valid(&catalog->entries[i])) return false;
+        if (!iz_shortcut_valid(&catalog->entries[i])) return false;
         for (size_t j = 0; j < i; ++j)
             if (!strcmp(catalog->entries[i].id, catalog->entries[j].id)) return false;
     }
@@ -235,22 +235,30 @@ bool iz_shortcut_icon(IzShortcut *entry, const unsigned char *rgba) {
     icon_tag(rgba, tag);
     snprintf(path, sizeof path, EXPORT "/icons/%s-%s.rgba", entry->id, tag);
     FILE *file = open_regular(path);
+    const bool repair = file != NULL;
     if (file) {
         unsigned char block[1024];
         bool ok = true;
         for (size_t i = 0; ok && i < IZ_SHORTCUT_ICON_BYTES; i += sizeof block)
             ok = fread(block, 1, sizeof block, file) == sizeof block && !memcmp(block, rgba + i, sizeof block);
-        ok = ok && fgetc(file) == EOF && !ferror(file);
-        if (fclose(file) || !ok) return false;
-    } else {
-        if (errno != ENOENT) return false;
+        ok = ok && fgetc(file) == EOF;
+        const bool failed = ferror(file);
+        if (fclose(file) || failed) return false;
+        if (ok) {
+            strcpy(entry->icon, tag);
+            return true;
+        }
+    } else if (errno != ENOENT) return false;
+    // A truncated or corrupt derived icon must not permanently block a pin.
+    // Finish writing its replacement before dropping the unreadable copy.
+    {
         char stage[sizeof path + 4];
         snprintf(stage, sizeof stage, "%s.tmp", path);
         if (unlink(stage) && errno != ENOENT) return false;
         file = fopen(stage, "wbx");
         if (!file) return false;
         if (!flush_close(file, fwrite(rgba, 1, IZ_SHORTCUT_ICON_BYTES, file) == IZ_SHORTCUT_ICON_BYTES) ||
-            rename(stage, path)) {
+            (repair && unlink(path)) || rename(stage, path)) {
             unlink(stage);
             return false;
         }
@@ -258,3 +266,5 @@ bool iz_shortcut_icon(IzShortcut *entry, const unsigned char *rgba) {
     strcpy(entry->icon, tag);
     return true;
 }
+
+#include "shortcut_pins.inc"

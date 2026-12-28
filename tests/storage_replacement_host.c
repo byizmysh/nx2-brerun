@@ -18,6 +18,12 @@ typedef struct {
 // Run the actual command, confirmation, worker and rollback on a private card
 // tree.
 #include "storage.h"
+#include "storage_review.h"
+#include "save_history.h"
+#include "settings.h"
+#include "game_activity.h"
+enum { GAME_OPTION_ACTIVITY=10, VIEW_LIBRARY=11 };
+static void history_profile_names(IzSaveProfiles *p) { (void)p; }
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -59,6 +65,12 @@ static void threadWaitForExit(Thread *t) { assert(!pthread_join(t->tid, NULL)); 
 static void threadClose(Thread *t) { (void)t; }
 typedef struct {
     IzStorageReport storage;
+    BrActivityPage activity;
+    unsigned game_option,view;
+    IzLibraryEntry *items;
+    IzArchiveExcluded *archive_excluded;
+    size_t count,archive_excluded_count;
+    BrFileReview *storage_review;
     bool options_from_layered, storage_scan, storage_verifying, storage_confirm, storage_pending;
     const char *storage_app;
     char storage_source[512], storage_import[512], storage_target[256];

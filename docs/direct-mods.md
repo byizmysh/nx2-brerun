@@ -2,7 +2,7 @@
 
 ## RomFS folders
 
-Select a game and open **Y → Mods**. Move up or down to select a row.
+Select a game and open **L3 → RomFS mods**. Move up or down to select a row.
 Left and right change pages. **A** turns a pack on or off, **X** shows
 its files and **L/R** changes its priority. Higher numbers win file
 conflicts. **B** saves local changes and returns. **Y** opens more tools,
@@ -39,10 +39,13 @@ does not import files or enable code in LayeredFS.
 
 ## IPS patches for Switch 1 and Switch 2 Direct
 
-1. Select the game and press **Y**. Under **Content**, open **IPS patches**.
-2. Choose one of the import options. Both keep the source and leave new patches off.
+1. Select the game and open **L3 → IPS patches**.
+2. Choose one of the import options. New patches start disabled.
    - **Import from SD card** opens the file browser. Use **A** to open a folder
      or import a file, **B** to go up and **X** to refresh.
+   - **USB-C (MTP)** opens a [USB inbox](usb-transfers.md) for the selected game.
+     Copy patch files to BreRun Inbox on the computer. Keep the original Build ID
+     filenames for binary patches. Wait for the transfer to finish and press **B**.
    - **Import via FTP** displays a temporary address for this game. On a
      trusted local network, open the displayed address in an FTP client and
      upload to `/ips/`. No PIN is required. Keep the original Build ID names.
@@ -62,7 +65,7 @@ does not import files or enable code in LayeredFS.
    the game's bytes. **Already matched** means the game already had those
    values. After switching a patch, wait for the selection to save. **On next
    launch** and **Off next launch** take effect after restarting the game.
-5. After exiting, open **Y → IPS patches** again. The green **Applied last
+5. After exiting, open **L3 → IPS patches** again. The green **Applied last
    run** label refers to the last Direct launch. **On / Off** controls the
    next launch. **Different build last run** means the patch did not match
    a loaded module. Check the game update and Build ID.

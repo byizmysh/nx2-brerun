@@ -27,8 +27,7 @@ typedef int32_t s32;
 typedef struct { u64 application_id; } NsApplicationRecord;
 typedef struct { u64 application_id; int meta_type; } NsApplicationContentMetaStatus;
 typedef struct { char name[512]; } NacpLanguageEntry;
-enum { NcmContentMetaType_Application = 0x80, NcmContentMetaType_Patch, MODE_RANDOM = IZ_DONOR_RANDOM,
-       IZ_DONOR_MEMORY_SMALL = 0, IZ_DONOR_MEMORY_FITS = 2 };
+enum { NcmContentMetaType_Application = 0x80, NcmContentMetaType_Patch, MODE_RANDOM = IZ_DONOR_RANDOM };
 #define R_FAILED(rc) ((rc) != 0)
 static const u64 base = UINT64_C(0x010013c00e930000), edition = UINT64_C(0x040013c00e930000);
 static const u64 ordinary = UINT64_C(0x0100001234567000);

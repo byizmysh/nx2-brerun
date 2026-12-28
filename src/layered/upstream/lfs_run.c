@@ -619,6 +619,13 @@ static bool br_lfs_home_ready(const BrLaunchState *s) {
     return (exists(code) || exists(package)) && exists(s->romfs_source[0] ? s->romfs_source : image);
 }
 
+static void br_stage(const char *name) {
+    if (!lfs_said) return;
+    char stage[96];
+    snprintf(stage,sizeof stage,"@stage %s",name);
+    lfs_said(lfs_progress_context,stage);
+}
+
 static int br_lfs_restore_files(BrLaunchState *s, const char **step) {
     char at[256], backup[300];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)s->folder);
@@ -642,6 +649,7 @@ static int br_lfs_restore_files(BrLaunchState *s, const char **step) {
         say("could not verify the game's files at home; recovery remains pending\n");
         return -1;
     }
+    br_stage("Returning game files");
     *step = "Returning the game files and removing temporary resources.";
     if (s->patches[0] && !remove_generated_dir(PATCHES)) {
         say("could not remove the generated directory " PATCHES "; recovery remains pending\n");
@@ -718,6 +726,7 @@ static int br_lfs_restore_files(BrLaunchState *s, const char **step) {
         s->content_restored = 1;
         if (state_write(s)) return -1;
     }
+    br_stage("Verifying and restoring saves");
     *step = "Returning the donor saves.";
     if (s->saves) {
         if (s->kept && !kept) {
@@ -748,6 +757,7 @@ static int br_lfs_restore_files(BrLaunchState *s, const char **step) {
         s->saves = 0;
         if (state_write(s)) return -1;
     }
+    br_stage("Restoring the original donor folder");
     *step = "Returning the original donor folder.";
     if (!s->kept || kept) {
         if (rmdir(at) && errno != ENOENT) return -1;
@@ -766,9 +776,10 @@ static void br_lfs_record_recovery(const BrLaunchState *s, IzRecoveryPhase phase
                        s->report_donor, s->report_program, s->sdsaves != 0, phase, detail);
 }
 
-static int br_lfs_recover(bool rollback, IzReturnSnapshot *offer, const BrRecoverySelection *approved) {
+static int br_lfs_recover(bool rollback, IzReturnSnapshot *offer, BrRecoverySelection *approved) {
     BrLaunchState s;
     const int got = state_read(&s);
+    if (approved) approved->failed_step = "Checking the recovery record on microSD.";
     if (approved && got >= 0) {
         const int expected = (approved->records & BR_RECORD_ACTIVE) ? BR_RECORD_ACTIVE :
                              (approved->records & BR_RECORD_PREVIOUS);
@@ -807,13 +818,18 @@ static int br_lfs_recover(bool rollback, IzReturnSnapshot *offer, const BrRecove
     else if (recovery_save_warning[0]) phase = rollback ? IZ_RECOVERY_ROLLBACK_WARNING : IZ_RECOVERY_WARNING;
     else phase = rollback ? IZ_RECOVERY_ROLLED_BACK : IZ_RECOVERY_RESTORED;
     br_lfs_record_recovery(&s, phase, result < 0 ? step : recovery_save_warning);
-    if (result < 0) return result;
+    if (result < 0) {
+        if (approved) approved->failed_step = step;
+        return result;
+    }
     // Flush the completed return before clearing the journal that can replay it.
     if (R_FAILED(fsdevCommitDevice("sdmc"))) {
+        if (approved) approved->failed_step = "Could not flush the completed return to microSD.";
         say("could not flush the completed donor recovery to microSD; retaining the recovery journal\n");
         return -1;
     }
     if (br_lfs_clear_state()) {
+        if (approved) approved->failed_step = "Could not clear the recovery journal.";
         say("could not clear the recovery journal after restoring the donor\n");
         return -1;
     }
@@ -949,6 +965,7 @@ int lfs_put_back(char *msg, size_t size) {
     iz_queue_return_snapshot(NULL);
     msg[0] = 0;
     recovery_save_warning[0] = 0;
+    br_stage("Checking recovery records on microSD");
     int recorded = launch_recorded();
     if (recorded >= 0 && iz_return_pending()) {
         if (recorded) {
@@ -993,8 +1010,8 @@ int lfs_put_back(char *msg, size_t size) {
     const int b = a < 0 ? -1 : put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
     if (a < 0 || b < 0) {
-        snprintf(msg, size, "What an earlier start moved couldn't all be put back, so no game is started through LayeredFS now. "
-                 IZ_LFS_RESTORE_LOG " says what is left.");
+        snprintf(msg, size, "Recovery stopped. %s Keep the donor closed. See " IZ_LFS_RESTORE_LOG,
+                 a < 0 && selection.failed_step ? selection.failed_step : "Returning files from an earlier launcher.");
         return -1;
     }
     if (!iz_split_restore(msg, size)) return -1;
@@ -1682,6 +1699,34 @@ int lfs_donor_available(uint64_t id) {
 }
 
 #include "lfs_catalog.h"
+
+#include "../donor_menu.inc"
+
+BrDonorReading lfs_measure_donor(int kind, uint64_t game, uint64_t title, int refresh) {
+    BrDonorReading r = {.attempted = 1};
+    if (!title || R_FAILED(nsInitialize())) return r;
+    if (refresh) {
+        br_last_list.count = 0;
+        titles_read();
+        lfs_host = read_host();
+        asked_n = 0;
+    }
+    const u64 program = switch2_program(kind, game, title);
+    if (program && (!refresh || donor_available(title, program))) {
+        const u64 id = run_id(program);
+        if (!refresh || npdm_flags(id) >= 0) {
+            for (int i = 0; i < npdm_n; ++i) {
+                if (npdm_ids[i] != id || npdm_generation[i] != donor_generation || npdm_val[i] < 0) continue;
+                r.measured = 1;
+                r.reserve = npdm_srs[i];
+                r.stack = npdm_stack[i];
+                break;
+            }
+        }
+    }
+    nsExit();
+    return r;
+}
 
 int lfs_titles(int kind, int aspace, uint64_t game, int self, int available_only, int require_known_bits, uint64_t excluded,
                uint64_t *ids, char (*names)[80], LfsStartupUser *users, int max, const LfsPreview *preview) {
@@ -2463,6 +2508,7 @@ static int lfs_preview_impl(const LfsGame *g, LfsPreview *o) {
         snprintf(o->why, sizeof o->why, "The console's list of games can't be read.");
         return -1;
     }
+    br_stage("Reading game and donor metadata");
     titles_read();
     need_of(g);
     host = read_host();
@@ -2570,6 +2616,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     uint64_t expected_program = 0;
     bool donor_selected = false, reached_launch = false, report_started = false;
     const char *report_step = "Checking previous recovery";
+    br_stage(report_step);
     msg[0] = 0;
     recovery_save_warning[0] = 0;
     preview->choose_again = 0;
@@ -2621,19 +2668,23 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     iz_write_launch_observation(g, &unresolved, 0, NULL, NULL,
                                 "Preparation started. No launch request has been recorded.", mod_request, false);
     report_step = "Checking the prepared game files";
+    br_stage(report_step);
     preview->content_changed = !game_content_still_matches(g, msg, size);
     if (preview->content_changed) goto end;
     if (g->kind == 4 && g->overlay32 && !arm32_overlay(g->home, false, msg, size)) goto end;
     report_step = "Checking the SD save module";
+    br_stage(report_step);
     if (!sd_preflight(g, preview->save_reason, sizeof preview->save_reason, true)) {
         snprintf(msg, size, "%s", preview->save_reason);
         goto end;
     }
     report_step = "Selecting a compatible installed donor";
+    br_stage(report_step);
     if (R_FAILED(nsInitialize())) {
         snprintf(msg, size, "The console's list of games can't be read: nothing was done.");
         goto end;
     }
+    br_stage("Reading game and donor metadata");
     titles_read();
     need_of(g);
     host = read_host();
@@ -2687,6 +2738,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     const u64 program = switch2_program(g->kind, g->title, donor);
     expected_program = run_id(program);
     report_step = "Checking the donor and selected save route";
+    br_stage(report_step);
     if (lfs_needs_save_choice(g->sdsaves, preview, g->fallback_donor)) {
         snprintf(preview->name, sizeof preview->name, "%s", dname);
         if (!preview->save_reason[0])
@@ -2754,6 +2806,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         goto end;
     }
     report_step = "Checking the donor's memory settings";
+    br_stage(report_step);
     const char *native_error = NULL;
     const bool check_memory = g->gpu_mib ||
         (g->native_resources && (game_gpu || is_self(donor) || donor_fit(donor) != IZ_DONOR_MEMORY_FITS));
@@ -2785,6 +2838,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     // the slot the game plays with, swapped into the title's saves. In its own place the console's saves are its own, used as they
     // are unless its options chose a slot for that (nx2-layered's selfsave): then swapped as any title's, its own copied aside first
     report_step = "Verifying the selected save slot and donor backup";
+    br_stage(report_step);
     const char *slot = card_saves_for(donor) ? NULL : is_self(donor) ? self_slot() : g->saves;
     if (slot && strlen(slot)>sizeof ((BrLaunchState*)0)->slot-34) {
         snprintf(msg,size,"The user save path is too long. No files were moved.");
@@ -2821,10 +2875,12 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     BrLaunchState s;
     why[0] = 0;
     report_step = "Preparing game files and selected resources";
+    br_stage(report_step);
     if (!launch_host_ready(g)) {
         snprintf(msg, size, "LayeredFS became unavailable before staging. Reopen BreRun and try again.");
         goto end;
     }
+    br_stage("Moving game files on microSD");
     if (move_in(run, donor, &s, use_defaults) < 0) {
         snprintf(msg, size, "%s", why);
         goto end;
@@ -2843,6 +2899,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     }
     if (g->language) {
         report_step = "Applying the selected game language";
+        br_stage(report_step);
         char exefs[320];
         snprintf(exefs, sizeof exefs, CONTENTS "/%016llx/exefs", (unsigned long long)s.folder);
         if (iz_layered_language_stage_clear(exefs)) {
@@ -2905,6 +2962,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         }
     }
     report_step = "Committing the selected save route";
+    br_stage(report_step);
     if (s.sdsaves) {
         // Recovery restores executable files and audits donor saves; it never swaps them.
         if (state_write(&s)) {
@@ -2916,6 +2974,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         say("Backing up donor saves and preparing the game's save slot\n");
         s.donor = folder_of(donor);
         snprintf(s.slot, sizeof s.slot, "%s", slot);
+        br_stage("Copying and verifying saves");
         if (swap_in(donor, slot, &s) < 0) {
             br_lfs_put_back(true);
             snprintf(msg, size, "%s", why);
@@ -2929,6 +2988,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
     AccountUid player = {0};
     if (g->require_user) {
         report_step = "Selecting a user";
+        br_stage(report_step);
         const uint32_t status = g->select_user ?
             g->select_user(g->handoff_context, player.uid) : UINT32_MAX;
         if (status || !accountUidIsValid(&player)) {
@@ -2945,6 +3005,7 @@ int lfs_launch(const LfsGame *g, LfsPreview *preview, char *msg, size_t size) {
         }
         preview->user_selected = 1;
         report_step = "Rechecking storage and host after user selection";
+        br_stage(report_step);
         say("System user selected for this launch.\n");
     }
     if (s.sdsaves && !sd_layered_ready(g, msg, size)) {
@@ -3054,3 +3115,5 @@ end:
     }
     return result;
 }
+
+#include "../recovery_details.inc"

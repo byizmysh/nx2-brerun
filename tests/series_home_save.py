@@ -27,6 +27,22 @@ with tempfile.TemporaryDirectory(prefix='br-home-save-') as name:
     assert keep and not list(interrupted.rglob('slot-*'))
     sp.run([exe,'resume'],cwd=interrupted,check=True,timeout=12)
     assert keep=={p.relative_to(private):p.read_bytes() for p in private.rglob('*') if p.is_file()}
+    external=tmp/'external'
+    external.mkdir()
+    sp.run([exe,'external'],cwd=external,check=True,timeout=12)
+    assert not list(external.rglob('.home-copy-*'))
+    batch=tmp/'batch'
+    batch.mkdir()
+    sp.run([exe,'batch'],cwd=batch,check=True,timeout=12)
+    folder=tmp/'folder'
+    folder.mkdir()
+    sp.run([exe,'folder'],cwd=folder,check=True,timeout=12)
+    assert not list(folder.rglob('.home-copy-*'))
+    cut=tmp/'folder-cut'
+    cut.mkdir()
+    assert sp.run([exe,'folder-cut'],cwd=cut,timeout=12).returncode==71
+    assert not list(cut.rglob('slot-3'))
+    sp.run([exe,'folder-resume'],cwd=cut,check=True,timeout=12)
     ui=tmp/'ui'
     sp.run(['cc','-std=gnu11','-O1','-Wall','-Werror','-Isrc','-no-pie','-fsanitize=address,undefined',
             '-fno-sanitize-recover=all','tests/home_save_ui.c','-o',ui],cwd=root,check=True)

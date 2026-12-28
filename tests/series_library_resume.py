@@ -23,6 +23,7 @@ functions = [
     function(browser, 'static const char *view_path('),
     function(browser, 'static bool library_game('),
     function(browser, 'static bool game_is_switch2('),
+    function(browser, 'static inline bool switch1_nup('),
     function(browser, 'static bool host_blocks_game('),
     function(browser, 'static const char *display_name('),
     function(browser, 'static size_t grid_max('),
@@ -57,10 +58,10 @@ functions.append(function(browser, 'static bool update_launch_error('))
 
 # Execute the same startup sequence that precedes the controller loop.
 startup = browser[browser.index('int iz_browser('):]
-start = startup.index('    if (iz_library_cache_open(')
-end = startup.index('    padConfigureInput(', start)
+start = startup.index('    if (cache_ready && !b.shortcut_launch)')
+end = startup.index('    const uint64_t indexed=', start)
 functions.append('static void startup_library(Browser *state) {\n'
-                 '    Browser b = *state; const char *self = b.self;\n' +
+                 '    Browser b = *state; const bool cache_ready=iz_library_cache_open(b.self,b.cache_dir);\n' +
                  startup[start:end] + '    *state = b;\n}\n')
 
 with tempfile.TemporaryDirectory() as work:

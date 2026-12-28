@@ -27,6 +27,7 @@ typedef struct {
     uint64_t title, file_bytes, stored_bytes;
     unsigned room, saved_budget, initialized_limit, total_limit;
     IzExefsFailure exefs;
+    bool room_auto, room_fitted;
     uint32_t result;
     int runtime_exit;
     bool logged;

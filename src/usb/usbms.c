@@ -163,6 +163,16 @@ static int read_bytes(u32 lba, u32 skip, u32 take, u8* out) {
     return 0;
 }
 
+/* Read-only adapter for file runs. The external source holds its volume
+ * lock while traversing the map. Offsets are relative to the partition. */
+int usbms_read_volume(u64 offset, u8 *out, u32 size) {
+    const u32 bs = g_info.block_size;
+    const u64 bytes = (u64)g_volume_blocks * bs;
+    if (!g_ready || g_writable || !bs || !out || !size || offset >= bytes || size > bytes - offset)
+        return -1;
+    return read_bytes(g_info.partition_lba + (u32)(offset / bs), offset % bs, size, out);
+}
+
 /* count blocks at lba into out. */
 static int read_blocks(u32 lba, u32 count, u8* out) {
     const u32 bs = g_info.block_size;
@@ -455,6 +465,17 @@ int usbms_mount_mode(bool writable) {
 }
 
 int usbms_mount(void) { return usbms_mount_mode(false); }
+
+const char *usbms_volume_info(u64 *bytes) {
+    *bytes = (u64)g_volume_blocks * g_info.block_size;
+    switch (g_info.fs_type) {
+    case FS_EXFAT: return "exFAT";
+    case FS_FAT32: return "FAT32";
+    case FS_FAT16: return "FAT16";
+    case FS_FAT12: return "FAT12";
+    default: return NULL;
+    }
+}
 
 void usbms_close(void) {
     mutexLock(&g_lock);

@@ -54,17 +54,24 @@ int main(int argc, char **argv) {
     cfg.menu_keys=0;
     IzOverlayStartup initial=iz_overlay_startup(app,game2);
     assert(initial.menu && !initial.panel && initial.mode==2);
-    iz_overlay_start(app,game2,2);
+    // A preferences update between reading and starting the overlay must
+    // take effect only on the next launch, including the layout and writer.
+    assert(initial.remember && initial.sidebar == !strcmp(argv[1],"iz"));  // Second pass inherits the saved sidebar.
+    cfg.overlay_sidebar=!initial.sidebar; cfg.remember_overlay=false;
+    assert(iz_save_library_settings(&cfg));
+    assert(iz_overlay_start(app,game2,2,initial)==initial.sidebar);
+    cfg.overlay_sidebar=false; cfg.remember_overlay=true;
+    assert(iz_save_library_settings(&cfg));
     iz_overlay_request(3,0);
     iz_overlay_request(4,1);
     assert(iz_game_hud(app,game2)==2);
     assert(iz_overlay_flush()==1 && !iz_overlay_flush());
     assert(iz_game_hud(app,game2)==4 && iz_game_direct_slot(app,game2)==4);
-    assert(iz_overlay_start(app,game2,4));
-    assert(!iz_overlay_start(app,game2+0x1000,4));
+    assert(iz_overlay_start(app,game2,4,iz_overlay_startup(app,game2)));
+    assert(!iz_overlay_start(app,game2+0x1000,4,iz_overlay_startup(app,game2+0x1000)));
     cfg.remember_overlay=false;
     assert(iz_save_library_settings(&cfg) && !iz_overlay_remember());
-    assert(!iz_overlay_start(app,game2,4));
+    assert(!iz_overlay_start(app,game2,4,iz_overlay_startup(app,game2)));
     iz_overlay_request(1,0);
     assert(!iz_overlay_flush() && iz_game_hud(app,game2)==4);
     prefs=iz_load_game_settings(app,game2,false);
