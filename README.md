@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  ☕ <strong>If you like my work on NX2 BreRun, you can buy me a coffee.</strong> Thank you for your support!
+  ☕ <strong>If you like my work, you can buy me a coffee.</strong> Thank you for your support!
 </p>
 
 <p align="center">
